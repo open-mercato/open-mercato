@@ -1,3 +1,4 @@
+import type { MoneySnapshot } from '@open-mercato/shared/lib/money'
 import type {
   ShopifyCustomerNode,
   ShopifyMoney,
@@ -275,12 +276,18 @@ export function shopifyOrderIsFullyPaid(status: string | null | undefined): bool
   return status?.trim().toUpperCase() === 'PAID'
 }
 
+export type InitialShopifyPayment = Pick<ShopifyOrderNode, 'id' | 'name' | 'createdAt' | 'displayFinancialStatus'> & {
+  received: MoneySnapshot
+  refunded: MoneySnapshot
+}
+
 export function buildOrderCommandInput(input: {
   scope: { organizationId: string; tenantId: string }
   order: ShopifyOrderNode
   customerEntityId: string | null
   catalogByVariantId: ReadonlyMap<string, CatalogLink>
   paymentStatusEntryId?: string | null
+  initialPayment?: InitialShopifyPayment | null
 }): Record<string, unknown> {
   const currencyCode = input.order.currencyCode.trim().toUpperCase()
   if (!ISO_CURRENCY.test(currencyCode)) {
@@ -395,6 +402,7 @@ export function buildOrderCommandInput(input: {
       shopifyTotalTax: input.order.totalTax,
       shopifyTaxesIncluded: input.order.taxesIncluded,
       shopifyFinancialStatus: input.order.displayFinancialStatus,
+      shopifyInitialPayment: input.initialPayment ?? null,
     },
     lines,
     adjustments: adjustments.length > 0 ? adjustments : undefined,

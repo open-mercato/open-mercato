@@ -35,6 +35,7 @@ const USER_ID = '33333333-3333-4333-8333-333333333333'
 const events: string[] = []
 let row: RequestRow
 let staleTokenLookup: RequestRow | null = null
+let tenantCreation: Promise<void> | null = null
 let releaseSeedDefaults: () => void = () => {}
 let seedDefaultsEntered: Promise<void> = Promise.resolve()
 let markSeedDefaultsEntered: () => void = () => {}
@@ -193,6 +194,7 @@ jest.mock('@open-mercato/onboarding/modules/onboarding/lib/deferred-provisioning
 jest.mock('@open-mercato/core/modules/auth/lib/setup-app', () => ({
   setupInitialTenant: jest.fn(async () => {
     detachedRequestIdsAtSetup = [...detachedRequestIds]
+    if (tenantCreation) await tenantCreation
     return {
       tenantId: TENANT_ID,
       organizationId: ORGANIZATION_ID,
@@ -252,6 +254,7 @@ describe('onboarding verify provisioning lease', () => {
     detachedRequestIdsAtSetup = null
     seedModules = [blockingSeedModule]
     staleTokenLookup = null
+    tenantCreation = null
     seedDefaultsEntered = new Promise<void>((resolve) => {
       markSeedDefaultsEntered = resolve
     })
@@ -311,6 +314,81 @@ describe('onboarding verify provisioning lease', () => {
       'runDeferredProvisioning',
     ])
     expect(row.status).toBe('completed')
+  })
+
+  it('waits for the first binding before redirecting a second verification', async () => {
+    const gate = Promise.withResolvers<void>()
+    tenantCreation = gate.promise
+    const original = POST(verifyConfirmRequest())
+    await jest.advanceTimersByTimeAsync(100)
+    expect(row.status).toBe('processing')
+    expect(row.tenantId).toBeNull()
+    const duplicate = POST(verifyConfirmRequest())
+    await jest.advanceTimersByTimeAsync(200)
+    gate.resolve()
+    await seedDefaultsEntered
+    await jest.advanceTimersByTimeAsync(500)
+    const response = await duplicate
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ tenantId: TENANT_ID, redirectUrl: `/onboarding/preparing?tenant=${TENANT_ID}` })
+    expect(response.headers.get('set-cookie')).toBeTruthy()
+    releaseSeedDefaults()
+    expect((await original).status).toBe(200)
+    expect(events).toEqual(['seedDefaults:start', 'seedDefaults:end', 'markCompleted', 'runDeferredProvisioning'])
+  })
+
+  it('preserves the verification link after the binding timeout and accepts a later retry', async () => {
+    const gate = Promise.withResolvers<void>()
+    tenantCreation = gate.promise
+    const original = POST(verifyConfirmRequest())
+    await jest.advanceTimersByTimeAsync(100)
+    const secondTab = GET(verifyRedirectRequest())
+    await jest.advanceTimersByTimeAsync(11_000)
+    const response = await secondTab
+    expect(response.headers.get('location')).toBe(`https://app.example.com/onboarding/verify?token=${TOKEN}`)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(response.headers.get('set-cookie')).toBeNull()
+    gate.resolve()
+    await seedDefaultsEntered
+    const retry = await GET(verifyRedirectRequest())
+    expect(retry.headers.get('location')).toBe(`https://app.example.com/onboarding/preparing?tenant=${TENANT_ID}`)
+    expect(retry.headers.get('set-cookie')).toBeTruthy()
+    releaseSeedDefaults()
+    expect((await original).status).toBe(200)
+    expect(events).toEqual(['seedDefaults:start', 'seedDefaults:end', 'markCompleted', 'runDeferredProvisioning'])
+  })
+
+  it('keeps a concurrent confirmation retryable after the first request resets processing to pending', async () => {
+    Object.assign(row, { status: 'processing', processingStartedAt: new Date() })
+    const duplicate = POST(verifyConfirmRequest())
+    await jest.advanceTimersByTimeAsync(100)
+    Object.assign(row, { status: 'pending', processingStartedAt: null, tenantId: null })
+    await jest.advanceTimersByTimeAsync(500)
+    const response = await duplicate
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ ok: false, code: 'processing' })
+    expect(row.status).toBe('pending')
+  })
+
+  it('keeps the concurrent redirect token after processing resets to pending', async () => {
+    Object.assign(row, { status: 'processing', processingStartedAt: new Date() })
+    const duplicate = GET(verifyRedirectRequest())
+    await jest.advanceTimersByTimeAsync(100)
+    Object.assign(row, { status: 'pending', processingStartedAt: null, tenantId: null })
+    await jest.advanceTimersByTimeAsync(500)
+    const response = await duplicate
+    expect(response.headers.get('location')).toBe(`https://app.example.com/onboarding/verify?token=${TOKEN}`)
+    expect(row.status).toBe('pending')
+  })
+
+  it('keeps the confirmation form retryable if the workspace remains unbound', async () => {
+    Object.assign(row, { status: 'processing', processingStartedAt: new Date() })
+    const duplicate = POST(verifyConfirmRequest())
+    await jest.advanceTimersByTimeAsync(11_000)
+    const response = await duplicate
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ ok: false, code: 'processing' })
   })
 
   it('detaches the claimed request from the request EM before provisioning can flush it', async () => {
@@ -464,12 +542,20 @@ describe('onboarding verify provisioning lease', () => {
       userId: USER_ID,
     })
 
+    const seeded = new Set(['first'])
+    seedModules = ['first', 'second'].map((id) => ({
+      id,
+      setup: { seedDefaults: async () => {
+        if (!seeded.has(id)) events.push(`seedDefaults:${id}`)
+        seeded.add(id)
+      } },
+    }))
     const response = await GET(verifyRedirectRequest())
 
     expect(response.headers.get('location')).toBe(
       `https://app.example.com/onboarding/preparing?tenant=${TENANT_ID}`,
     )
-    expect(events).toEqual(['markCompleted', 'runDeferredProvisioning'])
+    expect(events).toEqual(['seedDefaults:second', 'markCompleted', 'runDeferredProvisioning'])
     expect(row.status).toBe('completed')
   })
 })

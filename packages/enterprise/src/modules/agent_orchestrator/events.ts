@@ -67,7 +67,10 @@ const events = [
   // step-by-step progress while a synchronous run is in flight (the run POST does
   // not return until the run finishes). Payload: { runId, agentId, tenantId,
   // organizationId, sequence, callId, tool, phase: 'started'|'finished', status,
-  // label }. excludeFromTriggers: it is a transient per-step echo, not a domain
+  // label }. A native run started with `clientRunId` emits { runId, agentId,
+  // tenantId, organizationId, recipientUserId, clientRunId, sequence, stage,
+  // stepIndex, maxSteps, toolNames? } to that user only.
+  // excludeFromTriggers: it is a transient per-step echo, not a domain
   // fact — like process.updated it must never drive workflow triggers.
   { id: 'agent_orchestrator.run.progress', label: 'Agent Run Progress', entity: 'run', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
   // Per-adapter web-search narration, one level below run.progress: which source

@@ -4,8 +4,11 @@ import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { RateLimitGlobalConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import {
   consumeCustomerAuthLinkEmailBudget,
+  CustomerAuthLinkEmailBudgetUnavailableError,
   customerMagicLinkEmailBudgetConfig,
   customerPasswordResetEmailBudgetConfig,
+  customerSignupEmailBudgetConfig,
+  isCustomerAuthLinkEmailBudgetUnavailableError,
 } from '../authLinkEmailBudget'
 
 function containerFor(rateLimiterService: unknown) {
@@ -34,6 +37,7 @@ describe('consumeCustomerAuthLinkEmailBudget', () => {
   it.each([
     ['password-reset', customerPasswordResetEmailBudgetConfig] as const,
     ['magic-link', customerMagicLinkEmailBudgetConfig] as const,
+    ['signup', customerSignupEmailBudgetConfig] as const,
   ])('caps repeated %s emails per tenant+recipient and isolates other recipients and tenants', async (kind, config) => {
     const service = new RateLimiterService({
       enabled: true,
@@ -67,7 +71,7 @@ describe('consumeCustomerAuthLinkEmailBudget', () => {
     }
   })
 
-  it('keeps password-reset and magic-link budgets isolated for the same recipient', async () => {
+  it('keeps password-reset, magic-link, and signup budgets isolated for the same recipient', async () => {
     const service = new RateLimiterService({
       enabled: true,
       strategy: 'memory',
@@ -90,9 +94,97 @@ describe('consumeCustomerAuthLinkEmailBudget', () => {
         email: 'buyer@example.com',
         tenantId: 'tenant-1',
       })).toBe(true)
+      expect(await consumeCustomerAuthLinkEmailBudget(container, 'signup', {
+        email: 'buyer@example.com',
+        tenantId: 'tenant-1',
+      })).toBe(true)
+
+      for (let i = 1; i < customerSignupEmailBudgetConfig.points; i += 1) {
+        expect(await consumeCustomerAuthLinkEmailBudget(container, 'signup', {
+          email: 'buyer@example.com',
+          tenantId: 'tenant-1',
+        })).toBe(true)
+      }
+      expect(await consumeCustomerAuthLinkEmailBudget(container, 'signup', {
+        email: 'buyer@example.com',
+        tenantId: 'tenant-1',
+      })).toBe(false)
+      expect(await consumeCustomerAuthLinkEmailBudget(container, 'magic-link', {
+        email: 'buyer@example.com',
+        tenantId: 'tenant-1',
+      })).toBe(true)
     } finally {
       await service.destroy()
     }
+  })
+
+  it('uses signup-specific keyPrefix and throws CustomerAuthLinkEmailBudgetUnavailableError when degraded', async () => {
+    const expectedKey = `tenant-1:${hashForLookup('buyer@example.com')}`
+    const consume = jest.fn()
+      .mockResolvedValueOnce({ allowed: true, remainingPoints: 4, msBeforeNext: 0, consumedPoints: 1 })
+      .mockResolvedValueOnce({ allowed: true, remainingPoints: 5, msBeforeNext: 0, consumedPoints: 0, degraded: true })
+
+    expect(await consumeCustomerAuthLinkEmailBudget(containerFor({ consume, sharedEnabled: true }), 'signup', {
+      email: ' Buyer@Example.COM ',
+      tenantId: 'tenant-1',
+    })).toBe(true)
+    expect(consume).toHaveBeenCalledWith(expectedKey, expect.objectContaining({
+      keyPrefix: customerSignupEmailBudgetConfig.keyPrefix,
+      points: customerSignupEmailBudgetConfig.points,
+      duration: customerSignupEmailBudgetConfig.duration,
+      requireShared: true,
+    }))
+    expect(customerSignupEmailBudgetConfig.keyPrefix).not.toBe(customerMagicLinkEmailBudgetConfig.keyPrefix)
+
+    let caught: unknown
+    try {
+      await consumeCustomerAuthLinkEmailBudget(containerFor({ consume, sharedEnabled: true }), 'signup', {
+        email: 'buyer@example.com',
+        tenantId: 'tenant-1',
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(CustomerAuthLinkEmailBudgetUnavailableError)
+    expect(isCustomerAuthLinkEmailBudgetUnavailableError(caught)).toBe(true)
+    expect((caught as Error).message).toContain('Customer signup email budget is unavailable')
+  })
+
+  it('honors opt-in integration test header when req is provided and never bypasses in production', async () => {
+    process.env.OM_INTEGRATION_TEST = 'true'
+    process.env.OM_TEST_MODE = '1'
+    process.env.OM_TEST_AUTH_RATE_LIMIT_MODE = 'opt-in'
+    process.env.NODE_ENV = 'test'
+
+    const consume = jest.fn().mockResolvedValue({ allowed: false, remainingPoints: 0, msBeforeNext: 1000, consumedPoints: 6 })
+    const container = containerFor({ consume, sharedEnabled: false })
+
+    const normalReq = new Request('http://localhost/api/customer_accounts/signup', { method: 'POST' })
+    expect(await consumeCustomerAuthLinkEmailBudget(container, 'signup', {
+      email: 'buyer@example.com',
+      tenantId: 'tenant-1',
+      req: normalReq,
+    })).toBe(true)
+    expect(consume).not.toHaveBeenCalled()
+
+    const optInReq = new Request('http://localhost/api/customer_accounts/signup', {
+      method: 'POST',
+      headers: { 'x-om-test-rate-limit': 'on' },
+    })
+    expect(await consumeCustomerAuthLinkEmailBudget(container, 'signup', {
+      email: 'buyer@example.com',
+      tenantId: 'tenant-1',
+      req: optInReq,
+    })).toBe(false)
+    expect(consume).toHaveBeenCalledTimes(1)
+
+    process.env.NODE_ENV = 'production'
+    expect(await consumeCustomerAuthLinkEmailBudget(container, 'signup', {
+      email: 'buyer@example.com',
+      tenantId: 'tenant-1',
+      req: normalReq,
+    })).toBe(false)
+    expect(consume).toHaveBeenCalledTimes(2)
   })
 
   it('uses keyed tenant+email hash and fails closed on degraded shared limiter', async () => {

@@ -1,8 +1,15 @@
 import type { AwilixContainer } from 'awilix'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { PhoneCallProviderAdapter } from '@open-mercato/shared/modules/phone_calls/provider'
 import type { NormalizedPhoneCall } from '@open-mercato/shared/modules/phone_calls/types'
+import { createTillioAdapter } from '../lib/adapter'
 import { computeEnvFingerprint } from '../lib/operators-store'
 import { runTillioPullJob, type TillioPullJobPayload } from '../lib/pull-job'
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: jest.fn(),
+}))
 
 jest.mock('../lib/operators', () => ({
   ...jest.requireActual('../lib/operators'),
@@ -74,6 +81,66 @@ beforeEach(() => {
 })
 
 describe('runTillioPullJob', () => {
+  it('counts malformed rows and ingests their valid neighbours on the initial pull and replay', async () => {
+    const progressService = createProgressService()
+    const seen = new Set<string>()
+    const commandBus = { execute: jest.fn(async (_command, { input }) => {
+      expect(input.organizationId).toBe(payload.scope.organizationId)
+      const created = !seen.has(input.externalCallId)
+      seen.add(input.externalCallId)
+      return { result: { created } }
+    }) }
+    const adapter = createTillioAdapter({
+      lookupHost: async () => [{ address: '93.184.216.34', family: 4 }],
+      fetchImpl: async () => Response.json({
+        calls: [{ id: 'first' }, {}, { id: 'last' }],
+        pagination: { page: 1, total: 3, pages: 1 },
+      }),
+    })
+    const container = createContainer({ progressService, commandBus, em: {}, integrationCredentialsService: {} })
+    await expect(runTillioPullJob({ container, payload, adapter })).resolves.toMatchObject({ fetched: 3, created: 2, failed: 1 })
+    await expect(runTillioPullJob({ container, payload, adapter })).resolves.toMatchObject({ fetched: 3, updated: 2, failed: 1 })
+    expect(seen).toEqual(new Set(['first', 'last']))
+    expect(reportTelemetryError).toHaveBeenCalledTimes(2)
+    expect(reportTelemetryError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '[internal] Tillio returned a call payload without a usable id.' }),
+      { module: 'tillio', code: 'tillio.call_normalization_failed' },
+    )
+  })
+
+  it('keeps the job alive through slow fetch and ingestion and stops after completion', async () => {
+    jest.useFakeTimers()
+    try {
+      const heartbeatError = new Error('heartbeat unavailable')
+      const touchJobHeartbeat = jest.fn().mockRejectedValueOnce(heartbeatError).mockResolvedValue(undefined)
+      const progressService = createProgressService({ touchJobHeartbeat })
+      const adapter = createAdapter([])
+      const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 65_000))
+      adapter.fetchCalls.mockImplementation(async () => {
+        await delay()
+        return { calls: [call('a')] }
+      })
+      const commandBus = { execute: async () => {
+        await delay()
+        return { result: { created: true } }
+      } }
+      const container = createContainer({ progressService, commandBus, em: {}, integrationCredentialsService: {} })
+      const job = runTillioPullJob({ container, payload, adapter })
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(touchJobHeartbeat).toHaveBeenCalledWith(payload.progressJobId, payload.scope)
+      expect(reportTelemetryError).toHaveBeenCalledWith(heartbeatError, { module: 'tillio', code: 'tillio.heartbeat_failed' })
+      touchJobHeartbeat.mockClear()
+      await jest.advanceTimersByTimeAsync(70_000)
+      await job
+      expect(touchJobHeartbeat).toHaveBeenCalled()
+      touchJobHeartbeat.mockClear()
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(touchJobHeartbeat).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('follows the provider cursor to the last page and completes the job', async () => {
     const progressService = createProgressService()
     const commandBus = { execute: jest.fn().mockResolvedValue({ result: { created: true } }) }

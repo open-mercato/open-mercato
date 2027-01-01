@@ -17,3 +17,14 @@ export function scopedSyncExcelUpload(
     requirePrivatePartition: true,
   }
 }
+
+export function createCursor(uploadId: string, offset: number): string {
+  return JSON.stringify({
+    uploadId,
+    offset,
+  })
+}
+
+export function uploadRowMappingType(uploadId: string): string {
+  return `sync_excel.upload_row:${uploadId}`
+}

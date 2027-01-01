@@ -23,7 +23,7 @@ import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { PasswordInput } from '@open-mercato/ui/primitives/password-input'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@open-mercato/ui/primitives/tabs'
+import { Tabs, TabsContent, TabsContext, TabsList, TabsTrigger, useTabsContext } from '@open-mercato/ui/primitives/tabs'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -375,6 +375,17 @@ function buildCredentialFields(
   })
 }
 
+function CredentialsPanel({ children }: { children: React.ReactNode }) {
+  const tabs = useTabsContext()
+  return (
+    <TabsContext.Provider value={{ ...tabs, value: 'credentials' }}>
+      <TabsContent value="credentials" hidden={tabs.value !== 'credentials'} className="mt-0">
+        {children}
+      </TabsContent>
+    </TabsContext.Provider>
+  )
+}
+
 function isHealthLog(log: LogEntry): boolean {
   return log.message === 'Health check passed' || log.message.startsWith('Health check:')
 }
@@ -470,7 +481,9 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const [isLoadingLogs, setIsLoadingLogs] = React.useState(false)
 
   const [isCheckingHealth, setIsCheckingHealth] = React.useState(false)
-  const [isTogglingState, setIsTogglingState] = React.useState(false)
+  const [isUpdatingState, setIsUpdatingState] = React.useState(false)
+  const [stateRefresh, setStateRefresh] = React.useState<'ready' | 'pending' | 'failed'>('ready')
+  const detailRequest = React.useRef(0)
   const [latestHealthResult, setLatestHealthResult] = React.useState<HealthCheckResponse | null>(null)
   const [activeRunDetail, setActiveRunDetail] = React.useState<DataSyncRunDetail | null>(null)
   const [activeRunRefreshedAt, setActiveRunRefreshedAt] = React.useState<string | null>(null)
@@ -484,10 +497,13 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     canManageIntegration,
   } = useIntegrationCredentialsFeatureAccess()
 
+  const canEditState = canManageIntegration && !isCheckingHealth && !isUpdatingState && stateRefresh === 'ready'
+
   const loadDetail = React.useCallback(async (options?: { showLoading?: boolean }) => {
+    const requestId = ++detailRequest.current
     const showLoading = options?.showLoading ?? true
     if (!integrationId) {
-      if (showLoading) setIsLoading(false)
+      setIsLoading(false)
       if (showLoading) setError(t('integrations.detail.loadError', 'Failed to load integration'))
       return
     }
@@ -500,21 +516,26 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
         undefined,
         { fallback: null },
       )
+      if (requestId !== detailRequest.current) return
       if (!call.ok || !call.result) {
+        if (!showLoading) setStateRefresh('failed')
         if (call.status === 404) {
           if (showLoading) setIsNotFound(true)
         } else {
           if (showLoading) setError(t('integrations.detail.loadError', 'Failed to load integration'))
         }
-        if (showLoading) setIsLoading(false)
+        setIsLoading(false)
         return
       }
       setDetail(call.result)
+      setStateRefresh('ready')
       setError(null)
-      if (showLoading) setIsLoading(false)
+      setIsLoading(false)
     } catch {
+      if (requestId !== detailRequest.current) return
+      if (!showLoading) setStateRefresh('failed')
       if (showLoading) setError(t('integrations.detail.loadError', 'Failed to load integration'))
-      if (showLoading) setIsLoading(false)
+      setIsLoading(false)
     }
   }, [integrationId, t])
 
@@ -582,6 +603,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     await loadLogs()
   }, [loadLogs])
   const refreshHealthSnapshot = React.useCallback(async () => {
+    setStateRefresh('pending')
     await loadDetail({ showLoading: false })
   }, [loadDetail])
   const runIdFromUrl = searchParams?.get('runId') ?? null
@@ -706,7 +728,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
 
   const handleToggleState = React.useCallback(async (enabled: boolean) => {
     if (!integrationId) return
-    setIsTogglingState(true)
+    setIsUpdatingState(true)
     try {
       const call = await runMutationWithContext({
         actionId: 'toggle-state',
@@ -730,16 +752,16 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
           },
         } : prev)
         flash(t('integrations.detail.stateUpdated'), 'success')
-        void refreshDetail()
+        await refreshHealthSnapshot()
       } else {
         flash(t('integrations.detail.stateError'), 'error')
       }
     } catch {
       flash(t('integrations.detail.stateError'), 'error')
     } finally {
-      setIsTogglingState(false)
+      setIsUpdatingState(false)
     }
-  }, [detail?.state.updatedAt, refreshDetail, integrationId, runMutationWithContext, t])
+  }, [detail?.state.updatedAt, refreshHealthSnapshot, integrationId, runMutationWithContext, t])
 
   const handleSaveCredentials = React.useCallback(async (values: Record<string, unknown>) => {
     if (!integrationId) return
@@ -791,6 +813,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
 
   const handleVersionChange = React.useCallback(async (version: string) => {
     if (!integrationId) return
+    setIsUpdatingState(true)
     try {
       const call = await runMutationWithContext({
         actionId: 'change-version',
@@ -808,14 +831,16 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
       if (call.ok) {
         setDetail((prev) => prev ? { ...prev, state: { ...prev.state, apiVersion: version } } : prev)
         flash(t('integrations.detail.version.saved'), 'success')
-        void refreshDetail()
+        await refreshHealthSnapshot()
       } else {
         flash(t('integrations.detail.version.saveError'), 'error')
       }
     } catch {
       flash(t('integrations.detail.version.saveError'), 'error')
+    } finally {
+      setIsUpdatingState(false)
     }
-  }, [detail?.state.updatedAt, refreshDetail, integrationId, runMutationWithContext, t])
+  }, [detail?.state.updatedAt, refreshHealthSnapshot, integrationId, runMutationWithContext, t])
 
   const handleHealthCheck = React.useCallback(async () => {
     if (!integrationId) return
@@ -844,7 +869,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
             lastHealthLatencyMs: result.latencyMs ?? prev.state.lastHealthLatencyMs,
           },
         } : prev)
-        void refreshLogs()
+        await refreshIntegrationRunActivityPanels({ loadLogs, loadDetail: refreshHealthSnapshot })
       } else {
         flash(t('integrations.detail.health.checkError'), 'error')
       }
@@ -853,7 +878,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     } finally {
       setIsCheckingHealth(false)
     }
-  }, [refreshLogs, integrationId, runMutationWithContext, t])
+  }, [loadLogs, refreshHealthSnapshot, integrationId, runMutationWithContext, t])
 
   const hasVersions = Boolean(detail?.integration.apiVersions?.length)
   const integration = detail?.integration ?? null
@@ -1163,11 +1188,20 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
             </div>
             <Switch
               checked={resolvedState.isEnabled}
-              disabled={isTogglingState || !canManageIntegration}
+              disabled={!canEditState}
               onCheckedChange={(checked) => void handleToggleState(checked)}
             />
           </div>
         </section>
+
+        {stateRefresh === 'failed' ? (
+          <section className="flex items-center gap-2">
+            <ErrorMessage label={t('integrations.detail.loadError')} />
+            <Button type="button" variant="outline" size="sm" onClick={() => void refreshHealthSnapshot()}>
+              {t('integrations.detail.runActivity.refresh')}
+            </Button>
+          </section>
+        ) : null}
 
         {stackedDetailWidgets.length > 0 ? (
           <section className="space-y-4">
@@ -1252,7 +1286,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
           </TabsList>
 
           {showCredentialsTab ? (
-            <TabsContent value="credentials" className="mt-0">
+            <CredentialsPanel>
               <section className="space-y-4 rounded-lg border bg-card p-6">
                 {detail.bundle ? (
                   <div className="rounded-lg border border-status-info-border bg-status-info-bg p-3 text-sm text-status-info-text">
@@ -1292,7 +1326,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                   </>
                 )}
               </section>
-            </TabsContent>
+            </CredentialsPanel>
           ) : null}
 
           {showVersionTab ? (
@@ -1308,11 +1342,11 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                     return (
                       <div
                         key={version.id}
-                        className={`flex items-center justify-between rounded-lg border p-3 transition-colors ${canManageIntegration ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'} ${isSelected ? 'border-primary bg-primary/5' : canManageIntegration ? 'hover:bg-muted/50' : ''}`}
+                        className={`flex items-center justify-between rounded-lg border p-3 transition-colors ${canEditState ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'} ${isSelected ? 'border-primary bg-primary/5' : canEditState ? 'hover:bg-muted/50' : ''}`}
                         onClick={() => {
-                          if (canManageIntegration) void handleVersionChange(version.id)
+                          if (canEditState) void handleVersionChange(version.id)
                         }}
-                        aria-disabled={!canManageIntegration}
+                        aria-disabled={!canEditState}
                       >
                         <div>
                           <span className="text-sm font-medium">{version.label ?? version.id}</span>
@@ -1376,7 +1410,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                         variant="outline"
                         size="sm"
                         onClick={() => void handleHealthCheck()}
-                        disabled={isCheckingHealth || !canManageIntegration}
+                        disabled={isCheckingHealth || isUpdatingState || !canManageIntegration}
                       >
                         {isCheckingHealth ? <Spinner className="mr-2 h-4 w-4" /> : <Zap className="mr-2 h-4 w-4" />}
                         {isCheckingHealth ? t('integrations.detail.health.checking') : t('integrations.detail.health.check')}

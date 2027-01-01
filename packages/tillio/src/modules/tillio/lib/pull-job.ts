@@ -1,3 +1,6 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -10,9 +13,10 @@ import type {
   PhoneCallBatchAnomaly,
 } from '@open-mercato/shared/modules/phone_calls/types'
 import type { PhoneCallProviderAdapter } from '@open-mercato/shared/modules/phone_calls/provider'
-import type {
-  ProgressService,
-  ProgressServiceContext,
+import {
+  HEARTBEAT_INTERVAL_MS,
+  type ProgressService,
+  type ProgressServiceContext,
 } from '@open-mercato/core/modules/progress/lib/progressService'
 import {
   PHONE_CALLS_CALL_INGEST_COMMAND_ID,
@@ -224,7 +228,10 @@ export async function runTillioPullJob(params: {
     tenantId: payload.scope.tenantId,
   }
 
-  const progressService = container.resolve('progressService') as ProgressService
+  const progressService = hasEnabledModulesRegistry() && !isModuleEnabled('progress')
+    ? undefined
+    : tryResolve<ProgressService>(container, 'progressService')
+  if (!progressService) throw new Error('[internal] A queued Tillio pull requires the progress service.')
   const progressContext: ProgressServiceContext = {
     tenantId: payload.scope.tenantId,
     organizationId: payload.scope.organizationId,
@@ -242,6 +249,15 @@ export async function runTillioPullJob(params: {
   }
 
   await progressService.startJob(payload.progressJobId, progressContext)
+  let pendingHeartbeat: Promise<void> | undefined
+  const heartbeat = setInterval(() => {
+    if (pendingHeartbeat || !progressService.touchJobHeartbeat) return
+    pendingHeartbeat = progressService.touchJobHeartbeat(payload.progressJobId, progressContext)
+      .catch((error: unknown) => {
+        reportTelemetryError(error, { module: 'tillio', code: 'tillio.heartbeat_failed' })
+      })
+      .finally(() => { pendingHeartbeat = undefined })
+  }, HEARTBEAT_INTERVAL_MS)
 
   try {
     const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
@@ -310,10 +326,11 @@ export async function runTillioPullJob(params: {
       const counts = await ingestBatch(batch.calls, deps)
 
       summary.batches += 1
-      summary.fetched += batch.calls.length
+      const invalid = 'invalidCallCount' in batch && typeof batch.invalidCallCount === 'number' ? batch.invalidCallCount : 0
+      summary.fetched += batch.calls.length + invalid
       summary.created += counts.created
       summary.updated += counts.updated
-      summary.failed += counts.failed
+      summary.failed += counts.failed + invalid
 
       // Tillio reports no range total, so the job carries a processed count without a total
       // and the top bar renders it without a percentage.
@@ -387,5 +404,8 @@ export async function runTillioPullJob(params: {
       })
     }
     throw err
+  } finally {
+    clearInterval(heartbeat)
+    await pendingHeartbeat
   }
 }

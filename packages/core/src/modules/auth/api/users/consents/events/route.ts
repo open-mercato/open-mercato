@@ -8,7 +8,11 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import {
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { ConsentEvent, ConsentSubject, User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   deriveConsentSubjectRef,
@@ -37,6 +41,23 @@ const querySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 })
 
+function resolveScopedOrganizationFilterIds(scope: OrganizationScope): string[] | null {
+  if (Array.isArray(scope.filterIds)) return scope.filterIds
+  if (Array.isArray(scope.allowedIds)) return scope.allowedIds
+  return scope.selectedId ? [scope.selectedId] : null
+}
+
+function resolveScopedOrganizationId(scope: OrganizationScope): string | null {
+  if (scope.selectedId) return scope.selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length > 0) {
+    return scope.filterIds[0] ?? null
+  }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length > 0) {
+    return scope.allowedIds[0] ?? null
+  }
+  return null
+}
+
 export async function GET(req: Request, { auth }: { auth: AuthContext }) {
   if (!auth) {
     const { translate } = await resolveTranslations()
@@ -59,21 +80,6 @@ export async function GET(req: Request, { auth }: { auth: AuthContext }) {
   const em = container.resolve('em') as EntityManager
   const rbacService = container.resolve('rbacService') as RbacService
   const tenantId = auth.tenantId ?? null
-  const organizationId = auth.orgId ?? null
-
-  const actorAcl = auth.sub ? await rbacService.loadAcl(auth.sub, { tenantId, organizationId }) : null
-  const actorIsSuperAdmin = !!actorAcl?.isSuperAdmin
-
-  if (!actorIsSuperAdmin && !tenantId) {
-    const { translate } = await resolveTranslations()
-    return NextResponse.json(
-      {
-        ok: false,
-        error: translate('auth.users.consents.errors.tenantContextRequired', 'Tenant context is required'),
-      },
-      { status: 403 },
-    )
-  }
 
   const organizationScope = await resolveOrganizationScopeForRequest({
     container,
@@ -85,6 +91,43 @@ export async function GET(req: Request, { auth }: { auth: AuthContext }) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ ok: false, error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
+  if (organizationScope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        ok: false,
+        error: translate(
+          'api.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      {
+        status: 422,
+        headers: { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` },
+      },
+    )
+  }
+
+  const effectiveTenantId = organizationScope.tenantId ?? tenantId
+  const effectiveOrganizationId = resolveScopedOrganizationId(organizationScope)
+  const scopedOrganizationIds = resolveScopedOrganizationFilterIds(organizationScope)
+
+  const actorAcl = auth.sub
+    ? await rbacService.loadAcl(auth.sub, { tenantId: effectiveTenantId, organizationId: effectiveOrganizationId })
+    : null
+  const actorIsSuperAdmin = !!actorAcl?.isSuperAdmin
+
+  if (!actorIsSuperAdmin && !effectiveTenantId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        ok: false,
+        error: translate('auth.users.consents.errors.tenantContextRequired', 'Tenant context is required'),
+      },
+      { status: 403 },
+    )
+  }
 
   if (auth.sub) {
     try {
@@ -93,7 +136,7 @@ export async function GET(req: Request, { auth }: { auth: AuthContext }) {
         rbacService,
         actorUserId: auth.sub,
         tenantId,
-        organizationId,
+        organizationId: effectiveOrganizationId,
         targetUserId: parsed.data.userId,
         actorIsSuperAdmin,
       })
@@ -102,7 +145,7 @@ export async function GET(req: Request, { auth }: { auth: AuthContext }) {
         rbacService,
         actorUserId: auth.sub,
         tenantId,
-        organizationId,
+        organizationId: effectiveOrganizationId,
         targetUserId: parsed.data.userId,
         actorIsSuperAdmin,
         organizationScope,
@@ -114,7 +157,7 @@ export async function GET(req: Request, { auth }: { auth: AuthContext }) {
   }
 
   const { page, pageSize, consentType, userId } = parsed.data
-  let scopeTenantId = tenantId
+  let scopeTenantId = effectiveTenantId
   if (!scopeTenantId) {
     const target = await findOneWithDecryption(
       em,
@@ -157,13 +200,15 @@ export async function GET(req: Request, { auth }: { auth: AuthContext }) {
     where.consentType = consentType
   }
   // Unconditional organization scope enforcement when the actor has restricted/selected orgs.
-  if (Array.isArray(organizationScope.filterIds) && organizationScope.filterIds.length > 0) {
-    where.organizationId = { $in: organizationScope.filterIds }
+  if (scopedOrganizationIds && scopedOrganizationIds.length > 0) {
+    where.organizationId = { $in: scopedOrganizationIds }
   }
 
+  const decryptOrganizationId = organizationScope.selectedId
+    ?? (scopedOrganizationIds && scopedOrganizationIds.length === 1 ? scopedOrganizationIds[0] : null)
   const decryptScope = {
     tenantId: scopeTenantId,
-    organizationId: organizationScope.selectedId ?? organizationId,
+    organizationId: decryptOrganizationId,
   }
   const [rows, total] = await Promise.all([
     findWithDecryption(

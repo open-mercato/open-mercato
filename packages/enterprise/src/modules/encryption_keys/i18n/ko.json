@@ -1,4 +1,5 @@
 {
+  "encryption_keys.cli.discardConflict": "--discard는 --dry-run 또는 --resume과 함께 사용할 수 없습니다.",
   "encryption_keys.cli.discarded": "체크포인트 {checkpointId}을(를) 폐기했습니다(제거된 스테이징 키 봉투: {count}개).",
   "encryption_keys.cli.noBinding": "없음",
   "encryption_keys.cli.rewrap": "[encryption_keys] {mode} {kind} ({sourceProfile} → {targetProfile}): {status}, 범위={scopes}, 에포크={baseEpoch}→{targetEpoch}{run}",

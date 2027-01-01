@@ -71,6 +71,12 @@ export function extractTimeFromCron(cron: string): string {
   return `${hour}:${minute}`
 }
 
+export function resolveScheduleTiming(preset: BackupSchedulePreset, cron: string) {
+  const timeUtc = extractTimeFromCron(cron)
+  const matchesPreset = buildCronFromPresetAndTime(preset, timeUtc, cron) === cron
+  return { preset: matchesPreset ? preset : 'custom', timeUtc, customCron: cron } as const
+}
+
 export function buildCronFromPresetAndTime(
   preset: BackupSchedulePreset,
   timeUtc: string,

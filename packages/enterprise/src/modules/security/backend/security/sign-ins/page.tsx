@@ -50,8 +50,6 @@ function buildFilterParams(values: FilterValues) {
 
   const period: unknown = values.period
   if (typeof period === 'string' && Object.hasOwn(periodHours, period)) {
-    const from = new Date(Date.now() - periodHours[period as keyof typeof periodHours] * 3_600_000)
-    params.set('from', from.toISOString())
     params.set('period', period)
   } else {
     const from = filterDate(values.range?.from)
@@ -72,6 +70,11 @@ export default function SignInActivityPage() {
   const returnFocusRef = useRef<string | null>(null)
   const [list, setList] = useState<{ requestKey: string; data: SignInList | null; error: boolean } | null>(null)
   const [refresh, setRefresh] = useState(0)
+  const period = params.get('period')
+  const preset = period && Object.hasOwn(periodHours, period)
+    ? period as keyof typeof periodHours
+    : !params.has('from') && !params.has('to') && period !== 'custom' ? defaultPeriod : null
+  const snapshot = useMemo(() => ({ preset, refresh, at: Date.now() }), [preset, refresh])
 
   const apiQuery = useMemo(() => {
     const query = new URLSearchParams({ pageSize: String(pageSize) })
@@ -79,14 +82,13 @@ export default function SignInActivityPage() {
       const value = params.get(key)
       if (value) query.set(key, value)
     }
-    if (!query.has('from') && !query.has('to') && params.get('period') !== 'custom') {
-      const period = params.get('period')
-      const preset = period && Object.hasOwn(periodHours, period) ? period : defaultPeriod
-      query.set('from', new Date(Date.now() - periodHours[preset as keyof typeof periodHours] * 3_600_000).toISOString())
+    if (snapshot.preset) {
+      query.set('from', new Date(snapshot.at - periodHours[snapshot.preset] * 3_600_000).toISOString())
+      query.set('to', new Date(snapshot.at).toISOString())
     }
     return query.toString()
-  }, [params])
-  const requestKey = `${apiQuery}:${refresh}`
+  }, [params, snapshot])
+  const requestKey = `${apiQuery}:${snapshot.refresh}`
 
   useEffect(() => {
     const controller = new AbortController()

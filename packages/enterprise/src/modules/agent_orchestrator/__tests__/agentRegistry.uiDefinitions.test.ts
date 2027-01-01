@@ -62,6 +62,8 @@ function makeDbRow(overrides: Partial<AgentDefinition> = {}): AgentDefinition {
   row.maxSteps = overrides.maxSteps ?? 5
   row.sampleInput = overrides.sampleInput ?? { customerEmail: 'secret@example.com' }
   row.requiredFeatures = overrides.requiredFeatures ?? ['agent_orchestrator.agents.run']
+  row.acceptedMediaTypes = overrides.acceptedMediaTypes ?? null
+  row.attachmentLimits = overrides.attachmentLimits ?? null
   row.createdByUserId = overrides.createdByUserId ?? USER_ID
   row.publishedByUserId = overrides.publishedByUserId ?? USER_ID
   row.createdAt = new Date('2026-12-24T10:00:00.000Z')
@@ -259,6 +261,32 @@ describe('agentRegistry DB integration, cache security, and stale degradation', 
     const contracts = await bridge.listAgentOutcomeContracts(scope)
     expect(contracts.some((c) => c.agentId === 'custom.healthy_one')).toBe(true)
     expect(contracts.some((c) => c.agentId === 'custom.stale_one')).toBe(false)
+  })
+
+  it('hydrates attachment settings from the database, the cache and execution reads', async () => {
+    const row = makeDbRow({ acceptedMediaTypes: ['pdf'], attachmentLimits: { maxCount: 2 } })
+    const { cache } = makeMemoryCache()
+    const em = { find: jest.fn(async () => [row]), findOne: jest.fn(async () => row) } as unknown as EntityManager
+    const registry = createAgentRegistryService({
+      getEm: () => em,
+      getCache: () => cache,
+      compileDeps: {
+        getTool: (id) => (id === READ_TOOL.name ? READ_TOOL : undefined),
+        getSkill: () => undefined,
+      },
+    })
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_A }
+    const expected = { acceptedMediaTypes: ['pdf'], attachmentLimits: { maxCount: 2 } }
+
+    expect((await registry.list(scope)).find((entry) => entry.id === row.agentId)).toMatchObject(expected)
+    expect((em.find as jest.Mock).mock.calls[0]?.[2].fields).toEqual(
+      expect.arrayContaining(['acceptedMediaTypes', 'attachmentLimits']),
+    )
+    expect(await registry.get(row.agentId, scope)).toMatchObject(expected)
+    expect(await registry.get(row.agentId, scope)).toMatchObject(expected)
+    expect(em.findOne).toHaveBeenCalledTimes(1)
+    findOneWithDecryptionMock.mockResolvedValueOnce(row)
+    expect(await registry.get(row.agentId, scope, { includeSensitive: true })).toMatchObject(expected)
   })
 
   it('isolates identical slugs across organizations in DB queries and cache keys', async () => {

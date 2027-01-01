@@ -23,7 +23,7 @@ type FieldErrors = Partial<Record<
 
 type Props = {
   onboardingEnabled: boolean
-  status: 'pending' | 'invalid'
+  status: 'pending' | 'invalid' | 'processing'
   token?: string
   email?: string
   initialFirstName?: string
@@ -47,7 +47,7 @@ export default function VerifyPageClient({
     translateWithFallback(t, key, fallback, params)
 
   const [clientReady, setClientReady] = useState(false)
-  const [linkStatus, setLinkStatus] = useState<'pending' | 'invalid'>(status)
+  const [linkStatus, setLinkStatus] = useState<Props['status']>(status)
   const [firstName, setFirstName] = useState(initialFirstName)
   const [lastName, setLastName] = useState(initialLastName)
   const [organizationName, setOrganizationName] = useState(initialOrganizationName)
@@ -260,7 +260,9 @@ export default function VerifyPageClient({
             <CardTitle className="text-2xl font-semibold">
               {linkStatus === 'invalid'
                 ? translate('onboarding.verify.invalidTitle', 'Verification link unavailable')
-                : translate('onboarding.verify.title', 'Finish setting up your workspace')}
+                : linkStatus === 'processing'
+                  ? translate('onboarding.preparing.title', 'We are preparing your workspace')
+                  : translate('onboarding.verify.title', 'Finish setting up your workspace')}
             </CardTitle>
             {linkStatus === 'pending' ? (
               <CardDescription>
@@ -271,7 +273,16 @@ export default function VerifyPageClient({
         </CardHeader>
 
         <CardContent className={onboardingDisabled ? 'pb-10 opacity-45' : 'pb-10'}>
-          {linkStatus === 'invalid' ? (
+          {linkStatus === 'processing' ? (
+            <div className="grid gap-4 text-center" data-onboarding-verify-state="processing">
+              <p role="status">{translate('onboarding.verify.processing')}</p>
+              <Button asChild>
+                <a href={`/api/onboarding/onboarding/verify?token=${encodeURIComponent(token)}`} rel="noreferrer">
+                  {translate('onboarding.verify.retry')}
+                </a>
+              </Button>
+            </div>
+          ) : linkStatus === 'invalid' ? (
             <div className="grid gap-4" data-onboarding-verify-state="invalid">
               <Alert status="error" style="lighter" showIcon={false} className="text-sm" aria-live="assertive">
                 <AlertDescription>

@@ -115,6 +115,7 @@ function createMediaWorld(
       mappings.find((row) => row.entityType === entityType && row.externalId === externalId)?.localId ?? null
     )),
     lookupExternalId: jest.fn(async () => null),
+    deleteExternalIdMapping: jest.fn(async () => true),
     storeExternalIdMapping: jest.fn(async (_integrationId: string, entityType: string, localId: string, externalId: string) => {
       mappings.push({ entityType, localId, externalId })
     }),
@@ -404,7 +405,7 @@ describe('akeneo importer media storage (issue #7233)', () => {
       await importer.upsertProduct(buildProductWithMedia(['asset-1']), buildMediaMapping())
 
       expect(world.mappings.filter((mapping) => mapping.entityType === 'attachment')).toEqual([])
-      expect(heroUpdateOf(world)?.input.defaultMediaId).toBeNull()
+      expect(heroUpdateOf(world)).toBeUndefined()
       expect(world.integrationLogService.write).toHaveBeenCalledWith(expect.objectContaining({
         level: 'warn',
         payload: expect.objectContaining({ remoteCode: 'asset-1', reason: code }),
@@ -566,7 +567,7 @@ describe('akeneo importer media storage (issue #7233)', () => {
       partitionCode: 'productsMedia',
       storagePath: `org/tenant/${id}.png`,
       storageDriver: 's3',
-      storageMetadata: { externalId: id, kind: 'image' },
+      storageMetadata: { source: 'akeneo', externalId: `product:image:${MEDIA_ATTRIBUTE}:${id}:0`, kind: 'image' },
     }))
     mockFindWithDecryption.mockImplementation(async () => staleRows)
     world.attachmentService.releaseScoped

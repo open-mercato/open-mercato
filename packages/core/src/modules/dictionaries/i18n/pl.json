@@ -110,6 +110,7 @@
   "dictionaries.entries.audit.update": "Zaktualizuj wpis słownika",
   "dictionaries.entries.create": "Dodaj wpis słownika",
   "dictionaries.entries.delete": "Usuń wpis słownika",
+  "dictionaries.entries.errors.defaultConflict": "Inny wpis jest teraz domyślny. Zmień wpis domyślny przed cofnięciem tej operacji.",
   "dictionaries.entries.update": "Zaktualizuj wpis słownika",
   "dictionaries.errors.currency_protected": "Słownik walut jest wymagany i nie może być modyfikowany ani usuwany.",
   "dictionaries.errors.duplicate": "Słownik o tym kluczu już istnieje",

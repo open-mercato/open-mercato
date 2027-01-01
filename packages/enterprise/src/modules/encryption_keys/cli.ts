@@ -62,6 +62,11 @@ const cli: ModuleCli[] = [
         },
       })
 
+      if (values.discard !== undefined && (values['dry-run'] || values.resume !== undefined)) {
+        const { t } = await resolveTranslations()
+        throw new EnterpriseKmsError('checkpoint_conflict', t('encryption_keys.cli.discardConflict'))
+      }
+
       const pool = createEnterpriseKeyStorePool()
       const store = new EnterpriseKeyStore(pool)
       try {

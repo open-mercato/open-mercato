@@ -29,6 +29,20 @@ function harness(configOverrides: Parameters<typeof makeConfig>[1] = {}, store?:
 }
 
 describe('mercato maintenance CLI', () => {
+  it('distinguishes a missing document from an unreadable one in JSON and text', async () => {
+    const { run, store } = harness()
+    expect(JSON.parse((await run('status', ['--json'])).logs[0])).toMatchObject({ active: false, stateStatus: 'missing' })
+    expect((await run('status')).logs[0]).toContain('Maintenance: OFF')
+    jest.spyOn(store, 'readState').mockResolvedValue({ kind: 'unsupported', reason: 'future version' })
+    const result = await run('status', ['--json'])
+    expect(JSON.parse(result.logs[0])).toMatchObject({
+      active: true, source: 'failsafe', stateStatus: 'unsupported', warnings: [expect.stringContaining('future version')],
+    })
+    expect((await run('status')).logs[0]).toContain('Maintenance: ON')
+    const forced = harness({ force: true }, store)
+    expect(JSON.parse((await forced.run('status', ['--json'])).logs[0])).toMatchObject({ active: true, source: 'env' })
+  })
+
   it('turns the mode on and off and records history', async () => {
     const { run, store } = harness()
     const on = await run('on', ['--title', 'Upgrade', '--duration', '45m', '--json'])
