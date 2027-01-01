@@ -5,13 +5,13 @@ import { createRequestContainer, type AppContainer } from '@open-mercato/shared/
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import {
-  isExplicitlyEmptyOrganizationScope,
   organizationScopeRequiredResponse,
 } from '@open-mercato/shared/lib/auth/organizationScope'
 import {
   resolveOrganizationScopeForRequest,
   type OrganizationScope,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { assertValidRequestOrganizationScope } from '../../lib/requestOrganization'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -65,8 +65,13 @@ export async function resolveAgentDefinitionRequestScope(
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  if (isExplicitlyEmptyOrganizationScope(scope)) {
-    return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  try {
+    assertValidRequestOrganizationScope(scope, auth, req)
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return { ok: false, response: await crudHttpErrorResponse(err) }
+    }
+    throw err
   }
   const organizationId = scope?.selectedId ?? null
   if (!organizationId) {

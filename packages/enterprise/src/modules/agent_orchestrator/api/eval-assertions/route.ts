@@ -3,6 +3,7 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { resolveAuthorizedCrudWriteScope } from '../../lib/requestOrganization'
 import { AgentEvalAssertion } from '../../data/entities'
 import {
   evalAssertionCreateSchema,
@@ -145,11 +146,7 @@ const crud = makeCrudRoute<
   create: {
     schema: evalAssertionCreateSchema,
     mapToEntity: (input, ctx) => {
-      const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-      const tenantId = ctx.auth?.tenantId ?? null
-      if (!organizationId || !tenantId) {
-        throw new CrudHttpError(400, { error: '[internal] organization and tenant context required' })
-      }
+      const { tenantId, organizationId } = resolveAuthorizedCrudWriteScope(ctx)
       const scorerKey = resolveScorerForWrite(input.scorerKey, input.config)
       assertRubricRefKnown(scorerKey, input.appliesTo, input.config)
       return {

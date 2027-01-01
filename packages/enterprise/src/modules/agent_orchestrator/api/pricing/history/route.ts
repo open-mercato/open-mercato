@@ -31,7 +31,9 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
     try {
       organizationId = await resolveRequestOrganizationId({ req, auth, container })
     } catch (err) {
-      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      if (isCrudHttpError(err)) {
+        return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
+      }
       throw err
     }
   }

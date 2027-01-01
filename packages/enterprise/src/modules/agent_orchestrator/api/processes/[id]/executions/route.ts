@@ -3,14 +3,14 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { processExecutionStartSchema } from '../../../../data/validators'
 import { ProcessDefinition } from '../../../../data/entities'
 import { manualTrigger, parseProcessTriggers } from '../../../../lib/tasks/triggers'
@@ -71,13 +71,12 @@ export async function POST(req: Request, ctx: RouteContext) {
 
   // Fail-closed single-org attribution (same rule as the playground run route):
   // an execution must land in exactly one organization's ledger/caseload.
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   let organizationId: string | null
   try {
-    organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    organizationId = await resolveRequestOrganizationId({ req, auth, container })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorResponse(err)
     }
     throw err
   }

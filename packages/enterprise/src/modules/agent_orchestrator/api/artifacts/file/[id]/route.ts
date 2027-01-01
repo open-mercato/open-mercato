@@ -3,6 +3,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { AgentRunArtifact } from '../../../../data/entities'
@@ -36,6 +38,9 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   const container = await createRequestContainer()
   const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId && !isSuperAdminAuth(auth)) {
+    return organizationScopeRequiredResponse()
+  }
   const scope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
   const em = (container.resolve('em') as EntityManager).fork()
 
@@ -44,7 +49,7 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   const bytes = await getArtifactBytes(
     container as unknown as { resolve<T = unknown>(name: string): T },
-    { tenantId: auth.tenantId, organizationId: organizationId ?? '' },
+    { tenantId: auth.tenantId, organizationId: artifact.organizationId ?? organizationId ?? '' },
     artifact.storageKey,
   )
   if (!bytes) return NextResponse.json({ error: 'Artifact bytes unavailable' }, { status: 404 })

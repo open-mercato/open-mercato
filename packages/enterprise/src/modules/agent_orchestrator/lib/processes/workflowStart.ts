@@ -80,7 +80,7 @@ export async function authorizeProcessWorkflowStart(
   const userId = ctx.auth?.sub ?? null
   const tenantId = options?.scope?.tenantId ?? ctx.auth?.tenantId ?? null
   const organizationId =
-    options?.scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+    options?.scope?.organizationId ?? ctx.selectedOrganizationId ?? null
   if (!userId || !tenantId || !organizationId) {
     return {
       status: 403,

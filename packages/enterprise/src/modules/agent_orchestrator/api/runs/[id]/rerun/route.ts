@@ -6,9 +6,12 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { assertValidRequestOrganizationScope } from '../../../../lib/requestOrganization'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AgentRun } from '../../../../data/entities'
 import { agentRerunRequestSchema, guardrailKind, guardrailPhase } from '../../../../data/validators'
@@ -102,6 +105,14 @@ export async function POST(req: Request, ctx: RouteContext) {
   // Same fail-closed org attribution as the playground run route: the new run
   // must land in one concretely selected organization.
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  try {
+    assertValidRequestOrganizationScope(scope, auth, req)
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return crudHttpErrorResponse(err)
+    }
+    throw err
+  }
   const organizationId = scope?.selectedId ?? null
   if (!organizationId) {
     return NextResponse.json(

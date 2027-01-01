@@ -5,8 +5,11 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { assertValidRequestOrganizationScope } from '../../../../lib/requestOrganization'
 import { agentRunRequestSchema } from '../../../../data/validators'
 import type { AgentRunCtx, AgentRuntimeService } from '../../../../lib/runtime/agentRuntime'
 import { callerHasAuthorFeature } from '../../../../lib/authoring/agentDefinitionValidation'
@@ -57,6 +60,14 @@ export async function POST(req: Request, ctx: RouteContext) {
   // AgentRun/AgentProposal under an org the caseload never queries — silently
   // orphaning the proposal from human disposition (#3629). Fail closed instead.
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  try {
+    assertValidRequestOrganizationScope(scope, auth, req)
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return crudHttpErrorResponse(err)
+    }
+    throw err
+  }
   const organizationId = scope?.selectedId ?? null
   if (!organizationId) {
     return NextResponse.json(
