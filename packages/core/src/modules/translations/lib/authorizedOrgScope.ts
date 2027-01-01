@@ -13,6 +13,7 @@ import {
   parseSelectedOrganizationCookie,
 } from '@open-mercato/shared/lib/scope/cookies'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   isSelectionRejectedByFeatureScope,
   resolveOrganizationScopeForRequest,
@@ -104,11 +105,21 @@ function isFeatureRejectedSelection(scope: OrganizationScope): boolean {
     || (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope))
 }
 
-export function throwIfSelectionRejected(
+async function resolveMessage(
+  translate: ScopeTranslateFn | undefined,
+  key: string,
+  fallback: string,
+): Promise<string> {
+  if (translate) return translate(key, fallback)
+  const { translate: serverTranslate } = await resolveTranslations()
+  return serverTranslate(key, fallback)
+}
+
+export async function throwIfSelectionRejected(
   scope: OrganizationScope | null | undefined,
   request?: Request,
   translate?: ScopeTranslateFn,
-): void {
+): Promise<void> {
   if (scope?.selectionRejected !== true) return
   if (isFeatureRejectedSelection(scope)) {
     throw forbidden()
@@ -119,29 +130,25 @@ export function throwIfSelectionRejected(
   throw new CrudHttpError(
     422,
     {
-      error: translate
-        ? translate(SELECTION_INVALID_KEY, DEFAULT_SELECTION_INVALID_MESSAGE)
-        : DEFAULT_SELECTION_INVALID_MESSAGE,
+      error: await resolveMessage(translate, SELECTION_INVALID_KEY, DEFAULT_SELECTION_INVALID_MESSAGE),
       code: 'organization_selection_invalid',
     },
     headers ? { headers } : undefined,
   )
 }
 
-function assertAuthorizedTenantId(
+async function assertAuthorizedTenantId(
   scope: OrganizationScope | null | undefined,
   auth: AuthContext | null | undefined,
   translate?: ScopeTranslateFn,
-): string {
+): Promise<string> {
   const authTenantId = normalizeScopeId(auth?.tenantId)
   const scopeTenantId = normalizeScopeId(scope?.tenantId)
   const superAdmin = isSuperAdminAuth(auth)
   if (auth && !superAdmin) {
     if (!authTenantId) {
       throw new CrudHttpError(401, {
-        error: translate
-          ? translate(UNAUTHORIZED_KEY, DEFAULT_UNAUTHORIZED_MESSAGE)
-          : DEFAULT_UNAUTHORIZED_MESSAGE,
+        error: await resolveMessage(translate, UNAUTHORIZED_KEY, DEFAULT_UNAUTHORIZED_MESSAGE),
       })
     }
     if (scopeTenantId && scopeTenantId !== authTenantId) {
@@ -152,9 +159,7 @@ function assertAuthorizedTenantId(
   const tenantId = scopeTenantId ?? authTenantId
   if (!tenantId) {
     throw new CrudHttpError(400, {
-      error: translate
-        ? translate(ORGANIZATION_REQUIRED_KEY, DEFAULT_ORGANIZATION_REQUIRED_MESSAGE)
-        : DEFAULT_ORGANIZATION_REQUIRED_MESSAGE,
+      error: await resolveMessage(translate, ORGANIZATION_REQUIRED_KEY, DEFAULT_ORGANIZATION_REQUIRED_MESSAGE),
       code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
     })
   }
@@ -245,37 +250,29 @@ export async function resolveAuthorizedSingleOrgScope(input: {
   const { container, scope, auth, request, translate } = input
   if (!auth || !normalizeScopeId(auth.sub)) {
     throw new CrudHttpError(401, {
-      error: translate
-        ? translate(UNAUTHORIZED_KEY, DEFAULT_UNAUTHORIZED_MESSAGE)
-        : DEFAULT_UNAUTHORIZED_MESSAGE,
+      error: await resolveMessage(translate, UNAUTHORIZED_KEY, DEFAULT_UNAUTHORIZED_MESSAGE),
     })
   }
   if (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId)) {
     throw new CrudHttpError(401, {
-      error: translate
-        ? translate(UNAUTHORIZED_KEY, DEFAULT_UNAUTHORIZED_MESSAGE)
-        : DEFAULT_UNAUTHORIZED_MESSAGE,
+      error: await resolveMessage(translate, UNAUTHORIZED_KEY, DEFAULT_UNAUTHORIZED_MESSAGE),
     })
   }
   if (!scope || isUnresolvedScopeSentinel(scope)) {
     throw new CrudHttpError(400, {
-      error: translate
-        ? translate(ORGANIZATION_REQUIRED_KEY, DEFAULT_ORGANIZATION_REQUIRED_MESSAGE)
-        : DEFAULT_ORGANIZATION_REQUIRED_MESSAGE,
+      error: await resolveMessage(translate, ORGANIZATION_REQUIRED_KEY, DEFAULT_ORGANIZATION_REQUIRED_MESSAGE),
       code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
     })
   }
-  const tenantId = assertAuthorizedTenantId(scope, auth, translate)
-  throwIfSelectionRejected(scope, request, translate)
+  const tenantId = await assertAuthorizedTenantId(scope, auth, translate)
+  await throwIfSelectionRejected(scope, request, translate)
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
   const explicitSelectedOrgCookie = readSelectedOrganizationCookie(request)
   if (explicitSelectedOrgCookie && isAllOrganizationsSelection(explicitSelectedOrgCookie)) {
     throw new CrudHttpError(400, {
-      error: translate
-        ? translate(ORGANIZATION_REQUIRED_KEY, DEFAULT_ORGANIZATION_REQUIRED_MESSAGE)
-        : DEFAULT_ORGANIZATION_REQUIRED_MESSAGE,
+      error: await resolveMessage(translate, ORGANIZATION_REQUIRED_KEY, DEFAULT_ORGANIZATION_REQUIRED_MESSAGE),
       code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
     })
   }
@@ -314,44 +311,36 @@ export async function resolveAuthorizedSingleOrgScope(input: {
     }
   }
   throw new CrudHttpError(400, {
-    error: translate
-      ? translate(ORGANIZATION_REQUIRED_KEY, DEFAULT_ORGANIZATION_REQUIRED_MESSAGE)
-      : DEFAULT_ORGANIZATION_REQUIRED_MESSAGE,
+    error: await resolveMessage(translate, ORGANIZATION_REQUIRED_KEY, DEFAULT_ORGANIZATION_REQUIRED_MESSAGE),
     code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
   })
 }
 
-export function resolveAuthorizedTenantWideScope(input: {
+export async function resolveAuthorizedTenantWideScope(input: {
   scope: OrganizationScope | null | undefined
   auth: AuthContext | null | undefined
   request?: Request
   translate?: ScopeTranslateFn
-}): AuthorizedTenantWideScope {
+}): Promise<AuthorizedTenantWideScope> {
   const { scope, auth, request, translate } = input
   if (!auth || !normalizeScopeId(auth.sub)) {
     throw new CrudHttpError(401, {
-      error: translate
-        ? translate(UNAUTHORIZED_KEY, DEFAULT_UNAUTHORIZED_MESSAGE)
-        : DEFAULT_UNAUTHORIZED_MESSAGE,
+      error: await resolveMessage(translate, UNAUTHORIZED_KEY, DEFAULT_UNAUTHORIZED_MESSAGE),
     })
   }
   if (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId)) {
     throw new CrudHttpError(401, {
-      error: translate
-        ? translate(UNAUTHORIZED_KEY, DEFAULT_UNAUTHORIZED_MESSAGE)
-        : DEFAULT_UNAUTHORIZED_MESSAGE,
+      error: await resolveMessage(translate, UNAUTHORIZED_KEY, DEFAULT_UNAUTHORIZED_MESSAGE),
     })
   }
   if (!scope || isUnresolvedScopeSentinel(scope)) {
     throw new CrudHttpError(400, {
-      error: translate
-        ? translate(ORGANIZATION_REQUIRED_KEY, DEFAULT_ORGANIZATION_REQUIRED_MESSAGE)
-        : DEFAULT_ORGANIZATION_REQUIRED_MESSAGE,
+      error: await resolveMessage(translate, ORGANIZATION_REQUIRED_KEY, DEFAULT_ORGANIZATION_REQUIRED_MESSAGE),
       code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
     })
   }
-  const tenantId = assertAuthorizedTenantId(scope, auth, translate)
-  throwIfSelectionRejected(scope, request, translate)
+  const tenantId = await assertAuthorizedTenantId(scope, auth, translate)
+  await throwIfSelectionRejected(scope, request, translate)
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }

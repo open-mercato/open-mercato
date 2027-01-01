@@ -413,14 +413,14 @@ describe('resolveTranslationsRouteContext and authorizedOrgScope', () => {
       expect(buildCrudErrorResponse(putErr as never).headers.get('set-cookie')).toBeNull()
     })
 
-    it('still rejects explicitly empty scope with 403 on tenant-wide routes', () => {
-      expect(() =>
+    it('still rejects explicitly empty scope with 403 on tenant-wide routes', async () => {
+      await expect(
         resolveAuthorizedTenantWideScope({
           scope: { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_A },
           auth: { sub: USER_ID, tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: false },
           request: makeRequest('GET'),
         }),
-      ).toThrow(expect.objectContaining({ status: 403 }))
+      ).rejects.toMatchObject({ status: 403 })
     })
   })
 

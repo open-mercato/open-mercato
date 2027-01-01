@@ -40,7 +40,8 @@ async function createProductInOrg(
     data: {
       title: input.title,
       sku: input.sku,
-      description: 'Authorized org scope fixture',
+      description:
+        'Long enough description for SEO checks in QA automation flows. This text keeps the create validation satisfied.',
     },
   })
   expect(res.status(), `POST /api/catalog/products in org ${organizationId} should return 201`).toBe(201)

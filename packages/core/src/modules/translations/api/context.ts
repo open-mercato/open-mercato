@@ -1,8 +1,8 @@
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
@@ -11,7 +11,6 @@ import {
   normalizeScopeId,
   resolveAuthorizedSingleOrgScope,
   resolveAuthorizedTenantWideScope,
-  type ScopeTranslateFn,
 } from '../lib/authorizedOrgScope'
 
 export type TranslationsRouteContext = {
@@ -39,15 +38,6 @@ export function resolveTranslationsActorId(auth: TranslationsRouteContext['auth'
   return 'system'
 }
 
-async function loadScopeTranslate(): Promise<ScopeTranslateFn> {
-  try {
-    const { translate } = await resolveTranslations()
-    return translate
-  } catch {
-    return (_key, fallback) => fallback ?? _key
-  }
-}
-
 export async function resolveTranslationsRouteContext(
   req: Request,
   options?: { allowAllOrganizations?: false },
@@ -62,15 +52,14 @@ export async function resolveTranslationsRouteContext(
 ): Promise<TranslationsRouteContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
-  if (!auth || !normalizeScopeId(auth.sub)) {
+  if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
     throw new CrudHttpError(401, { error: 'Unauthorized' })
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const translate = await loadScopeTranslate()
   const resolved = options?.allowAllOrganizations === true
-    ? resolveAuthorizedTenantWideScope({ scope, auth, request: req, translate })
-    : await resolveAuthorizedSingleOrgScope({ container, scope, auth, request: req, translate })
+    ? await resolveAuthorizedTenantWideScope({ scope, auth, request: req })
+    : await resolveAuthorizedSingleOrgScope({ container, scope, auth, request: req })
 
   const em = container.resolve('em') as EntityManager
   const db = em.getKysely<any>()
