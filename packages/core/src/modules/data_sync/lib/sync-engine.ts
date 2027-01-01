@@ -11,6 +11,9 @@ import { getDataSyncAdapter, resolveProviderKey } from './adapter-registry'
 import type { SyncRunService } from './sync-run-service'
 import { SyncRunOwnershipConflictError } from './sync-run-service'
 import { forEachBatch } from './batch-stream'
+import { needsRunInput, operatorParameters, readRunInput } from './run-input'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { finalizeFailedRun } from './failed-run'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   captureTelemetryTrace,
@@ -491,16 +494,10 @@ export function createSyncEngine(deps: EngineDeps) {
     error?: string,
     operationalTelemetry = false,
   ): Promise<void> {
-    const existingRun = await syncRunService.getRun(runId, scope)
-    const alreadyFinalizedWithSameStatus = existingRun?.status === status
-      && (status === 'completed' || status === 'failed' || status === 'cancelled')
-
-    const run = await syncRunService.markStatus(runId, status, scope, error)
+    const run = status === 'failed'
+      ? await finalizeFailedRun(syncRunService, progressService, runId, scope, error ?? 'Sync run failed')
+      : await syncRunService.markStatus(runId, status, scope, error)
     if (!run) return
-
-    if (alreadyFinalizedWithSameStatus) {
-      return
-    }
 
     if (run.status !== status) {
       // `markStatus` refuses a terminal -> different-terminal transition and
@@ -529,18 +526,6 @@ export function createSyncEngine(deps: EngineDeps) {
               failedCount: run.failedCount,
               batchesCompleted: run.batchesCompleted,
             },
-          },
-          {
-            tenantId: scope.tenantId,
-            organizationId: scope.organizationId,
-            userId: scope.userId,
-          },
-        )
-      } else if (status === 'failed') {
-        await progressService.failJob(
-          run.progressJobId,
-          {
-            errorMessage: error ?? 'Sync run failed',
           },
           {
             tenantId: scope.tenantId,
@@ -604,6 +589,16 @@ export function createSyncEngine(deps: EngineDeps) {
         },
       })
     } else {
+      await integrationLogService.write(
+        {
+          integrationId: run.integrationId,
+          runId: run.id,
+          level: 'error',
+          message: error ?? 'Sync run failed',
+          code: RUN_FAILED_CODE,
+        },
+        scope,
+      )
       await updateOperationalState({
         integrationId: run.integrationId,
         status: 'unhealthy',
@@ -670,6 +665,7 @@ export function createSyncEngine(deps: EngineDeps) {
       })
       return
     }
+<<<<<<< HEAD
 
     await emitDataSyncEvent('data_sync.run.failed', {
       runId,
@@ -680,6 +676,8 @@ export function createSyncEngine(deps: EngineDeps) {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
     })
+=======
+>>>>>>> c559901d92 (fix(integrations): preserve customer identity, payments and prices on import retries (#14513) (#14514))
   }
 
   return {
@@ -759,8 +757,6 @@ export function createSyncEngine(deps: EngineDeps) {
         })
       }
 
-      const mapping = await resolveMapping(adapter, run.entityType, scope)
-      let processedCount = await seedProcessedCount(run.progressJobId, scope)
       let totalCount: number | null = null
       let committedBatches = activeRun.batchesCompleted ?? 0
       // Whether the last committed batch said the source was exhausted. Distinguishes a stream that
@@ -776,18 +772,25 @@ export function createSyncEngine(deps: EngineDeps) {
       const pollCancellation = makeCancellationTick(run, scope, cancellation)
 
       try {
+        const savedInput = readRunInput(run)
+        if (needsRunInput(adapter) && !savedInput) {
+          const { translate } = await resolveTranslations()
+          throw new Error(translate('data_sync.errors.missingRunInput', 'This run has no saved input. Reopen the integration and confirm the mapping before importing again.'))
+        }
+        const mapping = savedInput?.mapping ?? await resolveMapping(adapter, run.entityType, scope)
+        let processedCount = await seedProcessedCount(run.progressJobId, scope)
         const streamResult = await forEachBatch(
           withHeartbeat(
             adapter.streamImport({
               entityType: run.entityType,
-              cursor: run.cursor ?? undefined,
+              cursor: run.cursor ?? savedInput?.initialCursor ?? undefined,
               batchSize,
               credentials,
               mapping,
               scope: { organizationId: scope.organizationId, tenantId: scope.tenantId },
               runId: run.id,
               requestedBy: scope.userId,
-              parameters: (run.parameters ?? {}) as RunParameters,
+              parameters: (operatorParameters(run.parameters) ?? {}) as RunParameters,
               signal: cancellation.signal,
             }),
             // `finally` so a synchronous throw from the heartbeat cannot also stop cancellation
@@ -888,16 +891,6 @@ export function createSyncEngine(deps: EngineDeps) {
           return
         }
         const message = error instanceof Error ? error.message : 'Sync import failed'
-        await integrationLogService.write(
-          {
-            integrationId: run.integrationId,
-            runId: run.id,
-            level: 'error',
-            message,
-            code: RUN_FAILED_CODE,
-          },
-          scope,
-        )
         await finalizeRun(run.id, 'failed', scope, message, operationalTelemetry)
         return
       }
@@ -999,8 +992,6 @@ export function createSyncEngine(deps: EngineDeps) {
         })
       }
 
-      const mapping = await resolveMapping(adapter, run.entityType, scope)
-      let processedCount = await seedProcessedCount(run.progressJobId, scope)
       let committedBatches = activeRun.batchesCompleted ?? 0
       // Whether the last committed batch said the source was exhausted. Distinguishes a stream that
       // drained from one the adapter stopped early — see the post-stream finalize below.
@@ -1015,6 +1006,8 @@ export function createSyncEngine(deps: EngineDeps) {
       const pollCancellation = makeCancellationTick(run, scope, cancellation)
 
       try {
+        const mapping = await resolveMapping(adapter, run.entityType, scope)
+        let processedCount = await seedProcessedCount(run.progressJobId, scope)
         const streamResult = await forEachBatch(
           withHeartbeat(
             adapter.streamExport({
@@ -1025,7 +1018,7 @@ export function createSyncEngine(deps: EngineDeps) {
               mapping,
               scope: { organizationId: scope.organizationId, tenantId: scope.tenantId },
               runId: run.id,
-              parameters: (run.parameters ?? {}) as RunParameters,
+              parameters: (operatorParameters(run.parameters) ?? {}) as RunParameters,
               signal: cancellation.signal,
               accessSubject: resolveDataSyncExportAccessSubject(scope, options.accessSubject),
             }),
@@ -1122,16 +1115,6 @@ export function createSyncEngine(deps: EngineDeps) {
           return
         }
         const message = error instanceof Error ? error.message : 'Sync export failed'
-        await integrationLogService.write(
-          {
-            integrationId: run.integrationId,
-            runId: run.id,
-            level: 'error',
-            message,
-            code: RUN_FAILED_CODE,
-          },
-          scope,
-        )
         await finalizeRun(run.id, 'failed', scope, message, operationalTelemetry)
         return
       }

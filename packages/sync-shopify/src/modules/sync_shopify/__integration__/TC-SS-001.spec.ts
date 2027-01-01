@@ -4,6 +4,7 @@ import { Client } from 'pg'
 import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteEntityIfExists, readJsonSafe } from '@open-mercato/core/helpers/integration/crmFixtures'
+import { expectId } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   FAKE_SHOPIFY_CLIENT_ID,
@@ -145,6 +146,78 @@ async function findMappedLocalId(
   return result.rows[0]?.internal_entity_id ?? null
 }
 
+async function seedInterruptedOrder(
+  request: APIRequestContext,
+  token: string,
+  externalId: string,
+  interruption: 'before-payment' | 'after-payment',
+  createdOrderIds: string[],
+) {
+  const scope = decodeTokenScope(token)
+  const currencyCode = 'EUR'
+  const operationKey = `sync_shopify:initial:${externalId}`
+  const snapshot = {
+    id: externalId,
+    name: `#QA-${interruption}`,
+    createdAt: '2026-10-01T00:00:00.000Z',
+    displayFinancialStatus: 'PARTIALLY_REFUNDED',
+    received: { currencyCode, currencyDecimalPlaces: 2, amount: '94.75' },
+    refunded: { currencyCode, currencyDecimalPlaces: 2, amount: '13.25' },
+  }
+  const created = await apiRequest(request, 'POST', '/api/sales/orders', {
+    token,
+    data: {
+      currencyCode,
+      externalReference: snapshot.name,
+      metadata: { shopifyOrderId: externalId, shopifyInitialPayment: snapshot },
+      lines: [{ currencyCode, quantity: 1, name: snapshot.name, unitPriceNet: 100, unitPriceGross: 100 }],
+    },
+  })
+  expect(created.status()).toBe(201)
+  const orderId = expectId((await readJson(created)).id, 'interrupted order')
+  createdOrderIds.push(orderId)
+  const client = await getDbClient()
+  await client.query(
+    `insert into sync_external_id_mappings
+       (integration_id, internal_entity_type, internal_entity_id, external_id, organization_id, tenant_id, sync_status, created_at, updated_at)
+       values ($1, 'sales_order', $2, $3, $4, $5, 'synced', now(), now())`,
+    [INTEGRATION_ID, orderId, externalId, scope.orgId, scope.tenantId],
+  )
+  let paymentId: string | null = null
+  if (interruption === 'after-payment') {
+    const paid = await apiRequest(request, 'POST', '/api/sales/payments', {
+      token,
+      data: {
+        orderId, operationKey, currencyCode, amount: snapshot.received.amount,
+        capturedAmount: snapshot.received.amount, refundedAmount: snapshot.refunded.amount,
+      },
+    })
+    expect(paid.status()).toBe(201)
+    paymentId = expectId((await readJson(paid)).id, 'committed payment before acknowledgement')
+  }
+
+  return async () => {
+    expect(await findMappedLocalId('sales_order', externalId, scope)).toBe(orderId)
+    const result = await client.query(
+      `select payment.id, payment.operation_key, payment.currency_code,
+              trim_scale(payment.captured_amount)::text as captured, trim_scale(payment.refunded_amount)::text as refunded,
+              ledger.payment_id
+       from sales_payments payment
+       left join sales_payment_operation_keys ledger
+         on ledger.tenant_id = payment.tenant_id and ledger.organization_id = payment.organization_id
+         and ledger.order_id = payment.order_id and ledger.operation_key = payment.operation_key
+       where payment.order_id = $1 and payment.tenant_id = $2 and payment.organization_id = $3 and payment.deleted_at is null`,
+      [orderId, scope.tenantId, scope.orgId],
+    )
+    expect(result.rows).toHaveLength(1)
+    paymentId ??= expectId(result.rows[0].id, 'recovered payment')
+    expect(result.rows[0]).toEqual({
+      id: paymentId, operation_key: operationKey, currency_code: currencyCode,
+      captured: snapshot.received.amount, refunded: snapshot.refunded.amount, payment_id: paymentId,
+    })
+  }
+}
+
 async function softDeleteScopedMappings(scope: { tenantId: string; orgId: string }): Promise<void> {
   const client = await getDbClient()
   await client.query(
@@ -222,6 +295,8 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
         await findMappedLocalId('sales_order', 'gid://shopify/Order/9006', scope),
         await findMappedLocalId('sales_order', 'gid://shopify/Order/9007', scope),
         await findMappedLocalId('sales_order', 'gid://shopify/Order/9008', scope),
+        await findMappedLocalId('sales_order', 'gid://shopify/Order/9009', scope),
+        await findMappedLocalId('sales_order', 'gid://shopify/Order/9010', scope),
       ]
       for (const orderId of staleOrderIds) {
         if (orderId) await deleteEntityIfExists(request, token, '/api/sales/orders', orderId)
@@ -259,6 +334,12 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
       })
       expect(uiPage.status()).toBeLessThan(500)
 
+      const verifyRecovered = await seedInterruptedOrder(
+        request, token, 'gid://shopify/Order/9009', 'before-payment', createdOrderIds,
+      )
+      const verifyAcknowledged = await seedInterruptedOrder(
+        request, token, 'gid://shopify/Order/9010', 'after-payment', createdOrderIds,
+      )
       for (const entityType of ['products', 'customers', 'orders'] as const) {
         const runId = await startImport(request, token, entityType)
         runIds.push(runId)
@@ -267,6 +348,8 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
         expect(Number(summary.createdCount ?? 0) + Number(summary.updatedCount ?? 0) + Number(summary.skippedCount ?? 0)).toBeGreaterThan(0)
       }
 
+      await verifyRecovered()
+      await verifyAcknowledged()
       const productId = await findMappedLocalId('catalog_product', 'gid://shopify/Product/9001', scope)
       expect(productId).toMatch(/^[0-9a-f-]{36}$/i)
       createdProductIds.push(productId!)
@@ -380,6 +463,8 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
       const recreateOrdersSummary = await waitForCompletedRun(request, token, recreateOrdersRunId)
       expect(Number(recreateOrdersSummary.failedCount ?? 0)).toBe(0)
       expect(Number(recreateOrdersSummary.createdCount ?? 0)).toBeGreaterThanOrEqual(1)
+      await verifyRecovered()
+      await verifyAcknowledged()
       const recreatedDiscountedId = await findMappedLocalId('sales_order', 'gid://shopify/Order/9002', scope)
       expect(recreatedDiscountedId).toMatch(/^[0-9a-f-]{36}$/i)
       expect(recreatedDiscountedId).not.toBe(discountedOrderId)
@@ -395,6 +480,20 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
         Number(secondSummary.skippedCount ?? 0) + Number(secondSummary.updatedCount ?? 0),
       ).toBeGreaterThanOrEqual(4)
       expect(Number(secondSummary.failedCount ?? 0)).toBe(0)
+
+      await verifyRecovered()
+      await verifyAcknowledged()
+      const refundedId = await findMappedLocalId('sales_order', 'gid://shopify/Order/9007', scope)
+      const client = await getDbClient()
+      const payments = await client.query(
+        `select operation_key, captured_amount, refunded_amount
+         from sales_payments where order_id = $1 and tenant_id = $2 and organization_id = $3 and deleted_at is null`,
+        [refundedId, scope.tenantId, scope.orgId],
+      )
+      expect(payments.rows).toHaveLength(1)
+      expect(payments.rows[0].operation_key).toContain('gid://shopify/Order/9007')
+      expect(Number(payments.rows[0].captured_amount)).toBeCloseTo(123, 2)
+      expect(Number(payments.rows[0].refunded_amount)).toBeCloseTo(61.5, 2)
 
       const linkedOrder = await fetchListItem(request, token, '/api/sales/orders', orderId!)
       expect(String(linkedOrder?.customerEntityId ?? '')).toBe(recreatedPersonId!)
