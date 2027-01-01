@@ -1425,6 +1425,38 @@ export async function runRailwayDeploy(
     })
     environmentState.lastDeployIds.app = finalDeployment.id
     persistState(statePath, state)
+    if (workerServiceId && workerVariables) {
+      const finalWorkerVariables = computeRailwayVariables({
+        env: localEnv,
+        role: 'worker',
+        workerEnabled: true,
+        appUrl: domain.url,
+        protectedSecrets,
+        railwayToken: tokenResult.token,
+        allowedSecretKeys: options.allowedSecretKeys,
+      })
+      await upsertVariables({
+        client,
+        projectId,
+        environmentId,
+        serviceId: workerServiceId,
+        variables: finalWorkerVariables,
+      })
+      const finalWorkerDeployment = await deployService({
+        client,
+        cwd,
+        source,
+        projectId,
+        environmentId,
+        serviceId: workerServiceId,
+        serviceName: 'mercato-worker',
+        timeoutSeconds: options.timeoutSeconds,
+        token: tokenResult.token,
+        secrets: collectSensitiveValues(finalWorkerVariables),
+      })
+      environmentState.lastDeployIds.worker = finalWorkerDeployment.id
+      persistState(statePath, state)
+    }
 
     console.log('Step 10: Deployment complete')
     console.log('')
