@@ -15,7 +15,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../lib/authorizedOrgScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -78,36 +82,44 @@ type UnassignmentResult = {
 
 async function buildContext(
   req: Request,
-): Promise<{ ctx: CommandRuntimeContext; translate: (key: string, fallback?: string) => string }> {
+): Promise<{
+  ctx: CommandRuntimeContext
+  translate: (key: string, fallback?: string) => string
+  scope: TagAssignmentScope
+}> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
   if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope: orgScope,
+    auth,
+    request: req,
+    translate,
+  })
+  const userId = normalizeScopeId(resolved.scopedAuth.sub)
+  if (!userId) {
+    throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
+  }
   const ctx: CommandRuntimeContext = {
     container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    auth: resolved.scopedAuth,
+    organizationScope: resolved.organizationScope,
+    selectedOrganizationId: resolved.organizationId,
+    organizationIds: resolved.organizationIds,
     request: req,
   }
-  return { ctx, translate }
-}
-
-function requireAssignmentScope(
-  ctx: CommandRuntimeContext,
-  translate: (key: string, fallback?: string) => string,
-): TagAssignmentScope {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  const userId = ctx.auth?.sub ?? null
-  if (!tenantId || !organizationId || !userId) {
-    throw new CrudHttpError(400, {
-      error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
-    })
+  return {
+    ctx,
+    translate,
+    scope: {
+      tenantId: resolved.tenantId,
+      organizationId: resolved.organizationId,
+      userId,
+    },
   }
-  return { tenantId, organizationId, userId }
 }
 
 async function handle(
@@ -115,8 +127,9 @@ async function handle(
   commandId: string,
   operation: 'create' | 'delete',
 ): Promise<Response> {
-  const { ctx, translate } = await buildContext(req)
-  const scope = requireAssignmentScope(ctx, translate)
+  const { ctx, translate, scope } = await buildContext(req)
+  const rawBody = await readJsonSafe<Record<string, unknown>>(req, {})
+  const validatedBody = assertExplicitBodyScopeMatches(rawBody, scope, translate) as Record<string, unknown>
 
   const interceptors = await runTimesheetInterceptors({
     request: req,
@@ -127,12 +140,13 @@ async function handle(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
     },
-    body: await readJsonSafe<Record<string, unknown>>(req, {}),
+    body: validatedBody,
   })
   if (!interceptors.ok) return interceptors.response
   const { session } = interceptors
 
-  const input = parseScopedCommandInput(staffTimeTaskTagAssignmentSchema, session.body, ctx, translate)
+  const scopedBody = assertExplicitBodyScopeMatches(session.body, scope, translate)
+  const input = parseScopedCommandInput(staffTimeTaskTagAssignmentSchema, scopedBody, ctx, translate)
 
   const access = await loadTagProjectAccess(ctx.container, scope)
   const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -224,7 +238,10 @@ async function handle(
 
 async function errorResponse(err: unknown, message: string): Promise<Response> {
   if (isCrudHttpError(err)) {
-    return NextResponse.json(err.body, { status: err.status })
+    return NextResponse.json(err.body, {
+      status: err.status,
+      ...(err.headers ? { headers: err.headers } : {}),
+    })
   }
   const { translate } = await resolveTranslations()
   if (err instanceof z.ZodError) {
