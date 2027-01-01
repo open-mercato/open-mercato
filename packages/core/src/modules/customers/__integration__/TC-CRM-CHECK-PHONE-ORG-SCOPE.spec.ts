@@ -184,10 +184,12 @@ test.describe('TC-CRM-CHECK-PHONE-ORG-SCOPE: check-phone authorized organization
         cleanup,
       )
 
-      // 1. Unauthenticated caller must receive 401
-      const baseUrl = process.env.BASE_URL?.trim() || ''
-      const unauthRes = await request.get(`${baseUrl}${PATH}?digits=${digitsA}`)
-      expect(unauthRes.status(), 'unauthenticated check-phone must return 401').toBe(401)
+      // 1. Unauthenticated caller must receive 401 (use isolated cookie jar so prior logins do not replay auth_token)
+      const unauthStatus = await withCredentialIsolatedRequest(async (anonymous) => {
+        const res = await anonymous.get(`${PATH}?digits=${digitsA}`)
+        return res.status()
+      })
+      expect(unauthStatus, 'unauthenticated check-phone must return 401').toBe(401)
 
       // 2. Cross-org caller: home Org A, role restricted to Org B
       const orgBOnlyRoleId = await createRoleFixture(request, superadminToken, {

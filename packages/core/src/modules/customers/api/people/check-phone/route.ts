@@ -61,7 +61,10 @@ function resolveAuthorizedPhoneScope(
   }
 
   if (scope.selectionRejected === true) {
-    if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
+    if (
+      (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0)
+      || (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope))
+    ) {
       return { kind: 'forbidden' }
     }
     return { kind: 'selection_rejected' }

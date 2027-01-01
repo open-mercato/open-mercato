@@ -733,4 +733,108 @@ describe('customers people check-phone route', () => {
     expect(await response.json()).toEqual({ error: 'Forbidden' })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
+
+  it('fails closed with 403 without clearing om_selected_org when selectionRejected is combined with empty allowedIds', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-a',
+      userId: 'user-1',
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: 'tenant-1',
+      selectionRejected: true,
+    })
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'Forbidden' })
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('scopes superadmin tenant override to scope.tenantId rather than home auth.tenantId', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-a',
+      userId: 'super-1',
+      isSuperAdmin: true,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: 'tenant-2',
+    })
+    mockFindWithDecryption.mockResolvedValueOnce([
+      {
+        id: 'person-t2',
+        displayName: 'Tenant 2 Contact',
+        primaryPhone: '+1 (415) 555-0148',
+      },
+    ])
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      match: { id: 'person-t2', displayName: 'Tenant 2 Contact' },
+    })
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      {
+        kind: 'person',
+        deletedAt: null,
+        primaryPhone: { $ne: null },
+        tenantId: 'tenant-2',
+      },
+      expect.anything(),
+      { tenantId: 'tenant-2', organizationId: null },
+    )
+  })
+
+  it('supports non-superadmin tenant-wide all-organizations scope without home auth.orgId fallback', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-a',
+      userId: 'admin-1',
+      isSuperAdmin: false,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: 'tenant-1',
+    })
+    mockFindWithDecryption.mockResolvedValueOnce([
+      {
+        id: 'person-org-b',
+        displayName: 'Org B Contact',
+        primaryPhone: '+1 (415) 555-0148',
+      },
+    ])
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      match: { id: 'person-org-b', displayName: 'Org B Contact' },
+    })
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      {
+        kind: 'person',
+        deletedAt: null,
+        primaryPhone: { $ne: null },
+        tenantId: 'tenant-1',
+      },
+      expect.anything(),
+      { tenantId: 'tenant-1', organizationId: null },
+    )
+  })
 })
