@@ -348,7 +348,7 @@ export const customerCreditAccountCrud = makeCrudRoute<
       const payload = res as { items?: unknown[] }
       const items = Array.isArray(payload.items) ? payload.items : []
       if (!items.length) return
-      const tenantId = ctx.auth?.tenantId ?? null
+      const tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
       if (!tenantId) return
       const creditService = ctx.container.resolve('customerCreditService') as CustomerCreditService
       await attachCreditAccountExposures(items, tenantId, creditService)

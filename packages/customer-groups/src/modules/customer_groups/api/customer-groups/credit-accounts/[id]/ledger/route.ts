@@ -104,14 +104,6 @@ export function serializeLedgerEntry(
 export async function GET(req: Request, context: RouteContext) {
   const { translate } = await resolveTranslations()
   try {
-    const params = paramsSchema.safeParse(await context.params)
-    if (!params.success) throw creditAccountNotFound(translate)
-    const url = new URL(req.url)
-    const query = customerCreditLedgerListQuerySchema.safeParse(Object.fromEntries(url.searchParams))
-    if (!query.success) {
-      throw new CrudHttpError(400, { error: translate('customer_groups.errors.invalid_input', 'Invalid input') })
-    }
-
     const auth = await getAuthFromRequest(req)
     if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
     const container = await createRequestContainer()
@@ -124,6 +116,13 @@ export async function GET(req: Request, context: RouteContext) {
       translate,
       emptyScopeBehavior: 'empty',
     })
+    const params = paramsSchema.safeParse(await context.params)
+    if (!params.success) throw creditAccountNotFound(translate)
+    const url = new URL(req.url)
+    const query = customerCreditLedgerListQuerySchema.safeParse(Object.fromEntries(url.searchParams))
+    if (!query.success) {
+      throw new CrudHttpError(400, { error: translate('customer_groups.errors.invalid_input', 'Invalid input') })
+    }
     const em = (container.resolve('em') as EntityManager).fork()
     const account = await findCreditAccountInScope(em, params.data.id, {
       tenantId: authorized.tenantId,

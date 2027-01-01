@@ -43,10 +43,9 @@ type RouteContext = { params: Promise<{ id: string }> | { id: string } }
 export async function POST(req: Request, routeContext: RouteContext) {
   const { translate } = await resolveTranslations()
   try {
+    const context = await resolveStaffApprovalContext(req, translate, await createRequestContainer())
     const params = paramsSchema.safeParse(await routeContext.params)
     if (!params.success) throw approvalNotFoundError(translate)
-
-    const context = await resolveStaffApprovalContext(req, translate, await createRequestContainer())
     const rawBody = await readJsonSafe<unknown>(req, {})
     assertExplicitBodyScopeMatches(rawBody, {
       tenantId: context.tenantId,

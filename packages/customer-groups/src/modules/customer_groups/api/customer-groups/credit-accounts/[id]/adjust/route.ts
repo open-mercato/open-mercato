@@ -62,9 +62,6 @@ function parseAdjustBody(body: unknown, translate: Translate): CustomerCreditAdj
 export async function POST(req: Request, context: RouteContext) {
   const { translate } = await resolveTranslations()
   try {
-    const params = paramsSchema.safeParse(await context.params)
-    if (!params.success) throw creditAccountNotFound(translate)
-
     const auth = await getAuthFromRequest(req)
     if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
 
@@ -86,6 +83,8 @@ export async function POST(req: Request, context: RouteContext) {
       organizationIds,
       scopedAuth,
     } = authorized
+    const params = paramsSchema.safeParse(await context.params)
+    if (!params.success) throw creditAccountNotFound(translate)
     const rawBody = await readJsonSafe<unknown>(req, {})
     assertExplicitBodyScopeMatches(rawBody, {
       tenantId,

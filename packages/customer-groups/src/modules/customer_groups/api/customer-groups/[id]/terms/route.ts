@@ -232,10 +232,10 @@ async function resolveInheritedTerms(
 export async function GET(req: Request, context: RouteContext) {
   const { translate } = await resolveTranslations()
   try {
-    const groupId = await resolveGroupId(context, translate)
     const { container, authorized } = await resolveAuthorizedTermsContext(req, translate, {
       resolveSuperAdminDefaultOrgId: true,
     })
+    const groupId = await resolveGroupId(context, translate)
     const em = (container.resolve('em') as EntityManager).fork()
     const scope: Scope = {
       tenantId: authorized.tenantId,
@@ -267,10 +267,10 @@ const termsBodySchema = z.object({}).passthrough()
 export async function PUT(req: Request, context: RouteContext) {
   const { translate } = await resolveTranslations()
   try {
-    const groupId = await resolveGroupId(context, translate)
     const { userId, auth, container, authorized } = await resolveAuthorizedTermsContext(req, translate, {
       rejectRestrictedAllOrgs: true,
     })
+    const groupId = await resolveGroupId(context, translate)
     const {
       tenantId,
       scope: organizationScope,

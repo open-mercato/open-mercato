@@ -787,4 +787,15 @@ describe('GET ledger and staff approvals authorized org scope', () => {
       'organization_scope_required',
     )
   })
+
+  it('returns 401 before validating malformed :id params on unauthenticated requests', async () => {
+    getAuthFromRequestMock.mockResolvedValue(null)
+    const badCtx = { params: Promise.resolve({ id: 'not-a-uuid' }) }
+    expect((await getTerms(new Request('http://localhost/api/customer_groups/customer-groups/bad/terms'), badCtx)).status).toBe(401)
+    expect((await putTerms(new Request('http://localhost/api/customer_groups/customer-groups/bad/terms', { method: 'PUT', body: '{}' }), badCtx)).status).toBe(401)
+    expect((await postAdjust(new Request('http://localhost/api/customer_groups/customer-groups/credit-accounts/bad/adjust', { method: 'POST', body: '{}' }), badCtx)).status).toBe(401)
+    expect((await getLedger(new Request('http://localhost/api/customer_groups/customer-groups/credit-accounts/bad/ledger'), badCtx)).status).toBe(401)
+    expect((await getApprovalDetail(new Request('http://localhost/api/customer_groups/customer-groups/approvals/bad'), badCtx)).status).toBe(401)
+    expect((await postApprovalDecide(new Request('http://localhost/api/customer_groups/customer-groups/approvals/bad/decide', { method: 'POST', body: '{}' }), badCtx)).status).toBe(401)
+  })
 })

@@ -26,14 +26,13 @@ export const metadata = {
 export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
   try {
+    const context = await resolveStaffApprovalContext(req, translate, await createRequestContainer())
     const url = new URL(req.url)
     const query = customerPurchaseApprovalListQuerySchema.safeParse(Object.fromEntries(url.searchParams))
     if (!query.success) {
       throw new CrudHttpError(400, { error: translate('customer_groups.errors.invalid_input', 'Invalid input') })
     }
     const { page, pageSize, status, customerId, subjectType } = query.data
-
-    const context = await resolveStaffApprovalContext(req, translate, await createRequestContainer())
     const scopeWhere = staffApprovalScopeWhere(context)
     if (!scopeWhere) return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 0 })
 
