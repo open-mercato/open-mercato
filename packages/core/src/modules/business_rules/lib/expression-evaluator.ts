@@ -106,7 +106,7 @@ function evaluateSimpleCondition(
     rightValue = resolveFieldPath(condition.valueField, data)
   } else {
     // Static value or special value
-    rightValue = resolveStaticOrSpecialValue(condition.value, context)
+    rightValue = resolveStaticOrSpecialValue(condition.value, context, data)
   }
 
   const result = applyOperator(leftValue, condition.operator, rightValue)
@@ -181,7 +181,7 @@ function resolveFieldPath(path: string, data: unknown): unknown {
 /**
  * Resolve a static value or special template value
  */
-function resolveStaticOrSpecialValue(value: any, context: EvaluationContext): any {
+function resolveStaticOrSpecialValue(value: unknown, context: EvaluationContext, data?: unknown): unknown {
   // If not a string, return as-is (already a value)
   if (typeof value !== 'string') {
     return value
@@ -189,7 +189,18 @@ function resolveStaticOrSpecialValue(value: any, context: EvaluationContext): an
 
   // Check for special values (template variables)
   if (value.startsWith('{{') && value.endsWith('}}')) {
-    return resolveSpecialValue(value, context)
+    const hasOwnData = Boolean(
+      context
+      && typeof context === 'object'
+      && Object.prototype.hasOwnProperty.call(context, 'data'),
+    )
+    const templateContext: EvaluationContext = hasOwnData
+      ? context
+      : {
+          ...(context && typeof context === 'object' ? context : {}),
+          data,
+        }
+    return resolveSpecialValue(value, templateContext)
   }
 
   // Return static string value as-is
