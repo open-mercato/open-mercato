@@ -3,7 +3,10 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  crudHttpErrorToResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../../lib/timesheetsAuthorizedOrgScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -47,12 +50,19 @@ async function buildContext(
   const { translate } = await resolveTranslations()
   if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
   const ctx: CommandRuntimeContext = {
     container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    auth: resolved.scopedAuth,
+    organizationScope: resolved.organizationScope,
+    selectedOrganizationId: resolved.organizationId,
+    organizationIds: resolved.organizationIds,
     request: req,
   }
   return { ctx, translate }
@@ -136,7 +146,7 @@ export async function POST(req: Request) {
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorToResponse(err)
     }
     // Routing this write through the command bus put a command interceptor
     // between the request and the handler, so its rejection carries the status

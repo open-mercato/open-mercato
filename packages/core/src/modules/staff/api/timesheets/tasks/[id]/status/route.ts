@@ -29,7 +29,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  crudHttpErrorToResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../../lib/timesheetsAuthorizedOrgScope'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -91,13 +95,14 @@ export async function PATCH(req: Request, context?: RouteContext): Promise<Respo
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-    if (!tenantId || !organizationId) {
-      throw new CrudHttpError(400, {
-        error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
-      })
-    }
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      translate,
+    })
+    const { tenantId, organizationId } = resolved
 
     const taskId = await resolveTaskId(req, context)
     if (!taskId || !z.string().uuid().safeParse(taskId).success) {
@@ -106,7 +111,7 @@ export async function PATCH(req: Request, context?: RouteContext): Promise<Respo
       })
     }
 
-    const actorId = auth.sub ?? ''
+    const actorId = resolved.scopedAuth.sub
     // One lookup through the module's single RBAC authority, answering both
     // questions this route asks: may the caller manage tasks, and what grant list
     // do the interceptors and the mutation-guard registry gate on. The decision is
@@ -118,23 +123,31 @@ export async function PATCH(req: Request, context?: RouteContext): Promise<Respo
     }
     const grantedFeatures = manageTasks.grantedFeatures
 
+    const rawBody = assertExplicitBodyScopeMatches(
+      await readJsonSafe<Record<string, unknown>>(req, {}),
+      { tenantId, organizationId },
+      translate,
+    ) as Record<string, unknown>
+
     const interceptors = await runTimesheetInterceptors({
       request: req,
       method: 'PATCH',
       scope: { container, userId: actorId, tenantId, organizationId, userFeatures: grantedFeatures },
-      body: await readJsonSafe<Record<string, unknown>>(req, {}),
+      body: rawBody,
     })
     if (!interceptors.ok) return interceptors.response
     const { session } = interceptors
 
-    const parsed = staffTimeTaskStatusChangeSchema.parse(session.body)
+    const parsed = staffTimeTaskStatusChangeSchema.parse(
+      assertExplicitBodyScopeMatches(session.body, { tenantId, organizationId }, translate),
+    )
 
     const routeCtx: CommandRuntimeContext = {
       container,
-      auth,
-      organizationScope: scope,
+      auth: resolved.scopedAuth,
+      organizationScope: resolved.organizationScope,
       selectedOrganizationId: organizationId,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      organizationIds: resolved.organizationIds,
       request: req,
     }
 
@@ -208,7 +221,7 @@ export async function PATCH(req: Request, context?: RouteContext): Promise<Respo
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorToResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

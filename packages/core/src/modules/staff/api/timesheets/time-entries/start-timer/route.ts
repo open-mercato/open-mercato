@@ -3,7 +3,11 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  crudHttpErrorToResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../lib/timesheetsAuthorizedOrgScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -28,43 +32,60 @@ async function buildContext(
 ): Promise<{
   ctx: CommandRuntimeContext
   translate: (key: string, fallback?: string) => string
-  tenantId: string | null
-  organizationId: string | null
+  tenantId: string
+  organizationId: string
 }> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
   if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
   const ctx: CommandRuntimeContext = {
     container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    auth: resolved.scopedAuth,
+    organizationScope: resolved.organizationScope,
+    selectedOrganizationId: resolved.organizationId,
+    organizationIds: resolved.organizationIds,
     request: req,
   }
   return {
     ctx,
     translate,
-    tenantId: scope?.tenantId ?? auth.tenantId ?? null,
-    organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+    tenantId: resolved.tenantId,
+    organizationId: resolved.organizationId,
   }
 }
 
 export async function POST(req: Request) {
   try {
     const { ctx, translate, tenantId, organizationId } = await buildContext(req)
+    const rawBody = assertExplicitBodyScopeMatches(
+      await readJsonSafe<Record<string, unknown>>(req, {}),
+      { tenantId, organizationId },
+      translate,
+    ) as Record<string, unknown>
     const interceptors = await runTimesheetInterceptors({
       request: req,
       method: 'POST',
       scope: { container: ctx.container, userId: ctx.auth?.sub, tenantId, organizationId },
-      body: await readJsonSafe<Record<string, unknown>>(req, {}),
+      body: rawBody,
     })
     if (!interceptors.ok) return interceptors.response
     const { session } = interceptors
 
-    const input = parseScopedCommandInput(staffTimeEntryStartTimerSchema, session.body, ctx, translate)
+    const verifiedBody = assertExplicitBodyScopeMatches(
+      session.body,
+      { tenantId, organizationId },
+      translate,
+    )
+    const input = parseScopedCommandInput(staffTimeEntryStartTimerSchema, verifiedBody, ctx, translate)
     const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
     const { result, logEntry } = await commandBus.execute<StaffTimeEntryStartTimerInput, { timeEntryId: string }>(
       'staff.timesheets.time_entries.start_timer',
@@ -88,7 +109,7 @@ export async function POST(req: Request) {
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorToResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

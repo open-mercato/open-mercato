@@ -9,12 +9,16 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  crudHttpErrorToResponse,
+  resolveAuthorizedCrudCtxScope,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../../lib/timesheetsAuthorizedOrgScope'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { StaffTimeProjectMember } from '../../../../../data/entities'
 import { staffTimeProjectMemberAssignSchema, staffTimeProjectMemberUpdateSchema } from '../../../../../data/validators'
@@ -164,22 +168,28 @@ async function resolveEmployeesAccessDenial(req: Request): Promise<Response | nu
     const auth = await getAuthFromRequest(req)
     // Unauthenticated requests are the factory's `requireAuth` guard to reject.
     if (!auth) return null
+    const { translate } = await resolveTranslations()
     const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const tenantId = orgScope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(orgScope, auth) ?? null
-    // Fail closed: a caller the scope resolver cannot place gets the denial,
-    // not an unscoped read.
-    if (!tenantId || !organizationId) return await buildAccessDenialResponse()
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope: orgScope,
+      auth,
+      request: req,
+      translate,
+    })
 
     const access = await loadProjectAccess(
       container,
-      typeof auth.sub === 'string' ? auth.sub : null,
-      tenantId,
-      organizationId,
+      resolved.scopedAuth.sub,
+      resolved.tenantId,
+      resolved.organizationId,
     )
     if (assertProjectAccess(access, projectId)) return null
     return await buildAccessDenialResponse()
   } catch (err) {
+    if (isCrudHttpError(err)) {
+      return crudHttpErrorToResponse(err)
+    }
     // Fail closed: an access decision that could not be made is a denial.
     logger.error('staff.timesheets.time-projects employees denial probe failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_project_employees_denial_probe_failed' })
@@ -258,11 +268,12 @@ const crud = makeCrudRoute({
       response: ({ result, ctx }) => {
         const timeProjectMemberId = readMemberId(result)
         if (timeProjectMemberId) {
+          const scope = resolveAuthorizedCrudCtxScope(ctx)
           void emitStaffEvent('staff.timesheets.time_project_access.granted', {
             id: timeProjectMemberId,
-            tenantId: ctx.auth?.tenantId ?? null,
-            organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-          }, { persistent: true, ...organizationEventScope({ tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null }) }).catch((err) => {
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+          }, { persistent: true, ...organizationEventScope({ tenantId: scope.tenantId, organizationId: scope.organizationId }) }).catch((err) => {
             logger.error('staff.timesheets emit time_project_access.granted failed', { err })
           })
         }

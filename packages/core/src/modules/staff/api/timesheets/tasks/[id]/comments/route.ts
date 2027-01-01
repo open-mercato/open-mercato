@@ -34,7 +34,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  crudHttpErrorToResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../../lib/timesheetsAuthorizedOrgScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -148,22 +152,20 @@ async function buildRouteContext(req: Request): Promise<RouteContext> {
   if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
 
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope: organizationScope,
+    auth,
+    request: req,
+    translate,
+  })
   const ctx: CommandRuntimeContext = {
     container,
-    auth,
-    organizationScope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null,
-    organizationIds: organizationScope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    auth: resolved.scopedAuth,
+    organizationScope: resolved.organizationScope,
+    selectedOrganizationId: resolved.organizationId,
+    organizationIds: resolved.organizationIds,
     request: req,
-  }
-
-  const tenantId = auth.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? auth.orgId ?? null
-  const userId = auth.sub ?? null
-  if (!tenantId || !organizationId || !userId) {
-    throw new CrudHttpError(400, {
-      error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
-    })
   }
 
   const taskId = extractTaskId(req)
@@ -173,7 +175,16 @@ async function buildRouteContext(req: Request): Promise<RouteContext> {
     })
   }
 
-  return { ctx, scope: { tenantId, organizationId, userId }, translate, taskId }
+  return {
+    ctx,
+    scope: {
+      tenantId: resolved.tenantId,
+      organizationId: resolved.organizationId,
+      userId: resolved.scopedAuth.sub,
+    },
+    translate,
+    taskId,
+  }
 }
 
 /**
@@ -318,7 +329,7 @@ function withOperationHeader(
 
 async function errorResponse(err: unknown, message: string): Promise<Response> {
   if (isCrudHttpError(err)) {
-    return NextResponse.json(err.body, { status: err.status })
+    return crudHttpErrorToResponse(err)
   }
   const { translate } = await resolveTranslations()
   if (err instanceof z.ZodError) {
@@ -381,7 +392,11 @@ export async function POST(req: Request) {
     const route = await buildRouteContext(req)
     await requireTaskAccess(route)
 
-    const raw = await readJsonSafe(req, {})
+    const raw = assertExplicitBodyScopeMatches(
+      await readJsonSafe(req, {}),
+      { tenantId: route.scope.tenantId, organizationId: route.scope.organizationId },
+      route.translate,
+    )
     const parsedBody = createBodySchema.parse(raw ?? {})
     // `authorUserId` is never forwarded: whatever the client sent is dropped
     // here and the command stamps the authenticated caller instead.
@@ -426,7 +441,11 @@ export async function PUT(req: Request) {
     const route = await buildRouteContext(req)
     await requireTaskAccess(route)
 
-    const raw = await readJsonSafe(req, {})
+    const raw = assertExplicitBodyScopeMatches(
+      await readJsonSafe(req, {}),
+      { tenantId: route.scope.tenantId, organizationId: route.scope.organizationId },
+      route.translate,
+    )
     const parsedBody = updateBodySchema.parse(raw ?? {})
     await requireCommentOnTask(route, parsedBody.id)
 
@@ -463,7 +482,11 @@ export async function DELETE(req: Request) {
     await requireTaskAccess(route)
 
     const url = new URL(req.url)
-    const raw = await readJsonSafe(req, {})
+    const raw = assertExplicitBodyScopeMatches(
+      await readJsonSafe(req, {}),
+      { tenantId: route.scope.tenantId, organizationId: route.scope.organizationId },
+      route.translate,
+    )
     const rawId = url.searchParams.get('id') ?? (raw as { id?: unknown } | null)?.id
     const id = z.string().uuid().parse(typeof rawId === 'string' ? rawId : undefined)
     await requireCommentOnTask(route, id)

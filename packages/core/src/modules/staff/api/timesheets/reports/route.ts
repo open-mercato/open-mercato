@@ -28,6 +28,10 @@ import { StaffTimeReport } from '../../../data/entities'
 import { staffTimeReportCreateSchema, staffTimeReportUpdateSchema } from '../../../data/validators'
 import { staffTimeReportCommandIds } from '../../../commands/timesheets-reports'
 import { resolveListProjectAccess } from '../../../lib/time-tracking/listProjectAccess'
+import {
+  resolveAuthorizedCrudCtxScope,
+  withAuthorizedCrudCtxScope,
+} from '../../../lib/timesheetsAuthorizedOrgScope'
 import { resolveMoneyVisibility } from '../../../lib/time-tracking/moneyVisibility'
 import { hasReportMoneySort, isReportMoneyField, omitReportMoneyFilters } from '../../../lib/timesheets-reports/reportListVisibility'
 import { sanitizeSearchTerm } from '../../helpers'
@@ -144,11 +148,12 @@ export async function buildReportListFilters(
   query: ReportListQuery,
   ctx: CrudCtx,
 ): Promise<Record<string, unknown>> {
-  const tenantId = ctx.auth?.tenantId
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId
-  if (!tenantId || !organizationId || ctx.organizationIds?.length === 0) {
+  const authorizedScope = resolveAuthorizedCrudCtxScope(ctx)
+  const { tenantId, organizationId, isEmpty } = authorizedScope
+  if (isEmpty || !tenantId || !organizationId) {
     return { [F.id]: { $in: [IMPOSSIBLE_ID] } }
   }
+  const scopedCtx = withAuthorizedCrudCtxScope(ctx, authorizedScope)
   const filters: Record<string, unknown> = { [F.tenant_id]: tenantId, [F.organization_id]: organizationId }
 
   let narrowIds: string[] | null = null
@@ -158,9 +163,9 @@ export async function buildReportListFilters(
     narrowIds = narrowIds ? narrowIds.filter((id) => parsed.includes(id)) : parsed
   }
 
-  const access = await resolveListProjectAccess(ctx)
+  const access = await resolveListProjectAccess(scopedCtx)
   if (!access.canManageAll) {
-    narrowIds = await reportIdsForProjects(ctx, { tenantId, organizationId }, access.projectIds, narrowIds)
+    narrowIds = await reportIdsForProjects(scopedCtx, { tenantId, organizationId }, access.projectIds, narrowIds)
     if (narrowIds.length === 0) {
       filters[F.id] = { $in: [IMPOSSIBLE_ID] }
       return filters
@@ -254,16 +259,21 @@ const crud = makeCrudRoute({
       totalAmount: F.total_amount,
     },
     buildFilters: buildReportListFilters,
-    cacheScope: async (_query, ctx) => (await resolveListProjectAccess(ctx)).canManageAll
-      ? (canSeeReportListMoney(ctx) ? 'report-money:visible' : 'report-money:hidden')
-      : null,
+    cacheScope: async (_query, ctx) => {
+      const authorizedScope = resolveAuthorizedCrudCtxScope(ctx)
+      if (authorizedScope.isEmpty || !authorizedScope.tenantId || !authorizedScope.organizationId) {
+        return null
+      }
+      return (await resolveListProjectAccess(withAuthorizedCrudCtxScope(ctx, authorizedScope))).canManageAll
+        ? (canSeeReportListMoney(ctx) ? 'report-money:visible' : 'report-money:hidden')
+        : null
+    },
   },
   hooks: {
     async beforeList(query, ctx) {
       const { auth, container, request } = ctx
-      const tenantId = auth?.tenantId
-      const organizationId = ctx.selectedOrganizationId ?? auth?.orgId
-      const canSeeMoney = Boolean(auth && tenantId && organizationId &&
+      const { tenantId, organizationId, isEmpty } = resolveAuthorizedCrudCtxScope(ctx)
+      const canSeeMoney = Boolean(auth && !isEmpty && tenantId && organizationId &&
         await resolveMoneyVisibility(container, auth.sub, { tenantId, organizationId }))
       if (request) reportMoneyByRequest.set(request, canSeeMoney)
       if (canSeeMoney) return
