@@ -244,6 +244,17 @@ export type ExplicitBodyScopeOptions = {
   scope?: OrganizationScope | null
 }
 
+const DEFAULT_TENANT_FORBIDDEN_KEY = 'errors.tenant_forbidden'
+const DEFAULT_TENANT_FORBIDDEN_MESSAGE = 'You are not allowed to target this tenant.'
+
+function tenantForbidden(translate?: ScopeTranslateFn): CrudHttpError {
+  return new CrudHttpError(403, {
+    error: translate
+      ? translate(DEFAULT_TENANT_FORBIDDEN_KEY, DEFAULT_TENANT_FORBIDDEN_MESSAGE)
+      : DEFAULT_TENANT_FORBIDDEN_MESSAGE,
+  })
+}
+
 export function assertExplicitBodyScopeMatches(
   rawInput: unknown,
   resolved: { organizationId: string; tenantId: string },
@@ -329,13 +340,13 @@ export function assertExplicitBodyScopeMatches(
       if (allowAuthorizedScopeTargets) {
         if (key === 'tenant_id' && !hadCamelCaseTenantId) {
           if (requested !== resolved.tenantId) {
-            throw forbidden()
+            throw tenantForbidden(translate)
           }
         } else if (!superAdmin && requested !== resolved.tenantId) {
-          throw forbidden()
+          throw tenantForbidden(translate)
         }
       } else if (requested !== resolved.tenantId) {
-        throw forbidden()
+        throw tenantForbidden(translate)
       }
 
       if (record[key] !== requested) {

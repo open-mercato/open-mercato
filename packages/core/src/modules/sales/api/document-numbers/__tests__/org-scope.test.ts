@@ -224,6 +224,16 @@ describe('POST /api/sales/document-numbers authorized organization scope', () =>
     const response = await POST(makeRequest({ tenantId: null, tenant_id: FOREIGN_TENANT_ID }))
 
     expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'You are not allowed to target this tenant.' })
+    expect(mockResolveAncestorIds).not.toHaveBeenCalled()
+    expect(mockGenerate).not.toHaveBeenCalled()
+  })
+
+  it('preserves the tenant_forbidden error message when a non-superadmin targets a foreign tenantId', async () => {
+    const response = await POST(makeRequest({ tenantId: FOREIGN_TENANT_ID }))
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'You are not allowed to target this tenant.' })
     expect(mockResolveAncestorIds).not.toHaveBeenCalled()
     expect(mockGenerate).not.toHaveBeenCalled()
   })
