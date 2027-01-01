@@ -106,35 +106,39 @@ const fillLookupHashes: ModuleCli = {
   help: FILL_LOOKUP_HASHES_USAGE,
   async run(rest) {
     const options = parseFillLookupHashesArgs(rest)
-    const { resolve } = await createRequestContainer()
-    const complete = await backfillCommunicationChannelsLookupHashes(
-      resolve<EntityManager>('em'),
-      resolve<TenantDataEncryptionService>('tenantEncryptionService'),
-      options,
-      (report) => {
-        const scope = `tenant=${report.tenantId} organization=${report.organizationId ?? 'null'} field=${report.field}`
-        switch (report.status) {
-          case 'unprotected-field':
-            console.log(`[fill-lookup-hashes] ${scope}: skipped, field has no active encryption rule.`)
-            break
-          case 'unreconciled-map':
-            console.warn(`[fill-lookup-hashes] ${scope}: reconcile the encryption map before retrying.`)
-            break
-          case 'no-pepper':
-            console.warn(`[fill-lookup-hashes] ${scope}: configure LOOKUP_HASH_PEPPER before retrying.`)
-            break
-          case 'processed':
-            console.log(
-              `[fill-lookup-hashes] ${scope}: ${report.changed} ${options.dryRun ? 'to update' : 'updated'}, ${report.undecryptable} undecryptable, ${report.concurrentChanges} concurrent changes.`,
-            )
-            break
-        }
-      },
-    )
-    if (!complete) {
-      throw new Error(
-        'Communication channels lookup hash backfill was incomplete. Resolve the reported scope issues and retry.',
+    const container = await createRequestContainer()
+    try {
+      const complete = await backfillCommunicationChannelsLookupHashes(
+        container.resolve<EntityManager>('em'),
+        container.resolve<TenantDataEncryptionService>('tenantEncryptionService'),
+        options,
+        (report) => {
+          const scope = `tenant=${report.tenantId} organization=${report.organizationId ?? 'null'} field=${report.field}`
+          switch (report.status) {
+            case 'unprotected-field':
+              console.log(`[fill-lookup-hashes] ${scope}: skipped, field has no active encryption rule.`)
+              break
+            case 'unreconciled-map':
+              console.warn(`[fill-lookup-hashes] ${scope}: reconcile the encryption map before retrying.`)
+              break
+            case 'no-pepper':
+              console.warn(`[fill-lookup-hashes] ${scope}: configure LOOKUP_HASH_PEPPER before retrying.`)
+              break
+            case 'processed':
+              console.log(
+                `[fill-lookup-hashes] ${scope}: ${report.changed} ${options.dryRun ? 'to update' : 'updated'}, ${report.undecryptable} undecryptable, ${report.concurrentChanges} concurrent changes.`,
+              )
+              break
+          }
+        },
       )
+      if (!complete) {
+        throw new Error(
+          'Communication channels lookup hash backfill was incomplete. Resolve the reported scope issues and retry.',
+        )
+      }
+    } finally {
+      await (container as { dispose?: () => Promise<void> }).dispose?.()
     }
   },
 }

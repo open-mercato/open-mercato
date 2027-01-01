@@ -1,5 +1,6 @@
 ---
 issue: 11166
+pr: 14770
 ---
 
 ## Encrypt `communication_channels` secondary email copies at rest (#11166)

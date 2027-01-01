@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Kysely, PostgresDialect, type PostgresPoolClient } from 'kysely'
+import * as containerModule from '@open-mercato/shared/lib/di/container'
 import {
   decryptWithAesGcm,
   encryptWithAesGcm,
@@ -7,6 +8,7 @@ import {
   hashForLookup,
 } from '@open-mercato/shared/lib/encryption/aes'
 import cliCommands, { FILL_LOOKUP_HASHES_USAGE, parseFillLookupHashesArgs } from '../../cli'
+import * as backfillModule from '../backfillLookupHashes'
 import {
   backfillCommunicationChannelsLookupHashes,
   type CommunicationChannelsLookupHashBackfillReport,
@@ -365,5 +367,57 @@ describe('communication_channels fill-lookup-hashes CLI', () => {
     expect(() => parseFillLookupHashesArgs(['--org', organizationId, '--organizationId', otherOrganizationId])).toThrow(
       /Conflicting values/,
     )
+  })
+
+  it('disposes the request container on success, incomplete backfill, and thrown errors', async () => {
+    const cmd = cliCommands.find((entry) => entry.command === 'fill-lookup-hashes')!
+    const fakeEm = {} as EntityManager
+    const fakeEncryption = {}
+    const dispose = jest.fn(async () => undefined)
+    const resolve = jest.fn((token: string) => {
+      if (token === 'em') return fakeEm
+      if (token === 'tenantEncryptionService') return fakeEncryption
+      throw new Error(`Unexpected token: ${token}`)
+    })
+    jest.spyOn(containerModule, 'createRequestContainer').mockResolvedValue({
+      resolve,
+      dispose,
+    } as never)
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    const backfillSpy = jest.spyOn(backfillModule, 'backfillCommunicationChannelsLookupHashes')
+
+    backfillSpy.mockImplementationOnce(async (_em, _encryption, _opts, onReport) => {
+      onReport({
+        tenantId,
+        organizationId,
+        field: 'sender_identifier',
+        status: 'processed',
+        changed: 2,
+        undecryptable: 0,
+        concurrentChanges: 0,
+      })
+      return true
+    })
+    await expect(cmd.run(['--tenant', tenantId, '--org', organizationId, '--dry-run'])).resolves.toBeUndefined()
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('2 to update'))
+
+    backfillSpy.mockImplementationOnce(async (_em, _encryption, _opts, onReport) => {
+      onReport({
+        tenantId,
+        organizationId: null,
+        field: 'sender_identifier',
+        status: 'no-pepper',
+      })
+      return false
+    })
+    await expect(cmd.run(['--tenant', tenantId])).rejects.toThrow(/incomplete/i)
+    expect(dispose).toHaveBeenCalledTimes(2)
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('LOOKUP_HASH_PEPPER'))
+
+    backfillSpy.mockRejectedValueOnce(new Error('boom'))
+    await expect(cmd.run([])).rejects.toThrow('boom')
+    expect(dispose).toHaveBeenCalledTimes(3)
   })
 })
