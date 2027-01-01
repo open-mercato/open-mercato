@@ -41,7 +41,7 @@ type SudoInitiateResponse = {
   required: boolean
   sessionId?: string
   method?: 'password' | 'mfa'
-  availableMfaMethods?: Array<{ providerName: string; label?: string }>
+  availableMfaMethods?: Array<{ type: string; label: string; icon: string }>
 }
 
 type SudoVerifyResponse = {
@@ -53,7 +53,7 @@ type PendingSudoChallenge = {
   sessionId: string
   targetIdentifier: string
   method: 'password' | 'mfa'
-  availableMfaMethods: Array<{ providerName: string; label?: string }>
+  availableMfaMethods: Array<{ type: string; label: string; icon: string }>
 }
 
 export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
@@ -134,7 +134,7 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
             method: initRes.result!.method!,
             availableMfaMethods: methods,
           })
-          setSudoProvider(methods[0]?.providerName ?? '')
+          setSudoProvider(methods[0]?.type ?? '')
           setSudoCode('')
           setSudoError(null)
         }
@@ -153,10 +153,11 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
     try {
       const verifyPayload: Record<string, unknown> = {
         sessionId: sudoChallenge.sessionId,
-        method: sudoChallenge.method,
-        ...(sudoChallenge.method === 'mfa'
-          ? { code: sudoCode, ...(sudoProvider ? { providerName: sudoProvider } : {}) }
-          : { password: sudoCode }),
+        targetIdentifier: sudoChallenge.targetIdentifier,
+        methodType: sudoChallenge.method === 'mfa' ? sudoProvider : 'password',
+        payload: sudoChallenge.method === 'mfa'
+          ? { code: sudoCode }
+          : { password: sudoCode },
       }
       const verifyRes = await apiCall<SudoVerifyResponse>(SUDO_VERIFY_ENDPOINT, {
         method: 'POST',

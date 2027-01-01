@@ -63,7 +63,10 @@ it.each([{ ctrlKey: true }, { metaKey: true }])('generates one password-confirme
   expect((screen.getByLabelText(dict['ai_assistant.mcp.passwordLabel']) as HTMLInputElement).value).toBe('')
 })
 
-it('completes passwordless Enterprise sudo challenge flow and retries with x-sudo-token', async () => {
+it.each([
+  { method: 'mfa', methodType: 'totp', value: '123456' },
+  { method: 'password', methodType: 'password', value: 'ConfirmedAccountPassword!' },
+])('sends the sudo $method verification contract and retries with x-sudo-token', async ({ method, methodType, value }) => {
   const apiCallMock = jest.mocked(apiCall)
   apiCallMock
     .mockResolvedValueOnce({
@@ -76,9 +79,9 @@ it('completes passwordless Enterprise sudo challenge flow and retries with x-sud
       status: 200,
       result: {
         required: true,
-        sessionId: 'sudo-sess-1',
-        method: 'mfa',
-        availableMfaMethods: [{ providerName: 'totp', label: 'Authenticator App' }],
+        sessionId: '2712bb21-53bf-4d34-a397-f0e403645976',
+        method,
+        availableMfaMethods: [{ type: 'totp', label: 'Authenticator App', icon: 'shield' }],
       },
     } as never)
     .mockResolvedValueOnce({
@@ -97,8 +100,8 @@ it('completes passwordless Enterprise sudo challenge flow and retries with x-sud
   })
   expect(screen.getByText(dict['ai_assistant.mcp.sudoTitle'])).toBeTruthy()
 
-  fireEvent.change(screen.getByLabelText(dict['ai_assistant.mcp.sudoCodeLabel']), {
-    target: { value: '123456' },
+  fireEvent.change(screen.getByLabelText(dict[method === 'mfa' ? 'ai_assistant.mcp.sudoCodeLabel' : 'ai_assistant.mcp.passwordLabel']), {
+    target: { value },
   })
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: dict['ai_assistant.mcp.sudoVerify'] }))
@@ -112,7 +115,15 @@ it('completes passwordless Enterprise sudo challenge flow and retries with x-sud
   expect(apiCallMock).toHaveBeenNthCalledWith(
     3,
     '/api/security/sudo/verify',
-    expect.objectContaining({ method: 'POST', body: expect.stringContaining('"code":"123456"') }),
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({
+        sessionId: '2712bb21-53bf-4d34-a397-f0e403645976',
+        targetIdentifier: 'api_keys.create',
+        methodType,
+        payload: method === 'mfa' ? { code: value } : { password: value },
+      }),
+    }),
   )
   expect(apiCallMock).toHaveBeenNthCalledWith(
     4,

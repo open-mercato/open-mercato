@@ -98,6 +98,33 @@ describe('workflow webhook secret references', () => {
     )
   })
 
+  it('keeps secret-reference matching isolated across concurrent credential lookups', async () => {
+    const pendingLookups: Array<(credentials: Record<string, unknown>) => void> = []
+    const resolve = jest.fn(() => new Promise<Record<string, unknown>>((resolveCredentials) => {
+      pendingLookups.push(resolveCredentials)
+    }))
+    const first = resolveWebhookSecretHeaderRefs(
+      { Authorization: 'Bearer {{secret.my_crm.apiToken}}' },
+      { resolve },
+      { tenantId: 't-1', organizationId: 'o-1' },
+      'workflows.activity.webhook',
+      { targetUrl: 'https://hooks.example.com/notify' },
+    )
+    const second = resolveWebhookSecretHeaderRefs(
+      { Authorization: 'Bearer {{secret.my_crm.apiToken}}' },
+      { resolve },
+      { tenantId: 't-2', organizationId: 'o-2' },
+      'workflows.activity.webhook',
+      { targetUrl: 'https://hooks.example.com/notify' },
+    )
+
+    expect(resolve).toHaveBeenCalledTimes(2)
+    pendingLookups[0]({ apiUrl: 'https://hooks.example.com', apiToken: 'first-token' })
+    await expect(first).resolves.toEqual({ Authorization: 'Bearer first-token' })
+    pendingLookups[1]({ apiUrl: 'https://hooks.example.com', apiToken: 'second-token' })
+    await expect(second).resolves.toEqual({ Authorization: 'Bearer second-token' })
+  })
+
   it('refuses cross-destination exfiltration when targetUrl does not match integration destination or integration has no destination', async () => {
     await expect(
       resolveWebhookSecretHeaderRefs(

@@ -113,7 +113,7 @@ function isJsonColumnType(dataType: string | undefined): boolean {
 function serializeCompareValue(value: unknown, colType: string | undefined): unknown {
   if (value === null || value === undefined) return null
   if (isJsonColumnType(colType)) {
-    return typeof value === 'string' ? value : JSON.stringify(value)
+    return JSON.stringify(value)
   }
   return value
 }

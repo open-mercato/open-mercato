@@ -123,9 +123,9 @@ export async function resolveWebhookSecretHeaderRefs(
     }
     let output = ''
     let lastIndex = 0
-    WORKFLOW_SECRET_REF_PATTERN.lastIndex = 0
+    const secretRefPattern = new RegExp(WORKFLOW_SECRET_REF_PATTERN.source, WORKFLOW_SECRET_REF_PATTERN.flags)
     let match: RegExpExecArray | null
-    while ((match = WORKFLOW_SECRET_REF_PATTERN.exec(rawValue)) !== null) {
+    while ((match = secretRefPattern.exec(rawValue)) !== null) {
       output += rawValue.slice(lastIndex, match.index)
       const [, integrationId, fieldPath] = match
       if (!cache.has(integrationId)) {

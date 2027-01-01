@@ -173,6 +173,82 @@ describe('0.12.0-encrypt-legacy-secrets-and-reindex upgrade action', () => {
     expect(isEncryptedPayloadShape(decryptedOnce)).toBe(false)
   })
 
+  it('backfills plaintext delivery URLs while preserving encrypted JSONB payloads in compare-and-swap updates', async () => {
+    const dekKey = generateDek()
+    const tenantId = '11111111-1111-4111-8111-111111111113'
+    const orgId = '22222222-2222-4222-8222-222222222223'
+    const rowId = '33333333-3333-4333-8333-333333333333'
+    const plaintextUrl = 'https://example.test/webhook'
+    const payload = encryptWithAesGcm(JSON.stringify({ event: 'order.created' }), dekKey).raw
+    const row = {
+      id: rowId,
+      tenant_id: tenantId,
+      organization_id: orgId,
+      target_url: plaintextUrl,
+      payload,
+      updated_at: '2026-01-01T00:00:00Z',
+    }
+    const execute = jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('information_schema.tables')) {
+        return [{ exists: params[0] === 'webhook_deliveries' }]
+      }
+      if (sql.includes('information_schema.columns')) {
+        return [
+          { column_name: 'id', data_type: 'uuid' },
+          { column_name: 'tenant_id', data_type: 'uuid' },
+          { column_name: 'organization_id', data_type: 'uuid' },
+          { column_name: 'target_url', data_type: 'text' },
+          { column_name: 'payload', data_type: 'jsonb' },
+          { column_name: 'updated_at', data_type: 'timestamp with time zone' },
+        ]
+      }
+      if (sql.startsWith('select ') && sql.includes('from "webhook_deliveries"')) {
+        return [row]
+      }
+      if (sql.startsWith('update "webhook_deliveries"')) {
+        const [nextUrl, nextPayload, id, scopedTenantId, expectedUrl, expectedPayload, expectedUpdatedAt] = params
+        expect(sql).toContain('"payload" is not distinct from ?::jsonb')
+        expect(JSON.parse(String(expectedPayload))).toBe(payload)
+        expect(id).toBe(rowId)
+        expect(scopedTenantId).toBe(tenantId)
+        expect(expectedUrl).toBe(plaintextUrl)
+        expect(expectedUpdatedAt).toBe(row.updated_at)
+        row.target_url = String(nextUrl)
+        row.payload = JSON.parse(String(nextPayload)) as string
+        return [{ id: rowId }]
+      }
+      return []
+    })
+    const encryptionService = {
+      getWriteDek: async () => ({ tenantId, key: dekKey, fetchedAt: Date.now() }),
+      getReadDeks: async () => [{ tenantId, key: dekKey, fetchedAt: Date.now() }],
+      encryptEntityPayload: async (entityId: string, values: Record<string, unknown>, scopedTenantId: string) => ({
+        ...values,
+        target_url: encryptWithAesGcm(String(values.target_url), dekKey, {
+          aad: buildEncryptionAad({ keyId: scopedTenantId, entityId, field: 'target_url' }),
+        }).raw,
+      }),
+    }
+    registerModules([])
+
+    await encryptLegacySecretsAndReindex.run({
+      em: { getConnection: () => ({ execute }) } as never,
+      container: {
+        hasRegistration: (key: string) => key === 'tenantEncryptionService',
+        resolve: (key: string) => (key === 'tenantEncryptionService' ? encryptionService : undefined),
+      } as never,
+      tenantId,
+      organizationId: null,
+      version: '0.12.0',
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    } as never)
+
+    const aad = buildEncryptionAad({ keyId: tenantId, entityId: 'webhooks:webhook_delivery_entity', field: 'target_url' })
+    expect(decryptWithAesGcm(row.target_url, dekKey, { aad })).toBe(plaintextUrl)
+    expect(row.payload).toBe(payload)
+    expect(decryptWithAesGcm(row.payload, dekKey)).toBe(JSON.stringify({ event: 'order.created' }))
+  })
+
   it('scrubs default and OM_SEARCH_FIELD_BLOCKLIST secret keys from entity_indexes without hardcoded SQL filters', async () => {
     const dekKey = generateDek()
     const tenantId = '11111111-1111-4111-8111-111111111112'
