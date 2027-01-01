@@ -283,13 +283,14 @@ async function runReindex(container: AwilixContainer, {
         supersededMessage: t('search.api.errors.reindexSuperseded', 'Superseded by a newer reindex.'),
       })) ?? null
 
+      let nextBatchIndex = 0
       const run = {
         generation,
         isActive: async () => (await getActiveFulltextReindexLock(db, tenantId, organizationId)) === generation,
-        enqueue: async (publish: () => Promise<unknown>) => (await withinRun(async (transaction) => {
+        enqueue: async (publish: (batchIndex?: number) => Promise<unknown>) => (await withinRun(async (transaction) => {
           const active = await updateReindexProgress(transaction.getKysely(), tenantId, 'fulltext', 0, organizationId, generation)
           if (!active) return false
-          await publish()
+          await publish(nextBatchIndex++)
           return true
         })) ?? false,
       }
@@ -453,14 +454,18 @@ async function runReindex(container: AwilixContainer, {
       }
 
       keepLockForQueuedWorkers = await withinRun(async (transaction) => {
-        if (progressService && progressJobId) {
-          await progressService.updateProgress(progressJobId, { totalCount: result.recordsIndexed }, progressScope)
-        }
         const jobsEnqueued = result.jobsEnqueued ?? 0
         const lockCounts = useQueue && jobsEnqueued > 0
           ? await setReindexLockTotal(transaction.getKysely(), tenantId, 'fulltext', result.recordsIndexed, organizationId, generation)
           : null
-        if (useQueue && jobsEnqueued > 0 && !isReindexLockDrained(lockCounts)) return true
+        if (useQueue && jobsEnqueued > 0 && !lockCounts) throw new Error('[internal] Fulltext reindex total unavailable')
+        if (progressService && progressJobId) {
+          await progressService.updateProgress(progressJobId, {
+            totalCount: result.recordsIndexed,
+            ...(lockCounts ? { processedCount: lockCounts.processedCount } : {}),
+          }, progressScope)
+        }
+        const draining = useQueue && jobsEnqueued > 0 && !isReindexLockDrained(lockCounts)
 
         const progress = { em: transaction, progressService, type: 'fulltext' as const, tenantId, organizationId, progressJobId }
         if (!result.success) {
@@ -468,7 +473,7 @@ async function runReindex(container: AwilixContainer, {
             ...progress,
             errorMessage: genericReindexError,
           })
-        } else {
+        } else if (!draining) {
           await completeReindexProgress({
             ...progress,
             resultSummary: {
@@ -479,7 +484,7 @@ async function runReindex(container: AwilixContainer, {
             },
           })
         }
-        return false
+        return draining
       }) ?? false
 
       // Get updated stats from all strategies

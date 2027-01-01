@@ -111,6 +111,8 @@
   "onboarding.verify.goToLogin": "로그인으로 이동",
   "onboarding.verify.invalidTitle": "확인 링크를 사용할 수 없습니다",
   "onboarding.verify.loading": "워크스페이스 활성화 중...",
+  "onboarding.verify.processing": "이미 설정이 진행 중입니다. 잠시 후 다시 확인하세요.",
+  "onboarding.verify.retry": "다시 확인",
   "onboarding.verify.submit": "워크스페이스 활성화",
   "onboarding.verify.subtitle": "정보를 확인하고 계정을 활성화할 비밀번호를 설정하세요.",
   "onboarding.verify.title": "워크스페이스 설정 완료",

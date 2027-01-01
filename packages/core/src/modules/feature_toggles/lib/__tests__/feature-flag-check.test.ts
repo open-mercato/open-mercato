@@ -44,7 +44,7 @@ describe('FeatureTogglesService', () => {
                 identifier: mockIdentifier,
                 tenantId: mockTenantId,
             };
-            mockCache.get.mockResolvedValue(cachedValue);
+            mockCache.get.mockResolvedValueOnce("revision").mockResolvedValueOnce(cachedValue);
 
             const result = await service.getBoolConfig(mockIdentifier, mockTenantId);
 
@@ -52,7 +52,7 @@ describe('FeatureTogglesService', () => {
             if (result.ok) {
                 expect(result.value).toBe(true);
             }
-            expect(mockCache.get).toHaveBeenCalledTimes(1);
+            expect(mockCache.get).toHaveBeenCalledTimes(2);
             expect(mockEm.findOne).not.toHaveBeenCalled();
         });
 
