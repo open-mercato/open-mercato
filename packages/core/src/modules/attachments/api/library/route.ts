@@ -1,7 +1,7 @@
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { attachmentPartitionVisibility, indexAttachmentPartitions } from '../../lib/partitionScope'
 import { createAttachmentAccessContext } from '../../lib/access-runner'
-import { scanAuthorizedAttachments } from '../../lib/access-query'
+import { listAuthorizedLibraryAttachments, type LibrarySortColumn } from '../../lib/library-query'
 import { withAttachmentAccessErrors } from '../../lib/access-errors'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -10,12 +10,13 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { Attachment, AttachmentPartition } from '../../data/entities'
+import { AttachmentPartition } from '../../data/entities'
 import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '../../lib/imageUrls'
 import { readAttachmentMetadata } from '../../lib/metadata'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { applyAssignmentEnrichments, resolveAssignmentEnrichments } from '../../lib/assignmentDetails'
-import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
+import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory'
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from '../../lib/audit'
 import { ensureDefaultPartitions } from '../../lib/partitions'
 import { resolveLibraryExcludedEntities } from '../../lib/access-protection'
 import {
@@ -26,8 +27,8 @@ import {
 } from '../openapi'
 
 const listQuerySchema = z.object({
-  page: z.coerce.number().min(1).default(1),
-  pageSize: z.coerce.number().min(1).max(100).default(25),
+  page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
   search: z.string().optional(),
   partition: z.string().optional(),
   tags: z.string().optional(),
@@ -102,47 +103,42 @@ async function listAttachments(req: Request) {
   // enter the candidate queries, so their rows cost neither a fetch nor an owner-access
   // resolver call in the records, count and facet passes below.
   const excludedEntityIds = resolveLibraryExcludedEntities(partitions)
-  const qb = em.createQueryBuilder(Attachment, 'a')
-  const baseFilter: Record<string, unknown> = { tenantId: auth.tenantId }
-  if (organizationId) {
-    baseFilter.organizationId = organizationId
-  }
-  if (excludedEntityIds.length > 0) {
-    baseFilter.entityId = { $nin: excludedEntityIds }
-  }
-  qb.where(baseFilter)
-  if (search && search.trim().length > 0) {
-    qb.andWhere({ fileName: { $ilike: buildIlikeTerm(search.trim()) } })
-  }
-  if (partition && partition.trim().length > 0) {
-    qb.andWhere({ partitionCode: partition.trim() })
-  }
-  if (tagList.length > 0) {
-    qb.andWhere(`coalesce(a.storage_metadata->'tags', '[]'::jsonb) @> ?::jsonb`, [JSON.stringify(tagList)])
-  }
-  const orderMap: Record<string, string> = {
+  const orderMap: Record<string, LibrarySortColumn> = {
     fileName: 'a.file_name',
     fileSize: 'a.file_size',
     createdAt: 'a.created_at',
   }
-  const orderColumn = orderMap[sortField ?? 'createdAt'] ?? 'a.created_at'
-  qb.orderBy({ [orderColumn]: sortDir === 'asc' ? 'asc' : 'desc', 'a.id': 'asc' })
-  qb.limit(pageSize).offset(offset)
+  const orderColumn: LibrarySortColumn = orderMap[sortField ?? 'createdAt'] ?? 'a.created_at'
+  const sortDirection = sortDir === 'asc' ? 'asc' : 'desc'
 
   const accessContext = createAttachmentAccessContext(container)
   const deadline = Date.now() + 15_000
-  const scanned = await scanAuthorizedAttachments({
-    auth: scopedAuth, context: accessContext, partitions, offset, limit: pageSize, deadline,
-    loadBatch: (batchOffset, limit) => qb.clone().limit(limit).offset(batchOffset).getResultList(),
+  const listed = await listAuthorizedLibraryAttachments({
+    em,
+    container,
+    auth: scopedAuth,
+    scope,
+    partitions,
+    excludedEntityIds,
+    filters: {
+      search,
+      partition,
+      tags: tagList,
+    },
+    pagination: {
+      offset,
+      limit: pageSize,
+    },
+    sort: {
+      column: orderColumn,
+      dir: sortDirection,
+    },
+    context: accessContext,
+    deadline,
   })
-  const records = scanned.records
-  const total = scanned.total
-  const facetQuery = em.createQueryBuilder(Attachment, 'a').where(baseFilter).orderBy({ 'a.id': 'asc' })
-  const facets = await scanAuthorizedAttachments({
-    auth: scopedAuth, context: accessContext, partitions, limit: 0, collectTags: true, deadline,
-    loadBatch: (batchOffset, limit) => facetQuery.clone().limit(limit).offset(batchOffset).getResultList(),
-  })
-  const authorizedTags: string[] | null = facets.tags
+  const records = listed.records
+  const total = listed.total
+  const authorizedTags: string[] | null = listed.tags
   const partitionFor = indexAttachmentPartitions(partitions)
   const items = records.map((record) => {
     const metadata = readAttachmentMetadata(record.storageMetadata)
@@ -187,6 +183,20 @@ async function listAttachments(req: Request) {
 
   const totalPages = Math.max(1, Math.ceil(Number(total) / pageSize))
   const availableTags = authorizedTags ?? []
+
+  await logCrudAccess({
+    container,
+    auth: scopedAuth,
+    request: req,
+    items: enrichedItems,
+    idField: 'id',
+    resourceKind: ATTACHMENT_AUDIT_RESOURCE_KIND,
+    organizationId: organizationId ?? null,
+    tenantId: auth.tenantId,
+    query: parsed.data,
+    accessType: 'read:list',
+    fields: ['id', 'fileName', 'fileSize', 'mimeType', 'partitionCode', 'tags', 'assignments', 'content'],
+  })
 
   return NextResponse.json({
     items: enrichedItems,

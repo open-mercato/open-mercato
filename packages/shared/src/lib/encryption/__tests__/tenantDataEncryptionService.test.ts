@@ -9,6 +9,7 @@ import {
   isEncryptedPayloadShape,
 } from '../aes'
 import {
+  SCOPE_ROWS_LIMIT,
   TenantDataEncryptionService,
   parseDecryptedFieldValue,
 } from '../tenantDataEncryptionService'
@@ -601,7 +602,7 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
     const table: PolicyRow[] = [
       { entity_id: 'test:big_a', tenant_id: 'big-tenant', organization_id: null, fields_json: [{ field: 'a' }] },
       { entity_id: 'test:big_b', tenant_id: 'big-tenant', organization_id: 'org-7', fields_json: [{ field: 'b' }] },
-      ...Array.from({ length: 1_001 }, (_, index) => ({
+      ...Array.from({ length: SCOPE_ROWS_LIMIT + 1 }, (_, index) => ({
         entity_id: `test:filler_${index}`, tenant_id: 'big-tenant', organization_id: `org-${index}`, fields_json: [{ field: 'filler' }],
       })),
     ]
@@ -1644,7 +1645,7 @@ describe('TenantDataEncryptionService reads each map scope once per request', ()
   it('reads one entity at a time when the scope holds too many rows to read whole', async () => {
     const { service, em, reads } = setup([
       { entity_id: 'test:wanted', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] },
-      ...Array.from({ length: 1_001 }, (_, index) => ({
+      ...Array.from({ length: SCOPE_ROWS_LIMIT + 1 }, (_, index) => ({
         entity_id: `test:filler_${index}`, tenant_id: tenantId, organization_id: `org-${index}`, fields_json: [{ field: 'filler' }],
       })),
     ])
@@ -1653,6 +1654,75 @@ describe('TenantDataEncryptionService reads each map scope once per request', ()
     })
     expect(reads().map((read) => read.kind)).toEqual(['scope', 'entity'])
     expect(reads()[1].entityIds).toEqual(['test:wanted'])
+  })
+
+  it('keeps multi-org tenants above 1,000 active rows on a single scope read without falling back', async () => {
+    const orgCount = 26
+    const entitiesPerOrg = 85
+    const multiOrgRows: PolicyRow[] = []
+    for (let orgIndex = 0; orgIndex < orgCount; orgIndex += 1) {
+      const orgId = `org-${orgIndex}`
+      for (let entityIndex = 0; entityIndex < entitiesPerOrg; entityIndex += 1) {
+        multiOrgRows.push({
+          entity_id: `test:entity_${entityIndex}`,
+          tenant_id: tenantId,
+          organization_id: orgId,
+          fields_json: [{ field: `field_${orgIndex}_${entityIndex}` }],
+        })
+      }
+    }
+    expect(multiOrgRows.length).toBeGreaterThan(2_200)
+    expect(multiOrgRows.length).toBeLessThanOrEqual(SCOPE_ROWS_LIMIT)
+
+    const { service, em, reads } = setup(multiOrgRows)
+    await runInOwnedRequestScope(async () => {
+      const fields = await service.getEncryptedFieldNames('test:entity_0', tenantId, null, { em })
+      expect(fields).toHaveLength(orgCount)
+      expect(fields).toContain('field_0_0')
+      expect(fields).toContain(`field_${orgCount - 1}_0`)
+      await expect(service.getEncryptedFieldNames('test:entity_1', tenantId, null, { em }))
+        .resolves.toHaveLength(orgCount)
+    })
+
+    expect(reads().map((read) => read.kind)).toEqual(['scope'])
+  })
+
+  it('emits sargable scope predicates without is not distinct from across all scope combinations', async () => {
+    const { service, em, execute } = setup([
+      { entity_id: 'test:global', tenant_id: null, organization_id: null, fields_json: [{ field: 'global_secret' }] },
+      { entity_id: 'test:scoped', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'tenant_secret' }] },
+      { entity_id: 'test:scoped', tenant_id: tenantId, organization_id: organizationId, fields_json: [{ field: 'org_secret' }] },
+    ])
+
+    await runInOwnedRequestScope(async () => {
+      await expect(service.getEncryptedFieldNames('test:scoped', tenantId, null, { em }))
+        .resolves.toEqual(['tenant_secret', 'org_secret'])
+      await expect(service.getEncryptedFieldNames('test:scoped', tenantId, organizationId, { em }))
+        .resolves.toEqual(['org_secret'])
+      await expect(service.getEncryptedFieldNames('test:global', null, null, { em }))
+        .resolves.toEqual(['global_secret'])
+      await expect(service.getEncryptedFieldNames('test:global', null, organizationId, { em }))
+        .resolves.toEqual(['global_secret'])
+    })
+
+    expect(execute).toHaveBeenCalledTimes(4)
+    const calls = execute.mock.calls.map(([sql, params]) => ({
+      sql: String(sql).replace(/\s+/g, ' ').trim(),
+      params,
+    }))
+    for (const call of calls) {
+      expect(call.sql.toLowerCase()).not.toContain('is not distinct from')
+      expect(call.sql).toContain('where is_active = true and deleted_at is null')
+      expect(call.sql).toContain(`limit ${SCOPE_ROWS_LIMIT + 1}`)
+    }
+    expect(calls[0].sql).toContain('(tenant_id = ? or (tenant_id is null and organization_id is null))')
+    expect(calls[0].params).toEqual([tenantId])
+    expect(calls[1].sql).toContain('((tenant_id = ? and (organization_id = ? or organization_id is null)) or (tenant_id is null and organization_id is null))')
+    expect(calls[1].params).toEqual([tenantId, organizationId])
+    expect(calls[2].sql).toContain('and tenant_id is null')
+    expect(calls[2].params).toEqual([])
+    expect(calls[3].sql).toContain('and (tenant_id is null and (organization_id = ? or organization_id is null))')
+    expect(calls[3].params).toEqual([organizationId])
   })
 })
 

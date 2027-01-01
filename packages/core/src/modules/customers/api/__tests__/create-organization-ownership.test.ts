@@ -136,11 +136,10 @@ describe.each([
   )
 
   it('returns a generic 403 through the create route', async () => {
-    const { commandBus } = harness()
+    const { em, commandBus } = harness()
     const result = await post(request(foreignId))
-    expect(commandBus.execute).toHaveBeenCalledWith(commandId, expect.objectContaining({
-      input: expect.objectContaining({ organizationId: foreignId, tenantId }),
-    }))
+    expect(em.findOne).toHaveBeenCalledWith(Organization, { id: foreignId, tenant: tenantId, deletedAt: null })
+    expect(commandBus.execute).not.toHaveBeenCalled()
     expect(result.status).toBe(403)
     await expect(result.json()).resolves.toEqual({ error: 'Forbidden' })
   })

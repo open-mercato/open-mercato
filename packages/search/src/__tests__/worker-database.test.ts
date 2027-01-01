@@ -2,6 +2,7 @@ import { createSearchWorkerHandler } from '../modules/search/lib/worker-database
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveDeclaredDatabaseJobContext, validateDeclaredDatabaseBinding } from '@open-mercato/shared/lib/db/declarations'
 import { isDatabaseRuntimeEnabled, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/db/declarations', () => ({ resolveDeclaredDatabaseJobContext: jest.fn(), validateDeclaredDatabaseBinding: jest.fn() }))
@@ -56,4 +57,50 @@ it('retains disabled execution without identity or tenant hooks', async () => {
   expect(resolveDeclaredDatabaseJobContext).not.toHaveBeenCalled()
   expect(runWithFreshDatabaseExecutionContext).not.toHaveBeenCalled()
   expect(dispose).toHaveBeenCalledTimes(1)
+})
+
+it('binds normalized cache tenant for search jobs with DB runtime enabled and disabled, and clears outer tenant on system/untrusted jobs', async () => {
+  const secondTenantId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const observed: Array<string | null> = []
+  jest.mocked(createRequestContainer).mockImplementation(async () => {
+    observed.push(getCurrentCacheTenant())
+    return { resolve: jest.fn(), dispose: jest.fn(async () => { observed.push(getCurrentCacheTenant()) }) } as unknown as Awaited<ReturnType<typeof createRequestContainer>>
+  })
+
+  // DB runtime enabled: tenant context binds normalized lowercase UUID
+  jest.mocked(resolveDeclaredDatabaseJobContext).mockResolvedValueOnce({ kind: 'tenant', tenantId: tenantId.toUpperCase(), source: 'worker', operation: context.queueName })
+  await createSearchWorkerHandler(async () => { observed.push(getCurrentCacheTenant()) })(job, context)
+  expect(observed.splice(0)).toEqual([tenantId, tenantId, tenantId])
+
+  // DB runtime enabled: maintenance context clears outer cache tenant to null
+  jest.mocked(resolveDeclaredDatabaseJobContext).mockResolvedValueOnce({ kind: 'maintenance', tenantId: null, source: 'maintenance', operation: context.queueName })
+  await runWithCacheTenant(tenantId, async () => {
+    await createSearchWorkerHandler(async () => { observed.push(getCurrentCacheTenant()) })(job, context)
+    expect(getCurrentCacheTenant()).toBe(tenantId)
+  })
+  expect(observed.splice(0)).toEqual([null, null, null])
+
+  // DB runtime disabled: resolves trusted payload tenant, ignores metadata._tenant, fails closed on conflict
+  jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(false)
+  await runWithCacheTenant(tenantId, async () => {
+    await createSearchWorkerHandler(async () => { observed.push(getCurrentCacheTenant()) })(
+      { ...job, payload: { tenantId: secondTenantId.toUpperCase() } },
+      context,
+    )
+    await createSearchWorkerHandler(async () => { observed.push(getCurrentCacheTenant()) })(
+      { ...job, payload: {}, metadata: { _tenant: secondTenantId } },
+      context,
+    )
+    await createSearchWorkerHandler(async () => { observed.push(getCurrentCacheTenant()) })(
+      { ...job, payload: { tenantId: secondTenantId }, metadata: { tenantId } },
+      context,
+    )
+    expect(getCurrentCacheTenant()).toBe(tenantId)
+  })
+  expect(observed).toEqual([
+    secondTenantId, secondTenantId, secondTenantId,
+    null, null, null,
+    null, null, null,
+  ])
+  expect(getCurrentCacheTenant()).toBeNull()
 })

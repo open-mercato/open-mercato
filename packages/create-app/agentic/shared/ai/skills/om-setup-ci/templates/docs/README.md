@@ -28,7 +28,7 @@ The pipeline is a set of GitHub Actions jobs. Independent jobs run in parallel,
 and the `CI` job at the end collects their results.
 
 ```text
- push / PR ─► changes ─┬─► audit           (dependencies changed)
+ push / PR ─► changes ─┬─► audit           (dependencies changed, or manual run)
                        ├─► secrets
                        ├─► sast
                        ├─► workflow-lint   (.github changed, or a push)
@@ -60,8 +60,9 @@ from; for a push, the previous commit on the branch. Two things depend on it:
 - **Why:** a dependency with a known vulnerability is the cheapest security
   problem to catch and the most expensive to find in production.
 - **Fails on:** advisories at severity `__OM_AUDIT_SEVERITY__` or higher that the
-  change introduces. If the advisory database can't be reached, the job fails
-  instead of passing silently.
+  change introduces (or all non-allowlisted advisories on a manual
+  `workflow_dispatch` run, where there is no base commit). If the advisory
+  database can't be reached, the job fails instead of passing silently.
 - **Why not `yarn npm audit`:** the npm bulk-advisory endpoint currently returns
   a gzip body without a `Content-Encoding` header, which makes Yarn 4 crash
   before it evaluates anything. The script runs the same check and decompresses

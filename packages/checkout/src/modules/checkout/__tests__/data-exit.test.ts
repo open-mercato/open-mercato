@@ -119,7 +119,7 @@ describe('checkout data-exit GDPR return declaration', () => {
   it('covers 100% of checkout ORM entities and snapshot tables with direct scope columns, column parity, and safe policies', () => {
     const { entities, snapshotTables } = loadCheckoutOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(6)
+    expect(entities).toHaveLength(7)
 
     const declaredEntities = checkoutDataExit.gdprReturn?.entities ?? {}
     const excludedEntities = checkoutDataExit.exclude ?? {}

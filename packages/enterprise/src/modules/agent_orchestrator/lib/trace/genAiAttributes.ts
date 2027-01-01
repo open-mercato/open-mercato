@@ -80,6 +80,16 @@ export const OM_LLM_ATTRIBUTES = {
   paramsIgnored: 'om.params.ignored',
   /** Optional runner-classified step role (e.g. `structured_output_repair`). */
   stepKind: 'om.step.kind',
+  /** Non-PII input attachment telemetry (never echoes filenames or raw bytes). */
+  inputAttachmentsCount: 'om.input.attachments.count',
+  inputAttachmentsTotalBytes: 'om.input.attachments.total_bytes',
+  inputAttachmentsMediaTypes: 'om.input.attachments.media_types',
+  inputAttachmentsDigests: 'om.input.attachments.digests',
+} as const
+
+export const OM_EVAL_ATTRIBUTES = {
+  assertionKey: 'om.eval.assertion_key',
+  samples: 'om.eval.samples',
 } as const
 
 /** Call settings a provider can drop with an `unsupported` warning; names match the AI SDK `feature` values. */

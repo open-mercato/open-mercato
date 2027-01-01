@@ -33,7 +33,7 @@ import type {
 
 const requestBoundFields = [
   'tenantId', 'organizationId', 'submissionId', 'actorId', 'subjectId', 'subjectType',
-  'formKey', 'initialRole', 'pinnedVersionId', 'startedBy', 'savedBy', 'submittedBy',
+  'formKey', 'initialRole', 'pinnedVersionId', 'distributionId', 'startedBy', 'savedBy', 'submittedBy',
   'submittedByPortalCustomer', 'reopenedBy', 'assignedBy', 'revokedBy',
 ]
 

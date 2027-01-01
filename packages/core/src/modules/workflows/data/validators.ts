@@ -16,6 +16,7 @@ import {
   WORKFLOW_START_FIXTURES_MAX_COUNT,
   WORKFLOW_START_FIXTURE_NAME_MAX,
 } from '../lib/start-fixtures'
+import { workflowApiMocksInputSchema } from '../lib/api-mock-schemas'
 import '../lib/activity-registry-bootstrap'
 import { activityTypeIds } from '../lib/activity-registry'
 import {
@@ -1452,9 +1453,11 @@ export const WORKFLOW_TEST_STEP_MAX_BYTES = 1_048_576
 
 export const testWorkflowStepInputSchema = z.object({
   stepId: z.string().min(1).optional(),
+  activityId: z.string().min(1).optional(),
   activityType: z.string().min(1),
   config: z.record(z.string(), z.unknown()),
   context: z.record(z.string(), z.unknown()).default({}),
+  apiMocks: workflowApiMocksInputSchema.optional(),
 }).strict()
 
 export const testWorkflowStepWriteSchema = testWorkflowStepInputSchema.extend({

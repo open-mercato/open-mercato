@@ -27,6 +27,7 @@ import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromePr
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { runClientBulkOperation } from '@open-mercato/ui/backend/utils/clientBulkOperation'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { formatRelativeTime } from '@open-mercato/shared/lib/time'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { Plus } from 'lucide-react'
@@ -90,6 +91,11 @@ type ClaimsStatsResponse = {
   ok?: boolean
   result?: ClaimsStats
   error?: string
+}
+
+type FeatureCheckResponse = {
+  ok?: boolean
+  granted?: string[]
 }
 
 type ClaimsTabCounts = Partial<Record<'all' | 'mine' | 'attention' | 'review' | 'goods' | 'resolved', number>>
@@ -363,7 +369,51 @@ export default function WarrantyClaimsPage() {
   const [statsError, setStatsError] = React.useState(false)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [assignDialog, setAssignDialog] = React.useState<AssignDialogState>(null)
+  const [featureAccess, setFeatureAccess] = React.useState({
+    claimCreate: false,
+    claimManage: false,
+  })
   const urlQueryRef = React.useRef(searchParams.toString())
+
+  React.useEffect(() => {
+    let cancelled = false
+    setFeatureAccess({ claimCreate: false, claimManage: false })
+    void apiCall<FeatureCheckResponse>(
+      '/api/auth/feature-check',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          features: [
+            'warranty_claims.claim.create',
+            'warranty_claims.claim.manage',
+          ],
+        }),
+      },
+      { fallback: { ok: false, granted: [] } },
+    )
+      .then((call) => {
+        if (cancelled) return
+        if (!call.ok) {
+          setFeatureAccess({ claimCreate: false, claimManage: false })
+          return
+        }
+        const granted = Array.isArray(call.result?.granted) ? call.result.granted : []
+        const allGranted = call.result?.ok === true
+        setFeatureAccess({
+          claimCreate: allGranted || hasFeature(granted, 'warranty_claims.claim.create'),
+          claimManage: allGranted || hasFeature(granted, 'warranty_claims.claim.manage'),
+        })
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFeatureAccess({ claimCreate: false, claimManage: false })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [scopeVersion])
 
   const mutationContextId = 'warranty-claims-list'
   const { runMutation, retryLastMutation } = useGuardedMutation<{
@@ -802,6 +852,12 @@ export default function WarrantyClaimsPage() {
     })
   }, [])
 
+  React.useEffect(() => {
+    if (!featureAccess.claimManage && assignDialog !== null) {
+      closeAssignDialog(false)
+    }
+  }, [assignDialog, closeAssignDialog, featureAccess.claimManage])
+
   const assignFields = React.useMemo<CrudField[]>(() => [
     {
       id: 'assigneeUserId',
@@ -814,41 +870,44 @@ export default function WarrantyClaimsPage() {
     },
   ], [assignSeedOptions, loadAssignableStaffOptions, t])
 
-  const bulkActions = React.useMemo<BulkAction<ClaimRow>[]>(() => [
-    {
-      id: 'bulk-assign',
-      label: t('warranty_claims.bulk.assign', 'Assign selected'),
-      onExecute: (selectedRows) => new Promise<false | { ok: true; affectedCount?: number }>((resolve) => {
-        if (!selectedRows.length) {
-          resolve(false)
-          return
-        }
-        setAssignDialog({ mode: 'bulk', rows: selectedRows, resolve })
-      }),
-    },
-    {
-      id: 'bulk-start-review',
-      label: t('warranty_claims.bulk.startReview', 'Start review for selected'),
-      onExecute: async (selectedRows) => {
-        if (!selectedRows.length) return false
-        return runBulkStartReview(selectedRows)
+  const bulkActions = React.useMemo<BulkAction<ClaimRow>[]>(() => {
+    if (!featureAccess.claimManage) return []
+    return [
+      {
+        id: 'bulk-assign',
+        label: t('warranty_claims.bulk.assign', 'Assign selected'),
+        onExecute: (selectedRows) => new Promise<false | { ok: true; affectedCount?: number }>((resolve) => {
+          if (!selectedRows.length) {
+            resolve(false)
+            return
+          }
+          setAssignDialog({ mode: 'bulk', rows: selectedRows, resolve })
+        }),
       },
-    },
-    {
-      id: 'bulk-cancel',
-      label: t('warranty_claims.bulk.cancel', 'Cancel selected'),
-      destructive: true,
-      onExecute: async (selectedRows) => {
-        if (!selectedRows.length) return false
-        const confirmed = await confirm({
-          title: t('warranty_claims.bulk.cancelTitle', 'Cancel selected claims?'),
-          variant: 'destructive',
-        })
-        if (!confirmed) return false
-        return runBulkCancel(selectedRows)
+      {
+        id: 'bulk-start-review',
+        label: t('warranty_claims.bulk.startReview', 'Start review for selected'),
+        onExecute: async (selectedRows) => {
+          if (!selectedRows.length) return false
+          return runBulkStartReview(selectedRows)
+        },
       },
-    },
-  ], [confirm, runBulkCancel, runBulkStartReview, t])
+      {
+        id: 'bulk-cancel',
+        label: t('warranty_claims.bulk.cancel', 'Cancel selected'),
+        destructive: true,
+        onExecute: async (selectedRows) => {
+          if (!selectedRows.length) return false
+          const confirmed = await confirm({
+            title: t('warranty_claims.bulk.cancelTitle', 'Cancel selected claims?'),
+            variant: 'destructive',
+          })
+          if (!confirmed) return false
+          return runBulkCancel(selectedRows)
+        },
+      },
+    ]
+  }, [confirm, featureAccess.claimManage, runBulkCancel, runBulkStartReview, t])
 
   const applyOverdueFilter = React.useCallback(() => {
     setFilterValues((current) => {
@@ -1057,14 +1116,14 @@ export default function WarrantyClaimsPage() {
               onRefresh: reload,
               isRefreshing: loading,
             }}
-            actions={(
+            actions={featureAccess.claimCreate ? (
               <Button asChild>
                 <Link href="/backend/warranty_claims/create">
                   <Plus className="size-4" aria-hidden />
                   {t('warranty_claims.list.actions.new')}
                 </Link>
               </Button>
-            )}
+            ) : undefined}
             columns={columns}
             columnChooser={{ auto: true }}
             data={rows}
@@ -1125,52 +1184,56 @@ export default function WarrantyClaimsPage() {
                     label: t('warranty_claims.list.actions.openInNewTab', 'Open in new tab'),
                     onSelect: () => window.open(`/backend/warranty_claims/${row.id}`, '_blank', 'noopener'),
                   },
-                  {
-                    id: 'assign',
-                    label: t('warranty_claims.list.actions.assign'),
-                    onSelect: () => setAssignDialog({ mode: 'single', rows: [row] }),
-                  },
-                  ...(Boolean(currentUserId) && row.assigneeUserId !== currentUserId
-                    ? [{
-                      id: 'assign-to-me',
-                      label: t('warranty_claims.list.actions.assignToMe', 'Assign to me'),
-                      onSelect: () => {
-                        void runClaimAction(
-                          row,
-                          'assign-to-me',
-                          '/api/warranty_claims/assign',
-                          { id: row.id, assigneeUserId: currentUserId },
-                          'warranty_claims.list.flash.assigned',
-                        )
+                  ...(featureAccess.claimManage
+                    ? [
+                      {
+                        id: 'assign',
+                        label: t('warranty_claims.list.actions.assign'),
+                        onSelect: () => setAssignDialog({ mode: 'single', rows: [row] }),
                       },
-                    }]
+                      ...(Boolean(currentUserId) && row.assigneeUserId !== currentUserId
+                        ? [{
+                          id: 'assign-to-me',
+                          label: t('warranty_claims.list.actions.assignToMe', 'Assign to me'),
+                          onSelect: () => {
+                            void runClaimAction(
+                              row,
+                              'assign-to-me',
+                              '/api/warranty_claims/assign',
+                              { id: row.id, assigneeUserId: currentUserId },
+                              'warranty_claims.list.flash.assigned',
+                            )
+                          },
+                        }]
+                        : []),
+                      ...(row.status === 'submitted'
+                        ? [{
+                          id: 'start-review',
+                          label: t('warranty_claims.list.actions.startReview', 'Start review'),
+                          onSelect: () => {
+                            void runClaimAction(
+                              row,
+                              'start-review',
+                              '/api/warranty_claims/transition',
+                              { id: row.id, toStatus: 'in_review' },
+                              'warranty_claims.list.flash.reviewStarted',
+                              'Review started.',
+                            )
+                          },
+                        }]
+                        : []),
+                      ...(CANCEL_BLOCKED_STATUSES.has(String(row.status ?? ''))
+                        ? []
+                        : [{
+                          id: 'cancel',
+                          label: t('warranty_claims.list.actions.cancel'),
+                          destructive: true,
+                          onSelect: () => {
+                            void handleCancel(row)
+                          },
+                        }]),
+                    ]
                     : []),
-                  ...row.status === 'submitted'
-                    ? [{
-                      id: 'start-review',
-                      label: t('warranty_claims.list.actions.startReview', 'Start review'),
-                      onSelect: () => {
-                        void runClaimAction(
-                          row,
-                          'start-review',
-                          '/api/warranty_claims/transition',
-                          { id: row.id, toStatus: 'in_review' },
-                          'warranty_claims.list.flash.reviewStarted',
-                          'Review started.',
-                        )
-                      },
-                    }]
-                    : [],
-                  ...CANCEL_BLOCKED_STATUSES.has(String(row.status ?? ''))
-                    ? []
-                    : [{
-                      id: 'cancel',
-                      label: t('warranty_claims.list.actions.cancel'),
-                      destructive: true,
-                      onSelect: () => {
-                        void handleCancel(row)
-                      },
-                    }],
                 ]}
               />
             )}
@@ -1178,8 +1241,8 @@ export default function WarrantyClaimsPage() {
               <ListEmptyState
                 title={t('warranty_claims.list.empty.title')}
                 description={t('warranty_claims.list.empty.description')}
-                createHref="/backend/warranty_claims/create"
-                createLabel={t('warranty_claims.list.actions.new')}
+                createHref={featureAccess.claimCreate ? '/backend/warranty_claims/create' : undefined}
+                createLabel={featureAccess.claimCreate ? t('warranty_claims.list.actions.new') : undefined}
               />
             )}
             pagination={{
@@ -1193,7 +1256,7 @@ export default function WarrantyClaimsPage() {
           />
         </WarrantyWorkspace>
       </PageBody>
-      <Dialog open={assignDialog !== null} onOpenChange={(open) => { if (!open) closeAssignDialog(false) }}>
+      <Dialog open={featureAccess.claimManage && assignDialog !== null} onOpenChange={(open) => { if (!open) closeAssignDialog(false) }}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>{assignDialogTitle}</DialogTitle>
@@ -1205,7 +1268,7 @@ export default function WarrantyClaimsPage() {
             initialValues={{ assigneeUserId: assignInitialAssignee }}
             submitLabel={t('warranty_claims.form.submit')}
             onSubmit={async (values) => {
-              if (!assignDialog) return
+              if (!assignDialog || !featureAccess.claimManage) return
               const assigneeUserId = normalizeAssigneeValue(values.assigneeUserId)
               if (assignDialog.mode === 'bulk') {
                 const result = await runBulkAssign(assignDialog.rows, assigneeUserId)

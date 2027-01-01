@@ -21,12 +21,38 @@ export function afterCustomerGroupCommit(ctx: CommandRuntimeContext, publish: ()
   return publish()
 }
 
-export async function assertCustomerGroupReplayFeature(ctx: CommandRuntimeContext, feature: string): Promise<void> {
+export async function assertCustomerGroupReplayFeature(
+  ctx: CommandRuntimeContext,
+  feature: string,
+  options?: {
+    tenantId?: string | null
+    organizationId?: string | null
+    tenantWide?: boolean
+  },
+): Promise<void> {
+  if (ctx.systemActor === true && !ctx.auth) return
   const rbac = ctx.container.resolve<RbacService>('rbacService')
-  if (ctx.auth && await rbac.userHasAllFeaturesWithEntityManager(writeManager(ctx), ctx.auth.sub, [feature], {
-    tenantId: ctx.auth.tenantId ?? null,
-    organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
-  })) return
+  if (ctx.auth) {
+    const tenantId = options?.tenantId !== undefined ? options.tenantId : (ctx.auth.tenantId ?? null)
+    if (options?.tenantWide) {
+      const access = typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function'
+        ? await rbac.resolveFeatureOrganizationAccessWithEntityManager(writeManager(ctx), ctx.auth.sub, [feature], {
+          tenantId,
+        })
+        : await rbac.resolveFeatureOrganizationAccess(ctx.auth.sub, [feature], {
+          tenantId,
+        })
+      if (access?.unrestricted === true) return
+    } else {
+      const organizationId = options?.organizationId !== undefined
+        ? options.organizationId
+        : (ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null)
+      if (await rbac.userHasAllFeaturesWithEntityManager(writeManager(ctx), ctx.auth.sub, [feature], {
+        tenantId,
+        organizationId,
+      })) return
+    }
+  }
   const { translate } = await resolveTranslations()
   throw new CrudHttpError(403, { error: translate('customer_groups.errors.forbidden', 'Forbidden') })
 }

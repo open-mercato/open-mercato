@@ -3,6 +3,7 @@ import {
   evalSetImportFormatFromName,
   peekEvalSetAgentId,
   peekEvalSetFileOnlyFields,
+  peekEvalSetMocks,
   readDowngradedAssertionKeys,
   readEvalSetImportResponse,
 } from '../components/evalSetImport'
@@ -38,7 +39,7 @@ describe('eval-set import/export UI helpers', () => {
   })
 
   describe('peekEvalSetFileOnlyFields', () => {
-    it('detects file-only fixtures and mocks in JSON and YAML text', () => {
+    it('detects file-only fixtures, and lists mocked tools, in JSON and YAML text', () => {
       const json = JSON.stringify({
         agentId: 'sales.quoter',
         cases: [
@@ -49,8 +50,8 @@ describe('eval-set import/export UI helpers', () => {
       })
       expect(peekEvalSetFileOnlyFields(json, 'json')).toEqual({
         fixtures: ['case-f'],
-        mocks: ['case-m'],
       })
+      expect(peekEvalSetMocks(json, 'json')).toEqual([{ caseKey: 'case-m', tools: ['x'] }])
 
       const yaml = [
         'agentId: sales.quoter',
@@ -66,14 +67,14 @@ describe('eval-set import/export UI helpers', () => {
       ].join('\n')
       expect(peekEvalSetFileOnlyFields(yaml, 'yaml')).toEqual({
         fixtures: ['yaml-both'],
-        mocks: ['yaml-both'],
       })
+      expect(peekEvalSetMocks(yaml, 'yaml')).toEqual([{ caseKey: 'yaml-both', tools: ['x'] }])
     })
 
     it('returns empty lists for invalid, empty, or alias-containing text', () => {
-      expect(peekEvalSetFileOnlyFields('', 'auto')).toEqual({ fixtures: [], mocks: [] })
-      expect(peekEvalSetFileOnlyFields('{bad', 'json')).toEqual({ fixtures: [], mocks: [] })
-      expect(peekEvalSetFileOnlyFields('base: &a x\ncases: *a\n', 'yaml')).toEqual({ fixtures: [], mocks: [] })
+      expect(peekEvalSetFileOnlyFields('', 'auto')).toEqual({ fixtures: [] })
+      expect(peekEvalSetFileOnlyFields('{bad', 'json')).toEqual({ fixtures: [] })
+      expect(peekEvalSetFileOnlyFields('base: &a x\ncases: *a\n', 'yaml')).toEqual({ fixtures: [] })
     })
   })
 
@@ -100,7 +101,7 @@ describe('eval-set import/export UI helpers', () => {
           created: { cases: 1, assertions: 0 },
           updated: { cases: 0, assertions: 0 },
           unchanged: { cases: 0, assertions: 0 },
-          omitted: { fixtures: ['case-1'], mocks: [] },
+          omitted: { fixtures: ['case-1'] },
           warnings: [{ code: 'fixtures_omitted', caseKeys: ['case-1'], message: 'fixtures omitted' }],
         }),
       ).toEqual({
@@ -109,7 +110,7 @@ describe('eval-set import/export UI helpers', () => {
         created: { cases: 1, assertions: 0 },
         updated: { cases: 0, assertions: 0 },
         unchanged: { cases: 0, assertions: 0 },
-        omitted: { fixtures: ['case-1'], mocks: [] },
+        omitted: { fixtures: ['case-1'] },
         warnings: [{ code: 'fixtures_omitted', caseKeys: ['case-1'], message: 'fixtures omitted' }],
       })
     })
