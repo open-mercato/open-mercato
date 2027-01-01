@@ -292,10 +292,14 @@ describe('ElevenLabs staff routes — authorized org scope enforcement', () => {
       .mockResolvedValueOnce({ selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT })
       .mockResolvedValueOnce({ selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null, tenantId: TENANT })
 
-    const delRes = await deleteBindings(makeReq('DELETE', `https://om.example.com/api/elevenlabs/bindings?id=${BINDING_ID}`))
+    const delRes = await deleteBindings(
+      makeReq('DELETE', `https://om.example.com/api/elevenlabs/bindings?id=${BINDING_ID}`, {
+        cookie: 'om_selected_org=; session=abc',
+      }),
+    )
     expect(delRes.status).toBe(200)
     expect(mockCrudDelete).toHaveBeenCalledTimes(1)
     const forwardedDel = (mockCrudDelete.mock.calls[0] as unknown as [Request])[0]
-    expect(forwardedDel.headers.get('cookie')).toContain(`om_selected_org=${ORG_A}`)
+    expect(forwardedDel.headers.get('cookie')).toBe(`session=abc; om_selected_org=${ORG_A}`)
   })
 })

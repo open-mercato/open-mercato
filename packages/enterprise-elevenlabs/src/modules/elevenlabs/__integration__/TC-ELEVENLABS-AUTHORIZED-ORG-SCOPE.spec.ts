@@ -213,6 +213,11 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
         name: `QA ElevenLabs OrgC ${stamp}`,
       })
       cleanup.organizationIds.push(orgC)
+      const orgSuperadminHome = await createOrganizationFixture(request, superadminToken, {
+        tenantId,
+        name: `QA ElevenLabs IsolatedSA ${stamp}`,
+      })
+      cleanup.organizationIds.push(orgSuperadminHome)
 
       await configureElevenLabsInOrg(request, superadminToken, orgA, {
         apiKey,
@@ -277,6 +282,22 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
       const roleHomeNonElevenLabs = await createScopedRole('home-non-el', ['directory.organizations.view'], [orgA])
       const roleOrgBElevenLabs = await createScopedRole('orgb-el', elevenLabsFeatures, [orgB])
       const roleEmptyScope = await createScopedRole('empty-el', elevenLabsFeatures, [])
+      const roleIsolatedSuperadmin = await createRoleFixture(request, superadminToken, {
+        tenantId,
+        name: `qa-el-scope-superadmin-${stamp}`,
+      })
+      cleanup.roleIds.push(roleIsolatedSuperadmin)
+      const superadminRoleAclRes = await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
+        token: superadminToken,
+        data: {
+          roleId: roleIsolatedSuperadmin,
+          tenantId,
+          isSuperAdmin: true,
+          features: [],
+          organizations: null,
+        },
+      })
+      expect(superadminRoleAclRes.status(), 'setting isolated superadmin role ACL should return 200').toBe(200)
 
       // userOrgBOnly has home orgA (without elevenlabs features) and elevenlabs features ONLY in orgB.
       const userOrgBOnly = await createScopedUser('orgb-only', orgA, [roleHomeNonElevenLabs, roleOrgBElevenLabs])
@@ -284,6 +305,7 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
       // no-cookie request passes dispatcher ACL via allowedIds[0] (orgB) and hits the route's fail-closed 400.
       const userOnlyOrgB = await createScopedUser('only-orgb', orgA, [roleOrgBElevenLabs])
       const userEmptyScope = await createScopedUser('empty-scope', orgA, [roleEmptyScope])
+      const isolatedSuperadmin = await createScopedUser('isolated-superadmin', orgSuperadminHome, [roleIsolatedSuperadmin])
 
       // 1. Valid Org B requests succeed and stay strictly isolated from Org A.
       const statusOrgB = await apiRequestWithSelectedOrg(request, 'GET', STATUS_PATH, {
@@ -549,35 +571,43 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
       })
 
       // 5b. Superadmin without om_selected_org cookie continues to work against its validated home org on CRUD writes.
-      const { orgId: superadminHomeOrgId } = getTokenContext(superadminToken)
-      if (superadminHomeOrgId) {
-        await configureElevenLabsInOrg(request, superadminToken, superadminHomeOrgId, {
-          apiKey,
-          region: 'default',
-          testApiBaseUrl: fake.baseUrl,
+      //     Uses an isolated superadmin with a test-owned home org so shared superadmin org settings are never touched.
+      const { organizationId: isolatedSuperadminHomeOrgId } = getTokenContext(isolatedSuperadmin.token)
+      expectId(isolatedSuperadminHomeOrgId, 'isolated superadmin home organizationId')
+      expect(isolatedSuperadminHomeOrgId, 'isolated superadmin home org should match fixture org').toBe(orgSuperadminHome)
+      await configureElevenLabsInOrg(request, superadminToken, isolatedSuperadminHomeOrgId, {
+        apiKey,
+        region: 'default',
+        testApiBaseUrl: fake.baseUrl,
+      })
+      cleanup.configuredOrgIds.push(isolatedSuperadminHomeOrgId)
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const saCreate = await apiRequest(isolated, 'POST', BINDINGS_PATH, {
+          token: isolatedSuperadmin.token,
+          data: { key: `sa-home-${stamp}`, name: `SA Home ${stamp}`, remoteAgentId },
         })
-        cleanup.configuredOrgIds.push(superadminHomeOrgId)
-        await withCredentialIsolatedRequest(async (isolated) => {
-          const saCreate = await apiRequest(isolated, 'POST', BINDINGS_PATH, {
-            token: superadminToken,
-            data: { key: `sa-home-${stamp}`, name: `SA Home ${stamp}`, remoteAgentId },
-          })
-          expect(saCreate.status(), 'superadmin no-cookie POST /bindings should return 201').toBe(201)
-          const saBindingId = expectId((await readJsonSafe<{ id?: string }>(saCreate))?.id, 'superadmin binding id')
-          cleanup.bindings.push({ id: saBindingId, organizationId: superadminHomeOrgId })
+        expect(saCreate.status(), 'superadmin no-cookie POST /bindings should return 201').toBe(201)
+        const saBindingId = expectId((await readJsonSafe<{ id?: string }>(saCreate))?.id, 'superadmin binding id')
+        cleanup.bindings.push({ id: saBindingId, organizationId: isolatedSuperadminHomeOrgId })
+        expect(await readBindingInOrg(request, superadminToken, isolatedSuperadminHomeOrgId, saBindingId)).not.toBeNull()
+        expect(await readBindingInOrg(request, superadminToken, orgA, saBindingId)).toBeNull()
 
-          const saUpdate = await apiRequest(isolated, 'PUT', BINDINGS_PATH, {
-            token: superadminToken,
-            data: { id: saBindingId, name: `SA Home Renamed ${stamp}` },
-          })
-          expect(saUpdate.status(), 'superadmin no-cookie PUT /bindings should return 200').toBe(200)
-
-          const saDelete = await apiRequest(isolated, 'DELETE', `${BINDINGS_PATH}?id=${encodeURIComponent(saBindingId)}`, {
-            token: superadminToken,
-          })
-          expect(saDelete.status(), 'superadmin no-cookie DELETE /bindings should return 200').toBe(200)
+        const saRenamed = `SA Home Renamed ${stamp}`
+        const saUpdate = await apiRequest(isolated, 'PUT', BINDINGS_PATH, {
+          token: isolatedSuperadmin.token,
+          data: { id: saBindingId, name: saRenamed },
         })
-      }
+        expect(saUpdate.status(), 'superadmin no-cookie PUT /bindings should return 200').toBe(200)
+        expect((await readBindingInOrg(request, superadminToken, isolatedSuperadminHomeOrgId, saBindingId))?.name).toBe(
+          saRenamed,
+        )
+
+        const saDelete = await apiRequest(isolated, 'DELETE', `${BINDINGS_PATH}?id=${encodeURIComponent(saBindingId)}`, {
+          token: isolatedSuperadmin.token,
+        })
+        expect(saDelete.status(), 'superadmin no-cookie DELETE /bindings should return 200').toBe(200)
+        expect(await readBindingInOrg(request, superadminToken, isolatedSuperadminHomeOrgId, saBindingId)).toBeNull()
+      })
 
       // 6. Empty organization scope user is denied with 403.
       await withCredentialIsolatedRequest(async (isolated) => {

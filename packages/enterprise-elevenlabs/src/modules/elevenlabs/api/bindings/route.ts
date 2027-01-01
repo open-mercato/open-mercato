@@ -197,7 +197,13 @@ async function forwardWithSelectedOrganization(req: Request, organizationId: str
   const headers = new Headers(req.headers)
   const existingCookie = headers.get('cookie')
   const selectedCookie = `${SELECTED_ORGANIZATION_COOKIE}=${encodeURIComponent(organizationId)}`
-  headers.set('cookie', existingCookie ? `${existingCookie}; ${selectedCookie}` : selectedCookie)
+  const preservedCookies = existingCookie
+    ? existingCookie
+        .split(';')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0 && !part.startsWith(`${SELECTED_ORGANIZATION_COOKIE}=`))
+    : []
+  headers.set('cookie', [...preservedCookies, selectedCookie].join('; '))
   const method = req.method.toUpperCase()
   const body = method !== 'GET' && method !== 'HEAD' ? await req.arrayBuffer() : undefined
   const forwarded = new Request(req.url, {
