@@ -141,6 +141,9 @@ export const updateWebSearchSettingsCommand: CommandHandler<
 > = {
   id: UPDATE_WEB_SEARCH_SETTINGS_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.manage'],
+  },
   async execute(rawInput, ctx) {
     const input = updateWebSearchSettingsSchema.parse(rawInput)
     assertTenantMatchesActor(ctx, input.tenantId)

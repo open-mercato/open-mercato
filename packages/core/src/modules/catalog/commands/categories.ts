@@ -28,6 +28,7 @@ import {
   lockCategoryHierarchyForOrganization,
   rebuildCategoryHierarchyForOrganization,
 } from '../lib/categoryHierarchy'
+import { nextCatalogVersion } from '../lib/recordVersion'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { E } from '#generated/entities.ids.generated'
@@ -209,6 +210,7 @@ function categorySeedFromSnapshot(snapshot: CategorySnapshot): Record<string, un
 
 const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: string }> = {
   id: 'catalog.categories.create',
+  replayAuthorization: { features: ['catalog.categories.manage'] },
   async execute(input, ctx) {
     const { parsed, custom } = parseWithCustomFields(categoryCreateSchema, input)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -386,6 +388,7 @@ async function translateCategoryNotFound(): Promise<string> {
 
 const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: string }> = {
   id: 'catalog.categories.update',
+  replayAuthorization: { features: ['catalog.categories.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Category id is required')
@@ -455,6 +458,9 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
             record.description = parsed.description?.trim()?.length ? parsed.description.trim() : null
           }
           if (parsed.isActive !== undefined) record.isActive = parsed.isActive
+          if (custom && Object.keys(custom).length > 0) {
+            record.updatedAt = record.updatedAt instanceof Date ? nextCatalogVersion(record.updatedAt) : new Date()
+          }
         },
         async () => {
           if (record.parentId && record.parentId !== previousParentId) {
@@ -568,6 +574,9 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
             record.deletedAt = null
           }
           restoredRecord = record
+          if (Object.keys(resetValues).length > 0) {
+            restoredRecord.updatedAt = restoredRecord.updatedAt instanceof Date ? nextCatalogVersion(restoredRecord.updatedAt) : new Date()
+          }
           parentRestored = !!restoredRecord.parentId && restoredRecord.parentId !== currentParentId
         },
         async () => {
@@ -607,6 +616,7 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
 
 const deleteCategoryCommand: CommandHandler<{ id?: string }, { categoryId: string }> = {
   id: 'catalog.categories.delete',
+  replayAuthorization: { features: ['catalog.categories.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Category id is required')

@@ -162,6 +162,17 @@ describe('createInitialProductFormValues', () => {
     const values = createInitialProductFormValues()
     expect(values.variants).toHaveLength(1)
     expect(values.variants[0].isDefault).toBe(true)
+    expect(values.variants[0].title).toBe('Default variant')
+  })
+
+  it('uses a localized defaultVariantTitle when provided and falls back on blank input', () => {
+    const localized = createInitialProductFormValues({ defaultVariantTitle: '  Domyślny wariant  ' })
+    expect(localized.variants).toHaveLength(1)
+    expect(localized.variants[0].isDefault).toBe(true)
+    expect(localized.variants[0].title).toBe('Domyślny wariant')
+
+    const blank = createInitialProductFormValues({ defaultVariantTitle: '   ' })
+    expect(blank.variants[0].title).toBe('Default variant')
   })
 
   it('generates a unique mediaDraftId per call', () => {

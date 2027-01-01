@@ -1,12 +1,22 @@
+import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { enforceIpRateLimit, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { resolveChannelCredentials, type ChannelCredentialsService } from '@open-mercato/core/modules/communication_channels/lib/channel-credentials'
+import {
+  acquireUntrustedAdmission,
+  buildWebhookVerificationFingerprint,
+  chargeUnverifiedFailure,
+  rewardUntrustedAdmission,
+  type UntrustedAdmissionScope,
+} from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
 import { discordCredentialsSchema } from '../../lib/credentials'
 import { DISCORD_MESSAGE_FLAG_EPHEMERAL } from '../../lib/discord-rest'
 import type { DispatchableInteraction } from '../../lib/interactions-dispatch'
@@ -56,26 +66,112 @@ export const metadata = {
   // the same path the folder derives, so the pin documents the contract instead
   // of overriding it.
   path: '/channel_discord/interactions',
+  // Rate limiting is enforced inside the handler (not in the dispatcher) so
+  // that at RATE_LIMIT_TRUST_PROXY_DEPTH=0 unsigned traffic cannot exhaust a
+  // shared `global` bucket and block valid Ed25519-signed Discord calls.
   POST: {
     requireAuth: false,
-    // Unauthenticated by design. Unsigned traffic is now rejected before any
-    // candidate is loaded, so this bounds the residual case: a caller who does
-    // present well-formed, fresh headers and drives the narrowed candidate load
-    // repeatedly before the signature gate rejects them.
-    rateLimit: { points: 120, duration: 60, keyPrefix: 'discord_interactions' },
   },
 }
 
+const discordInteractionsIpRateLimitConfig = {
+  points: 120,
+  duration: 60,
+  keyPrefix: 'discord_interactions',
+}
+
+const discordInteractionsUnverifiedRateLimitConfig = {
+  points: 120,
+  duration: 60,
+  keyPrefix: 'discord_interactions:unverified',
+}
+
+const discordInteractionsUntrustedAdmissionRateLimitConfig = {
+  points: 10,
+  duration: 10,
+  keyPrefix: 'discord_interactions:admission',
+}
+
+const discordInteractionsVerifiedRateLimitConfig = {
+  points: 120,
+  duration: 60,
+  keyPrefix: 'discord_interactions:verified',
+}
+
+const DISCORD_INTERACTIONS_ADMISSION_SCOPE: UntrustedAdmissionScope = {
+  namespace: 'channel_discord',
+  scopeKey: 'interactions',
+  unverifiedConfig: discordInteractionsUnverifiedRateLimitConfig,
+  admissionConfig: discordInteractionsUntrustedAdmissionRateLimitConfig,
+  telemetryModule: 'channel_discord',
+  telemetryCode: 'channel_discord.interactions_rate_limit_failed',
+}
+
+type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
+
+function buildVerifiedDiscordChannelBucketKey(channel: InteractionCandidate): string {
+  return createHash('sha256')
+    .update(JSON.stringify([channel.tenantId, channel.organizationId ?? '', channel.channelId]))
+    .digest('hex')
+}
+
+async function checkDiscordInteractionsIpRateLimit(
+  container: RequestContainer,
+  req: Request,
+): Promise<NextResponse | null> {
+  return enforceIpRateLimit(req, discordInteractionsIpRateLimitConfig, {
+    container,
+    key: (clientIp) => clientIp,
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'channel_discord',
+    telemetryCode: 'channel_discord.interactions_rate_limit_failed',
+  })
+}
+
+async function checkVerifiedDiscordInteractionRateLimit(
+  container: RequestContainer,
+  req: Request,
+  channel: InteractionCandidate,
+): Promise<NextResponse | null> {
+  return enforceIpRateLimit(req, discordInteractionsVerifiedRateLimitConfig, {
+    container,
+    key: (clientIp) => (clientIp ? null : buildVerifiedDiscordChannelBucketKey(channel)),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'channel_discord',
+    telemetryCode: 'channel_discord.interactions_rate_limit_failed',
+  })
+}
+
+class DiscordInteractionLookupError extends Error {
+  constructor(cause: unknown) {
+    super('Failed to load Discord interaction candidates', { cause })
+    this.name = 'DiscordInteractionLookupError'
+  }
+}
+
 export async function POST(req: Request): Promise<Response> {
+  const container = await createRequestContainer()
+  const ipRateLimitResponse = await checkDiscordInteractionsIpRateLimit(container, req)
+  if (ipRateLimitResponse) return ipRateLimitResponse
+
   const signatureHex = req.headers.get('x-signature-ed25519')
   const timestamp = req.headers.get('x-signature-timestamp')
 
   // Screened here as well as inside `resolveDiscordInteraction` so that unsigned,
-  // malformed or stale traffic returns before the dictionary load below — this
-  // route is unauthenticated, so everything decidable from the request alone
-  // stays ahead of every other cost.
+  // malformed or stale traffic returns before body reads and candidate loads —
+  // this route is unauthenticated, so everything decidable from headers alone
+  // stays ahead of every other cost and never consumes under-pressure admission.
   const screened = screenInteractionRequest({ signatureHex, timestamp })
-  if (screened) return NextResponse.json(screened.body, { status: screened.status })
+  if (screened) {
+    const unverifiedRateLimitResponse = await chargeUnverifiedFailure(
+      container,
+      req,
+      DISCORD_INTERACTIONS_ADMISSION_SCOPE,
+      null,
+    )
+    if (unverifiedRateLimitResponse) return unverifiedRateLimitResponse
+    return NextResponse.json(screened.body, { status: screened.status })
+  }
 
   let rawBody: string
   try {
@@ -87,25 +183,75 @@ export async function POST(req: Request): Promise<Response> {
     throw error
   }
 
-  const { t } = await resolveTranslations()
-
-  const result = await resolveDiscordInteraction({
-    rawBody,
-    signatureHex,
-    timestamp,
-    loadCandidates: loadInteractionCandidates,
-    messages: {
-      notDispatchable: t(
-        'channel_discord.interactions.notDispatchable',
-        DEFAULT_INTERACTION_MESSAGES.notDispatchable,
-      ),
-      unsupported: t('channel_discord.interactions.unsupported', DEFAULT_INTERACTION_MESSAGES.unsupported),
-    },
+  const headers: Record<string, string> = {}
+  req.headers.forEach((value, key) => {
+    headers[key] = value
   })
+  const requestFingerprint = buildWebhookVerificationFingerprint('discord', rawBody, headers)
+
+  const admission = await acquireUntrustedAdmission(
+    container,
+    req,
+    DISCORD_INTERACTIONS_ADMISSION_SCOPE,
+    requestFingerprint,
+  )
+  if (!admission.allowed) return admission.response
+
+  let result: Awaited<ReturnType<typeof resolveDiscordInteraction>>
+  let translate: Awaited<ReturnType<typeof resolveTranslations>>['t']
+  try {
+    const translations = await resolveTranslations()
+    translate = translations.t
+    result = await resolveDiscordInteraction({
+      rawBody,
+      signatureHex,
+      timestamp,
+      loadCandidates: (filter) => loadInteractionCandidates(container, filter),
+      messages: {
+        notDispatchable: translate(
+          'channel_discord.interactions.notDispatchable',
+          DEFAULT_INTERACTION_MESSAGES.notDispatchable,
+        ),
+        unsupported: translate('channel_discord.interactions.unsupported', DEFAULT_INTERACTION_MESSAGES.unsupported),
+      },
+    })
+  } catch (err) {
+    if (err instanceof DiscordInteractionLookupError) {
+      logger.warn('failed to load discord interaction candidates', { err: err.cause })
+      reportTelemetryError(err.cause ?? err, {
+        module: 'channel_discord',
+        code: 'channel_discord.interactions_lookup_failed',
+      })
+      return NextResponse.json({ error: 'invalid_signature' }, { status: 401 })
+    }
+    throw err
+  } finally {
+    admission.release()
+  }
 
   if (result.body.error === 'ambiguous_signature') {
     logger.warn('rejected discord interaction with multiple verifying channels')
   }
+
+  if (!result.matchedChannel) {
+    const unverifiedRateLimitResponse = await chargeUnverifiedFailure(
+      container,
+      req,
+      DISCORD_INTERACTIONS_ADMISSION_SCOPE,
+      requestFingerprint,
+    )
+    if (unverifiedRateLimitResponse) return unverifiedRateLimitResponse
+    return NextResponse.json(result.body, { status: result.status })
+  }
+
+  await rewardUntrustedAdmission(container, DISCORD_INTERACTIONS_ADMISSION_SCOPE, admission)
+
+  const verifiedRateLimitResponse = await checkVerifiedDiscordInteractionRateLimit(
+    container,
+    req,
+    result.matchedChannel,
+  )
+  if (verifiedRateLimitResponse) return verifiedRateLimitResponse
 
   // A deferred acknowledgement is a promise of a follow-up. Enqueue it BEFORE
   // answering: if the hand-off fails the user gets a visible error instead of a
@@ -117,7 +263,7 @@ export async function POST(req: Request): Promise<Response> {
         {
           type: DiscordInteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
           data: {
-            content: t(
+            content: translate(
               'channel_discord.interactions.dispatchFailed',
               'Open Mercato could not record this interaction right now. Please try again in a moment.',
             ),
@@ -160,9 +306,10 @@ async function enqueueInteractionDispatch(
 }
 
 async function loadInteractionCandidates(
+  container: RequestContainer,
   filter: InteractionCandidateFilter,
 ): Promise<InteractionCandidate[]> {
-  const container = await createRequestContainer()
+  // Forked EntityManager isolates cross-tenant candidate lookup from request-level identity map state.
   const em = (container.resolve('em') as EntityManager).fork()
 
   let credentialsService: ChannelCredentialsService | null = null
@@ -223,8 +370,7 @@ async function loadInteractionCandidates(
       })
     }
   } catch (err) {
-    logger.warn('failed to load discord interaction candidates', { err })
-    return []
+    throw new DiscordInteractionLookupError(err)
   }
 
   return candidates
@@ -246,6 +392,7 @@ export const openApi = {
         { status: 400, description: 'Verified but malformed interaction body' },
         { status: 401, description: 'Signature verification did not identify exactly one candidate channel, or the signed timestamp is outside the replay window' },
         { status: 413, description: 'Request body exceeds the configured byte limit (1 MiB by default; OM_WEBHOOK_MAX_BODY_BYTES override)' },
+        { status: 429, description: 'Too many interaction requests' },
       ],
     },
   },

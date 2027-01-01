@@ -125,6 +125,7 @@ function offerSeedFromSnapshot(snapshot: OfferSnapshot): Record<string, unknown>
 
 const createOfferCommand: CommandHandler<OfferCreateInput, { offerId: string }> = {
   id: 'catalog.offers.create',
+  replayAuthorization: { features: ['sales.channels.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(offerCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -264,6 +265,7 @@ const createOfferCommand: CommandHandler<OfferCreateInput, { offerId: string }> 
 
 const updateOfferCommand: CommandHandler<OfferUpdateInput, { offerId: string; updatedAt: string }> = {
   id: 'catalog.offers.update',
+  replayAuthorization: { features: ['sales.channels.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Offer id is required.')
@@ -458,6 +460,7 @@ const updateOfferCommand: CommandHandler<OfferUpdateInput, { offerId: string; up
 
 const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> = {
   id: 'catalog.offers.delete',
+  replayAuthorization: { features: ['sales.channels.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Offer id is required.')

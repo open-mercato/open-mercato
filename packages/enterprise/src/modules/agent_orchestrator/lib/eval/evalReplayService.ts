@@ -25,10 +25,10 @@ import { createModelJudge, runLlmJudgeForRun, type JudgeCaseLinkage, type JudgeR
 import {
   EVAL_SET_CASE_MISSING,
   EVAL_SET_UNRESOLVED,
-  evictEvalSetSnapshotCaseNames,
+  evictEvalSetSnapshotCaseLabels,
   loadEvalSetSnapshotRef,
   loadSnapshotManifest,
-  resetEvalSetSnapshotCaseNameCache,
+  resetEvalSetSnapshotCaseLabelCache,
   resolveManifestCaseAssertions,
   type EvalSetManifest,
   type EvalSetManifestCase,
@@ -162,7 +162,7 @@ const manifestCache = createEvalSetManifestCache()
 
 export function resetEvalSetManifestCache(): void {
   manifestCache.clear()
-  resetEvalSetSnapshotCaseNameCache()
+  resetEvalSetSnapshotCaseLabelCache()
 }
 
 /** Drops erased snapshots from this process's manifest cache. */
@@ -170,7 +170,7 @@ export function evictEvalSetManifests(snapshots: ReadonlyArray<{ id: string; ten
   for (const snapshot of snapshots) {
     manifestCache.delete(evalSetManifestCacheKey(snapshot, snapshot.id))
   }
-  evictEvalSetSnapshotCaseNames(snapshots)
+  evictEvalSetSnapshotCaseLabels(snapshots)
 }
 
 type SuiteManifest = { pinned: false } | { pinned: true; manifest: EvalSetManifest | null }

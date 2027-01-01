@@ -66,6 +66,7 @@ export async function GET(req: Request) {
     input: evalCase.input,
     expected: evalCase.expected ?? null,
     assertions: evalCase.assertions ?? null,
+    ...(evalCase.mocks ? { mocks: evalCase.mocks } : {}),
     approvedByUserId: evalCase.approvedByUserId ?? null,
     createdAt: evalCase.createdAt.toISOString(),
   }))

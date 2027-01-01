@@ -67,14 +67,36 @@ export const submissionSubjectSchema = z.object({
 })
 
 /**
+ * Public open-link distribution slug (`generatePublicSlug` mints base64url
+ * tokens). Validated before hitting the database so malformed input
+ * (such as NUL bytes) never triggers a driver error.
+ */
+export const publicDistributionSlugSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[A-Za-z0-9_-]+$/)
+
+/**
  * Body for `POST /api/form-submissions` — runtime start.
  */
-export const submissionStartInputSchema = z.object({
-  form_key: formKeySchema,
-  subject_type: z.string().min(1).max(64),
-  subject_id: z.string().uuid(),
-  locale: localeSchema.optional(),
-})
+export const submissionStartInputSchema = z
+  .object({
+    form_key: formKeySchema,
+    subject_type: z.string().min(1).max(64),
+    subject_id: z.string().uuid(),
+    locale: localeSchema.optional(),
+    distribution_id: z.string().uuid().optional(),
+    distributionId: z.string().uuid().optional(),
+    slug: z.string().trim().pipe(publicDistributionSlugSchema).optional(),
+  })
+  .refine(
+    (value) => !value.distribution_id || !value.distributionId || value.distribution_id === value.distributionId,
+    {
+      message: 'Conflicting "distribution_id" and "distributionId" values.',
+      path: ['distributionId'],
+    },
+  )
 
 export type SubmissionStartInput = z.infer<typeof submissionStartInputSchema>
 
@@ -480,17 +502,6 @@ export const invitationRevokeCommandSchema = z.object({
 })
 
 export type FormInvitationRevokeCommandInput = z.infer<typeof invitationRevokeCommandSchema>
-
-/**
- * Public open-link distribution slug (`generatePublicSlug` mints base64url
- * tokens). Validated before hitting the database so malformed path input
- * (such as NUL bytes) never triggers a driver error.
- */
-export const publicDistributionSlugSchema = z
-  .string()
-  .min(1)
-  .max(200)
-  .regex(/^[A-Za-z0-9_-]+$/)
 
 /**
  * Body for the public anonymous start endpoint. Exactly one of `slug`
