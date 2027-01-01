@@ -7,6 +7,8 @@ const mockGetAuthFromRequest = jest.fn()
 const mockLoadAcl = jest.fn()
 const mockLoadCustomFieldValues = jest.fn()
 const mockLogCrudAccess = jest.fn()
+const mockResolveOrganizationScopeForRequest = jest.fn()
+const mockIsSelectionRejectedByFeatureScope = jest.fn(() => false)
 
 const mockEm = {
   find: jest.fn(),
@@ -59,8 +61,15 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
   loadCustomFieldValues: jest.fn((args: unknown) => mockLoadCustomFieldValues(args)),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  isSelectionRejectedByFeatureScope: jest.fn((scope: unknown) => mockIsSelectionRejectedByFeatureScope(scope)),
+  resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScopeForRequest(args)),
+}))
+
 const actorTenantId = '123e4567-e89b-12d3-a456-426614174003'
 const requestedTenantId = '123e4567-e89b-12d3-a456-426614174004'
+const homeOrganizationId = '223e4567-e89b-12d3-a456-426614174003'
+const authorizedOrganizationId = '223e4567-e89b-12d3-a456-426614174004'
 
 function makeRequest(path = '/api/auth/roles') {
   return new Request(`http://localhost${path}`, { method: 'GET' })
@@ -76,14 +85,23 @@ describe('GET /api/auth/roles', () => {
     mockEm.findOne.mockResolvedValue(null)
     mockLoadCustomFieldValues.mockReset()
     mockLogCrudAccess.mockReset()
+    mockResolveOrganizationScopeForRequest.mockReset()
+    mockIsSelectionRejectedByFeatureScope.mockReset()
+    mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
     mockContainer.resolve.mockClear()
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
       tenantId: actorTenantId,
-      orgId: '223e4567-e89b-12d3-a456-426614174003',
+      orgId: homeOrganizationId,
       roles: ['admin'],
     })
     mockLoadAcl.mockResolvedValue({ isSuperAdmin: false })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: homeOrganizationId,
+      filterIds: [homeOrganizationId],
+      allowedIds: null,
+      tenantId: actorTenantId,
+    })
     mockEm.find.mockResolvedValue([])
     mockEm.findAndCount.mockResolvedValue([[], 0])
     mockLoadCustomFieldValues.mockResolvedValue({})
@@ -361,4 +379,192 @@ describe('roles route — cross-tenant tenant guard wiring (finding #3)', () => 
       ctx: { ...ctx, request: new Request('https://auth.test', { method: 'DELETE' }) },
     })).resolves.toEqual({ ...parsed, id: roleIdOwn })
   })
+})
+
+describe('roles route — authorized organization scope enforcement (GHSA-gc7f-6wj9-chc2)', () => {
+  const roleIdTarget = '323e4567-e89b-12d3-a456-426614174055'
+
+  beforeEach(() => {
+    mockGetAuthFromRequest.mockReset()
+    mockLoadAcl.mockReset()
+    mockEm.find.mockReset()
+    mockEm.findOne.mockReset()
+    mockEm.findAndCount.mockReset()
+    mockLoadCustomFieldValues.mockReset()
+    mockLogCrudAccess.mockReset()
+    mockResolveOrganizationScopeForRequest.mockReset()
+    mockIsSelectionRejectedByFeatureScope.mockReset()
+    mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'user-1',
+      tenantId: actorTenantId,
+      orgId: homeOrganizationId,
+      roles: ['admin'],
+    })
+    mockLoadAcl.mockResolvedValue({ isSuperAdmin: false })
+    mockEm.find.mockResolvedValue([])
+    mockEm.findOne.mockResolvedValue(null)
+    mockEm.findAndCount.mockResolvedValue([[], 0])
+    mockLoadCustomFieldValues.mockResolvedValue({})
+    mockLogCrudAccess.mockResolvedValue(undefined)
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: authorizedOrganizationId,
+      filterIds: [authorizedOrganizationId],
+      allowedIds: [authorizedOrganizationId],
+      tenantId: actorTenantId,
+    })
+  })
+
+  test('GET evaluates loadAcl in the authorized selected organization rather than raw home auth.orgId', async () => {
+    const response = await GET(makeRequest('/api/auth/roles'))
+    expect(response.status).toBe(200)
+    expect(mockLoadAcl).toHaveBeenCalledWith('user-1', {
+      tenantId: actorTenantId,
+      organizationId: authorizedOrganizationId,
+    })
+  })
+
+  test('GET fails closed with 403 on explicitly empty organization scope', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: actorTenantId,
+    })
+
+    const response = await GET(makeRequest('/api/auth/roles'))
+    expect(response.status).toBe(403)
+    expect(mockLoadAcl).not.toHaveBeenCalled()
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+
+  test('GET fails closed with 422 and clears cookie when organization selection is rejected', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [authorizedOrganizationId],
+      allowedIds: [authorizedOrganizationId],
+      tenantId: actorTenantId,
+      selectionRejected: true,
+    })
+
+    const response = await GET(makeRequest('/api/auth/roles'))
+    const body = await response.json()
+
+    expect(response.status).toBe(422)
+    expect(body.code).toBe('organization_selection_invalid')
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+
+  test('GET fails closed with 403 when selection is rejected by feature scope', async () => {
+    mockIsSelectionRejectedByFeatureScope.mockReturnValueOnce(true)
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [authorizedOrganizationId],
+      tenantId: actorTenantId,
+      selectionRejected: true,
+    })
+
+    const response = await GET(makeRequest('/api/auth/roles'))
+    expect(response.status).toBe(403)
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+
+  test('PUT evaluates superadmin-role guard and tenant access using authorized org scope instead of raw home auth.orgId', async () => {
+    const action = mockCapturedCrudOpts?.actions?.update
+    mockEm.findOne.mockImplementation(async (entity: unknown) => {
+      if (entity === Role) return { id: roleIdTarget, tenantId: actorTenantId }
+      return null
+    })
+
+    await action!.mapInput({
+      parsed: { id: roleIdTarget, name: 'Updated' },
+      raw: { id: roleIdTarget, name: 'Updated' },
+      ctx: {
+        request: new Request('https://auth.test/api/auth/roles', { method: 'PUT' }),
+        auth: { sub: 'user-1', tenantId: actorTenantId, orgId: homeOrganizationId },
+        container: mockContainer,
+        selectedOrganizationId: null,
+        organizationScope: {
+          selectedId: authorizedOrganizationId,
+          filterIds: [authorizedOrganizationId],
+          allowedIds: [authorizedOrganizationId],
+          tenantId: actorTenantId,
+        },
+      },
+    })
+
+    expect(mockLoadAcl).toHaveBeenCalled()
+    for (const call of mockLoadAcl.mock.calls) {
+      expect(call[1]).toEqual({
+        tenantId: actorTenantId,
+        organizationId: authorizedOrganizationId,
+      })
+    }
+  })
+
+  test.each(['create', 'update', 'delete'] as const)(
+    '%s fails closed with 403 on explicitly empty organization scope',
+    async (actionName) => {
+      const action = mockCapturedCrudOpts?.actions?.[actionName]
+      const parsed = actionName === 'delete'
+        ? { body: {}, query: { id: roleIdTarget } }
+        : actionName === 'update'
+          ? { id: roleIdTarget, name: 'Renamed' }
+          : { name: 'New Role' }
+
+      await expect(action!.mapInput({
+        parsed,
+        raw: parsed,
+        ctx: {
+          request: new Request('https://auth.test/api/auth/roles', { method: 'POST' }),
+          auth: { sub: 'user-1', tenantId: actorTenantId, orgId: homeOrganizationId },
+          container: mockContainer,
+          selectedOrganizationId: null,
+          organizationScope: {
+            selectedId: null,
+            filterIds: [],
+            allowedIds: [],
+            tenantId: actorTenantId,
+          },
+        },
+      })).rejects.toMatchObject({ status: 403 })
+      expect(mockLoadAcl).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each(['create', 'update', 'delete'] as const)(
+    '%s fails closed with 422 on unavailable/rejected organization selection',
+    async (actionName) => {
+      const action = mockCapturedCrudOpts?.actions?.[actionName]
+      const parsed = actionName === 'delete'
+        ? { body: {}, query: { id: roleIdTarget } }
+        : actionName === 'update'
+          ? { id: roleIdTarget, name: 'Renamed' }
+          : { name: 'New Role' }
+
+      await expect(action!.mapInput({
+        parsed,
+        raw: parsed,
+        ctx: {
+          request: new Request('https://auth.test/api/auth/roles', { method: 'POST' }),
+          auth: { sub: 'user-1', tenantId: actorTenantId, orgId: homeOrganizationId },
+          container: mockContainer,
+          selectedOrganizationId: null,
+          organizationScope: {
+            selectedId: null,
+            filterIds: [authorizedOrganizationId],
+            allowedIds: [authorizedOrganizationId],
+            tenantId: actorTenantId,
+            selectionRejected: true,
+          },
+        },
+      })).rejects.toMatchObject({
+        status: 422,
+        body: { code: 'organization_selection_invalid' },
+      })
+      expect(mockLoadAcl).not.toHaveBeenCalled()
+    },
+  )
 })

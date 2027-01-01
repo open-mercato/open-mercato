@@ -40,13 +40,90 @@ import {
 import { resolveSearchTokenKeyDepsFromContainer, type SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
 import { normalizeDisplayNameInput } from '@open-mercato/core/modules/auth/lib/displayName'
 import { resolveAuthDeleteInput } from '@open-mercato/core/modules/auth/lib/deleteTarget'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
 import {
   getSelectedTenantFromRequest,
+  isSelectionRejectedByFeatureScope,
   resolveOrganizationScopeForRequest,
+  type OrganizationScope,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
 const logger = createLogger('auth').child({ component: 'users' })
+
+function resolveScopedOrganizationId(scope: OrganizationScope | null | undefined): string | null {
+  if (!scope) return null
+  if (scope.selectedId) return scope.selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length > 0) {
+    return scope.filterIds[0] ?? null
+  }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length > 0) {
+    return scope.allowedIds[0] ?? null
+  }
+  return null
+}
+
+function resolveWriteGrantOrganizationId(
+  scope: OrganizationScope,
+  payloadOrganizationId: unknown,
+): string | null {
+  if (scope.selectedId) return scope.selectedId
+  if (
+    typeof payloadOrganizationId === 'string'
+    && payloadOrganizationId.trim().length > 0
+    && Array.isArray(scope.allowedIds)
+    && scope.allowedIds.includes(payloadOrganizationId.trim())
+  ) {
+    return payloadOrganizationId.trim()
+  }
+  return resolveScopedOrganizationId(scope)
+}
+
+function isFeatureOrEmptyRejectedSelection(scope: OrganizationScope): boolean {
+  return (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0)
+    || (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope))
+}
+
+async function buildRejectedReadScopeResponse(scope: OrganizationScope): Promise<NextResponse | null> {
+  if (!scope.selectionRejected) return null
+  const { translate } = await resolveTranslations()
+  if (isFeatureOrEmptyRejectedSelection(scope)) {
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+  return NextResponse.json(
+    {
+      error: translate(
+        'api.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    },
+    { status: 422, headers: { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE } },
+  )
+}
+
+async function assertAuthorizedWriteOrganizationScope(scope: OrganizationScope): Promise<void> {
+  if (scope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    if (isFeatureOrEmptyRejectedSelection(scope)) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    }
+    throw new CrudHttpError(422, {
+      error: translate(
+        'api.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    })
+  }
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+  }
+}
 
 const querySchema = z.object({
   id: z.string().uuid().optional(),
@@ -192,7 +269,22 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         if (ctx.request) {
-          await assertCanAssignRoles(ctx.request, parsed.roles, parsed)
+          const auth = ctx.auth ?? await getAuthFromRequest(ctx.request)
+          if (!auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
+          const organizationScope = ctx.organizationScope ?? await resolveOrganizationScopeForRequest({
+            container: ctx.container,
+            auth,
+            request: ctx.request,
+            tenantId: auth.tenantId ?? null,
+          })
+          await assertAuthorizedWriteOrganizationScope(organizationScope)
+          const effectiveOrganizationId = resolveWriteGrantOrganizationId(organizationScope, parsed.organizationId)
+          await assertCanAssignRoles(parsed.roles, parsed, {
+            auth,
+            em: ctx.container.resolve('em') as EntityManager,
+            rbacService: ctx.container.resolve('rbacService') as RbacService,
+            organizationId: effectiveOrganizationId,
+          })
         }
         return parsed
       },
@@ -220,12 +312,14 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
             request: ctx.request,
             tenantId: auth.tenantId ?? null,
           })
+          await assertAuthorizedWriteOrganizationScope(organizationScope)
+          const effectiveOrganizationId = resolveWriteGrantOrganizationId(organizationScope, parsed.organizationId)
           const targetContext = {
             em,
             rbacService,
             actorUserId: auth.sub,
             tenantId: auth.tenantId ?? null,
-            organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
+            organizationId: effectiveOrganizationId,
           }
           if (typeof parsed.id === 'string' && parsed.id.length) {
             await assertActorCanAccessUserTarget({
@@ -241,16 +335,28 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
               container: ctx.container,
               em,
               rbacService,
+              organizationId: effectiveOrganizationId,
+              organizationScope,
             })
             if (destinationState === 'missing') {
               const { translate } = await resolveTranslations()
               throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
             }
             if (destinationState === 'unchanged') {
-              await assertCanAssignRolesForUpdate(parsed, { auth, em, rbacService })
+              await assertCanAssignRolesForUpdate(parsed, {
+                auth,
+                em,
+                rbacService,
+                organizationId: effectiveOrganizationId,
+              })
             }
           } else {
-            await assertCanAssignRolesForUpdate(parsed, { auth, em, rbacService })
+            await assertCanAssignRolesForUpdate(parsed, {
+              auth,
+              em,
+              rbacService,
+              organizationId: effectiveOrganizationId,
+            })
           }
         }
         return parsed
@@ -268,12 +374,14 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
         if (!ctx.auth?.sub) throw new CrudHttpError(401, { error: translate('auth.delete.errors.unauthorized') })
         const organizationScope = ctx.organizationScope
         if (!organizationScope) throw new CrudHttpError(403, { error: translate('api.errors.forbidden') })
+        await assertAuthorizedWriteOrganizationScope(organizationScope)
+        const effectiveOrganizationId = resolveScopedOrganizationId(organizationScope)
         const targetContext = {
           em: ctx.container.resolve('em') as EntityManager,
           rbacService: ctx.container.resolve('rbacService') as RbacService,
           actorUserId: ctx.auth.sub,
           tenantId: ctx.auth.tenantId ?? null,
-          organizationId: ctx.selectedOrganizationId,
+          organizationId: effectiveOrganizationId,
         }
         await assertActorCanAccessUserTarget({
           ...targetContext,
@@ -288,8 +396,8 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
   },
 })
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, routeCtx?: { auth?: AuthContext }) {
+  const auth = routeCtx?.auth ?? await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ items: [], total: 0, totalPages: 1 })
   const url = new URL(req.url)
   const rawRoleIds = url.searchParams.getAll('roleId').filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
@@ -313,22 +421,43 @@ export async function GET(req: Request) {
   if (!parsed.success) return NextResponse.json({ items: [], total: 0, totalPages: 1 })
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager)
+  const { id, page, pageSize, search, name, organizationId, scopeToActiveOrganization, roleIds } = parsed.data
+  const actorTenantId = auth.tenantId ? String(auth.tenantId) : null
+  const selectedTenantId = getSelectedTenantFromRequest(req)
+  const trimmedSelectedTenantId = typeof selectedTenantId === 'string' && selectedTenantId.trim().length > 0
+    ? selectedTenantId.trim()
+    : null
+  const requestScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+    tenantId: trimmedSelectedTenantId ?? actorTenantId,
+  })
+  const rejectedScopeResponse = await buildRejectedReadScopeResponse(requestScope)
+  if (rejectedScopeResponse) return rejectedScopeResponse
+  if (isExplicitlyEmptyOrganizationScope(requestScope)) {
+    return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin: false })
+  }
+  const effectiveScopeTenantId = requestScope.tenantId ?? actorTenantId
+  const effectiveScopeOrganizationId = resolveScopedOrganizationId(requestScope)
   let isSuperAdmin = auth.isSuperAdmin === true
   try {
     if (auth.sub) {
-      const rbacService = container.resolve('rbacService') as any
-      const acl = await rbacService.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
+      const rbacService = container.resolve('rbacService') as RbacService
+      const acl = await rbacService.loadAcl(auth.sub, {
+        tenantId: effectiveScopeTenantId,
+        organizationId: effectiveScopeOrganizationId,
+      })
       isSuperAdmin = isSuperAdmin || !!acl?.isSuperAdmin
     }
   } catch (err) {
     logger.error('Failed to resolve rbac', { err })
+    reportTelemetryError(err, { module: 'auth', code: 'auth.users_list_rbac_failed' })
   }
-  const { id, page, pageSize, search, name, organizationId, scopeToActiveOrganization, roleIds } = parsed.data
   if (userIdFilter.kind === 'none') {
     return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
   }
   const filters: any[] = [{ deletedAt: null }]
-  const actorTenantId = auth.tenantId ? String(auth.tenantId) : null
   let effectiveTenantId: string | null = null
   let effectiveOrganizationIds: string[] | null = null
   let effectiveSelectedOrganizationId: string | null = null
@@ -345,41 +474,26 @@ export async function GET(req: Request) {
     // Browsing follows the topbar organization selection; explicit `?id=`/`?ids=` lookups stay
     // tenant-wide so callers resolving a known user (author labels, assignee names) keep working.
     if (userIdFilter.kind !== 'ids') {
-      const scope = await resolveOrganizationScopeForRequest({
-        container,
-        auth,
-        request: req,
-        tenantId: actorTenantId,
-      })
-      effectiveSelectedOrganizationId = scope.selectedId
-      if (Array.isArray(scope.filterIds)) {
-        if (scope.filterIds.length === 0) {
+      effectiveSelectedOrganizationId = requestScope.selectedId
+      if (Array.isArray(requestScope.filterIds)) {
+        if (requestScope.filterIds.length === 0) {
           return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
         }
-        effectiveOrganizationIds = scope.filterIds
+        effectiveOrganizationIds = requestScope.filterIds
       }
     }
-  } else {
-    const selectedTenantId = getSelectedTenantFromRequest(req)
-    if (typeof selectedTenantId === 'string' && selectedTenantId.trim().length > 0) {
-      const scope = await resolveOrganizationScopeForRequest({
-        container,
-        auth,
-        request: req,
-        tenantId: selectedTenantId.trim(),
-      })
-      if (!scope.tenantId) {
+  } else if (trimmedSelectedTenantId) {
+    if (!requestScope.tenantId) {
+      return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+    }
+    effectiveTenantId = requestScope.tenantId
+    effectiveSelectedOrganizationId = requestScope.selectedId
+    usesSelectedTenantScope = true
+    if (Array.isArray(requestScope.filterIds)) {
+      if (requestScope.filterIds.length === 0) {
         return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
       }
-      effectiveTenantId = scope.tenantId
-      effectiveSelectedOrganizationId = scope.selectedId
-      usesSelectedTenantScope = true
-      if (Array.isArray(scope.filterIds)) {
-        if (scope.filterIds.length === 0) {
-          return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
-        }
-        effectiveOrganizationIds = scope.filterIds
-      }
+      effectiveOrganizationIds = requestScope.filterIds
     }
   }
   if (effectiveTenantId) {
@@ -390,19 +504,16 @@ export async function GET(req: Request) {
   }
   const scopeOrganizationId = usesSelectedTenantScope
     ? effectiveSelectedOrganizationId
-    : auth.orgId ?? null
+    : (requestScope.selectedId ?? (effectiveOrganizationIds?.length === 1 ? effectiveOrganizationIds[0] : null))
   if (organizationId) filters.push({ organizationId })
-  // Recipient/assignee pickers scope to the caller's active organization so they never
-  // suggest users outside it. A message composed here is stamped with the caller's
-  // active org (auth.orgId), and the message detail endpoint enforces
-  // hasOrganizationAccess(scope.organizationId, message.organizationId); scoping the
-  // suggestions to the same org keeps a picked recipient able to open what they were sent.
-  if (scopeToActiveOrganization) filters.push({ organizationId: auth.orgId ?? null })
+  // Recipient/assignee pickers scope to the caller's authorized active organization so they never
+  // suggest users outside it.
+  if (scopeToActiveOrganization) filters.push({ organizationId: effectiveScopeOrganizationId })
   const searchTokenOrganizationScope = resolveAuthorizedSearchTokenOrganizationScope({
     effectiveOrganizationIds,
     organizationId,
     scopeToActiveOrganization,
-    activeOrganizationId: auth.orgId ?? null,
+    activeOrganizationId: effectiveScopeOrganizationId,
   })
   const trimmedName = typeof name === 'string' ? name.trim() : ''
   if (trimmedName) {
@@ -714,26 +825,36 @@ async function findUserIdsBySearchTokens(
   })
 }
 
-async function assertCanAssignRoles(req: Request, roles: unknown, payload: Record<string, unknown>) {
+async function assertCanAssignRoles(
+  roles: unknown,
+  payload: Record<string, unknown>,
+  deps: {
+    auth: NonNullable<AuthContext>
+    em: EntityManager
+    rbacService: RbacService
+    organizationId: string | null
+  },
+) {
   if (!Array.isArray(roles)) return
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-  const tenantId = await resolveTargetTenantIdForRoleGrant(em, payload, auth.tenantId ?? null)
+  const tenantId = await resolveTargetTenantIdForRoleGrant(deps.em, payload, deps.auth.tenantId ?? null)
   await assertActorCanGrantRoleTokens({
-    em,
-    rbacService: container.resolve('rbacService') as RbacService,
-    actorUserId: auth.sub,
+    em: deps.em,
+    rbacService: deps.rbacService,
+    actorUserId: deps.auth.sub,
     tenantId,
-    organizationId: auth.orgId ?? null,
+    organizationId: deps.organizationId,
     roleTokens: roles,
   })
 }
 
 async function assertCanAssignRolesForUpdate(
   payload: Record<string, unknown>,
-  deps: { auth: NonNullable<AuthContext>; em: EntityManager; rbacService: RbacService },
+  deps: {
+    auth: NonNullable<AuthContext>
+    em: EntityManager
+    rbacService: RbacService
+    organizationId: string | null
+  },
 ) {
   if (!Array.isArray(payload.roles)) return
   const targetUserId = typeof payload.id === 'string' ? payload.id : null
@@ -756,7 +877,7 @@ async function assertCanAssignRolesForUpdate(
     rbacService: deps.rbacService,
     actorUserId: deps.auth.sub,
     tenantId,
-    organizationId: deps.auth.orgId ?? null,
+    organizationId: deps.organizationId,
     roleTokens: payload.roles,
   })
 }
@@ -769,6 +890,8 @@ async function assertCanAssignUserDestination(
     container: Awaited<ReturnType<typeof createRequestContainer>>
     em: EntityManager
     rbacService: RbacService
+    organizationId: string | null
+    organizationScope: OrganizationScope
   },
 ): Promise<'changed' | 'unchanged' | 'missing'> {
   const organizationId = typeof payload.organizationId === 'string' ? payload.organizationId : null
@@ -805,20 +928,22 @@ async function assertCanAssignUserDestination(
     destinationTenantId,
     roleTokens: payload.roles,
   })
-  const organizationScope = await resolveOrganizationScopeForRequest({
-    container,
-    auth,
-    request: req,
-    tenantId: destinationTenantId,
-  })
+  const destinationScope = deps.organizationScope.tenantId === destinationTenantId
+    ? deps.organizationScope
+    : await resolveOrganizationScopeForRequest({
+        container,
+        auth,
+        request: req,
+        tenantId: destinationTenantId,
+      })
   await assertActorCanAssignUserDestination({
     em,
     rbacService,
     actorUserId: auth.sub,
     actorIsSuperAdmin: auth.isSuperAdmin === true,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
-    allowedOrganizationIds: organizationScope.allowedIds,
+    organizationId: deps.organizationId,
+    allowedOrganizationIds: destinationScope.allowedIds,
     destinationTenantId,
     destinationOrganizationId: organizationId,
     roles,
@@ -870,6 +995,10 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'User collection', schema: userListResponseSchema },
       ],
+      errors: [
+        { status: 403, description: 'Forbidden', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorResponseSchema },
+      ],
     },
     POST: {
       summary: 'Create user',
@@ -889,6 +1018,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload or duplicate email', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 403, description: 'Attempted to assign privileged roles, or the organization is outside the caller\'s organization scope', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorResponseSchema },
       ],
     },
     PUT: {
@@ -907,6 +1037,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 403, description: 'Destination organization is outside caller scope, or a retained or assigned role is not grantable', schema: errorResponseSchema },
         { status: 404, description: 'User or destination organization not found in the caller tenant scope', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorResponseSchema },
       ],
     },
     DELETE: {
@@ -919,7 +1050,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Missing, invalid or conflicting target IDs; user cannot be deleted, or is the last active holder of a protected role', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 403, description: 'Forbidden', schema: errorResponseSchema },
         { status: 404, description: 'User not found', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorResponseSchema },
       ],
     },
   },

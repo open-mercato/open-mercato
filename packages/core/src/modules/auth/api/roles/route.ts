@@ -5,8 +5,15 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { logCrudAccess, makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { Role, RoleAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { E } from '#generated/entities.ids.generated'
@@ -26,9 +33,106 @@ import {
   resolveCrudCache,
 } from '@open-mercato/shared/lib/crud/cache'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const ROLES_LIST_CACHE_TTL_MS = 120_000
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
 const logger = createLogger('auth').child({ component: 'roles' })
+
+function resolveScopedOrganizationId(scope: OrganizationScope | null | undefined): string | null {
+  if (!scope) return null
+  if (scope.selectedId) return scope.selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length > 0) {
+    return scope.filterIds[0] ?? null
+  }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length > 0) {
+    return scope.allowedIds[0] ?? null
+  }
+  return null
+}
+
+function isFeatureOrEmptyRejectedSelection(scope: OrganizationScope): boolean {
+  return (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0)
+    || (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope))
+}
+
+async function buildRejectedReadScopeResponse(scope: OrganizationScope): Promise<NextResponse | null> {
+  if (scope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    if (isFeatureOrEmptyRejectedSelection(scope)) {
+      return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    }
+    return NextResponse.json(
+      {
+        error: translate(
+          'api.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      { status: 422, headers: { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE } },
+    )
+  }
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+  return null
+}
+
+async function assertAuthorizedWriteOrganizationScope(scope: OrganizationScope): Promise<void> {
+  if (scope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    if (isFeatureOrEmptyRejectedSelection(scope)) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    }
+    throw new CrudHttpError(422, {
+      error: translate(
+        'api.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    })
+  }
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+  }
+}
+
+async function resolveRoleWriteContext(ctx: {
+  auth: AuthContext | null
+  container: Awaited<ReturnType<typeof createRequestContainer>>
+  request?: Request
+  organizationScope?: OrganizationScope | null
+  selectedOrganizationId?: string | null
+}): Promise<{
+  auth: NonNullable<AuthContext>
+  scopedAuth: NonNullable<AuthContext>
+  effectiveOrganizationId: string | null
+}> {
+  const auth = ctx.auth ?? (ctx.request ? await getAuthFromRequest(ctx.request) : null)
+  if (!auth?.sub) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(401, { error: translate('auth.delete.errors.unauthorized', 'Unauthorized') })
+  }
+  const organizationScope = ctx.organizationScope
+    ?? (ctx.request
+      ? await resolveOrganizationScopeForRequest({
+          container: ctx.container,
+          auth,
+          request: ctx.request,
+        })
+      : null)
+  if (organizationScope) {
+    await assertAuthorizedWriteOrganizationScope(organizationScope)
+  }
+  const effectiveOrganizationId = organizationScope
+    ? resolveScopedOrganizationId(organizationScope)
+    : (ctx.selectedOrganizationId ?? null)
+  const scopedAuth = { ...auth, orgId: effectiveOrganizationId }
+  return { auth, scopedAuth, effectiveOrganizationId }
+}
 
 function buildRolesListCacheKey(scope: {
   tenantId: string | null
@@ -124,8 +228,10 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
     create: {
       commandId: 'auth.roles.create',
       schema: rawBodySchema,
-      mapInput: async ({ parsed, ctx }) =>
-        enforceRoleTenantAccess('create', parsed, { auth: ctx.auth, container: ctx.container }),
+      mapInput: async ({ parsed, ctx }) => {
+        const { scopedAuth } = await resolveRoleWriteContext(ctx)
+        return enforceRoleTenantAccess('create', parsed, { auth: scopedAuth, container: ctx.container })
+      },
       response: ({ result }) => ({ id: String(result.id) }),
       status: 201,
     },
@@ -133,10 +239,18 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
       commandId: 'auth.roles.update',
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
-        if (ctx.request && typeof parsed.id === 'string' && parsed.id.length) {
-          await assertCanModifySuperAdminRole(ctx.request, parsed.id)
+        const { auth, scopedAuth, effectiveOrganizationId } = await resolveRoleWriteContext(ctx)
+        if (typeof parsed.id === 'string' && parsed.id.length) {
+          await assertActorCanModifySuperAdminRoleTarget({
+            em: ctx.container.resolve('em') as EntityManager,
+            rbacService: ctx.container.resolve('rbacService') as RbacService,
+            actorUserId: auth.sub,
+            tenantId: auth.tenantId ?? null,
+            organizationId: effectiveOrganizationId,
+            targetRoleId: parsed.id,
+          })
         }
-        return enforceRoleTenantAccess('update', parsed, { auth: ctx.auth, container: ctx.container })
+        return enforceRoleTenantAccess('update', parsed, { auth: scopedAuth, container: ctx.container })
       },
       response: () => ({ ok: true }),
     },
@@ -148,24 +262,24 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
           invalid: translate('auth.delete.errors.invalidId'),
           conflicting: translate('auth.delete.errors.conflictingIds'),
         })
-        if (!ctx.auth?.sub) throw new CrudHttpError(401, { error: translate('auth.delete.errors.unauthorized') })
+        const { auth, scopedAuth, effectiveOrganizationId } = await resolveRoleWriteContext(ctx)
         const targetContext = {
           em: ctx.container.resolve('em') as EntityManager,
           rbacService: ctx.container.resolve('rbacService') as RbacService,
-          actorUserId: ctx.auth.sub,
-          tenantId: ctx.auth.tenantId ?? null,
-          organizationId: ctx.selectedOrganizationId,
+          actorUserId: auth.sub,
+          tenantId: auth.tenantId ?? null,
+          organizationId: effectiveOrganizationId,
         }
         await assertActorCanModifySuperAdminRoleTarget({ ...targetContext, targetRoleId: input.id })
-        return enforceRoleTenantAccess('delete', input, { auth: ctx.auth, container: ctx.container })
+        return enforceRoleTenantAccess('delete', input, { auth: scopedAuth, container: ctx.container })
       },
       response: () => ({ ok: true }),
     },
   },
 })
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, routeCtx?: { auth?: AuthContext }) {
+  const auth = routeCtx?.auth ?? await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ items: [], total: 0, totalPages: 1 })
   const url = new URL(req.url)
   const parsed = querySchema.safeParse({
@@ -178,15 +292,28 @@ export async function GET(req: Request) {
   if (!parsed.success) return NextResponse.json({ items: [], total: 0, totalPages: 1 })
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager)
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+  const rejectedScopeResponse = await buildRejectedReadScopeResponse(organizationScope)
+  if (rejectedScopeResponse) return rejectedScopeResponse
+  const effectiveScopeTenantId = organizationScope.tenantId ?? (auth.tenantId ? String(auth.tenantId) : null)
+  const effectiveScopeOrganizationId = resolveScopedOrganizationId(organizationScope)
   let isSuperAdmin = false
   try {
     if (auth.sub) {
-      const rbacService = container.resolve('rbacService') as any
-      const acl = await rbacService.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
+      const rbacService = container.resolve('rbacService') as RbacService
+      const acl = await rbacService.loadAcl(auth.sub, {
+        tenantId: effectiveScopeTenantId,
+        organizationId: effectiveScopeOrganizationId,
+      })
       isSuperAdmin = !!acl?.isSuperAdmin
     }
   } catch (err) {
     logger.error('Failed to resolve rbac', { err })
+    reportTelemetryError(err, { module: 'auth', code: 'auth.roles_list_rbac_failed' })
   }
   const actorTenantId = auth.tenantId ? String(auth.tenantId) : null
   if (!isSuperAdmin && !actorTenantId) {
@@ -351,21 +478,6 @@ export const POST = crud.POST
 export const PUT = crud.PUT
 export const DELETE = crud.DELETE
 
-async function assertCanModifySuperAdminRole(req: Request, targetRoleId: string) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-  await assertActorCanModifySuperAdminRoleTarget({
-    em,
-    rbacService: container.resolve('rbacService') as RbacService,
-    actorUserId: auth.sub,
-    tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
-    targetRoleId,
-  })
-}
-
 export const openApi: OpenApiRouteDoc = {
   tag: 'Authentication & Accounts',
   summary: 'Role management',
@@ -377,6 +489,10 @@ export const openApi: OpenApiRouteDoc = {
       query: querySchema,
       responses: [
         { status: 200, description: 'Role collection', schema: roleListResponseSchema },
+      ],
+      errors: [
+        { status: 403, description: 'Forbidden', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorResponseSchema },
       ],
     },
     POST: {
@@ -396,6 +512,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 403, description: 'Forbidden', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorResponseSchema },
       ],
     },
     PUT: {
@@ -415,7 +533,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 403, description: 'Forbidden', schema: errorResponseSchema },
         { status: 404, description: 'Role not found', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorResponseSchema },
       ],
     },
     DELETE: {
@@ -428,7 +548,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Missing, invalid or conflicting target IDs, or role cannot be deleted', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 403, description: 'Forbidden', schema: errorResponseSchema },
         { status: 404, description: 'Role not found', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorResponseSchema },
       ],
     },
   },

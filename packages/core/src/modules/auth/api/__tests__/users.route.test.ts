@@ -25,6 +25,7 @@ const mockFindOneWithDecryption = jest.fn()
 const mockLoadCustomFieldValues = jest.fn()
 const mockLogCrudAccess = jest.fn()
 const mockResolveOrganizationScopeForRequest = jest.fn()
+const mockIsSelectionRejectedByFeatureScope = jest.fn(() => false)
 
 const mockSearchTokenExecute = jest.fn()
 const mockSearchTokenWhere = jest.fn().mockImplementation(() => searchTokenQueryBuilder)
@@ -139,6 +140,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     const match = header.match(/(?:^|;\s*)om_selected_tenant=([^;]+)/)
     return match ? decodeURIComponent(match[1]) : null
   }),
+  isSelectionRejectedByFeatureScope: jest.fn((scope: unknown) => mockIsSelectionRejectedByFeatureScope(scope)),
   resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScopeForRequest(args)),
 }))
 
@@ -199,6 +201,8 @@ describe('GET /api/auth/users', () => {
     mockLoadCustomFieldValues.mockReset()
     mockLogCrudAccess.mockReset()
     mockResolveOrganizationScopeForRequest.mockReset()
+    mockIsSelectionRejectedByFeatureScope.mockReset()
+    mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
     mockContainer.resolve.mockClear()
     mockSelectFrom.mockClear()
     mockSearchTokenSelect.mockClear()
@@ -256,7 +260,7 @@ describe('GET /api/auth/users', () => {
       User,
       expect.any(Object),
       { limit: 20, offset: 20, orderBy: { id: 'ASC' } },
-      { tenantId, organizationId },
+      { tenantId, organizationId: null },
     )
     expect(storedUser.email).toBe('encrypted-email:v1')
   })
@@ -479,7 +483,7 @@ describe('GET /api/auth/users', () => {
       User,
       expect.any(Object),
       { limit: 25, offset: 25, orderBy: { id: 'ASC' } },
-      { tenantId, organizationId },
+      { tenantId, organizationId: null },
     )
     const where = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string | symbol, unknown>> }
     // No clause may carry a 5,005-element `$in` parameter array.
@@ -1323,6 +1327,12 @@ describe('GET /api/auth/users', () => {
   })
 
   test('scopeToActiveOrganization=1 narrows non-superadmin results to the caller active organization', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: organizationId,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+      tenantId,
+    })
     mockEm.findAndCount.mockResolvedValueOnce([[], 0])
 
     const response = await GET(makeRequest(
@@ -1400,7 +1410,11 @@ describe('GET /api/auth/users', () => {
       cookie: `om_selected_org=${encodeURIComponent(secondaryOrganizationId)}`,
     }))
 
-    expect(mockResolveOrganizationScopeForRequest).not.toHaveBeenCalled()
+    expect(mockResolveOrganizationScopeForRequest).toHaveBeenCalledWith(expect.objectContaining({ tenantId }))
+    expect(mockLoadAcl).toHaveBeenCalledWith('user-1', {
+      tenantId,
+      organizationId: secondaryOrganizationId,
+    })
     const where = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string, unknown>> }
     expect(where.$and).toEqual(expect.arrayContaining([
       { tenantId },
@@ -1846,5 +1860,269 @@ describe('GET /api/auth/users', () => {
     }))
 
     expect(response.status).toBe(200)
+  })
+
+  test('GET uses authorized selected organization (not raw home auth.orgId) for loadAcl, decryption, scopeToActiveOrganization, and search_tokens', async () => {
+    const matchedUserId = '423e4567-e89b-12d3-a456-426614174088'
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId, descendantOrganizationId],
+      allowedIds: [secondaryOrganizationId, descendantOrganizationId],
+      tenantId,
+    })
+    mockSearchTokenExecute.mockResolvedValueOnce([{ entity_id: matchedUserId }])
+    mockEm.findAndCount.mockResolvedValueOnce([
+      [{ id: matchedUserId, email: 'orgb@example.com', name: 'Org B User', tenantId, organizationId: secondaryOrganizationId }],
+      1,
+    ])
+
+    const response = await GET(makeRequest('/api/auth/users?search=orgb&scopeToActiveOrganization=1', {
+      cookie: `om_selected_org=${encodeURIComponent(secondaryOrganizationId)}`,
+    }))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.total).toBe(1)
+    expect(mockLoadAcl).toHaveBeenCalledWith('user-1', {
+      tenantId,
+      organizationId: secondaryOrganizationId,
+    })
+    const where = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string, unknown>> }
+    expect(where.$and).toEqual(expect.arrayContaining([
+      { tenantId },
+      { organizationId: { $in: [secondaryOrganizationId, descendantOrganizationId] } },
+      { organizationId: secondaryOrganizationId },
+    ]))
+    expect(where.$and).not.toEqual(expect.arrayContaining([
+      { organizationId },
+    ]))
+    expect(mockSearchTokenWhere).toHaveBeenCalledWith('organization_id', '=', secondaryOrganizationId)
+    expect(mockFindAndCountWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      User,
+      expect.any(Object),
+      expect.any(Object),
+      { tenantId, organizationId: secondaryOrganizationId },
+    )
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      UserRole,
+      expect.anything(),
+      expect.anything(),
+      { tenantId, organizationId: secondaryOrganizationId },
+    )
+  })
+
+  test('GET fails closed with 422 and clears cookie when organization selection is rejected', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [secondaryOrganizationId],
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const response = await GET(makeRequest('/api/auth/users?page=1&pageSize=20'))
+    const body = await response.json()
+
+    expect(response.status).toBe(422)
+    expect(body.code).toBe('organization_selection_invalid')
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(mockLoadAcl).not.toHaveBeenCalled()
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+
+  test('GET fails closed with 403 when organization selection is rejected by feature scope', async () => {
+    mockIsSelectionRejectedByFeatureScope.mockReturnValueOnce(true)
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [secondaryOrganizationId],
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const response = await GET(makeRequest('/api/auth/users?page=1&pageSize=20'))
+    expect(response.status).toBe(403)
+    expect(mockLoadAcl).not.toHaveBeenCalled()
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+
+  test('GET ?ids= fails closed on explicitly empty organization scope', async () => {
+    const lookedUpUserId = '423e4567-e89b-12d3-a456-426614174099'
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId,
+    })
+
+    const response = await GET(makeRequest(`/api/auth/users?ids=${lookedUpUserId}`))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body).toEqual({ items: [], total: 0, totalPages: 1, isSuperAdmin: false })
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+
+  test('POST evaluates role grant ceiling in authorized selected org rather than raw home auth.orgId', async () => {
+    const privilegedRoleId = '323e4567-e89b-12d3-a456-426614174880'
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [secondaryOrganizationId],
+      tenantId,
+    })
+    mockLoadAcl.mockImplementation(async (_sub: string, scope: { organizationId?: string | null }) => {
+      if (scope.organizationId === organizationId) {
+        return { isSuperAdmin: false, features: ['*'], organizations: [organizationId] }
+      }
+      return { isSuperAdmin: false, features: ['auth.users.create'], organizations: [secondaryOrganizationId] }
+    })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === Organization) return { id: secondaryOrganizationId, tenant: { id: tenantId } }
+      if (entity === Role) return { id: privilegedRoleId, name: 'OrgA Privileged', tenantId }
+      if (entity === RoleAcl) {
+        return {
+          isSuperAdmin: false,
+          featuresJson: ['api_keys.create'],
+          organizationsJson: [secondaryOrganizationId],
+          tenantId,
+        }
+      }
+      return null
+    })
+
+    const response = await POST(new Request('http://localhost/api/auth/users', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: `om_selected_org=${encodeURIComponent(secondaryOrganizationId)}`,
+      },
+      body: JSON.stringify({
+        email: 'escalate@example.com',
+        password: 'StrongSecret123!',
+        organizationId: secondaryOrganizationId,
+        roles: [privilegedRoleId],
+      }),
+    }))
+
+    expect(response.status).toBe(403)
+    expect(mockLoadAcl).toHaveBeenCalled()
+    for (const call of mockLoadAcl.mock.calls) {
+      expect(call[1].organizationId).not.toBe(organizationId)
+    }
+  })
+
+  test('PUT evaluates target, role-grant, and destination checks in authorized selected org rather than raw home auth.orgId', async () => {
+    const userId = '523e4567-e89b-12d3-a456-426614174881'
+    const privilegedRoleId = '323e4567-e89b-12d3-a456-426614174881'
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId, descendantOrganizationId],
+      allowedIds: [secondaryOrganizationId, descendantOrganizationId],
+      tenantId,
+    })
+    mockLoadAcl.mockImplementation(async (_sub: string, scope: { organizationId?: string | null }) => {
+      if (scope.organizationId === organizationId) {
+        return { isSuperAdmin: false, features: ['*'], organizations: [organizationId] }
+      }
+      return {
+        isSuperAdmin: false,
+        features: ['auth.users.edit'],
+        organizations: [secondaryOrganizationId, descendantOrganizationId],
+      }
+    })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: unknown) => {
+      if (entity === User) return { id: userId, tenantId, organizationId: secondaryOrganizationId }
+      if (entity === Organization && (where as { id?: unknown }).id === descendantOrganizationId) {
+        return { id: descendantOrganizationId, tenant: { id: tenantId } }
+      }
+      if (entity === Role) return { id: privilegedRoleId, name: 'OrgA Privileged', tenantId }
+      if (entity === RoleAcl) {
+        return {
+          isSuperAdmin: false,
+          featuresJson: ['api_keys.create'],
+          organizationsJson: [descendantOrganizationId],
+          tenantId,
+        }
+      }
+      return null
+    })
+
+    const response = await PUT(new Request('http://localhost/api/auth/users', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        cookie: `om_selected_org=${encodeURIComponent(secondaryOrganizationId)}`,
+      },
+      body: JSON.stringify({
+        id: userId,
+        organizationId: descendantOrganizationId,
+        roles: [privilegedRoleId],
+      }),
+    }))
+
+    expect(response.status).toBe(403)
+    expect(mockLoadAcl).toHaveBeenCalled()
+    for (const call of mockLoadAcl.mock.calls) {
+      expect(call[1].organizationId).not.toBe(organizationId)
+    }
+  })
+
+  test('POST, PUT, and DELETE fail closed on empty (403) and rejected (422) organization scopes', async () => {
+    const userId = '523e4567-e89b-12d3-a456-426614174882'
+
+    // Empty scope -> 403
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId,
+    })
+
+    const postEmpty = await POST(new Request('http://localhost/api/auth/users', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'a@example.com', password: 'StrongSecret123!', organizationId }),
+    }))
+    const putEmpty = await PUT(new Request('http://localhost/api/auth/users', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: userId, name: 'Updated' }),
+    }))
+    const delEmpty = await DELETE(new Request(`http://localhost/api/auth/users?id=${userId}`, { method: 'DELETE' }))
+
+    expect(postEmpty.status).toBe(403)
+    expect(putEmpty.status).toBe(403)
+    expect(delEmpty.status).toBe(403)
+
+    // Rejected selection -> 422
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: null,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [secondaryOrganizationId],
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const postRejected = await POST(new Request('http://localhost/api/auth/users', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'a@example.com', password: 'StrongSecret123!', organizationId: secondaryOrganizationId }),
+    }))
+    const putRejected = await PUT(new Request('http://localhost/api/auth/users', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: userId, name: 'Updated' }),
+    }))
+    const delRejected = await DELETE(new Request(`http://localhost/api/auth/users?id=${userId}`, { method: 'DELETE' }))
+
+    expect(postRejected.status).toBe(422)
+    expect((await postRejected.json()).code).toBe('organization_selection_invalid')
+    expect(putRejected.status).toBe(422)
+    expect((await putRejected.json()).code).toBe('organization_selection_invalid')
+    expect(delRejected.status).toBe(422)
+    expect((await delRejected.json()).code).toBe('organization_selection_invalid')
   })
 })

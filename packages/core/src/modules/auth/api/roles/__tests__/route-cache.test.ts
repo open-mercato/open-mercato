@@ -61,6 +61,16 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
+  resolveOrganizationScopeForRequest: jest.fn(async () => ({
+    selectedId: authResult.orgId,
+    filterIds: authResult.orgId ? [authResult.orgId] : null,
+    allowedIds: null,
+    tenantId: authResult.tenantId,
+  })),
+}))
+
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { GET } = require('@open-mercato/core/modules/auth/api/roles/route')
 
