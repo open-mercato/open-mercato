@@ -3,7 +3,11 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '@open-mercato/core/modules/sales/lib/authorizedOrgScope'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -25,6 +29,7 @@ export const metadata = {
 type RequestContext = {
   ctx: CommandRuntimeContext
   translate: (key: string, fallback?: string) => string
+  resolvedScope: { tenantId: string; organizationId: string }
 }
 
 async function resolveRequestContext(req: Request): Promise<RequestContext> {
@@ -32,28 +37,36 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
 
-  if (!auth || !auth.tenantId) {
+  if (!auth) {
     throw new CrudHttpError(401, { error: translate('sales.documents.errors.unauthorized', 'Unauthorized') })
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, {
-      error: translate('sales.documents.errors.organization_required', 'Organization context is required'),
-    })
-  }
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
 
   const ctx: CommandRuntimeContext = {
     container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    auth: resolved.scopedAuth,
+    organizationScope: resolved.organizationScope,
+    selectedOrganizationId: resolved.organizationId,
+    organizationIds: resolved.organizationIds,
     request: req,
   }
 
-  return { ctx, translate }
+  return {
+    ctx,
+    translate,
+    resolvedScope: {
+      tenantId: resolved.tenantId,
+      organizationId: resolved.organizationId,
+    },
+  }
 }
 
 async function ensureKindPermission(
@@ -83,8 +96,14 @@ async function ensureKindPermission(
 
 export async function POST(req: Request) {
   try {
-    const { ctx, translate } = await resolveRequestContext(req)
-    const payload = await readJsonSafe<Record<string, unknown>>(req, {})
+    const { ctx, translate, resolvedScope } = await resolveRequestContext(req)
+    const rawPayload = await readJsonSafe<Record<string, unknown>>(req, {})
+    const payload = assertExplicitBodyScopeMatches(rawPayload, resolvedScope, {
+      translate,
+      allowAuthorizedScopeTargets: true,
+      auth: ctx.auth,
+      scope: ctx.organizationScope,
+    }) as Record<string, unknown>
     const scoped = withScopedPayload(payload, ctx, translate)
     const input = documentNumberRequestSchema.parse(scoped)
     const hierarchy = ctx.container.resolve<OrganizationHierarchyService>('organizationHierarchyService')
@@ -110,7 +129,7 @@ export async function POST(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const { translate } = await resolveTranslations()
     logger.error('sales.document-numbers.generate failed', { err })
@@ -145,6 +164,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid input or scope missing', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Target scope or permission denied', schema: z.object({ error: z.string() }) },
+        { status: 422, description: 'Selected organization is no longer available', schema: z.object({ error: z.string(), code: z.literal('organization_selection_invalid') }) },
       ],
     },
   },

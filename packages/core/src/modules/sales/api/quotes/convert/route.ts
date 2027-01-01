@@ -3,11 +3,16 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '@open-mercato/core/modules/sales/lib/authorizedOrgScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { withScopedPayload } from '../../utils'
@@ -28,6 +33,8 @@ export const metadata = {
 
 type RequestContext = {
   ctx: CommandRuntimeContext
+  translate: (key: string, fallback?: string) => string
+  resolvedScope: { tenantId: string; organizationId: string }
 }
 
 async function resolveRequestContext(req: Request): Promise<RequestContext> {
@@ -35,43 +42,51 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
 
-  if (!auth || !auth.tenantId) {
+  if (!auth) {
     throw new CrudHttpError(401, { error: translate('sales.documents.errors.unauthorized', 'Unauthorized') })
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, {
-      error: translate('sales.documents.errors.organization_required', 'Organization context is required'),
-    })
-  }
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
 
   const ctx: CommandRuntimeContext = {
     container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    auth: resolved.scopedAuth,
+    organizationScope: resolved.organizationScope,
+    selectedOrganizationId: resolved.organizationId,
+    organizationIds: resolved.organizationIds,
     request: req,
   }
 
-  return { ctx }
+  return {
+    ctx,
+    translate,
+    resolvedScope: {
+      tenantId: resolved.tenantId,
+      organizationId: resolved.organizationId,
+    },
+  }
 }
 
 export async function POST(req: Request) {
   try {
-    const { ctx } = await resolveRequestContext(req)
-    const { translate } = await resolveTranslations()
-    const payload = await req.json().catch(() => ({}))
+    const { ctx, translate, resolvedScope } = await resolveRequestContext(req)
+    const rawPayload = await readJsonSafe(req, {})
+    const payload = assertExplicitBodyScopeMatches(rawPayload, resolvedScope, { translate }) as Record<string, unknown>
     const scoped = withScopedPayload(payload ?? {}, ctx, translate)
     const input = convertSchema.parse(scoped)
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
       req,
       auth: {
-        tenantId: ctx.auth?.tenantId ?? '',
-        organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+        tenantId: resolvedScope.tenantId,
+        organizationId: resolvedScope.organizationId,
         userId: ctx.auth?.sub ?? '',
       },
       input: {
@@ -117,7 +132,7 @@ export async function POST(req: Request) {
     return jsonResponse
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -153,6 +168,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'Conflict detected', schema: z.object({ error: z.string(), code: z.string().optional() }) },
+        { status: 422, description: 'Selected organization is no longer available', schema: z.object({ error: z.string(), code: z.literal('organization_selection_invalid') }) },
         { status: 423, description: 'Record locked', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },

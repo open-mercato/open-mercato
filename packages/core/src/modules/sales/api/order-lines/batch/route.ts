@@ -23,6 +23,11 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { orderLineBulkUpsertSchema } from '../../../data/validators'
 import { withScopedPayload } from '../../utils'
 import { withExactLineBatchInput } from '../../../lib/exactAmountFields'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '@open-mercato/core/modules/sales/lib/authorizedOrgScope'
 
 const logger = createLogger('sales')
 
@@ -85,7 +90,7 @@ async function resolveGrantedFeatures(ctx: CommandRuntimeContext): Promise<strin
     const rbac = ctx.container.resolve('rbacService') as RbacServiceLike | undefined
     const features = await rbac?.getGrantedFeatures?.(ctx.auth.sub, {
       tenantId: ctx.auth.tenantId,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId,
+      organizationId: ctx.selectedOrganizationId ?? null,
     })
     return features ?? []
   } catch {
@@ -149,53 +154,58 @@ async function runGuardAfterSuccessCallbacks(
   }
 }
 
-async function resolveRequestContext(req: Request): Promise<CommandRuntimeContext> {
+type ResolvedBatchContext = {
+  ctx: CommandRuntimeContext
+  translate: (key: string, fallback?: string) => string
+  resolvedScope: { tenantId: string; organizationId: string }
+}
+
+async function resolveRequestContext(req: Request): Promise<ResolvedBatchContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
 
-  if (!auth || !auth.tenantId) {
+  if (!auth) {
     throw new CrudHttpError(401, { error: translate('sales.documents.errors.unauthorized', 'Unauthorized') })
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  if (scope?.selectionRejected) {
-    throw new CrudHttpError(422, {
-      error: translate(
-        'sales.documents.errors.organization_selection_invalid',
-        'Your selected organization is no longer available. Please re-select an organization and try again.',
-      ),
-      code: 'organization_selection_invalid',
-    })
-  }
-  const organizationId = scope ? scope.selectedId : auth.orgId ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, {
-      error: translate('sales.documents.errors.organization_required', 'Organization context is required'),
-    })
-  }
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
 
   return {
-    container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
-    request: req,
+    ctx: {
+      container,
+      auth: resolved.scopedAuth,
+      organizationScope: resolved.organizationScope,
+      selectedOrganizationId: resolved.organizationId,
+      organizationIds: resolved.organizationIds,
+      request: req,
+    },
+    translate,
+    resolvedScope: {
+      tenantId: resolved.tenantId,
+      organizationId: resolved.organizationId,
+    },
   }
 }
 
 export async function POST(req: Request) {
   try {
-    const ctx = await resolveRequestContext(req)
-    const { translate } = await resolveTranslations()
-    const payload = await readJsonSafe(req, {})
+    const { ctx, translate, resolvedScope } = await resolveRequestContext(req)
+    const rawPayload = await readJsonSafe(req, {})
+    const payload = assertExplicitBodyScopeMatches(rawPayload, resolvedScope, { translate }) as Record<string, unknown>
     const scoped = withScopedPayload(payload ?? {}, ctx, translate)
     let input = withExactLineBatchInput(orderLineBulkUpsertSchema.parse(scoped), scoped)
 
     const guardScope = {
-      tenantId: ctx.auth?.tenantId ?? '',
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: resolvedScope.tenantId,
+      organizationId: resolvedScope.organizationId,
       userId: ctx.auth?.sub ?? '',
       resourceKind: RESOURCE_KIND,
       resourceId: input.orderId,
@@ -214,8 +224,21 @@ export async function POST(req: Request) {
       )
     }
     if (guardResult.modifiedPayload) {
-      const guarded = { ...scoped, ...guardResult.modifiedPayload }
-      input = withExactLineBatchInput(orderLineBulkUpsertSchema.parse({ ...input, ...guardResult.modifiedPayload }), guarded)
+      const guarded = {
+        ...scoped,
+        ...guardResult.modifiedPayload,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      }
+      input = withExactLineBatchInput(
+        orderLineBulkUpsertSchema.parse({
+          ...input,
+          ...guardResult.modifiedPayload,
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        }),
+        guarded,
+      )
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
@@ -253,7 +276,7 @@ export async function POST(req: Request) {
     return jsonResponse
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     if (err instanceof z.ZodError) {
       const { translate } = await resolveTranslations()
