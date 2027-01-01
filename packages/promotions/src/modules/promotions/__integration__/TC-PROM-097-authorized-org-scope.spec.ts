@@ -112,9 +112,7 @@ function buildEvaluatePayload(): Record<string, unknown> {
   }
 }
 
-test('TC-PROM-097: promotions API routes enforce authorized organization scope without home-org fallback', async ({
-  request,
-}) => {
+test('TC-PROM-097: promotions API routes enforce authorized organization scope without home-org fallback', async () => {
   test.setTimeout(120_000)
 
   const stamp = uniqueStamp()
@@ -182,7 +180,9 @@ test('TC-PROM-097: promotions API routes enforce authorized organization scope w
         organizationId: orgA,
         roles: [roleB],
       })
-      const orgBOnlyToken = await getAuthToken(provisioning, orgBOnlyEmail, password)
+      const orgBOnlyToken = await withCredentialIsolatedRequest((authCtx) =>
+        getAuthToken(authCtx, orgBOnlyEmail, password),
+      )
 
       const splitEmail = `qa-prom-split-${stamp}@test.invalid`
       splitRoleUserId = await createUserFixture(provisioning, superadmin, {
@@ -191,7 +191,9 @@ test('TC-PROM-097: promotions API routes enforce authorized organization scope w
         organizationId: orgA,
         roles: [roleA, roleB],
       })
-      const splitToken = await getAuthToken(provisioning, splitEmail, password)
+      const splitToken = await withCredentialIsolatedRequest((authCtx) =>
+        getAuthToken(authCtx, splitEmail, password),
+      )
 
       const emptyEmail = `qa-prom-empty-${stamp}@test.invalid`
       emptyScopeUserId = await createUserFixture(provisioning, superadmin, {
@@ -200,7 +202,9 @@ test('TC-PROM-097: promotions API routes enforce authorized organization scope w
         organizationId: orgA,
         roles: [emptyRole],
       })
-      const emptyToken = await getAuthToken(provisioning, emptyEmail, password)
+      const emptyToken = await withCredentialIsolatedRequest((authCtx) =>
+        getAuthToken(authCtx, emptyEmail, password),
+      )
 
       // Seed fixtures in Org A as superadmin explicitly scoped to Org A.
       const createPromoARes = await isolatedCall<{ id?: string }>((isolated) =>
@@ -253,6 +257,7 @@ test('TC-PROM-097: promotions API routes enforce authorized organization scope w
             name: `QA OrgA Dynamic ${stamp}`,
             type: 'dynamic',
             amount: 3,
+            usage: 'single',
             active: true,
           },
         }),
@@ -327,6 +332,15 @@ test('TC-PROM-097: promotions API routes enforce authorized organization scope w
         )
         expect(staleRes.status, `stale org ${probe.method} ${probe.path} must return 422`).toBe(422)
         expect(staleRes.body).toMatchObject({ code: 'organization_selection_invalid' })
+        if (probe.method === 'GET') {
+          expect(staleRes.headers['set-cookie'] ?? '', `GET 422 on ${probe.path} should expire stale org cookie`).toContain(
+            'om_selected_org=;',
+          )
+        } else {
+          expect(staleRes.headers['set-cookie'] ?? '', `${probe.method} 422 on ${probe.path} must not clear org cookie`).not.toContain(
+            'om_selected_org=;',
+          )
+        }
 
         const splitOrgARes = await isolatedCall((isolated) =>
           apiRequestWithSelectedOrg(isolated, probe.method, probe.path, {
@@ -353,6 +367,12 @@ test('TC-PROM-097: promotions API routes enforce authorized organization scope w
           path: CODES_PATH,
           data: { name: `Blocked AllOrgs Code ${stamp}`, type: 'static', code: `BLK${stamp.slice(-6).toUpperCase()}`, usage: 'unlimited', active: true },
         },
+        {
+          method: 'PUT',
+          path: CODES_PATH,
+          data: { id: staticCodeAId, name: 'Tampered AllOrgs Code' },
+        },
+        { method: 'DELETE', path: `${CODES_PATH}?id=${encodeURIComponent(staticCodeAId)}` },
         { method: 'POST', path: codeGeneratePath(dynCodeAId) },
         { method: 'POST', path: EVALUATE_PATH, data: buildEvaluatePayload() },
         { method: 'POST', path: PRODUCT_PAGE_PATH, data: { skus: ['UNKNOWN-SKU'] } },
@@ -438,7 +458,7 @@ test('TC-PROM-097: promotions API routes enforce authorized organization scope w
       expect(validateCodeAFromB.status).toBe(200)
       expect(validateCodeAFromB.body).toEqual({ valid: false, reason: 'code_invalid' })
 
-      // Forged body organizationId pointing to Org A must be rejected with 403.
+      // Forged body/query organizationId pointing to Org A must be rejected with 403.
       const forgedCreateRes = await isolatedCall((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'POST', PROMOTIONS_PATH, {
           token: orgBOnlyToken,
@@ -447,6 +467,25 @@ test('TC-PROM-097: promotions API routes enforce authorized organization scope w
         }),
       )
       expect(forgedCreateRes.status, 'POST /api/promotions with foreign body organizationId must return 403').toBe(403)
+
+      const forgedDeleteQueryRes = await isolatedCall((isolated) =>
+        apiRequestWithSelectedOrg(
+          isolated,
+          'DELETE',
+          `${PROMOTIONS_PATH}?id=${encodeURIComponent(promoAId)}&organizationId=${encodeURIComponent(orgA!)}`,
+          { token: orgBOnlyToken, selectedOrgId: orgB! },
+        ),
+      )
+      expect(forgedDeleteQueryRes.status, 'DELETE /api/promotions with foreign query organizationId must return 403').toBe(403)
+
+      const forgedCodeDeleteBodyRes = await isolatedCall((isolated) =>
+        apiRequestWithSelectedOrg(isolated, 'DELETE', `${CODES_PATH}?id=${encodeURIComponent(staticCodeAId)}`, {
+          token: orgBOnlyToken,
+          selectedOrgId: orgB!,
+          data: { organizationId: orgA },
+        }),
+      )
+      expect(forgedCodeDeleteBodyRes.status, 'DELETE /api/promotions/codes with foreign body organizationId must return 403').toBe(403)
 
       // 5. Authorized Org B writes succeed and land strictly in Org B (invisible in Org A).
       const createPromoBRes = await isolatedCall<{ id?: string }>((isolated) =>
@@ -533,16 +572,20 @@ test('TC-PROM-097: promotions API routes enforce authorized organization scope w
       expect(promoASurvivor.body?.order).toBe(1)
     } finally {
       for (const item of [...createdPromotionIds].reverse()) {
-        await apiRequestWithSelectedOrg(request, 'DELETE', `${PROMOTIONS_PATH}?id=${encodeURIComponent(item.id)}`, {
-          token: superadmin,
-          selectedOrgId: item.orgId,
-        }).catch(() => undefined)
+        await isolatedCall((isolated) =>
+          apiRequestWithSelectedOrg(isolated, 'DELETE', `${PROMOTIONS_PATH}?id=${encodeURIComponent(item.id)}`, {
+            token: superadmin,
+            selectedOrgId: item.orgId,
+          }),
+        ).catch(() => undefined)
       }
       for (const item of [...createdCodeIds].reverse()) {
-        await apiRequestWithSelectedOrg(request, 'DELETE', `${CODES_PATH}?id=${encodeURIComponent(item.id)}`, {
-          token: superadmin,
-          selectedOrgId: item.orgId,
-        }).catch(() => undefined)
+        await isolatedCall((isolated) =>
+          apiRequestWithSelectedOrg(isolated, 'DELETE', `${CODES_PATH}?id=${encodeURIComponent(item.id)}`, {
+            token: superadmin,
+            selectedOrgId: item.orgId,
+          }),
+        ).catch(() => undefined)
       }
       await deleteUserIfExists(provisioning, superadmin, emptyScopeUserId)
       await deleteUserIfExists(provisioning, superadmin, splitRoleUserId)

@@ -48,6 +48,9 @@ export function assertPromotionScopeOrNotFound(
       throw notFound(notFoundMessage)
     }
   }
+  if (Array.isArray(ctx.organizationIds) && !ctx.organizationIds.includes(promotion.organizationId)) {
+    throw notFound(notFoundMessage)
+  }
   try {
     ensureTenantScope(ctx, promotion.tenantId, notFoundMessage)
     ensureOrganizationScope(ctx, promotion.organizationId)
@@ -72,12 +75,12 @@ export function resolveCommandActorScope(
       })
     }
     throwIfSelectionRejected(scope, ctx.request)
-    if (
-      isExplicitlyEmptyOrganizationScope(scope)
-      || (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0)
-    ) {
+    if (isExplicitlyEmptyOrganizationScope(scope)) {
       throw forbidden()
     }
+  }
+  if (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0) {
+    throw forbidden()
   }
 
   const authTenantId = normalizeScopeId(ctx.auth?.tenantId)

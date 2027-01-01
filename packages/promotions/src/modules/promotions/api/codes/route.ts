@@ -74,7 +74,10 @@ export async function buildCodeListFilters(query: CodeListQuery, ctx?: CrudCtx):
         const em = (ctx.container.resolve('em') as EntityManager).fork()
         const matches = await resolveGeneratedCodesForSearch(em, trimmedSearch, {
           tenantId: readScope.tenantId,
-          organizationId: readScope.selectedOrganizationId,
+          organizationId:
+            readScope.organizationIds && readScope.organizationIds.length > 1
+              ? null
+              : readScope.selectedOrganizationId,
           organizationIds: readScope.organizationIds,
         })
         if (matches.length > 0) {
@@ -252,7 +255,9 @@ const crud = makeCrudRoute<unknown, unknown, CodeListQuery>({
       commandId: 'promotions.code.delete',
       schema: rawBodySchema,
       mapInput: async ({ parsed, raw: rawInput, ctx }) => {
-        assertCrudRecordMutationScope(ctx, rawInput)
+        const envelope = rawInput as { body?: unknown; query?: unknown } | null | undefined
+        assertCrudRecordMutationScope(ctx, envelope?.body)
+        assertCrudRecordMutationScope(ctx, envelope?.query)
         const { translate } = await resolveTranslations()
         const raw = parsed as { body?: Record<string, unknown>; query?: Record<string, unknown>; id?: unknown } | null | undefined
         const id =

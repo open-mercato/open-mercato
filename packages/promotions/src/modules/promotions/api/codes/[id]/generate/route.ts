@@ -11,7 +11,11 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Code } from '../../../../data/entities'
-import { buildCrudErrorResponse, resolveAuthorizedSingleOrgScope } from '../../../../lib/authorizedOrgScope'
+import {
+  buildCrudErrorResponse,
+  isOrganizationAllowedByScope,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../lib/authorizedOrgScope'
 import type { PromotionCodeGenerationService } from '../../../../services/code-generation'
 
 // Release 4 PLAN.md Step 6.4 / SPEC-055 §API Contracts `POST
@@ -78,10 +82,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const code = await em.findOne(Code, {
       id: codeId,
       tenantId: context.tenantId,
-      organizationId: context.organizationId,
       deletedAt: null,
     })
-    if (!code) throw notFound(context.translate('promotions.errors.code_not_found', 'Promotion code not found'))
+    if (!code || !isOrganizationAllowedByScope(context.ctx.organizationScope, code.organizationId)) {
+      throw notFound(context.translate('promotions.errors.code_not_found', 'Promotion code not found'))
+    }
     if (code.type !== 'dynamic') {
       throw new CrudHttpError(422, {
         error: context.translate('promotions.errors.code_not_dynamic', 'Only dynamic codes can be generated'),
@@ -101,7 +106,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const guarded = await runRouteMutationGuards({
       container: context.ctx.container,
       req,
-      auth: { userId, tenantId: context.tenantId, organizationId: context.organizationId },
+      auth: { userId, tenantId: context.tenantId, organizationId: code.organizationId },
       input: {
         resourceKind: 'promotions.code',
         resourceId: code.id,
@@ -114,7 +119,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const generationService = context.ctx.container.resolve('promotionCodeGenerationService') as PromotionCodeGenerationService
     const { jobId } = await generationService.triggerGeneration(code.id, {
       tenantId: context.tenantId,
-      organizationId: context.organizationId,
+      organizationId: code.organizationId,
     })
 
     await guarded.runAfterSuccess()

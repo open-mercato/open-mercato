@@ -4,7 +4,7 @@ import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 
@@ -160,6 +160,8 @@ async function expectCrudError(fn: () => unknown | Promise<unknown>, status: num
 
 import {
   assertCrudRecordMutationScope,
+  buildCrudErrorResponse,
+  hasSelectedOrganizationCookie,
   isOrganizationAllowedByScope,
   resolveAuthorizedDetailReadScope,
   resolveAuthorizedMultiOrgReadScope,
@@ -525,6 +527,32 @@ describe('promotions authorized organization scope', () => {
       } as CrudCtx)
       expect(crudReadRejected).toBeNull()
     })
+
+    it('buildCrudErrorResponse preserves Headers instances and tuple headers, and hasSelectedOrganizationCookie ignores whitespace-only cookies', async () => {
+      const headersErr = new CrudHttpError(
+        422,
+        { error: 'invalid', code: 'organization_selection_invalid' },
+        { headers: new Headers({ 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0' }) },
+      )
+      const resFromHeaders = buildCrudErrorResponse(headersErr, translate, { 'Cache-Control': 'private, no-store' })
+      expect(resFromHeaders.status).toBe(422)
+      expect(resFromHeaders.headers.get('set-cookie')).toContain('om_selected_org=;')
+      expect(resFromHeaders.headers.get('cache-control')).toBe('private, no-store')
+
+      const tupleErr = new CrudHttpError(
+        429,
+        { error: 'rate_limited' },
+        { headers: [['retry-after', '60']] },
+      )
+      const resFromTuples = buildCrudErrorResponse(tupleErr, translate)
+      expect(resFromTuples.headers.get('retry-after')).toBe('60')
+
+      expect(
+        hasSelectedOrganizationCookie(
+          makeRequest('http://localhost/api/promotions', { headers: { cookie: 'om_selected_org=%20%20' } }),
+        ),
+      ).toBe(false)
+    })
   })
 
   describe('commands/shared scope enforcement', () => {
@@ -600,6 +628,22 @@ describe('promotions authorized organization scope', () => {
         404,
       )
       expect(() => assertPromotionScopeOrNotFound(ctx, { tenantId: TENANT_ID, organizationId: ORG_B })).not.toThrow()
+
+      // Even when organizationScope is null, narrowed ctx.organizationIds must be enforced
+      await expectCrudError(
+        () =>
+          assertPromotionScopeOrNotFound(
+            {
+              container: mockContainer,
+              auth: makeAuth({ orgId: ORG_A }),
+              organizationScope: null,
+              selectedOrganizationId: null,
+              organizationIds: [ORG_B],
+            } as unknown as CommandRuntimeContext,
+            { tenantId: TENANT_ID, organizationId: ORG_A },
+          ),
+        404,
+      )
     })
   })
 
@@ -685,18 +729,25 @@ describe('promotions authorized organization scope', () => {
       expect(await allRes.json()).toMatchObject({ code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE })
 
       mockResolveOrganizationScopeForRequest.mockResolvedValueOnce(
-        makeScope({ selectedId: ORG_B, filterIds: null, allowedIds: [ORG_B] }),
+        makeScope({ selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B] }),
       )
-      mockEm.findOne.mockResolvedValueOnce({ id: CODE_ID, type: 'dynamic', tenantId: TENANT_ID, organizationId: ORG_B })
+      mockEm.findOne.mockResolvedValueOnce({ id: CODE_ID, type: 'dynamic', tenantId: TENANT_ID, organizationId: ORG_A })
+      const crossOrgRes = await postCodeGenerate(
+        makeRequest(`http://localhost/api/promotions/codes/${CODE_ID}/generate`, { method: 'POST' }),
+        { params: Promise.resolve({ id: CODE_ID }) },
+      )
+      expect(crossOrgRes.status).toBe(404)
+
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce(
+        makeScope({ selectedId: ORG_B, filterIds: [ORG_B, ORG_C], allowedIds: [ORG_B, ORG_C] }),
+      )
+      mockEm.findOne.mockResolvedValueOnce({ id: CODE_ID, type: 'dynamic', tenantId: TENANT_ID, organizationId: ORG_C })
       const okRes = await postCodeGenerate(
         makeRequest(`http://localhost/api/promotions/codes/${CODE_ID}/generate`, { method: 'POST' }),
         { params: Promise.resolve({ id: CODE_ID }) },
       )
       expect(okRes.status).toBe(200)
-      expect(mockEm.findOne).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ id: CODE_ID, tenantId: TENANT_ID, organizationId: ORG_B, deletedAt: null }),
-      )
+      expect(mockTriggerGeneration).toHaveBeenCalledWith(CODE_ID, { tenantId: TENANT_ID, organizationId: ORG_C })
     })
 
     it('PATCH /api/promotions/order enforces 422/403/400 and never passes raw auth.orgId', async () => {
@@ -835,6 +886,23 @@ describe('promotions authorized organization scope', () => {
       })
       expect(mockEm.findOne).not.toHaveBeenCalled()
       expect(mockEm.find).not.toHaveBeenCalled()
+
+      // Parent org with descendant org in filterIds searches across both orgs
+      mockEm.find.mockResolvedValueOnce([])
+      await buildCodeListFilters(
+        { page: 1, pageSize: 50, search: 'SAVE10' },
+        {
+          container: mockContainer as unknown as CrudCtx['container'],
+          auth: makeAuth({ orgId: ORG_A }),
+          organizationScope: makeScope({ selectedId: ORG_B, filterIds: [ORG_B, ORG_C], allowedIds: [ORG_B, ORG_C] }),
+          selectedOrganizationId: ORG_B,
+          organizationIds: [ORG_B, ORG_C],
+        } as CrudCtx,
+      )
+      expect(mockEm.find).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ tenantId: TENANT_ID, organizationId: { $in: [ORG_B, ORG_C] } }),
+      )
     })
   })
 

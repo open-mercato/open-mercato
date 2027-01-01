@@ -210,7 +210,9 @@ const crud = makeCrudRoute<unknown, unknown, PromotionListQuery>({
       commandId: 'promotions.promotion.delete',
       schema: rawBodySchema,
       mapInput: async ({ parsed, raw: rawInput, ctx }) => {
-        assertCrudRecordMutationScope(ctx, rawInput)
+        const envelope = rawInput as { body?: unknown; query?: unknown } | null | undefined
+        assertCrudRecordMutationScope(ctx, envelope?.body)
+        assertCrudRecordMutationScope(ctx, envelope?.query)
         const { translate } = await resolveTranslations()
         const raw = parsed as { body?: Record<string, unknown>; query?: Record<string, unknown>; id?: unknown } | null | undefined
         const id =

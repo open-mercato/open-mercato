@@ -169,7 +169,7 @@ export function hasSelectedOrganizationCookie(request?: Request): boolean {
     if (typeof val === 'string' && val.trim().length > 0) return true
   }
   const cookieHeader = typeof request.headers?.get === 'function' ? request.headers.get('cookie') : null
-  return Boolean(parseSelectedOrganizationCookie(cookieHeader))
+  return Boolean(parseSelectedOrganizationCookie(cookieHeader)?.trim())
 }
 
 function resolveSelectedOrganizationIds(
@@ -576,13 +576,21 @@ export function resolveCrudReadOrganizationScope(ctx: CrudCtx): AuthorizedCrudRe
 export function buildCrudErrorResponse(
   err: CrudHttpError,
   translate: ScopeTranslateFn,
-  extraHeaders?: Record<string, string>,
+  extraHeaders?: HeadersInit,
 ): NextResponse {
-  const mergedHeaders = extraHeaders || err.headers
-    ? { ...(extraHeaders ?? {}), ...(err.headers ?? {}) }
-    : undefined
+  const headers = new Headers(extraHeaders)
+  if (err.headers) {
+    new Headers(err.headers).forEach((value, key) => {
+      if (key.toLowerCase() === 'set-cookie') {
+        headers.append(key, value)
+      } else {
+        headers.set(key, value)
+      }
+    })
+  }
+  const hasHeaders = Array.from(headers.keys()).length > 0
   return NextResponse.json(translateCrudErrorBody(err.body, translate), {
     status: err.status,
-    ...(mergedHeaders ? { headers: mergedHeaders } : {}),
+    ...(hasHeaders ? { headers } : {}),
   })
 }
