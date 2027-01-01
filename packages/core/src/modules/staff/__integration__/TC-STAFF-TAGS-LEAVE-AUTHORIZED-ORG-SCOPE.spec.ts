@@ -191,6 +191,21 @@ async function createTimeTaskInOrg(
   return expectId(body?.id, 'created time task id')
 }
 
+async function assignProjectEmployeeInOrg(
+  request: APIRequestContext,
+  token: string,
+  organizationId: string,
+  projectId: string,
+  staffMemberId: string,
+): Promise<void> {
+  const res = await apiRequestWithSelectedOrg(request, 'POST', `${PROJECTS_PATH}/${projectId}/employees`, {
+    token,
+    selectedOrgId: organizationId,
+    data: { staffMemberId, status: 'active', assignedStartDate: '2026-05-01' },
+  })
+  expect(res.status(), `assign employee to project in ${organizationId} should succeed`).toBe(201)
+}
+
 async function createTimeEntryInOrg(
   request: APIRequestContext,
   token: string,
@@ -350,6 +365,7 @@ test.describe('TC-STAFF-TAGS-LEAVE-AUTHORIZED-ORG-SCOPE: Authorized organization
       cleanup.projects.push({ id: projectA, organizationId: orgA })
       const taskA = await createTimeTaskInOrg(request, superadminToken, orgA, projectA, `QA TaskA ${stamp}`)
       cleanup.tasks.push({ id: taskA, organizationId: orgA })
+      await assignProjectEmployeeInOrg(request, superadminToken, orgA, projectA, memberA)
       const entryA = await createTimeEntryInOrg(request, superadminToken, orgA, {
         staffMemberId: memberA,
         timeProjectId: projectA,
@@ -375,6 +391,7 @@ test.describe('TC-STAFF-TAGS-LEAVE-AUTHORIZED-ORG-SCOPE: Authorized organization
       cleanup.projects.push({ id: projectB, organizationId: orgB })
       const taskB = await createTimeTaskInOrg(request, superadminToken, orgB, projectB, `QA TaskB ${stamp}`)
       cleanup.tasks.push({ id: taskB, organizationId: orgB })
+      await assignProjectEmployeeInOrg(request, superadminToken, orgB, projectB, memberB)
       const entryB = await createTimeEntryInOrg(request, superadminToken, orgB, {
         staffMemberId: memberB,
         timeProjectId: projectB,
@@ -605,16 +622,22 @@ test.describe('TC-STAFF-TAGS-LEAVE-AUTHORIZED-ORG-SCOPE: Authorized organization
         expect(emptyAccept.status(), 'empty scope POST accept must be 403').toBe(403)
       })
 
-      // 8. Stale/deleted organization selection (orgC after deletion) returns 422 organization_selection_invalid:
-      //    clears om_selected_org cookie on GET only, never on POST/DELETE.
-      await deleteOrganizationIfExists(request, superadminToken, orgC)
-      cleanup.organizationIds = cleanup.organizationIds.filter((id) => id !== orgC)
+      // 8. Out-of-scope orgC for userOrgBOnly fails closed (403 or 422), and stale/non-existent org
+      //    selection returns 422 organization_selection_invalid — clearing om_selected_org cookie on
+      //    GET only, never on POST/DELETE.
+      const outOfScopeAccept = await apiRequestWithSelectedOrg(request, 'POST', LEAVE_ACCEPT_PATH, {
+        token: userOrgBOnly.token,
+        selectedOrgId: orgC,
+        data: { id: leaveAcceptA },
+      })
+      expect([403, 422]).toContain(outOfScopeAccept.status())
 
+      const staleOrgId = randomUUID()
       const staleGetSelf = await apiRequestWithSelectedOrg(request, 'GET', SELF_MEMBER_PATH, {
         token: superadminToken,
-        selectedOrgId: orgC,
+        selectedOrgId: staleOrgId,
       })
-      expect(staleGetSelf.status(), 'stale orgC GET self must return 422').toBe(422)
+      expect(staleGetSelf.status(), 'stale org GET self must return 422').toBe(422)
       expect((await readJsonSafe<{ code?: string }>(staleGetSelf))?.code).toBe('organization_selection_invalid')
       expect(hasExpiredSelectedOrgCookie(staleGetSelf), 'stale GET self must clear om_selected_org cookie').toBe(true)
 
@@ -627,10 +650,10 @@ test.describe('TC-STAFF-TAGS-LEAVE-AUTHORIZED-ORG-SCOPE: Authorized organization
       ]) {
         const res = await apiRequestWithSelectedOrg(request, attempt.method, attempt.path, {
           token: superadminToken,
-          selectedOrgId: orgC,
+          selectedOrgId: staleOrgId,
           data: attempt.data,
         })
-        expect(res.status(), `stale orgC ${attempt.method} ${attempt.path} must return 422`).toBe(422)
+        expect(res.status(), `stale org ${attempt.method} ${attempt.path} must return 422`).toBe(422)
         expect((await readJsonSafe<{ code?: string }>(res))?.code).toBe('organization_selection_invalid')
         expect(
           hasExpiredSelectedOrgCookie(res),

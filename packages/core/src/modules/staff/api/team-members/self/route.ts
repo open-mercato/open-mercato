@@ -159,7 +159,7 @@ export async function POST(req: Request) {
     const rawBody = await req.json().catch(() => ({}))
     const body = assertExplicitBodyScopeMatches(rawBody, resolvedScope, translate)
     const parsed = parseScopedCommandInput(staffTeamMemberSelfCreateSchema, body, ctx, translate)
-    const em = (ctx.container.resolve('em') as any)
+    const em = ctx.container.resolve<EntityManager>('em')
     const existing = await findOneWithDecryption(
       em,
       StaffTeamMember,
