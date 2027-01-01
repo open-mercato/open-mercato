@@ -475,8 +475,10 @@ export function useMessageCompose({
     params.set('pageSize', '100')
     // Scope suggestions to the composer's active organization: a message is stamped with
     // that org and its detail endpoint denies cross-org recipients, so a recipient from
-    // another org could never open what they were sent.
+    // another org could never open what they were sent. Exclude deactivated staff accounts
+    // so former employees cannot be addressed (#14968).
     params.set('scopeToActiveOrganization', '1')
+    params.set('isConfirmed', 'true')
     // Recipient lookup is filtered in TagsInput because incremental auth user search is unreliable.
 
     const call = await apiCall<{ items?: UserListItem[] }>(
@@ -498,6 +500,7 @@ export function useMessageCompose({
     const options: TagsInputOption[] = []
     for (const item of rawItems) {
       if (!item || typeof item !== 'object') continue
+      if (item.isConfirmed === false) continue
       const id = typeof item.id === 'string' ? item.id : ''
       if (!id) continue
 

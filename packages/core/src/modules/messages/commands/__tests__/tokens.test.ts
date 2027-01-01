@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { hashAuthToken } from '../../../auth/lib/tokenHash'
 import { MessageAccessToken, Message, MessageRecipient } from '../../data/entities'
+import { User } from '../../../auth/data/entities'
 
 type RegisteredHandler = {
   id: string
@@ -49,7 +50,16 @@ function createKyselyChain(updateResult: number) {
   return { builder, db }
 }
 
-function buildCtx(tokenRecord: TokenRecord | null, knexUpdateResult = 1) {
+function buildCtx(
+  tokenRecord: TokenRecord | null,
+  knexUpdateResult = 1,
+  recipientUser: { id: string; tenantId: string; deletedAt: Date | null; isConfirmed: boolean } | null = {
+    id: 'user-1',
+    tenantId: 'tenant-1',
+    deletedAt: null,
+    isConfirmed: true,
+  },
+) {
   const message = {
     id: tokenRecord?.messageId ?? 'message-1',
     deletedAt: null,
@@ -72,6 +82,12 @@ function buildCtx(tokenRecord: TokenRecord | null, knexUpdateResult = 1) {
       }
       if (cls === Message) return message
       if (cls === MessageRecipient) return recipient
+      if (cls === User) {
+        if (!recipientUser) return null
+        if (where.deletedAt === null && recipientUser.deletedAt !== null) return null
+        if (where.isConfirmed === true && recipientUser.isConfirmed !== true) return null
+        return recipientUser
+      }
       return null
     }) as unknown as jest.Mock,
     flush: jest.fn(async () => {}),
@@ -210,6 +226,37 @@ describe('messages.tokens.consume command', () => {
       const { ctx } = buildCtx(stored, 0)
 
       await expect(consumeCommand.execute({ token: 'race-token' }, ctx)).rejects.toThrow('This link can no longer be used')
+    })
+
+    it('rejects deactivated and deleted recipients without consuming the token or emitting read events (#14968)', async () => {
+      const stored: TokenRecord = {
+        id: 'tok-1',
+        messageId: 'msg-1',
+        recipientUserId: 'user-1',
+        token: hashAuthToken('inactive-user-token'),
+        expiresAt: new Date(Date.now() + 60000),
+        useCount: 0,
+        usedAt: null,
+      }
+
+      const deactivated = buildCtx(stored, 1, {
+        id: 'user-1',
+        tenantId: 'tenant-1',
+        deletedAt: null,
+        isConfirmed: false,
+      })
+      await expect(consumeCommand.execute({ token: 'inactive-user-token' }, deactivated.ctx)).rejects.toThrow(
+        'Invalid or expired link',
+      )
+      expect(deactivated.db.updateTable).not.toHaveBeenCalled()
+      expect(emitMessagesEventMock).not.toHaveBeenCalled()
+
+      const deleted = buildCtx(stored, 1, null)
+      await expect(consumeCommand.execute({ token: 'inactive-user-token' }, deleted.ctx)).rejects.toThrow(
+        'Invalid or expired link',
+      )
+      expect(deleted.db.updateTable).not.toHaveBeenCalled()
+      expect(emitMessagesEventMock).not.toHaveBeenCalled()
     })
   })
 })
