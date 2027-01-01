@@ -14,6 +14,7 @@ import {
   parseSelectedOrganizationCookie,
 } from '@open-mercato/shared/lib/scope/cookies'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import {
   ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
@@ -308,12 +309,7 @@ export async function verifyUnrestrictedTargetOrganizationBelongsToTenant(option
   if (scope.allowedIds !== null) return
   if (sessionOrganizationId && targetOrganizationId === sessionOrganizationId) return
   if (Array.isArray(scope.filterIds) && scope.filterIds.includes(targetOrganizationId)) return
-  let em: EntityManager | null = null
-  try {
-    em = container.resolve('em') as EntityManager
-  } catch {
-    em = null
-  }
+  const em = tryResolve<EntityManager>(container, 'em')
   if (!em || typeof em.findOne !== 'function') return
   await ensureOrganizationBelongsToTenant(em, {
     tenantId,
