@@ -3,9 +3,15 @@ import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/rou
 import { E } from '#generated/entities.ids.generated'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerEntity } from '../../../data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -21,6 +27,100 @@ import {
 } from '../../../lib/personPhoneLookup'
 
 const INDEXED_MATCH_PAGE_SIZE = 50
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+
+type AuthorizedPhoneScopeResult =
+  | { kind: 'allow'; organizationIds: string[] | null; decryptOrganizationId: string | null }
+  | { kind: 'empty' }
+  | { kind: 'forbidden' }
+  | { kind: 'selection_rejected' }
+
+function normalizeOrganizationId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function normalizeOrganizationIds(values: readonly string[] | null | undefined): string[] | null {
+  if (!Array.isArray(values)) return null
+  return Array.from(
+    new Set(
+      values
+        .map((value) => normalizeOrganizationId(value))
+        .filter((value): value is string => value !== null),
+    ),
+  )
+}
+
+function resolveAuthorizedPhoneScope(
+  scope: OrganizationScope | null | undefined,
+  auth: AuthContext | null | undefined,
+): AuthorizedPhoneScopeResult {
+  if (!scope) {
+    return { kind: 'empty' }
+  }
+
+  if (scope.selectionRejected === true) {
+    if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
+      return { kind: 'forbidden' }
+    }
+    return { kind: 'selection_rejected' }
+  }
+
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    return { kind: 'empty' }
+  }
+
+  const selectedId = normalizeOrganizationId(scope.selectedId)
+  const filterIds = normalizeOrganizationIds(scope.filterIds)
+  const allowedIds = normalizeOrganizationIds(scope.allowedIds)
+
+  if (
+    selectedId
+    && (
+      (allowedIds !== null && !allowedIds.includes(selectedId))
+      || (filterIds !== null && !filterIds.includes(selectedId))
+    )
+  ) {
+    return { kind: 'forbidden' }
+  }
+
+  // Only allow unconstrained all-organization lookup when both filterIds and
+  // allowedIds are explicitly null (never undefined) for a resolved tenant scope
+  // or an explicit superadmin principal.
+  if (
+    selectedId === null
+    && scope.selectedId === null
+    && scope.filterIds === null
+    && scope.allowedIds === null
+    && (normalizeOrganizationId(scope.tenantId) !== null || auth?.isSuperAdmin === true)
+  ) {
+    return { kind: 'allow', organizationIds: null, decryptOrganizationId: null }
+  }
+
+  const allowedSet = allowedIds !== null ? new Set(allowedIds) : null
+  let organizationIds: string[] | null = null
+
+  if (filterIds !== null) {
+    organizationIds = allowedSet ? filterIds.filter((id) => allowedSet.has(id)) : filterIds
+  } else if (selectedId) {
+    organizationIds = [selectedId]
+  } else if (allowedIds !== null) {
+    organizationIds = allowedIds
+  }
+
+  if (!organizationIds || organizationIds.length === 0) {
+    return { kind: 'empty' }
+  }
+
+  const decryptOrganizationId = selectedId ?? (organizationIds.length === 1 ? organizationIds[0] : null)
+
+  return {
+    kind: 'allow',
+    organizationIds,
+    decryptOrganizationId,
+  }
+}
 
 const querySchema = z.object({
   digits: z
@@ -58,41 +158,80 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const em = (container.resolve('em') as EntityManager)
-  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
-  const respondWithReadableMatch = async (person?: Pick<CustomerEntity, 'id' | 'displayName'> | null) =>
-    respondWithMatch(person && (await recordAccess.canRead(E.customers.customer_entity, person.id)) ? person : undefined)
+  const authorizedScope = resolveAuthorizedPhoneScope(scope, auth)
 
-  const allowedOrgIds = new Set<string>()
-  if (scope?.selectedId) allowedOrgIds.add(scope.selectedId)
-  if (scope?.filterIds?.length) scope.filterIds.forEach((id) => allowedOrgIds.add(id))
-  if (!allowedOrgIds.size && auth.orgId) allowedOrgIds.add(auth.orgId)
+  if (authorizedScope.kind === 'selection_rejected') {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      {
+        status: 422,
+        headers: { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE },
+      },
+    )
+  }
 
-  if (allowedOrgIds.size === 0) {
+  if (authorizedScope.kind === 'forbidden') {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('api.errors.forbidden', 'Forbidden') },
+      { status: 403 },
+    )
+  }
+
+  if (authorizedScope.kind === 'empty') {
     return NextResponse.json({ match: null })
   }
 
-  const organizationIds = Array.from(allowedOrgIds)
-  const tenantScope = resolveDetailTenantScope(
-    {
-      kind: 'person' as const,
-      deletedAt: null,
-      primaryPhone: { $ne: null },
-      organizationId: { $in: organizationIds },
-    },
-    auth,
-  )
+  const scopeTenantId = normalizeOrganizationId(scope?.tenantId)
+  const authTenantId = normalizeOrganizationId(auth.tenantId)
+  if (scopeTenantId && authTenantId && scopeTenantId !== authTenantId && auth.isSuperAdmin !== true) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('api.errors.forbidden', 'Forbidden') },
+      { status: 403 },
+    )
+  }
+
+  const effectiveTenantAuth = auth.isSuperAdmin === true && scopeTenantId
+    ? { ...auth, tenantId: scopeTenantId }
+    : auth
+  const baseWhere = {
+    kind: 'person' as const,
+    deletedAt: null,
+    primaryPhone: { $ne: null },
+    ...(authorizedScope.organizationIds ? { organizationId: { $in: authorizedScope.organizationIds } } : {}),
+  }
+  const tenantScope = resolveDetailTenantScope(baseWhere, effectiveTenantAuth)
   if (!tenantScope.allowed) {
     return NextResponse.json({ match: null })
   }
+
+  const em = (container.resolve('em') as EntityManager)
+  const recordAccess = resolveRouteRecordReadGuard(container, {
+    request: req,
+    auth: effectiveTenantAuth,
+    effectiveOrganizationId: authorizedScope.decryptOrganizationId,
+  })
+  const respondWithReadableMatch = async (person?: Pick<CustomerEntity, 'id' | 'displayName'> | null) =>
+    respondWithMatch(person && (await recordAccess.canRead(E.customers.customer_entity, person.id)) ? person : undefined)
+
   const where = tenantScope.where
   const fields = ['id', 'displayName', 'primaryPhone', 'tenantId', 'organizationId'] as const
   const decryptScope = {
     tenantId: tenantScope.tenantId,
-    organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+    organizationId: authorizedScope.decryptOrganizationId,
   }
   const digits = parse.data.digits
-  const hashes = organizationIds.flatMap((organizationId) => personPhoneHashCandidates(digits, organizationId))
+  const hashes = authorizedScope.organizationIds
+    ? authorizedScope.organizationIds.flatMap((organizationId) => personPhoneHashCandidates(digits, organizationId))
+    : []
   const matchesDigits = (candidate: Pick<CustomerEntity, 'primaryPhone'>) =>
     normalizePhoneLookupDigits(candidate.primaryPhone) === digits
 
@@ -152,6 +291,7 @@ const phoneCheckSuccessSchema = z.object({
 
 const phoneCheckErrorSchema = z.object({
   error: z.string(),
+  code: z.string().optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -165,6 +305,10 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Matching contact (if any)', schema: phoneCheckSuccessSchema },
         { status: 401, description: 'Unauthorized', schema: phoneCheckErrorSchema },
+      ],
+      errors: [
+        { status: 403, description: 'Forbidden', schema: phoneCheckErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: phoneCheckErrorSchema },
       ],
     },
   },

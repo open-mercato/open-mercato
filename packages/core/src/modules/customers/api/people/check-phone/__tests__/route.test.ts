@@ -6,6 +6,7 @@ import { hashPersonPhoneDigits } from '../../../../lib/personPhoneLookup'
 const mockFindWithDecryption = jest.fn()
 const mockGetAuthFromRequest = jest.fn()
 const mockResolveOrganizationScopeForRequest = jest.fn()
+const mockIsSelectionRejectedByFeatureScope = jest.fn()
 const mockCreateRequestContainer = jest.fn()
 const mockIsTenantDataEncryptionEnabled = jest.fn()
 
@@ -17,6 +18,12 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/toggles', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/encryption/toggles'),
   isTenantDataEncryptionEnabled: (...args: unknown[]) =>
@@ -26,6 +33,8 @@ jest.mock('@open-mercato/shared/lib/encryption/toggles', () => ({
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: (...args: unknown[]) =>
     mockResolveOrganizationScopeForRequest(...args),
+  isSelectionRejectedByFeatureScope: (...args: unknown[]) =>
+    mockIsSelectionRejectedByFeatureScope(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -63,8 +72,11 @@ describe('customers people check-phone route', () => {
     mockFindWithDecryption.mockReset()
     mockGetAuthFromRequest.mockReset()
     mockResolveOrganizationScopeForRequest.mockReset()
+    mockIsSelectionRejectedByFeatureScope.mockReset()
     mockCreateRequestContainer.mockReset()
     mockIsTenantDataEncryptionEnabled.mockReset()
+
+    mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
 
     // Encryption enabled is the effective default (unset TENANT_DATA_ENCRYPTION
     // resolves to true), so the decrypted fallback path is the baseline.
@@ -143,7 +155,9 @@ describe('customers people check-phone route', () => {
     mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
       selectedId: 'org-1', filterIds: ['org-2'],
     })
-    await expect(GET(requestFor('9999'))).rejects.toMatchObject({ status: 403 })
+    const response = await GET(requestFor('9999'))
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'Forbidden' })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 
@@ -447,6 +461,276 @@ describe('customers people check-phone route', () => {
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ match: null })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('scopes cross-org callers strictly to their authorized organization without falling back to home auth.orgId', async () => {
+    process.env.LOOKUP_HASH_PEPPER = 'active-test-secret'
+    const orgBHash = hashPersonPhoneDigits('14155550148', 'org-b')
+    const orgAHash = hashPersonPhoneDigits('14155550148', 'org-a')
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-a',
+      userId: 'user-1',
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: ['org-b'],
+      allowedIds: ['org-b'],
+      tenantId: 'tenant-1',
+    })
+    mockFindWithDecryption.mockResolvedValueOnce([
+      {
+        id: 'person-org-b',
+        displayName: 'Org B Contact',
+        primaryPhone: '+1 (415) 555-0148',
+      },
+    ])
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      match: { id: 'person-org-b', displayName: 'Org B Contact' },
+    })
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: { $in: ['org-b'] },
+        primaryPhoneDigitsHash: { $in: [orgBHash] },
+      }),
+      expect.anything(),
+      { tenantId: 'tenant-1', organizationId: 'org-b' },
+    )
+    expect(mockFindWithDecryption.mock.calls[0][2].primaryPhoneDigitsHash.$in).not.toContain(orgAHash)
+  })
+
+  it('uses null decryptScope organizationId for multi-org restricted callers without falling back to home auth.orgId', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-a',
+      userId: 'user-1',
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: ['org-b', 'org-c'],
+      allowedIds: ['org-b', 'org-c'],
+      tenantId: 'tenant-1',
+    })
+    mockFindWithDecryption.mockResolvedValueOnce([])
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ match: null })
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: { $in: ['org-b', 'org-c'] },
+      }),
+      expect.anything(),
+      { tenantId: 'tenant-1', organizationId: null },
+    )
+  })
+
+  it.each([
+    ['empty filterIds', { selectedId: null, filterIds: [], allowedIds: ['org-b'], tenantId: 'tenant-1' }],
+    ['empty allowedIds', { selectedId: null, filterIds: null, allowedIds: [], tenantId: 'tenant-1' }],
+    ['empty filterIds and allowedIds', { selectedId: null, filterIds: [], allowedIds: [], tenantId: 'tenant-1' }],
+  ])('fails closed with null match on explicitly empty organization scope (%s) even when home auth.orgId is set', async (_label, scope) => {
+    const em = useFastPathMatch({ id: 'person-home', displayName: 'Home Org Leak', primaryPhone: '14155550148' })
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-a',
+      userId: 'user-1',
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce(scope)
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ match: null })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+    expect(em.createQueryBuilder).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 422 and clears om_selected_org cookie when selectionRejected is true', async () => {
+    const em = useFastPathMatch({ id: 'person-home', displayName: 'Home Org Leak', primaryPhone: '14155550148' })
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-a',
+      userId: 'user-1',
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: ['org-b'],
+      allowedIds: ['org-b'],
+      tenantId: 'tenant-1',
+      selectionRejected: true,
+    })
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual({
+      error: 'Your selected organization is no longer available. Please re-select an organization and try again.',
+      code: 'organization_selection_invalid',
+    })
+    expect(response.headers.get('set-cookie')).toBe('om_selected_org=; Path=/; Max-Age=0; SameSite=Lax')
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+    expect(em.createQueryBuilder).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 without clearing om_selected_org when selectionRejected is caused by feature scope', async () => {
+    mockIsSelectionRejectedByFeatureScope.mockReturnValueOnce(true)
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-a',
+      userId: 'user-1',
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: ['org-b'],
+      tenantId: 'tenant-1',
+      selectionRejected: true,
+    })
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'Forbidden' })
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('supports superadmin and tenant-wide all-organizations scope without organizationId restriction or home auth.orgId fallback', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-a',
+      userId: 'super-1',
+      isSuperAdmin: true,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: 'tenant-1',
+    })
+    mockFindWithDecryption.mockResolvedValueOnce([
+      {
+        id: 'person-org-z',
+        displayName: 'Org Z Contact',
+        primaryPhone: '+1 (415) 555-0148',
+      },
+    ])
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      match: { id: 'person-org-z', displayName: 'Org Z Contact' },
+    })
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      {
+        kind: 'person',
+        deletedAt: null,
+        primaryPhone: { $ne: null },
+        tenantId: 'tenant-1',
+      },
+      expect.anything(),
+      { tenantId: 'tenant-1', organizationId: null },
+    )
+  })
+
+  it('fails closed when a non-superadmin receives an unresolved null-tenant all-null scope', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-a',
+      userId: 'user-1',
+      isSuperAdmin: false,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: null,
+    })
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ match: null })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('rejects a selected organization outside allowedIds before a lookup', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: 'org-1',
+      filterIds: ['org-1', 'org-2'],
+      allowedIds: ['org-2'],
+      tenantId: 'tenant-1',
+    })
+
+    const response = await GET(requestFor('9999'))
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'Forbidden' })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('intersects filterIds with allowedIds so unauthorized orgs are never queried', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-a',
+      userId: 'user-1',
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: ['org-a', 'org-b'],
+      allowedIds: ['org-b'],
+      tenantId: 'tenant-1',
+    })
+    mockFindWithDecryption.mockResolvedValueOnce([])
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(200)
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        organizationId: { $in: ['org-b'] },
+      }),
+      expect.anything(),
+      { tenantId: 'tenant-1', organizationId: 'org-b' },
+    )
+  })
+
+  it('rejects mismatched scope.tenantId for non-superadmin callers before querying', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      isSuperAdmin: false,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: 'org-2',
+      filterIds: ['org-2'],
+      allowedIds: ['org-2'],
+      tenantId: 'tenant-2',
+    })
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'Forbidden' })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 })
