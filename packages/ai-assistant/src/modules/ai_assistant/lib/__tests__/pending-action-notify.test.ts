@@ -157,6 +157,12 @@ function mutationTool(): AiToolDefinition {
     inputSchema: z.object({ name: z.string() }),
     requiredFeatures: ['customers.people.manage'],
     isMutation: true,
+    loadBeforeRecord: async () => ({
+      recordId: 'person-1',
+      entityType: 'customers.person',
+      recordVersion: 'v-1',
+      before: { name: 'Old' },
+    }),
     handler: jest.fn(async () => ({ updated: true })),
   } as unknown as AiToolDefinition
 }

@@ -15,6 +15,7 @@ import {
   toRecordCitation,
   type AiCitationCandidateCollector,
 } from '@open-mercato/shared/lib/ai/citations'
+import type { AiToolLoadBeforeSingleRecord } from '@open-mercato/shared/lib/ai/tool-types'
 import {
   INBOX_PROPOSAL_ENTITY_ID,
   buildInboxProposalCitationLabel,
@@ -37,6 +38,8 @@ interface AiToolDefinition {
   inputSchema: z.ZodType
   requiredFeatures?: string[]
   tags?: string[]
+  isMutation?: boolean
+  loadBeforeRecord?: (input: never, ctx: ToolContext) => Promise<AiToolLoadBeforeSingleRecord | null>
   handler: (input: never, ctx: ToolContext) => Promise<unknown>
 }
 
@@ -296,21 +299,84 @@ Returns: proposal with id, summary, status, category, confidence, actions array,
 // inbox_ops_accept_action — Accept and execute a specific action
 // =============================================================================
 
+const acceptActionInputSchema = z.object({
+  proposalId: z.string().uuid().describe('The UUID of the proposal'),
+  actionId: z.string().uuid().describe('The UUID of the action to accept'),
+})
+
 const acceptActionTool = {
   name: 'inbox_ops_accept_action',
   description: `Accept and execute a specific action from an inbox proposal. Creates the entity in the target module (e.g., order, contact).
 
 Returns on success: { ok: true, createdEntityId, createdEntityType }
 Returns on error: error message with appropriate detail.`,
-  inputSchema: z.object({
-    proposalId: z.string().uuid().describe('The UUID of the proposal'),
-    actionId: z.string().uuid().describe('The UUID of the action to accept'),
-  }),
+  inputSchema: acceptActionInputSchema,
   requiredFeatures: ['inbox_ops.proposals.manage'],
   // Accepting an inbox action creates downstream entities (orders, contacts,
   // etc.) in target modules — must surface as a write so any agent that
   // whitelists it routes through the approval card.
   isMutation: true,
+  loadBeforeRecord: async (
+    rawInput: { proposalId: string; actionId: string },
+    ctx: ToolContext,
+  ): Promise<AiToolLoadBeforeSingleRecord | null> => {
+    if (!ctx.tenantId || !ctx.organizationId || !ctx.userId) return null
+    const input = acceptActionInputSchema.parse(rawInput)
+    const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+    // Isolated identity map for read-only approval preview.
+    const em = ctx.container.resolve<EntityManager>('em').fork()
+    const action = await findOneWithDecryption(
+      em,
+      InboxProposalAction,
+      {
+        id: input.actionId,
+        proposalId: input.proposalId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+      },
+      undefined,
+      scope,
+    )
+    if (!action) return null
+    const resume = (action.status === 'executed' && action.createdEntityId && action.executionError)
+      || (action.status === 'processing' && (action.actionType === 'create_order' || action.actionType === 'create_quote'))
+    if (action.status !== 'pending' && action.status !== 'failed' && !resume) {
+      return null
+    }
+    if (action.requiredFeature) {
+      const featureGranted = authorizeFeatures([action.requiredFeature], {
+        grantedFeatures: ctx.userFeatures,
+        unrestricted: ctx.isSuperAdmin,
+      })
+      if (!featureGranted) return null
+    }
+    return {
+      recordId: action.id,
+      entityType: 'inbox_ops.proposal_action',
+      recordVersion: action.updatedAt ? new Date(action.updatedAt).toISOString() : null,
+      operation: 'accept',
+      before: {
+        status: action.status,
+      },
+      after: {
+        status: 'executed',
+        actionType: action.actionType,
+        ...(action.description ? { description: action.description } : {}),
+        proposalId: action.proposalId,
+        ...(action.requiredFeature ? { requiredFeature: action.requiredFeature } : {}),
+      },
+      display: {
+        fieldLabels: {
+          status: 'Status',
+          actionType: 'Action type',
+          description: 'Action',
+          proposalId: 'Proposal',
+          requiredFeature: 'Required permission',
+        },
+      },
+    }
+  },
   handler: async (input: { proposalId: string; actionId: string }, ctx: ToolContext) => {
     const scope = requireTenantContext(ctx)
     if (!ctx.userId) {

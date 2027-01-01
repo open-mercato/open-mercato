@@ -191,6 +191,35 @@ describe('privacy CLI and MCP intake contracts', () => {
         approvedCtx,
       ),
     ).rejects.toMatchObject({ code: 'scope_forbidden', status: 403 })
+
+    // Preview resolver supplies a concrete non-empty create preview for approval cards
+    const preview = await recordPrivacyRequestTool.loadBeforeRecord!(
+      {
+        requestedRight: 'removal',
+        controllerReference: 'REF-9',
+        subjectRef: { kind: 'customer', id: 'cust-1', maskedLabel: 'j***@example.com' },
+        idempotencyKey: 'k-9',
+      },
+      approvedCtx,
+    )
+    expect(preview).toMatchObject({
+      recordId: 'REF-9',
+      entityType: 'privacy.request',
+      operation: 'create',
+      before: {},
+      after: {
+        requestedRight: 'removal',
+        subject: 'customer:j***@example.com',
+        controllerReference: 'REF-9',
+        scope: '00000000-0000-4000-8000-000000000002',
+      },
+    })
+    await expect(
+      recordPrivacyRequestTool.loadBeforeRecord!(
+        { requestedRight: 'removal', controllerReference: 'REF-9', idempotencyKey: 'k-9' },
+        { ...approvedCtx, tenantId: null },
+      ),
+    ).resolves.toBeNull()
   })
 
   it('CLI rejects caller-supplied actor/spoof flags, API keys, world-readable files, portal customer tokens, and routes commands through HTTP staff APIs', async () => {

@@ -36,6 +36,7 @@ export interface CustomersToolLoadBeforeSingleRecord {
   recordId: string
   entityType: string
   recordVersion: string | null
+  operation?: string
   before: Record<string, unknown>
   after?: Record<string, unknown>
   display?: {

@@ -323,6 +323,95 @@ describe('pending-action-recheck guards', () => {
       )
       expect(result).toMatchObject({ ok: false, status: 412, code: 'schema_drift' })
     })
+
+    it.each([
+      { label: 'empty fieldDiff', fieldDiff: [] },
+      { label: 'blank-only fieldDiff', fieldDiff: [{ field: 'dealId', before: null, after: '' }] },
+    ])('rejects stored action with $label as 412 schema_drift', async ({ fieldDiff }) => {
+      const result = await checkRecordVersion(
+        makeAction({ fieldDiff } as never),
+        makeTool(),
+        makeCtx(),
+      )
+      expect(result).toMatchObject({ ok: false, status: 412, code: 'schema_drift' })
+    })
+
+    it('rejects confirmation when loadBeforeRecord returns null', async () => {
+      const result = await checkRecordVersion(
+        makeAction({ targetRecordId: null, recordVersion: null } as never),
+        makeTool({ loadBeforeRecord: async () => null }),
+        makeCtx(),
+      )
+      expect(result).toMatchObject({ ok: false, status: 412, code: 'schema_drift' })
+    })
+
+    it('accepts a valid delete preview when untouched and refuses with 412 stale_version when edited', async () => {
+      const deleteTool = makeTool({
+        name: 'customers.manage_record_comment',
+        inputSchema: z.object({ operation: z.literal('delete'), commentId: z.string() }),
+        loadBeforeRecord: async () => ({
+          recordId: 'c-1',
+          entityType: 'customers.customer_comment',
+          recordVersion: 'v-1',
+          operation: 'delete',
+          before: { body: 'Original note', entityId: 'person-1' },
+          after: { body: null, entityId: null },
+        }),
+      })
+      const deleteAction = makeAction({
+        toolName: 'customers.manage_record_comment',
+        targetEntityType: 'customers.customer_comment',
+        targetRecordId: 'c-1',
+        recordVersion: 'v-1',
+        normalizedInput: { operation: 'delete', commentId: 'c-1' },
+        fieldDiff: [
+          { field: 'body', before: 'Original note', after: null },
+          { field: 'entityId', before: 'person-1', after: null },
+        ],
+      } as never)
+
+      await expect(checkRecordVersion(deleteAction, deleteTool, makeCtx())).resolves.toEqual({ ok: true })
+
+      const staleTool = makeTool({
+        ...deleteTool,
+        loadBeforeRecord: async () => ({
+          recordId: 'c-1',
+          entityType: 'customers.customer_comment',
+          recordVersion: 'v-2',
+          operation: 'delete',
+          before: { body: 'Updated note', entityId: 'person-1' },
+          after: { body: null, entityId: null },
+        }),
+      })
+      await expect(checkRecordVersion(deleteAction, staleTool, makeCtx())).resolves.toMatchObject({
+        ok: false,
+        status: 412,
+        code: 'stale_version',
+      })
+
+      const unversionedDeleteAction = makeAction({
+        ...deleteAction,
+        recordVersion: null,
+      } as never)
+      const driftedUnversionedTool = makeTool({
+        ...deleteTool,
+        loadBeforeRecord: async () => ({
+          recordId: 'c-1',
+          entityType: 'customers.customer_comment',
+          recordVersion: null,
+          operation: 'delete',
+          before: { body: 'Modified confidential note', entityId: 'person-1' },
+          after: { body: null, entityId: null },
+        }),
+      })
+      await expect(
+        checkRecordVersion(unversionedDeleteAction, driftedUnversionedTool, makeCtx()),
+      ).resolves.toMatchObject({
+        ok: false,
+        status: 412,
+        code: 'schema_drift',
+      })
+    })
   })
 
   describe('checkRecordVersion (batch)', () => {
@@ -405,6 +494,27 @@ describe('pending-action-recheck guards', () => {
         makeCtx(),
       )
       expect(result).toMatchObject({ ok: false, status: 412, code: 'stale_version' })
+    })
+
+    it('rejects a batch action whose stored records all have empty fieldDiff as 412 schema_drift', async () => {
+      const emptyBatch = makeAction({
+        records: [
+          { recordId: 'r-1', entityType: 'catalog.product', label: 'P1', fieldDiff: [], recordVersion: 'v-1' },
+          { recordId: 'r-2', entityType: 'catalog.product', label: 'P2', fieldDiff: [], recordVersion: 'v-1' },
+        ],
+        normalizedInput: {
+          records: [
+            { recordId: 'r-1', patch: { title: 'a' } },
+            { recordId: 'r-2', patch: { title: 'b' } },
+          ],
+        },
+      } as never)
+      const result = await checkRecordVersion(
+        emptyBatch,
+        makeBatchTool({ 'r-1': 'v-1', 'r-2': 'v-1' }),
+        makeCtx(),
+      )
+      expect(result).toMatchObject({ ok: false, status: 412, code: 'schema_drift' })
     })
   })
 

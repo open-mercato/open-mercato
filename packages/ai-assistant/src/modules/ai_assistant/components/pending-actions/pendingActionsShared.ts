@@ -1,8 +1,13 @@
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
+import {
+  mutationOperationBadgeVariant,
+  translateMutationOperation,
+} from '@open-mercato/ui/ai/parts/operation'
 import type { SerializedPendingActionWithRequester } from '../../lib/pending-action-client'
 import type {
   AiPendingActionChannel,
+  AiPendingActionOperation,
   AiPendingActionStatus,
 } from '../../lib/pending-action-types'
 
@@ -94,6 +99,20 @@ export function pendingActionStatusLabel(t: TranslateFn, status: AiPendingAction
 
 export function pendingActionChannelLabel(t: TranslateFn, channel: AiPendingActionChannel): string {
   return t(`ai_assistant.pendingActions.channel.${channel}`, CHANNEL_FALLBACKS[channel] ?? channel)
+}
+
+export function pendingActionOperationVariant(
+  operation: AiPendingActionOperation | string | null | undefined,
+): StatusBadgeVariant {
+  return mutationOperationBadgeVariant(operation)
+}
+
+export function pendingActionOperationLabel(
+  t: TranslateFn,
+  operation: AiPendingActionOperation | string | null | undefined,
+): string {
+  const translated = translateMutationOperation(t, operation)
+  return translated || '—'
 }
 
 export function pendingActionErrorMessage(t: TranslateFn, code: string | null | undefined): string {

@@ -147,6 +147,8 @@ export async function queueDealStageChange(
     createdByUserId: scope.userId,
     agentId: AI_RAW_TOOL_AGENT_ID,
     toolName: DEAL_MUTATION_TOOL,
+    targetEntityType: 'customers.deal',
+    fieldDiff: [{ field: 'status', before: DEAL_INITIAL_STATUS, after: DEAL_TARGET_STATUS }],
     normalizedInput: { dealId, toStage: DEAL_TARGET_STATUS },
     channel: 'mcp',
     apiKeyId: options.apiKeyId ?? null,

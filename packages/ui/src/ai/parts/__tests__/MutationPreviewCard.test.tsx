@@ -25,16 +25,27 @@ import type { AiPendingActionCardAction } from '../types'
 
 const dict = {
   'ai_assistant.chat.mutation_cards.preview.title': 'Review proposed changes',
+  'ai_assistant.chat.mutation_cards.preview.deleteTitle': 'Review proposed deletion',
+  'ai_assistant.chat.mutation_cards.preview.operationLabel': 'Operation',
+  'ai_assistant.chat.mutation_cards.preview.toolLabel': 'Tool',
+  'ai_assistant.chat.mutation_cards.preview.targetLabel': 'Target record',
+  'ai_assistant.chat.mutation_cards.preview.batchDeleteSummary': 'Batch deletion',
   'ai_assistant.chat.mutation_cards.preview.batchSummary': 'Batch update',
   'ai_assistant.chat.mutation_cards.preview.batchRecords': 'records',
   'ai_assistant.chat.mutation_cards.preview.confirm': 'Confirm',
   'ai_assistant.chat.mutation_cards.preview.cancel': 'Cancel',
   'ai_assistant.chat.mutation_cards.preview.reviewDetails': 'Review details',
   'ai_assistant.chat.mutation_cards.preview.unavailable': 'This proposal is not available to you.',
+  'ai_assistant.chat.mutation_cards.operations.create': 'Create',
+  'ai_assistant.chat.mutation_cards.operations.update': 'Update',
+  'ai_assistant.chat.mutation_cards.operations.delete': 'Delete',
   'ai_assistant.chat.mutation_cards.diff.fieldHeader': 'Field',
   'ai_assistant.chat.mutation_cards.diff.beforeHeader': 'Before',
   'ai_assistant.chat.mutation_cards.diff.afterHeader': 'After',
+  'ai_assistant.chat.mutation_cards.diff.removed': 'Removed',
   'ai_assistant.chat.mutation_cards.diff.empty': 'No field changes for this record.',
+  'ai_assistant.chat.mutation_cards.diff.emptyDelete':
+    'This action deletes the record, but no field values are available to preview.',
   'ai_assistant.chat.mutation_cards.confirmation.toolFeaturesDeniedTitle': 'Permission required',
   'ai_assistant.chat.mutation_cards.confirmation.staleVersionTitle': 'Re-propose required',
   'ai_assistant.chat.mutation_cards.confirmation.staleVersionBody': 'One or more records changed since this preview was generated.',
@@ -111,10 +122,71 @@ describe('MutationPreviewCard', () => {
       { dict },
     )
     expect(screen.queryByText('Alicia')).toBeNull()
+    expect(document.querySelector('[data-ai-mutation-preview-meta]')).toBeNull()
     expect(document.querySelector('[data-ai-mutation-preview-body]')).toBeNull()
     expect(document.querySelector('[data-ai-mutation-preview-unavailable]')).not.toBeNull()
     expect(document.querySelector('[data-ai-mutation-preview-confirm]')).toBeNull()
     expect(document.querySelector('[data-ai-mutation-preview-cancel]')).toBeNull()
+  })
+
+  it('always displays tool, operation, and target record for update and create proposals', () => {
+    installPollingMock(
+      makeAction({
+        toolName: 'customers.manage_record_comment',
+        operation: 'create',
+        targetEntityType: 'customers.person',
+        targetRecordId: 'person-42',
+        fieldDiff: [{ field: 'body', before: null, after: 'Initial note' }],
+      }),
+    )
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-create" />,
+      { dict },
+    )
+
+    expect(screen.getByText('Review proposed changes')).toBeInTheDocument()
+    expect(document.querySelector('[data-ai-mutation-preview-meta-operation]')?.textContent).toContain('Create')
+    expect(document.querySelector('[data-ai-mutation-preview-meta-tool]')?.textContent).toContain(
+      'customers.manage_record_comment',
+    )
+    expect(document.querySelector('[data-ai-mutation-preview-meta-target]')?.textContent).toContain('customers.person')
+    expect(document.querySelector('[data-ai-mutation-preview-meta-target]')?.textContent).toContain('person-42')
+    expect(screen.getByText('Initial note')).toBeInTheDocument()
+  })
+
+  it('renders delete approval cards with deletion title, metadata, removed values, and destructive confirm', () => {
+    installPollingMock(
+      makeAction({
+        toolName: 'customers.manage_record_activity',
+        operation: 'delete',
+        targetEntityType: 'customers.activity',
+        targetRecordId: 'act-99',
+        sideEffectsSummary: null,
+        fieldDiff: [
+          { field: 'activityType', before: 'call', after: null },
+          { field: 'subject', before: 'Quarterly review', after: null },
+        ],
+      }),
+    )
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-del" />,
+      { dict },
+    )
+
+    const host = document.querySelector('[data-ai-mutation-preview]')
+    expect(host?.getAttribute('data-ai-mutation-preview-operation')).toBe('delete')
+    expect(host?.getAttribute('data-ai-mutation-preview-tool')).toBe('customers.manage_record_activity')
+    expect(host?.className).toContain('border-status-error-border')
+    expect(screen.getByText('Review proposed deletion')).toBeInTheDocument()
+    expect(document.querySelector('[data-ai-mutation-preview-meta-operation]')?.textContent).toContain('Delete')
+    expect(document.querySelector('[data-ai-mutation-preview-meta-tool]')?.textContent).toContain(
+      'customers.manage_record_activity',
+    )
+    expect(document.querySelector('[data-ai-mutation-preview-meta-target]')?.textContent).toContain('customers.activity')
+    expect(document.querySelector('[data-ai-mutation-preview-meta-target]')?.textContent).toContain('act-99')
+    expect(screen.getByText('Quarterly review')).toBeInTheDocument()
+    expect(document.querySelectorAll('[data-ai-field-diff-removed="true"]')).toHaveLength(2)
+    expect(screen.queryByText('No field changes for this record.')).not.toBeInTheDocument()
   })
 
   it('shows the tool_features_denied alert after a refused confirm and keeps the preview actions', async () => {
@@ -197,6 +269,36 @@ describe('MutationPreviewCard', () => {
     expect(screen.getByText('records')).toBeInTheDocument()
     expect(screen.getByText(/Alice, Bob, Chris/)).toBeInTheDocument()
     expect(document.querySelector('[data-ai-mutation-preview-mode]')?.getAttribute('data-ai-mutation-preview-mode')).toBe('batch')
+  })
+
+  it('labels batch deletions as Batch deletion instead of Batch update', () => {
+    installPollingMock(
+      makeAction({
+        toolName: 'customers.bulk_delete_comments',
+        operation: 'delete',
+        records: [
+          {
+            recordId: 'c-1',
+            entityType: 'customers.customer_comment',
+            label: 'Comment 1',
+            fieldDiff: [{ field: 'body', before: 'First', after: null }],
+          },
+          {
+            recordId: 'c-2',
+            entityType: 'customers.customer_comment',
+            label: 'Comment 2',
+            fieldDiff: [{ field: 'body', before: 'Second', after: null }],
+          },
+        ],
+      }),
+    )
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-batch-del" />,
+      { dict },
+    )
+    expect(screen.getByText('Review proposed deletion')).toBeInTheDocument()
+    expect(document.querySelector('[data-ai-mutation-preview-batch-summary]')?.textContent).toContain('Batch deletion')
+    expect(document.querySelector('[data-ai-mutation-preview-batch-summary]')?.textContent).not.toContain('Batch update')
   })
 
   it('Cmd+Enter triggers confirm; Escape triggers cancel', async () => {

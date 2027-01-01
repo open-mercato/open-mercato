@@ -33,6 +33,8 @@ export interface ToolFixture {
   bindAs?: string
   /** Optional extra static fields merged on top of the chained input. */
   extra?: Record<string, unknown>
+  /** Optional dynamic extra fields derived from the picked `idFrom` record. */
+  buildExtra?: (record: Record<string, unknown>) => Record<string, unknown>
   /** Free-form note explaining the fixture choice. */
   note?: string
 }
@@ -104,8 +106,11 @@ export const toolFixtures: Record<string, ToolFixture> = {
   'customers.update_deal_stage': f({
     idFrom: 'customers.list_deals',
     bindAs: 'dealId',
-    extra: { toStage: 'open' },
-    note: 'Mutation — schema requires exactly one of { toPipelineStageId, toStage }.',
+    buildExtra: (record) => {
+      const currentStatus = typeof record.status === 'string' ? record.status.trim().toLowerCase() : ''
+      return { toStage: currentStatus === 'open' ? 'won' : 'open' }
+    },
+    note: 'Mutation — schema requires exactly one of { toPipelineStageId, toStage } and prepareMutation refuses no-op transitions.',
   }),
 
   // -------------------- catalog module --------------------
@@ -133,8 +138,15 @@ export const toolFixtures: Record<string, ToolFixture> = {
   'catalog.update_product': f({
     idFrom: 'catalog.list_products',
     bindAs: 'productId',
-    extra: { subtitle: 'tool-test-runner-noop' },
-    note: 'Single optional field tweak; prepareMutation produces a preview card.',
+    buildExtra: (record) => {
+      const currentSubtitle = typeof record.subtitle === 'string' ? record.subtitle : ''
+      return {
+        subtitle: currentSubtitle === 'tool-test-runner-noop'
+          ? 'tool-test-runner-noop-alt'
+          : 'tool-test-runner-noop',
+      }
+    },
+    note: 'Single optional field tweak that differs from current subtitle so prepareMutation produces a non-empty preview card.',
   }),
   'catalog.bulk_update_products': f({
     skip: true,

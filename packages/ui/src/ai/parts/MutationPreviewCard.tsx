@@ -1,9 +1,10 @@
 "use client"
 
 import * as React from 'react'
-import { ChevronDown, Eye, ShieldAlert } from 'lucide-react'
+import { ChevronDown, Eye, ShieldAlert, Trash2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '../../primitives/button'
+import { StatusBadge } from '../../primitives/status-badge'
 import { useAiShortcuts } from '../useAiShortcuts'
 import type { AiUiPartProps } from '../ui-part-registry'
 import { confirmPendingAction, cancelPendingAction } from './pending-action-api'
@@ -11,6 +12,11 @@ import { useAiPendingActionPolling } from './useAiPendingActionPolling'
 import { FieldDiffCard } from './FieldDiffCard'
 import { ConfirmationCard, ConfirmationErrorAlert } from './ConfirmationCard'
 import { MutationResultCard } from './MutationResultCard'
+import {
+  mutationOperationBadgeVariant,
+  resolveMutationCardOperation,
+  translateMutationOperation,
+} from './operation'
 import type { AiPendingActionCardAction } from './types'
 
 /**
@@ -31,6 +37,10 @@ import type { AiPendingActionCardAction } from './types'
 export interface MutationPreviewCardPayload {
   /** Optional server-serialized pending action snapshot for the initial render. */
   pendingAction?: AiPendingActionCardAction
+  toolName?: string
+  operation?: string
+  targetEntityType?: string
+  targetRecordId?: string
 }
 
 export interface MutationPreviewCardProps extends AiUiPartProps {
@@ -257,26 +267,65 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
   const batch = Array.isArray(action?.records) && action!.records!.length > 0 ? action!.records! : null
   const summary = batch ? summarizeBatch(batch) : null
   const hasReviewDetails = Boolean(batch) && !unavailable
+  const toolName = unavailable ? null : (action?.toolName ?? payload.toolName ?? null)
+  const operation = unavailable
+    ? null
+    : action
+      ? resolveMutationCardOperation(action)
+      : payload.operation || payload.toolName
+        ? resolveMutationCardOperation({
+            toolName: payload.toolName ?? '',
+            operation: payload.operation ?? null,
+            fieldDiff: [],
+            records: null,
+          })
+        : null
+  const targetEntityType = unavailable
+    ? null
+    : (action?.targetEntityType ?? payload.targetEntityType ?? batch?.[0]?.entityType ?? null)
+  const targetRecordId = unavailable
+    ? null
+    : (action?.targetRecordId ?? payload.targetRecordId ?? null)
+  const isDelete = operation === 'delete'
+  const showMeta = !unavailable && Boolean(toolName || operation || targetEntityType || targetRecordId)
 
   return (
     <section
-      className="rounded-md border border-border bg-background p-4 text-sm outline-none"
+      className={`rounded-md border bg-card p-4 text-sm outline-none ${isDelete ? 'border-status-error-border' : 'border-border'}`}
       tabIndex={0}
       onKeyDown={handleKeyDown}
       data-ai-mutation-preview
       data-ai-mutation-preview-mode={batch ? 'batch' : 'single'}
+      data-ai-mutation-preview-operation={operation ?? undefined}
+      data-ai-mutation-preview-tool={toolName ?? undefined}
     >
       <header className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-2">
-          <ShieldAlert className="mt-0.5 size-4 text-status-warning-icon" aria-hidden />
+          {isDelete ? (
+            <Trash2 className="mt-1 size-4 shrink-0 text-status-error-icon" aria-hidden />
+          ) : (
+            <ShieldAlert className="mt-1 size-4 shrink-0 text-status-warning-icon" aria-hidden />
+          )}
           <div>
-            <h4 className="text-sm font-semibold">
-              {t(
-                'ai_assistant.chat.mutation_cards.preview.title',
-                'Review proposed changes',
-              )}
-            </h4>
-            {action?.sideEffectsSummary ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-sm font-semibold">
+                {isDelete
+                  ? t(
+                      'ai_assistant.chat.mutation_cards.preview.deleteTitle',
+                      'Review proposed deletion',
+                    )
+                  : t(
+                      'ai_assistant.chat.mutation_cards.preview.title',
+                      'Review proposed changes',
+                    )}
+              </h4>
+              {operation ? (
+                <StatusBadge variant={mutationOperationBadgeVariant(operation)} dot>
+                  {translateMutationOperation(t, operation)}
+                </StatusBadge>
+              ) : null}
+            </div>
+            {!unavailable && action?.sideEffectsSummary ? (
               <p className="mt-1 text-sm text-muted-foreground">
                 {action.sideEffectsSummary}
               </p>
@@ -285,18 +334,63 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
         </div>
       </header>
 
+      {showMeta ? (
+        <dl
+          className="mt-3 grid grid-cols-1 gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs sm:grid-cols-3"
+          data-ai-mutation-preview-meta
+        >
+          <div className="flex flex-col gap-1" data-ai-mutation-preview-meta-operation>
+            <dt className="text-muted-foreground">
+              {t('ai_assistant.chat.mutation_cards.preview.operationLabel', 'Operation')}
+            </dt>
+            <dd className="font-medium text-foreground">
+              {operation ? translateMutationOperation(t, operation) : '—'}
+            </dd>
+          </div>
+          <div className="flex flex-col gap-1" data-ai-mutation-preview-meta-tool>
+            <dt className="text-muted-foreground">
+              {t('ai_assistant.chat.mutation_cards.preview.toolLabel', 'Tool')}
+            </dt>
+            <dd className="font-mono break-all text-foreground">{toolName ?? '—'}</dd>
+          </div>
+          <div className="flex flex-col gap-1" data-ai-mutation-preview-meta-target>
+            <dt className="text-muted-foreground">
+              {t('ai_assistant.chat.mutation_cards.preview.targetLabel', 'Target record')}
+            </dt>
+            <dd className="flex flex-col text-foreground">
+              {targetEntityType ? <span>{targetEntityType}</span> : null}
+              {targetRecordId ? (
+                <span className="font-mono break-all text-muted-foreground">{targetRecordId}</span>
+              ) : summary ? (
+                <span className="text-muted-foreground">
+                  {summary.count}{' '}
+                  {t('ai_assistant.chat.mutation_cards.preview.batchRecords', 'records')}
+                </span>
+              ) : !targetEntityType ? (
+                <span className="text-muted-foreground">—</span>
+              ) : null}
+            </dd>
+          </div>
+        </dl>
+      ) : null}
+
       {unavailable ? null : (
         <div className="mt-3" data-ai-mutation-preview-body>
           {summary ? (
             <div
-              className="rounded-md border border-border bg-muted/30 p-3 text-sm"
+              className="rounded-md bg-muted/30 p-3 text-sm"
               data-ai-mutation-preview-batch-summary
             >
               <p className="font-medium">
-                {t(
-                  'ai_assistant.chat.mutation_cards.preview.batchSummary',
-                  'Batch update',
-                )}
+                {isDelete
+                  ? t(
+                      'ai_assistant.chat.mutation_cards.preview.batchDeleteSummary',
+                      'Batch deletion',
+                    )
+                  : t(
+                      'ai_assistant.chat.mutation_cards.preview.batchSummary',
+                      'Batch update',
+                    )}
                 {': '}
                 <span data-ai-mutation-preview-count>{summary.count}</span>{' '}
                 <span>
@@ -316,16 +410,17 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
               ) : null}
             </div>
           ) : (
-            <FieldDiffCard fieldDiff={action?.fieldDiff ?? null} />
+            <FieldDiffCard fieldDiff={action?.fieldDiff ?? null} operation={operation} />
           )}
         </div>
       )}
 
       {expanded && hasReviewDetails ? (
-        <div className="mt-3 rounded-md border border-border bg-muted/20 p-3" data-ai-mutation-preview-details>
+        <div className="mt-3 rounded-md bg-muted/20 p-3" data-ai-mutation-preview-details>
           <FieldDiffCard
             fieldDiff={action?.fieldDiff ?? null}
             records={action?.records ?? null}
+            operation={operation}
           />
         </div>
       ) : null}
@@ -381,6 +476,7 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
             </Button>
             <Button
               type="button"
+              variant={isDelete ? 'destructive-solid' : 'default'}
               size="sm"
               disabled={isConfirming || isCancelling}
               onClick={() => {

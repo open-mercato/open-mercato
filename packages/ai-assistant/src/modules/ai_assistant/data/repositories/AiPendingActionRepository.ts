@@ -157,6 +157,39 @@ export interface AiPendingActionSetStatusExtra {
 export class AiPendingActionRepository {
   constructor(private readonly em: EntityManager) {}
 
+  async findReusableExecuted(
+    idempotencyKey: string,
+    ctx: AiPendingActionContext,
+    options: { isRawToolRow?: boolean; now?: Date } = {},
+  ): Promise<AiPendingAction | null> {
+    if (!ctx?.tenantId || !idempotencyKey) return null
+    const now = options.now ?? new Date()
+    const isRawToolRow = options.isRawToolRow === true
+    const where: FilterQuery<AiPendingAction> = {
+      tenantId: ctx.tenantId,
+      organizationId: ctx.organizationId ?? null,
+      idempotencyKey,
+    }
+    const existing = await findOneWithDecryption<AiPendingAction>(
+      this.em,
+      AiPendingAction,
+      where,
+      { orderBy: { createdAt: 'desc' } },
+      {
+        tenantId: ctx.tenantId ?? null,
+        organizationId: ctx.organizationId ?? null,
+      },
+    )
+    if (!existing) return null
+    if (existing.status === 'executing') return existing
+    if (existing.status === 'confirmed') {
+      const awaitingResult = existing.executionResult == null
+      const withinDedupeWindow = !isRawToolRow && now < existing.expiresAt
+      if (awaitingResult || withinDedupeWindow) return existing
+    }
+    return null
+  }
+
   async create(
     input: AiPendingActionCreateInput,
     ctx: AiPendingActionContext,

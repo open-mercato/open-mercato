@@ -19,6 +19,8 @@ import {
   formatDateTime,
   pendingActionChannelLabel,
   pendingActionDetailHref,
+  pendingActionOperationLabel,
+  pendingActionOperationVariant,
   pendingActionStatusLabel,
   pendingActionStatusVariant,
   type PendingActionItem,
@@ -140,14 +142,21 @@ export function PendingActionsPageClient() {
         accessorKey: 'toolName',
         header: t('ai_assistant.pendingActions.columns.tool', 'Tool'),
         cell: ({ row }) => (
-          <Link
-            href={pendingActionDetailHref(row.original.id)}
-            className="font-mono text-xs text-foreground hover:underline"
-            onClick={(event) => event.stopPropagation()}
-          >
-            {row.original.toolName}
-          </Link>
+          <div className="flex min-w-0 max-w-full flex-col items-start gap-1">
+            <Link
+              href={pendingActionDetailHref(row.original.id)}
+              title={row.original.toolName}
+              className="block max-w-full truncate font-mono text-xs text-foreground hover:underline"
+              onClick={(event) => event.stopPropagation()}
+            >
+              {row.original.toolName}
+            </Link>
+            <StatusBadge variant={pendingActionOperationVariant(row.original.operation)} dot>
+              {pendingActionOperationLabel(t, row.original.operation)}
+            </StatusBadge>
+          </div>
         ),
+        meta: { truncate: true, maxWidth: 175 },
       },
       {
         id: 'target',
@@ -158,15 +167,22 @@ export function PendingActionsPageClient() {
             return <span className="text-muted-foreground">—</span>
           }
           return (
-            <div className="flex flex-col gap-0.5">
-              <span>{targetEntityType ?? '—'}</span>
+            <div className="flex min-w-0 max-w-full flex-col gap-0.5">
+              <span className="block max-w-full truncate" title={targetEntityType ?? undefined}>
+                {targetEntityType ?? '—'}
+              </span>
               {targetRecordId ? (
-                <span className="font-mono text-xs text-muted-foreground">{targetRecordId}</span>
+                <span
+                  className="block max-w-full truncate font-mono text-xs text-muted-foreground"
+                  title={targetRecordId}
+                >
+                  {targetRecordId}
+                </span>
               ) : null}
             </div>
           )
         },
-        meta: { truncate: true, maxWidth: 240 },
+        meta: { truncate: true, maxWidth: 165 },
       },
       {
         id: 'requester',
@@ -174,21 +190,25 @@ export function PendingActionsPageClient() {
         cell: ({ row }) => (
           <RequesterLabel requester={row.original.requester} labels={requesterLabels} />
         ),
+        meta: { truncate: true, maxWidth: 130 },
       },
       {
         accessorKey: 'channel',
         header: t('ai_assistant.pendingActions.columns.channel', 'Channel'),
         cell: ({ row }) => pendingActionChannelLabel(t, row.original.channel),
+        meta: { truncate: true, maxWidth: 80 },
       },
       {
         accessorKey: 'createdAt',
         header: t('ai_assistant.pendingActions.columns.createdAt', 'Created'),
         cell: ({ row }) => formatDateTime(row.original.createdAt),
+        meta: { truncate: true, maxWidth: 110 },
       },
       {
         accessorKey: 'expiresAt',
         header: t('ai_assistant.pendingActions.columns.expiresAt', 'Expires'),
         cell: ({ row }) => formatDateTime(row.original.expiresAt),
+        meta: { truncate: true, maxWidth: 110 },
       },
       {
         accessorKey: 'status',
@@ -198,6 +218,7 @@ export function PendingActionsPageClient() {
             {pendingActionStatusLabel(t, row.original.status)}
           </StatusBadge>
         ),
+        meta: { truncate: false },
       },
     ],
     [requesterLabels, t],

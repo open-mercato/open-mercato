@@ -18,6 +18,8 @@ import type {
 export interface FieldDiffCardProps {
   fieldDiff?: AiPendingActionCardFieldDiff[] | null
   records?: AiPendingActionCardRecordDiff[] | null
+  /** Optional mutation operation ('create' | 'update' | 'delete' | ...) for rendering removals clearly. */
+  operation?: string | null
   /** Optional forwarded componentId for the registry renderer. */
   componentId?: string
 }
@@ -33,66 +35,95 @@ function formatValue(value: unknown): string {
 }
 
 function hasNonEmptyValue(entry: AiPendingActionCardFieldDiff): boolean {
-  return (entry.before ?? '') !== '' || (entry.after ?? '') !== ''
+  const before = entry.beforeDisplay ?? entry.before
+  const after = entry.afterDisplay ?? entry.after
+  return (before ?? '') !== '' || (after ?? '') !== ''
 }
 
-function DiffRow({ entry }: { entry: AiPendingActionCardFieldDiff }) {
+function DiffRow({
+  entry,
+  isDelete,
+  removedLabel,
+}: {
+  entry: AiPendingActionCardFieldDiff
+  isDelete: boolean
+  removedLabel: string
+}) {
   const before = formatValue(entry.beforeDisplay ?? entry.before)
   const after = formatValue(entry.afterDisplay ?? entry.after)
   const field = entry.fieldLabel ?? entry.field
+  const isRemoval = isDelete && after === ''
   return (
     <tr className="border-b border-border last:border-b-0" data-ai-field-diff-row>
-      <td className="py-1.5 pr-4 text-xs font-mono text-muted-foreground align-top">
+      <td className="py-2 pr-4 text-xs font-mono text-muted-foreground align-top">
         {field}
       </td>
       <td
-        className="py-1.5 pr-4 text-sm align-top text-status-warning-text"
+        className={`py-2 pr-4 text-sm align-top ${isRemoval ? 'text-status-error-text' : 'text-status-warning-text'}`}
         data-ai-field-diff-before
       >
         <span className="line-through break-all">{before || '—'}</span>
       </td>
       <td
-        className="py-1.5 text-sm align-top text-status-success-text"
+        className={`py-2 text-sm align-top ${isRemoval ? 'text-status-error-text' : 'text-status-success-text'}`}
         data-ai-field-diff-after
+        data-ai-field-diff-removed={isRemoval ? 'true' : undefined}
       >
-        <span className="font-medium break-all">{after || '—'}</span>
+        <span className={isRemoval ? 'font-medium whitespace-nowrap' : 'font-medium break-all'}>
+          {isRemoval ? removedLabel : (after || '—')}
+        </span>
       </td>
     </tr>
   )
 }
 
-function DiffTable({ rows, fieldHeader, beforeHeader, afterHeader }: {
+function DiffTable({
+  rows,
+  fieldHeader,
+  beforeHeader,
+  afterHeader,
+  isDelete,
+  removedLabel,
+}: {
   rows: AiPendingActionCardFieldDiff[]
   fieldHeader: string
   beforeHeader: string
   afterHeader: string
+  isDelete: boolean
+  removedLabel: string
 }) {
   return (
     <table className="w-full" data-ai-field-diff-table>
       <thead>
         <tr className="border-b border-border">
-          <th className="py-1 pr-4 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          <th className="py-2 pr-4 text-left text-xs font-semibold text-muted-foreground">
             {fieldHeader}
           </th>
-          <th className="py-1 pr-4 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          <th className="py-2 pr-4 text-left text-xs font-semibold text-muted-foreground">
             {beforeHeader}
           </th>
-          <th className="py-1 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          <th className="py-2 text-left text-xs font-semibold text-muted-foreground">
             {afterHeader}
           </th>
         </tr>
       </thead>
       <tbody>
         {rows.map((entry, idx) => (
-          <DiffRow key={`${entry.field}-${idx}`} entry={entry} />
+          <DiffRow
+            key={`${entry.field}-${idx}`}
+            entry={entry}
+            isDelete={isDelete}
+            removedLabel={removedLabel}
+          />
         ))}
       </tbody>
     </table>
   )
 }
 
-export function FieldDiffCard({ fieldDiff, records }: FieldDiffCardProps) {
+export function FieldDiffCard({ fieldDiff, records, operation }: FieldDiffCardProps) {
   const t = useT()
+  const isDelete = operation === 'delete'
   const fieldHeader = t(
     'ai_assistant.chat.mutation_cards.diff.fieldHeader',
     'Field',
@@ -105,6 +136,19 @@ export function FieldDiffCard({ fieldDiff, records }: FieldDiffCardProps) {
     'ai_assistant.chat.mutation_cards.diff.afterHeader',
     'After',
   )
+  const removedLabel = t(
+    'ai_assistant.chat.mutation_cards.diff.removed',
+    'Removed',
+  )
+  const emptyMessage = isDelete
+    ? t(
+        'ai_assistant.chat.mutation_cards.diff.emptyDelete',
+        'This action deletes the record, but no field values are available to preview.',
+      )
+    : t(
+        'ai_assistant.chat.mutation_cards.diff.empty',
+        'No field changes for this record.',
+      )
 
   const batch = Array.isArray(records) && records.length > 0
     ? records.map((record) => ({
@@ -135,15 +179,12 @@ export function FieldDiffCard({ fieldDiff, records }: FieldDiffCardProps) {
                 fieldHeader={fieldHeader}
                 beforeHeader={beforeHeader}
                 afterHeader={afterHeader}
+                isDelete={isDelete}
+                removedLabel={removedLabel}
               />
             ) : (
-              <Alert status="information">
-                <AlertDescription>
-                  {t(
-                    'ai_assistant.chat.mutation_cards.diff.empty',
-                    'No field changes for this record.',
-                  )}
-                </AlertDescription>
+              <Alert status={isDelete ? 'warning' : 'information'}>
+                <AlertDescription>{emptyMessage}</AlertDescription>
               </Alert>
             )}
           </section>
@@ -154,13 +195,8 @@ export function FieldDiffCard({ fieldDiff, records }: FieldDiffCardProps) {
 
   if (flat.length === 0) {
     return (
-      <Alert status="information" data-ai-field-diff-mode="empty">
-        <AlertDescription>
-          {t(
-            'ai_assistant.chat.mutation_cards.diff.empty',
-            'No field changes for this record.',
-          )}
-        </AlertDescription>
+      <Alert status={isDelete ? 'warning' : 'information'} data-ai-field-diff-mode="empty">
+        <AlertDescription>{emptyMessage}</AlertDescription>
       </Alert>
     )
   }
@@ -172,6 +208,8 @@ export function FieldDiffCard({ fieldDiff, records }: FieldDiffCardProps) {
         fieldHeader={fieldHeader}
         beforeHeader={beforeHeader}
         afterHeader={afterHeader}
+        isDelete={isDelete}
+        removedLabel={removedLabel}
       />
     </div>
   )

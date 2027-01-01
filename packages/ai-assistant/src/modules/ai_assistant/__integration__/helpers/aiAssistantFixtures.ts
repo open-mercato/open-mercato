@@ -82,6 +82,7 @@ export interface SeedPendingActionInput {
   expiresInMinutes?: number;
   normalizedInput?: Record<string, unknown>;
   fieldDiff?: Array<{ field: string; before?: unknown; after?: unknown }>;
+  targetEntityType?: string | null;
   targetRecordId?: string;
   recordVersion?: string;
   executionResult?: Record<string, unknown> | null;
@@ -117,11 +118,11 @@ export async function seedPendingActionInDb(input: SeedPendingActionInput): Prom
       `insert into ai_pending_actions
          (id, tenant_id, organization_id, agent_id, tool_name, normalized_input,
           field_diff, attachment_ids, idempotency_key, created_by_user_id, status,
-          queue_mode, execution_result, created_at, expires_at, channel, api_key_id, target_record_id, record_version)
+          queue_mode, execution_result, created_at, expires_at, channel, api_key_id, target_entity_type, target_record_id, record_version)
        values
          (gen_random_uuid(), $1, $2, $3, $4, $5::jsonb,
           $13::jsonb, $15::jsonb, $6, $7, $8,
-          'inline', $9::jsonb, now(), now() + make_interval(mins => $10::int), $11, $12, $14, $16)
+          'inline', $9::jsonb, now(), now() + make_interval(mins => $10::int), $11, $12, $17, $14, $16)
        returning id`,
       [
         input.tenantId,
@@ -140,6 +141,7 @@ export async function seedPendingActionInDb(input: SeedPendingActionInput): Prom
         input.targetRecordId ?? null,
         JSON.stringify(input.attachmentIds ?? []),
         input.recordVersion ?? null,
+        input.targetEntityType ?? null,
       ],
     );
     return { id: result.rows[0].id, idempotencyKey };

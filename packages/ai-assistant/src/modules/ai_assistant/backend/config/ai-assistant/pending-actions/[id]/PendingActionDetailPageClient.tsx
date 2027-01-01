@@ -35,6 +35,8 @@ import {
   formatDateTime,
   pendingActionChannelLabel,
   pendingActionErrorMessage,
+  pendingActionOperationLabel,
+  pendingActionOperationVariant,
   pendingActionStatusLabel,
   pendingActionStatusVariant,
   type PendingActionItem,
@@ -610,6 +612,7 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
   const executedRecordId = action.executionResult?.recordId ?? null
   const fieldDiff = action.fieldDiff as unknown as AiPendingActionCardFieldDiff[]
   const records = action.records as unknown as AiPendingActionCardRecordDiff[] | null
+  const operation = action.operation ?? null
   const parameterNames = action.providedParameterNames
   const hasLegacyNoPreviewMessage = action.sideEffectsSummary === NO_RESOLVER_SIDE_EFFECTS_MESSAGE
   const showPreviewFallback = parameterNames !== undefined || hasLegacyNoPreviewMessage
@@ -623,6 +626,11 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
           </Link>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="font-mono text-base font-semibold">{action.toolName}</h2>
+            {operation ? (
+              <StatusBadge variant={pendingActionOperationVariant(operation)} dot>
+                {pendingActionOperationLabel(t, operation)}
+              </StatusBadge>
+            ) : null}
             <StatusBadge variant={pendingActionStatusVariant(action.status)} dot>
               {pendingActionStatusLabel(t, action.status)}
             </StatusBadge>
@@ -644,6 +652,7 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
             </Button>
             <Button
               type="button"
+              variant={operation === 'delete' ? 'destructive-solid' : 'default'}
               onClick={() => void handleApprove()}
               disabled={submitting !== null}
               data-pending-action-approve
@@ -724,6 +733,11 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
         <DetailRow label={t('ai_assistant.pendingActions.columns.tool', 'Tool')}>
           <span className="font-mono text-xs">{action.toolName}</span>
         </DetailRow>
+        <DetailRow label={t('ai_assistant.pendingActions.columns.operation', 'Operation')}>
+          <span data-pending-action-operation={operation ?? undefined}>
+            {pendingActionOperationLabel(t, operation)}
+          </span>
+        </DetailRow>
         <DetailRow label={t('ai_assistant.pendingActions.columns.channel', 'Channel')}>
           {pendingActionChannelLabel(t, action.channel)}
         </DetailRow>
@@ -772,7 +786,7 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
               ) : null}
             </div>
           ) : (
-            <FieldDiffCard fieldDiff={fieldDiff} records={records} />
+            <FieldDiffCard fieldDiff={fieldDiff} records={records} operation={operation} />
           )}
         </div>
       </section>

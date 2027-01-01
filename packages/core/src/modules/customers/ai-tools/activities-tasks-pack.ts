@@ -472,6 +472,14 @@ function isDeleteOperation(input: unknown): boolean {
   return operation !== 'create' && operation !== 'update'
 }
 
+function buildDeleteAfterSnapshot(before: Record<string, unknown>): Record<string, null> {
+  const after: Record<string, null> = {}
+  for (const key of Object.keys(before)) {
+    after[key] = null
+  }
+  return after
+}
+
 const manageDealCommentTool: CustomersAiToolDefinition = {
   name: 'customers.manage_deal_comment',
   displayName: 'Manage deal comment',
@@ -494,23 +502,27 @@ const manageDealCommentTool: CustomersAiToolDefinition = {
         recordId: deal.id,
         entityType: 'customers.deal',
         recordVersion: recordVersionFromUpdatedAt(deal.updatedAt),
+        operation: 'create',
         before: { commentId: null, body: null, dealId: deal.id },
       }
     }
     const existing = await loadCommentForScope(em, scope, input.commentId!)
     if (!existing) return null
+    const before = {
+      body: existing.body ?? null,
+      dealId: (existing as any).deal && typeof (existing as any).deal === 'object'
+        ? (existing as any).deal.id
+        : (existing as any).deal ?? null,
+      entityId: commentEntityIdOf(existing),
+      authorUserId: existing.authorUserId ?? null,
+    }
     return {
       recordId: existing.id,
       entityType: 'customers.customer_comment',
       recordVersion: recordVersionFromUpdatedAt(existing.updatedAt),
-      before: {
-        body: existing.body ?? null,
-        dealId: (existing as any).deal && typeof (existing as any).deal === 'object'
-          ? (existing as any).deal.id
-          : (existing as any).deal ?? null,
-        entityId: commentEntityIdOf(existing),
-        authorUserId: existing.authorUserId ?? null,
-      },
+      operation: input.operation,
+      before,
+      ...(input.operation === 'delete' ? { after: buildDeleteAfterSnapshot(before) } : {}),
     }
   },
   handler: async (rawInput, ctx) => {
@@ -661,22 +673,26 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
         recordId: deal.id,
         entityType: 'customers.deal',
         recordVersion: recordVersionFromUpdatedAt(deal.updatedAt),
+        operation: 'create',
         before: { activityId: null, dealId: deal.id },
       }
     }
     const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
     if (!existing) return null
+    const before = {
+      activityType: existing.activityType,
+      subject: existing.subject ?? null,
+      body: existing.body ?? null,
+      occurredAt: existing.occurredAt ? new Date(existing.occurredAt).toISOString() : null,
+      dealId: existing.dealId,
+    }
     return {
       recordId: existing.id,
       entityType: existing.entityType,
       recordVersion: recordVersionFromUpdatedAt(existing.updatedAt),
-      before: {
-        activityType: existing.activityType,
-        subject: existing.subject ?? null,
-        body: existing.body ?? null,
-        occurredAt: existing.occurredAt ? new Date(existing.occurredAt).toISOString() : null,
-        dealId: existing.dealId,
-      },
+      operation: input.operation,
+      before,
+      ...(input.operation === 'delete' ? { after: buildDeleteAfterSnapshot(before) } : {}),
     }
   },
   handler: async (rawInput, ctx) => {
@@ -946,6 +962,7 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
           recordId: deal.id,
           entityType: 'customers.deal',
           recordVersion: recordVersionFromUpdatedAt(deal.updatedAt),
+          operation: 'create',
           before: { commentId: null, body: null, entityId, dealId: deal.id },
         }
       }
@@ -953,23 +970,27 @@ const manageRecordCommentTool: CustomersAiToolDefinition = {
         recordId: entityId!,
         entityType: input.personId ? 'customers.person' : 'customers.company',
         recordVersion: null,
+        operation: 'create',
         before: { commentId: null, body: null, entityId, dealId: null },
       }
     }
     const existing = await loadCommentForScope(em, scope, input.commentId!)
     if (!existing) return null
+    const before = {
+      body: existing.body ?? null,
+      dealId: (existing as any).deal && typeof (existing as any).deal === 'object'
+        ? (existing as any).deal.id
+        : (existing as any).deal ?? null,
+      entityId: commentEntityIdOf(existing),
+      authorUserId: existing.authorUserId ?? null,
+    }
     return {
       recordId: existing.id,
       entityType: 'customers.customer_comment',
       recordVersion: recordVersionFromUpdatedAt(existing.updatedAt),
-      before: {
-        body: existing.body ?? null,
-        dealId: (existing as any).deal && typeof (existing as any).deal === 'object'
-          ? (existing as any).deal.id
-          : (existing as any).deal ?? null,
-        entityId: commentEntityIdOf(existing),
-        authorUserId: existing.authorUserId ?? null,
-      },
+      operation: input.operation,
+      before,
+      ...(input.operation === 'delete' ? { after: buildDeleteAfterSnapshot(before) } : {}),
     }
   },
   handler: async (rawInput, ctx) => {
@@ -1144,6 +1165,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
           recordId: deal.id,
           entityType: 'customers.deal',
           recordVersion: recordVersionFromUpdatedAt(deal.updatedAt),
+          operation: 'create',
           before: { activityId: null, dealId: deal.id, entityId },
         }
       }
@@ -1151,23 +1173,27 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
         recordId: entityId!,
         entityType: input.personId ? 'customers.person' : 'customers.company',
         recordVersion: null,
+        operation: 'create',
         before: { activityId: null, entityId, dealId: null },
       }
     }
     const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
     if (!existing) return null
+    const before = {
+      activityType: existing.activityType,
+      subject: existing.subject ?? null,
+      body: existing.body ?? null,
+      occurredAt: existing.occurredAt ? new Date(existing.occurredAt).toISOString() : null,
+      entityId: existing.entityId,
+      dealId: existing.dealId,
+    }
     return {
       recordId: existing.id,
       entityType: existing.entityType,
       recordVersion: recordVersionFromUpdatedAt(existing.updatedAt),
-      before: {
-        activityType: existing.activityType,
-        subject: existing.subject ?? null,
-        body: existing.body ?? null,
-        occurredAt: existing.occurredAt ? new Date(existing.occurredAt).toISOString() : null,
-        entityId: existing.entityId,
-        dealId: existing.dealId,
-      },
+      operation: input.operation,
+      before,
+      ...(input.operation === 'delete' ? { after: buildDeleteAfterSnapshot(before) } : {}),
     }
   },
   handler: async (rawInput, ctx) => {

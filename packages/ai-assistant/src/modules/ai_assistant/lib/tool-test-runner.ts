@@ -321,7 +321,8 @@ async function resolveFixtureInput(
     }
   }
   const idField = 'id'
-  const id = (records[0] as Record<string, unknown>)[idField]
+  const firstRecord = records[0] as Record<string, unknown>
+  const id = firstRecord[idField]
   if (typeof id !== 'string' || !id) {
     return {
       ok: false,
@@ -329,9 +330,10 @@ async function resolveFixtureInput(
     }
   }
   const bindAs = fixture.bindAs ?? 'id'
+  const dynamicExtra = fixture.buildExtra ? fixture.buildExtra(firstRecord) : {}
   return {
     ok: true,
-    input: { [bindAs]: id, ...(fixture.extra ?? {}) },
+    input: { [bindAs]: id, ...(fixture.extra ?? {}), ...dynamicExtra },
   }
 }
 

@@ -41,6 +41,37 @@ export const recordPrivacyRequestTool = defineAiTool<
     expose: true,
     approvalMode: 'queue',
   },
+  async loadBeforeRecord(rawInput, context) {
+    if (!context.tenantId) return null
+    const input = privacyMcpRecordRequestSchema.parse(rawInput)
+    const organizationId = input.organizationId !== undefined ? input.organizationId : (context.organizationId ?? null)
+    const subjectDisplay = input.subjectRef
+      ? `${input.subjectRef.kind}:${input.subjectRef.maskedLabel ?? input.subjectRef.id}`
+      : null
+    return {
+      recordId: input.controllerReference ?? (input.subjectRef ? `${input.subjectRef.kind}:${input.subjectRef.id}` : input.idempotencyKey),
+      entityType: 'privacy.request',
+      recordVersion: null,
+      operation: 'create',
+      before: {},
+      after: {
+        requestedRight: input.requestedRight,
+        ...(subjectDisplay ? { subject: subjectDisplay } : {}),
+        ...(input.controllerReference ? { controllerReference: input.controllerReference } : {}),
+        ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}),
+        scope: organizationId ?? 'tenant',
+      },
+      display: {
+        fieldLabels: {
+          requestedRight: 'Requested right',
+          subject: 'Subject',
+          controllerReference: 'Controller reference',
+          receivedAt: 'Received at',
+          scope: 'Organization scope',
+        },
+      },
+    }
+  },
   async handler(input, context): Promise<PrivacyMcpRecordRequestOutput> {
     if (context.mutationMode === 'deny') {
       throw new PrivacyRequestError('forbidden', 'MCP mutations are disabled in this deployment.', 403)

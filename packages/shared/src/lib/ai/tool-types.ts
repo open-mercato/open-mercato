@@ -145,6 +145,8 @@ export interface AiToolLoadBeforeRecord {
   entityType: string
   label: string
   recordVersion: string | null
+  /** Optional mutation operation verb (e.g. 'create', 'update', 'delete', 'transfer', 'reindex', 'accept'). */
+  operation?: string
   before: Record<string, unknown>
   after?: Record<string, unknown>
   display?: AiToolFieldDiffDisplayHints
@@ -154,12 +156,14 @@ export interface AiToolLoadBeforeRecord {
  * Single-record before-snapshot returned by `loadBeforeRecord` on a mutation
  * tool. Used by `prepareMutation` to compute a per-field diff against the
  * proposed patch in `toolCallArgs`. Tools that do not declare this resolver
- * fall back to `fieldDiff: []` with a `sideEffectsSummary` warning.
+ * or produce an empty preview are refused before creating an approval request.
  */
 export interface AiToolLoadBeforeSingleRecord {
   recordId: string
   entityType: string
   recordVersion: string | null
+  /** Optional mutation operation verb (e.g. 'create', 'update', 'delete', 'transfer', 'reindex', 'accept'). */
+  operation?: string
   before: Record<string, unknown>
   after?: Record<string, unknown>
   display?: AiToolFieldDiffDisplayHints

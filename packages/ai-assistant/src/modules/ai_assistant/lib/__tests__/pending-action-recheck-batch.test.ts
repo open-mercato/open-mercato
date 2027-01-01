@@ -15,7 +15,13 @@ jest.mock('@open-mercato/core/modules/attachments/data/entities', () => ({
 }))
 
 function previewRecord(recordId: string, recordVersion: string) {
-  return { recordId, entityType: 'catalog.product', label: recordId, fieldDiff: [], recordVersion }
+  return {
+    recordId,
+    entityType: 'catalog.product',
+    label: recordId,
+    fieldDiff: [{ field: 'altText', before: 'old', after: recordId === 'm-1' ? 'a' : 'b' }],
+    recordVersion,
+  }
 }
 
 function makeAction(normalizedInput: unknown): AiPendingAction {
@@ -55,14 +61,17 @@ function makeTool(currentVersions: Record<string, string>): AiToolDefinition {
     handler: async () => ({ ok: true }),
     isMutation: true,
     isBulk: true,
-    loadBeforeRecords: async () =>
-      Object.entries(currentVersions).map(([recordId, recordVersion]) => ({
+    loadBeforeRecords: async (input: unknown) => {
+      const hasRecords = Array.isArray((input as { records?: unknown } | null)?.records)
+      return Object.entries(currentVersions).map(([recordId, recordVersion]) => ({
         recordId,
         entityType: 'attachment',
         label: recordId,
         recordVersion,
-        before: {},
-      })),
+        before: hasRecords ? {} : { altText: 'old' },
+        ...(hasRecords ? {} : { after: { altText: recordId === 'm-1' ? 'a' : 'b' } }),
+      }))
+    },
   } as AiToolDefinition
 }
 

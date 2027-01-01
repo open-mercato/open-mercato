@@ -18,6 +18,7 @@ export {
 } from './pending-action-api'
 export type {
   AiPendingActionCardAction,
+  AiPendingActionCardOperation,
   AiPendingActionCardStatus,
   AiPendingActionCardFieldDiff,
   AiPendingActionCardRecordDiff,

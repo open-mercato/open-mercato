@@ -21,6 +21,7 @@ import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildAiToolAccessSubject } from '@open-mercato/shared/lib/access/aiTool'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
+import type { AiToolLoadBeforeSingleRecord } from '@open-mercato/shared/lib/ai/tool-types'
 import { normalizeCustomFieldKey } from '@open-mercato/shared/lib/custom-fields/keys'
 
 const searchToolsLogger = createLogger('search.ai-tools')
@@ -72,6 +73,7 @@ type AiToolDefinition = {
    * a hard dependency on `@open-mercato/ai-assistant` here.
    */
   isMutation?: boolean
+  loadBeforeRecord?: (input: unknown, ctx: ToolContext) => Promise<AiToolLoadBeforeSingleRecord | null>
   handler: (input: any, ctx: ToolContext) => Promise<unknown>
 }
 
@@ -662,34 +664,68 @@ const searchAggregateTool: AiToolDefinition = {
   },
 }
 
+const searchReindexInputSchema = z.object({
+  entityType: z
+    .string()
+    .optional()
+    .describe(
+      'Specific entity type to reindex (e.g., "customers:customer_person_profile"). If not provided, reindexes all entities.'
+    ),
+  strategy: z
+    .enum(['fulltext', 'vector'])
+    .optional()
+    .default('fulltext')
+    .describe('Which search strategy to reindex (default: fulltext)'),
+  recreateIndex: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      'Fulltext only: whether to clear the reindexed documents first (the given entity type, within the current organization when one is set); reindexing all entities with no organization recreates the whole index (default: false)'
+    ),
+})
+
 const searchReindexTool: AiToolDefinition = {
   name: 'search_reindex',
   description:
     'Trigger a reindex operation for search data. This rebuilds the search index for the specified entity type or all entities.',
-  inputSchema: z.object({
-    entityType: z
-      .string()
-      .optional()
-      .describe(
-        'Specific entity type to reindex (e.g., "customers:customer_person_profile"). If not provided, reindexes all entities.'
-      ),
-    strategy: z
-      .enum(['fulltext', 'vector'])
-      .optional()
-      .default('fulltext')
-      .describe('Which search strategy to reindex (default: fulltext)'),
-    recreateIndex: z
-      .boolean()
-      .optional()
-      .default(false)
-      .describe(
-        'Fulltext only: whether to clear the reindexed documents first (the given entity type, within the current organization when one is set); reindexing all entities with no organization recreates the whole index (default: false)'
-      ),
-  }),
+  inputSchema: searchReindexInputSchema,
   requiredFeatures: ['search.reindex'],
   // Reindex changes server-side index state — must surface as a write so
   // any agent that whitelists it routes through the approval card.
   isMutation: true,
+  loadBeforeRecord: async (rawInput, ctx) => {
+    if (!ctx.tenantId) return null
+    const input = searchReindexInputSchema.parse(rawInput)
+    const targetEntity = input.entityType?.trim() || 'all'
+    const recreateIndex = input.strategy === 'fulltext' ? input.recreateIndex : false
+    return {
+      recordId: targetEntity,
+      entityType: 'search.index',
+      recordVersion: null,
+      operation: 'reindex',
+      before: {
+        strategy: null,
+        targetEntity: null,
+        recreateIndex: false,
+        organizationScope: null,
+      },
+      after: {
+        strategy: input.strategy,
+        targetEntity,
+        recreateIndex,
+        organizationScope: ctx.organizationId ?? 'all',
+      },
+      display: {
+        fieldLabels: {
+          strategy: 'Strategy',
+          targetEntity: 'Target entities',
+          recreateIndex: 'Clear index before reindexing',
+          organizationScope: 'Organization scope',
+        },
+      },
+    }
+  },
   handler: async (input, ctx) => {
     if (!ctx.tenantId) {
       throw new Error('Tenant context is required for reindex')

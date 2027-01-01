@@ -27,6 +27,19 @@ export const AI_PENDING_ACTION_CHANNELS = ['agent', 'mcp', 'tools-api'] as const
 
 export type AiPendingActionChannel = (typeof AI_PENDING_ACTION_CHANNELS)[number]
 
+export const AI_PENDING_ACTION_OPERATIONS = [
+  'create',
+  'update',
+  'delete',
+  'transfer',
+  'reindex',
+  'accept',
+  'transition',
+  'execute',
+] as const
+
+export type AiPendingActionOperation = (typeof AI_PENDING_ACTION_OPERATIONS)[number]
+
 export const AI_RAW_TOOL_AGENT_ID = 'ai_assistant.raw_tool'
 
 export const AI_PENDING_ACTION_APPROVE_FEATURE = 'ai_assistant.pending_actions.approve'
@@ -246,4 +259,120 @@ export function resolveAiPendingActionExecutingStaleSeconds(
     return AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS
   }
   return parsed
+}
+
+export function hasNonEmptyFieldDiffEntry(entry: AiPendingActionFieldDiff): boolean {
+  const before = entry.beforeDisplay ?? entry.before
+  const after = entry.afterDisplay ?? entry.after
+  return (before ?? '') !== '' || (after ?? '') !== ''
+}
+
+export function hasMeaningfulFieldDiff(
+  fieldDiff: ReadonlyArray<AiPendingActionFieldDiff> | null | undefined,
+): boolean {
+  return Array.isArray(fieldDiff) && fieldDiff.some(hasNonEmptyFieldDiffEntry)
+}
+
+export function hasMeaningfulRecordDiffs(
+  records: ReadonlyArray<AiPendingActionRecordDiff> | null | undefined,
+): boolean {
+  return Array.isArray(records) && records.some((record) => hasMeaningfulFieldDiff(record.fieldDiff))
+}
+
+function normalizeKnownOperation(
+  value: unknown,
+  options: { allowAmbiguousVerbs?: boolean } = {},
+): AiPendingActionOperation | null {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase()
+  if ((AI_PENDING_ACTION_OPERATIONS as readonly string[]).includes(normalized)) {
+    return normalized as AiPendingActionOperation
+  }
+  if (normalized === 'remove' || normalized === 'destroy') return 'delete'
+  if (normalized === 'add' || normalized === 'insert' || normalized === 'log') return 'create'
+  if (options.allowAmbiguousVerbs && normalized === 'record') return 'create'
+  if (
+    normalized === 'edit' ||
+    normalized === 'modify' ||
+    normalized === 'patch' ||
+    normalized === 'set' ||
+    normalized === 'apply' ||
+    normalized === 'stop'
+  ) {
+    return 'update'
+  }
+  if (normalized === 'move' || normalized === 'reassign') return 'transfer'
+  if (normalized === 'approve') return 'accept'
+  if (normalized === 'run' || normalized === 'start' || normalized === 'trigger') return 'execute'
+  return null
+}
+
+function inferOperationFromToolName(toolName: string | null | undefined): AiPendingActionOperation | null {
+  if (typeof toolName !== 'string' || toolName.trim().length === 0) return null
+  const trimmed = toolName.trim().toLowerCase()
+  const dotIndex = trimmed.lastIndexOf('.')
+  if (dotIndex >= 0) {
+    const actionSegment = trimmed.slice(dotIndex + 1)
+    const tokens = actionSegment.split(/[_-]+/).filter(Boolean)
+    if (tokens.length === 0) return null
+    const candidate =
+      (tokens[0] === 'bulk' || tokens[0] === 'batch') && tokens.length > 1
+        ? tokens[1]
+        : tokens[0]
+    return normalizeKnownOperation(candidate, { allowAmbiguousVerbs: true })
+  }
+  const tokens = trimmed.split(/[_-]+/).filter(Boolean)
+  for (const token of tokens) {
+    const match = normalizeKnownOperation(token, { allowAmbiguousVerbs: false })
+    if (match) return match
+  }
+  return null
+}
+
+function isNonEmptyDiffValue(value: unknown): boolean {
+  return value !== null && value !== undefined && value !== ''
+}
+
+function inferOperationFromDiff(
+  fieldDiff: ReadonlyArray<AiPendingActionFieldDiff> | null | undefined,
+  records: ReadonlyArray<AiPendingActionRecordDiff> | null | undefined,
+): AiPendingActionOperation {
+  const rows: AiPendingActionFieldDiff[] = Array.isArray(records) && records.length > 0
+    ? records.flatMap((record) => (Array.isArray(record.fieldDiff) ? record.fieldDiff : []))
+    : Array.isArray(fieldDiff)
+      ? fieldDiff
+      : []
+  const meaningful = rows.filter(hasNonEmptyFieldDiffEntry)
+  if (meaningful.length === 0) return 'update'
+  const allRemoved = meaningful.every((entry) => {
+    const before = entry.beforeDisplay ?? entry.before
+    const after = entry.afterDisplay ?? entry.after
+    return isNonEmptyDiffValue(before) && !isNonEmptyDiffValue(after)
+  })
+  if (allRemoved) return 'delete'
+  const allAdded = meaningful.every((entry) => {
+    const before = entry.beforeDisplay ?? entry.before
+    const after = entry.afterDisplay ?? entry.after
+    return !isNonEmptyDiffValue(before) && isNonEmptyDiffValue(after)
+  })
+  if (allAdded) return 'create'
+  return 'update'
+}
+
+export function resolvePendingActionOperation(input: {
+  operation?: unknown
+  toolName?: string | null
+  normalizedInput?: Record<string, unknown> | null
+  fieldDiff?: ReadonlyArray<AiPendingActionFieldDiff> | null
+  records?: ReadonlyArray<AiPendingActionRecordDiff> | null
+}): AiPendingActionOperation {
+  const explicit = normalizeKnownOperation(input.operation, { allowAmbiguousVerbs: true })
+  if (explicit) return explicit
+  const fromInput = normalizeKnownOperation(input.normalizedInput?.operation, {
+    allowAmbiguousVerbs: true,
+  })
+  if (fromInput) return fromInput
+  const fromTool = inferOperationFromToolName(input.toolName)
+  if (fromTool) return fromTool
+  return inferOperationFromDiff(input.fieldDiff, input.records)
 }

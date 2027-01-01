@@ -220,18 +220,18 @@ describe('executeTool approval mode', () => {
   })
 
   it('keys tools-api and mcp calls separately', async () => {
-    await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions())
-    await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions({ channel: 'tools-api' }))
+    await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'New' }, buildContext(), approvalOptions())
+    await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'New' }, buildContext(), approvalOptions({ channel: 'tools-api' }))
 
     expect(mockStoredRows).toHaveLength(2)
     expect(mockStoredRows.map((row) => row.channel)).toEqual(['mcp', 'tools-api'])
   })
 
   it('keys calls from different API keys separately', async () => {
-    await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions())
+    await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'New' }, buildContext(), approvalOptions())
     await executeTool(
       MUTATION_TOOL,
-      { id: 'p-1' },
+      { id: 'p-1', name: 'New' },
       buildContext(),
       approvalOptions({ requester: { userId: REQUESTER_ID, apiKeyId: null } }),
     )
@@ -308,10 +308,23 @@ describe('executeTool approval mode', () => {
     expect(mutationHandler).not.toHaveBeenCalled()
   })
 
+  it('refuses to queue an approval when the preview is empty', async () => {
+    const result = await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions())
+
+    expect(result).toMatchObject({
+      success: false,
+      errorCode: 'EXECUTION_ERROR',
+    })
+    expect(result.error).toMatch(/empty approval preview/i)
+    expect(mockCreateCalls).toHaveLength(0)
+    expect(mockStoredRows).toHaveLength(0)
+    expect(mutationHandler).not.toHaveBeenCalled()
+  })
+
   it('keeps persistence failures generic even when reported as a client error', async () => {
     mockPersistenceFailure = new CrudHttpError(409, 'Private persistence detail')
 
-    const result = await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions())
+    const result = await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'New' }, buildContext(), approvalOptions())
 
     expect(result).toEqual({
       success: false,
@@ -354,7 +367,7 @@ describe('executeTool approval mode', () => {
   })
 
   it('uses the default 24h TTL when the env var is unset', async () => {
-    await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions())
+    await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'New' }, buildContext(), approvalOptions())
 
     expect(mockCreateCalls[0].input.ttlSeconds).toBe(MCP_PENDING_ACTION_DEFAULT_TTL_SECONDS)
   })
@@ -363,7 +376,7 @@ describe('executeTool approval mode', () => {
     process.env[MCP_PENDING_ACTION_TTL_ENV_VAR] = '120'
     const before = Date.now()
 
-    const result = await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions())
+    const result = await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'New' }, buildContext(), approvalOptions())
 
     expect(mockCreateCalls[0].input.ttlSeconds).toBe(120)
     const expiresAt = Date.parse(result.pendingApproval?.expiresAt ?? '')
