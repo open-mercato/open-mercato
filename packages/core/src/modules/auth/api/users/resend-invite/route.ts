@@ -64,7 +64,7 @@ function resolveScopedOrganizationId(scope: OrganizationScope): string | null {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth?.sub) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { error: rateLimitError } = await checkAuthRateLimit({
     req,

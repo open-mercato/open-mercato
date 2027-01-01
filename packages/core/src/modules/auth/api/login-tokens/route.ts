@@ -75,6 +75,11 @@ function resolveScopedOrganizationIdsForGrantCheck(scope: OrganizationScope): Ar
   return [null]
 }
 
+function hasExplicitLoginTokenIssueGrant(features: readonly string[] | undefined | null): boolean {
+  const explicitGrants = (features ?? []).filter((grant) => grant !== '*' && !grant.endsWith('.*'))
+  return authorizeFeatures([LOGIN_TOKEN_ISSUE_FEATURE], { grantedFeatures: explicitGrants })
+}
+
 async function apiKeyHasExplicitIssueGrant(
   auth: NonNullable<AuthContext>,
   rbac: RbacService,
@@ -82,23 +87,33 @@ async function apiKeyHasExplicitIssueGrant(
 ): Promise<boolean> {
   if (!auth.sub) return false
   const acl = await rbac.loadAcl(auth.sub, scope)
-  const explicitGrants = (acl?.features ?? []).filter((grant) => grant !== '*' && !grant.endsWith('.*'))
-  return authorizeFeatures([LOGIN_TOKEN_ISSUE_FEATURE], { grantedFeatures: explicitGrants })
+  return hasExplicitLoginTokenIssueGrant(acl?.features)
 }
 
 async function apiKeyHasExplicitIssueGrantInScope(
+  em: EntityManager,
   auth: NonNullable<AuthContext>,
   rbac: RbacService,
   tenantId: string | null,
   organizationScope: OrganizationScope,
 ): Promise<boolean> {
+  if (!auth.sub) return false
   const organizationIds = resolveScopedOrganizationIdsForGrantCheck(organizationScope)
-  for (const organizationId of organizationIds) {
-    if (await apiKeyHasExplicitIssueGrant(auth, rbac, { tenantId, organizationId })) {
-      return true
-    }
+  if (organizationIds.length === 1) {
+    return apiKeyHasExplicitIssueGrant(auth, rbac, { tenantId, organizationId: organizationIds[0] })
   }
-  return false
+  const loadBatch = rbac.loadAclsForOrganizationsWithEntityManager
+  if (typeof loadBatch === 'function') {
+    const acls = await loadBatch.call(rbac, em, auth.sub, { tenantId, organizationIds })
+    for (const acl of acls.values()) {
+      if (hasExplicitLoginTokenIssueGrant(acl?.features)) return true
+    }
+    return false
+  }
+  const grants = await Promise.all(
+    organizationIds.map((organizationId) => apiKeyHasExplicitIssueGrant(auth, rbac, { tenantId, organizationId })),
+  )
+  return grants.some(Boolean)
 }
 
 async function resolveCallerIsSuperAdmin(
@@ -117,7 +132,7 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   if (!isLoginTokenFeatureEnabled()) return jsonError(translate('auth.loginTokens.errors.disabled', 'Not found'), 404)
 
   const auth = ctx?.auth ?? await getAuthFromRequest(req)
-  if (!auth) return jsonError(translate('auth.loginTokens.errors.unauthorized', 'Unauthorized'), 401)
+  if (!auth?.sub) return jsonError(translate('auth.loginTokens.errors.unauthorized', 'Unauthorized'), 401)
 
   const { error: rateLimitError } = await checkAuthRateLimit({ req, ipConfig: issueRateLimitConfig })
   if (rateLimitError) return rateLimitError
@@ -184,7 +199,7 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   if (
     auth.isApiKey
     && !callerIsSuperAdmin
-    && !(await apiKeyHasExplicitIssueGrantInScope(auth, rbac, effectiveTenantId, organizationScope))
+    && !(await apiKeyHasExplicitIssueGrantInScope(em, auth, rbac, effectiveTenantId, organizationScope))
   ) {
     return jsonError(translate('auth.loginTokens.errors.explicitGrantRequired', 'This API key needs an explicit auth.login_tokens.issue grant'), 403)
   }

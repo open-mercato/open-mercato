@@ -20,7 +20,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOne(...args),
 }))
 
-const rbacMock: { loadAcl: jest.Mock; getGrantedFeatures?: jest.Mock } = { loadAcl: jest.fn() }
+const rbacMock: {
+  loadAcl: jest.Mock
+  getGrantedFeatures?: jest.Mock
+  loadAclsForOrganizationsWithEntityManager?: jest.Mock
+} = { loadAcl: jest.fn() }
 const authServiceMock = {
   createSession: jest.fn(),
   deleteSessionById: jest.fn(async () => undefined),
@@ -103,6 +107,7 @@ describe('POST /api/auth/login-tokens', () => {
     mockFindOne.mockResolvedValue(targetUser)
     rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['auth.login_tokens.issue'] })
     delete rbacMock.getGrantedFeatures
+    delete rbacMock.loadAclsForOrganizationsWithEntityManager
     resolveOrgScopeMock.mockResolvedValue({ selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT_ID })
     assertActorCanAccessMock.mockResolvedValue(undefined)
     isSuperAdminTargetMock.mockResolvedValue(false)
@@ -418,6 +423,39 @@ describe('POST /api/auth/login-tokens', () => {
     mockFindOne.mockResolvedValueOnce({ ...targetUser, organizationId: HOME_ORG_ID })
     const refusedRes = await issue(issueRequest({ userId: USER_ID }))
     expect(refusedRes.status).toBe(403)
+  })
+
+  test('batches multi-org API key explicit grant lookup via loadAclsForOrganizationsWithEntityManager when available', async () => {
+    const loadBatchMock = jest.fn(async () => new Map([
+      [HOME_ORG_ID, { isSuperAdmin: false, features: ['auth.*'], organizations: [HOME_ORG_ID] }],
+      [ORG_ID, { isSuperAdmin: false, features: ['auth.login_tokens.issue'], organizations: [ORG_ID] }],
+    ]))
+    rbacMock.loadAclsForOrganizationsWithEntityManager = loadBatchMock
+    getAuthMock.mockResolvedValue({
+      sub: 'api_key:batched',
+      keyId: 'key-batched',
+      isApiKey: true,
+      tenantId: TENANT_ID,
+      orgId: null,
+    })
+    resolveOrgScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [HOME_ORG_ID, ORG_ID],
+      allowedIds: [HOME_ORG_ID, ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    rbacMock.loadAcl.mockImplementation(async (_sub: string, scope: { organizationId?: string | null }) => {
+      if (scope.organizationId === ORG_ID) return { isSuperAdmin: false, features: ['auth.login_tokens.issue'] }
+      return { isSuperAdmin: false, features: ['auth.*'] }
+    })
+
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(201)
+    expect(loadBatchMock).toHaveBeenCalledTimes(1)
+    expect(loadBatchMock).toHaveBeenCalledWith(expect.anything(), 'api_key:batched', {
+      tenantId: TENANT_ID,
+      organizationIds: [HOME_ORG_ID, ORG_ID],
+    })
   })
 
   test('loads mutation guard callerFeatures in effective org (not raw home auth.orgId) when target user has null organizationId', async () => {
