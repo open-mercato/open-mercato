@@ -7,6 +7,7 @@ const mockEmitEvent = jest.fn()
 const mockExecute = jest.fn()
 const mockLoadAcl = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
+const mockResolveFeatureOrganizationAccess = jest.fn()
 const mockClearCapturedMessages = jest.fn()
 const mockListCapturedMessages = jest.fn()
 const mockIsCaptureAccessAuthorized = jest.fn()
@@ -26,7 +27,13 @@ const mockEm = {
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
-    if (token === 'rbacService') return { loadAcl: mockLoadAcl, userHasAllFeatures: mockUserHasAllFeatures }
+    if (token === 'rbacService') {
+      return {
+        loadAcl: mockLoadAcl,
+        userHasAllFeatures: mockUserHasAllFeatures,
+        resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
+      }
+    }
     if (token === 'commandBus') return { execute: (...args: unknown[]) => mockCommandExecute(...args) }
     return undefined
   }),
@@ -381,6 +388,7 @@ describe('POST /api/communication_channels/test-seed — connect-channel', () =>
     expect(mockFindOneWithDecryption.mock.calls[0][2]).toEqual({
       id: CHANNEL_ID,
       tenantId: CALLER_TENANT,
+      organizationId: CALLER_ORG,
     })
   })
 
@@ -680,5 +688,55 @@ describe('POST /api/communication_channels/test-seed — authorized organization
 
     expect(res.status).toBe(403)
     expect(mockListCapturedMessages).not.toHaveBeenCalled()
+  })
+
+  it('blocks mixed-role escalation under __all__ for shared connect-channel, seed-system-channel, and org-less shared emit-inbound', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: CALLER_USER,
+      tenantId: CALLER_TENANT,
+      orgId: CALLER_ORG,
+      isSuperAdmin: false,
+    })
+    mockLoadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: [
+        'communication_channels.connect_user_channel',
+        'communication_channels.connect_tenant_channel',
+        'communication_channels.manage',
+      ],
+      organizations: null,
+    })
+    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false })
+
+    const sharedConnectRes = await POST(
+      scopedRequest({ action: 'connect-channel', shared: true }, 'om_selected_org=__all__'),
+    )
+    expect(sharedConnectRes.status).toBe(403)
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+
+    const seedSystemRes = await POST(
+      scopedRequest({ action: 'seed-system-channel' }, 'om_selected_org=__all__'),
+    )
+    expect(seedSystemRes.status).toBe(403)
+
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: CHANNEL_ID,
+      tenantId: CALLER_TENANT,
+      organizationId: null,
+      userId: null,
+    })
+    const emitSharedRes = await POST(
+      scopedRequest({ action: 'emit-inbound', channelId: CHANNEL_ID, subject: 'orgless' }, 'om_selected_org=__all__'),
+    )
+    expect(emitSharedRes.status).toBe(403)
+    expect(mockEmitEvent).not.toHaveBeenCalled()
+
+    // Non-__all__ seed-system-channel without connect_tenant_channel is also denied.
+    mockUserHasAllFeatures.mockResolvedValueOnce(false)
+    const deniedSystemSeed = await POST(
+      scopedRequest({ action: 'seed-system-channel' }, `om_selected_org=${OTHER_ORG}`),
+    )
+    expect(deniedSystemSeed.status).toBe(403)
   })
 })

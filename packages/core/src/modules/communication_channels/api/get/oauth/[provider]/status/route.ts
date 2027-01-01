@@ -8,8 +8,10 @@ import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
 import { resolveProviderRequiredConnectFeatures } from '../../../../../lib/provider-policy'
 import {
+  hasUnrestrictedOAuthFeatureAccess,
   resolveOAuthActiveOrganizationId,
   resolveValidatedOrganizationScopeForOAuth,
+  type OAuthFeatureAccessRbacLike,
 } from '../../../../../lib/oauth-org-scope'
 
 export const metadata = {
@@ -64,12 +66,27 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     tenantId: auth.tenantId,
     organizationId: activeOrganizationId,
   }
-  const rbac = container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
+  const rbac = container.resolve<
+    Pick<RbacService, 'userHasAllFeatures'> & OAuthFeatureAccessRbacLike
+  >('rbacService')
+  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(adapter)
   const requiredFeatures = Array.from(
-    new Set([...metadata.GET.requireFeatures, ...resolveProviderRequiredConnectFeatures(adapter)]),
+    new Set([...metadata.GET.requireFeatures, ...extraRequiredFeatures]),
   )
   const canConnect = await rbac.userHasAllFeatures(auth.sub, requiredFeatures, scope)
   if (!canConnect) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: statusHeaders })
+  }
+  if (
+    activeOrganizationId === null &&
+    extraRequiredFeatures.length > 0 &&
+    !(await hasUnrestrictedOAuthFeatureAccess({
+      rbac,
+      userId: auth.sub,
+      features: extraRequiredFeatures,
+      tenantId: auth.tenantId,
+    }))
+  ) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: statusHeaders })
   }
 

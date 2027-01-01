@@ -20,8 +20,10 @@ import {
   resolveProviderRequiredConnectFeatures,
 } from '../../../../../lib/provider-policy'
 import {
+  hasUnrestrictedOAuthFeatureAccess,
   resolveOAuthActiveOrganizationId,
   resolveValidatedOrganizationScopeForOAuth,
+  type OAuthFeatureAccessRbacLike,
 } from '../../../../../lib/oauth-org-scope'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
@@ -55,7 +57,7 @@ const initiateBodySchema = z.object({
   reconnectChannelId: z.string().uuid().optional(),
 })
 
-type RbacServiceLike = {
+type RbacServiceLike = OAuthFeatureAccessRbacLike & {
   userHasAllFeatures: (
     userId: string,
     features: string[],
@@ -273,6 +275,20 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       organizationId: policyOrganizationId,
     })
     if (!allowed) {
+      return NextResponse.json(
+        { error: t('communication_channels.profile.connect.permissionDenied'), code: 'missing_required_feature' },
+        { status: 403 },
+      )
+    }
+    if (
+      policyOrganizationId === null &&
+      !(await hasUnrestrictedOAuthFeatureAccess({
+        rbac,
+        userId: auth.sub as string,
+        features: extraRequiredFeatures,
+        tenantId: auth.tenantId as string,
+      }))
+    ) {
       return NextResponse.json(
         { error: t('communication_channels.profile.connect.permissionDenied'), code: 'missing_required_feature' },
         { status: 403 },

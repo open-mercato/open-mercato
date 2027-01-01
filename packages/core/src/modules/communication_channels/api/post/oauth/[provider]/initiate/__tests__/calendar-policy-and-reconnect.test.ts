@@ -9,6 +9,7 @@ const mockResolveOAuthClientCredentials = jest.fn()
 const mockGetChannelAdapter = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
+const mockResolveFeatureOrganizationAccess = jest.fn()
 const mockIsEnabled = jest.fn()
 const mockBuildOAuthAuthorizeUrl = jest.fn()
 
@@ -23,7 +24,12 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (token: string) => {
-      if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
+      if (token === 'rbacService') {
+        return {
+          userHasAllFeatures: mockUserHasAllFeatures,
+          resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
+        }
+      }
       if (token === 'integrationStateService') return { isEnabled: mockIsEnabled }
       if (token === 'integrationCredentialsService') return { resolve: jest.fn() }
       if (token === 'em') return { fork: () => ({}) }
@@ -609,6 +615,40 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
     )
     expect(emptyRes.status).toBe(403)
     expect((await emptyRes.json()).code).toBe('organization_mismatch')
+    expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
+  })
+
+  it('denies org-less calendar initiate when extra required features are not unrestricted tenant-wide', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({ unrestricted: false })
+
+    const res = await POST(
+      new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: 'om_selected_org=__all__' },
+        body: JSON.stringify({ returnUrl: '/backend/profile/calendar-sync' }),
+      }),
+      { params: { provider: 'google_calendar' } },
+    )
+
+    expect(res.status).toBe(403)
+    expect((await res.json()).code).toBe('missing_required_feature')
+    expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+      USER_ID,
+      ['calendar_sync.connect'],
+      { tenantId: TENANT_ID },
+    )
     expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
   })
 })

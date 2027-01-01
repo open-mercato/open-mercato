@@ -11,6 +11,7 @@ const mockExchangeOAuthCode = jest.fn()
 const mockResolveOAuthClientCredentials = jest.fn()
 const mockCreateConnectedChannelRow = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
+const mockResolveFeatureOrganizationAccess = jest.fn()
 const mockContainerResolve = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -126,7 +127,12 @@ describe('GET /api/communication_channels/oauth/[provider]/callback — calendar
     })
     mockContainerResolve.mockImplementation((token: string) => {
       if (token === 'cache') return cache
-      if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
+      if (token === 'rbacService') {
+        return {
+          userHasAllFeatures: mockUserHasAllFeatures,
+          resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
+        }
+      }
       if (token === 'em') return { fork: () => ({}) }
       if (token === 'integrationCredentialsService') return { saveInstance: jest.fn().mockResolvedValue('cred-1') }
       return null
@@ -207,7 +213,12 @@ describe('GET /api/communication_channels/oauth/[provider]/callback — calendar
     const cache2 = createMemoryCache()
     mockContainerResolve.mockImplementation((token: string) => {
       if (token === 'cache') return cache2
-      if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
+      if (token === 'rbacService') {
+        return {
+          userHasAllFeatures: mockUserHasAllFeatures,
+          resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
+        }
+      }
       if (token === 'em') return { fork: () => ({}) }
       return null
     })
@@ -615,6 +626,39 @@ describe('GET /api/communication_channels/oauth/[provider]/callback — calendar
     )
     expect(multiOrgRes.status).toBe(302)
     expect(new URL(multiOrgRes.headers.get('location')!).searchParams.get('code')).toBe('organization_mismatch')
+    expect(mockExchangeOAuthCode).not.toHaveBeenCalled()
+  })
+
+  it('denies org-less calendar callback when extra required features are not unrestricted tenant-wide', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+    })
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({ unrestricted: false })
+
+    const cookie = makeCookie({
+      state: 'gcal-mixed-role-orgless',
+      organizationId: null,
+    })
+    const res = await GET(makeRequest('?code=abc&state=gcal-mixed-role-orgless', cookie), {
+      params: { provider: PROVIDER },
+    })
+
+    expect(res.status).toBe(302)
+    expect(new URL(res.headers.get('location')!).searchParams.get('code')).toBe('forbidden')
+    expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+      USER_ID,
+      ['calendar_sync.connect'],
+      { tenantId: TENANT_ID },
+    )
     expect(mockExchangeOAuthCode).not.toHaveBeenCalled()
   })
 })

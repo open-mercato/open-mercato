@@ -33,6 +33,10 @@ import { enqueueSystemEmailDelivery } from '../../../lib/system-email-queue'
 import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../lib/access-control'
 import { withScopedAuthOrg } from '../../../lib/request-org-scope'
 import {
+  hasUnrestrictedOAuthFeatureAccess,
+  type OAuthFeatureAccessRbacLike,
+} from '../../../lib/oauth-org-scope'
+import {
   COMMUNICATION_CHANNELS_CONNECT_CREDENTIAL_CHANNEL_COMMAND_ID,
   type ConnectCredentialChannelInput,
   type ConnectCredentialChannelResult,
@@ -92,7 +96,7 @@ import { COMMUNICATION_CHANNELS_SYSTEM_USER_ID } from '../../../lib/system-user'
  *     caller owns. No HTTP route disconnects without deleting the row, so this is
  *     the only way a test can reach a listed `disconnected` channel.
  */
-type RbacServiceLike = {
+type RbacServiceLike = OAuthFeatureAccessRbacLike & {
   loadAcl: (
     userId: string,
     scope: { tenantId: string | null; organizationId: string | null },
@@ -508,6 +512,28 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   if (body.action === 'seed-system-channel') {
+    const rbac = container.resolve<
+      Pick<RbacService, 'userHasAllFeatures'> & OAuthFeatureAccessRbacLike
+    >('rbacService')
+    const canConnectTenant = await rbac.userHasAllFeatures(
+      userId,
+      ['communication_channels.connect_tenant_channel'],
+      { tenantId, organizationId },
+    )
+    if (!canConnectTenant) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    if (
+      organizationId === null &&
+      !(await hasUnrestrictedOAuthFeatureAccess({
+        rbac,
+        userId,
+        features: ['communication_channels.connect_tenant_channel'],
+        tenantId,
+      }))
+    ) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
     const em = (container.resolve('em') as EntityManager).fork()
     const credentialsService = container.resolve<{
       save: (
@@ -633,12 +659,25 @@ export async function POST(req: Request): Promise<Response> {
 
   if (body.action === 'connect-channel') {
     if (body.shared) {
-      const rbac = container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
+      const rbac = container.resolve<
+        Pick<RbacService, 'userHasAllFeatures'> & OAuthFeatureAccessRbacLike
+      >('rbacService')
       const canConnect = await rbac.userHasAllFeatures(userId, ['communication_channels.connect_tenant_channel'], {
         tenantId,
         organizationId,
       })
       if (!canConnect) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      if (
+        organizationId === null &&
+        !(await hasUnrestrictedOAuthFeatureAccess({
+          rbac,
+          userId,
+          features: ['communication_channels.connect_tenant_channel'],
+          tenantId,
+        }))
+      ) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
     }
     const stamp = Date.now()
     const commandBus = container.resolve('commandBus') as CommandBus
@@ -686,7 +725,7 @@ export async function POST(req: Request): Promise<Response> {
       const connected = await findOneWithDecryption(
         seedEm,
         CommunicationChannel,
-        { id: result.channelId, tenantId },
+        { id: result.channelId, tenantId, organizationId },
         undefined,
         { tenantId, organizationId },
       )
@@ -740,9 +779,10 @@ export async function POST(req: Request): Promise<Response> {
   // personal mailbox. Enforce the module's owner-only contract — personal
   // channels are owner-restricted, shared channels need `manage`.
   let userFeatures: string[] = []
+  let rbacForChannel: RbacServiceLike | null = null
   try {
-    const rbac = container.resolve('rbacService') as RbacServiceLike
-    const acl = await rbac.loadAcl(userId, { tenantId, organizationId })
+    rbacForChannel = container.resolve('rbacService') as RbacServiceLike
+    const acl = await rbacForChannel.loadAcl(userId, { tenantId, organizationId })
     userFeatures = acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch {
     userFeatures = []
@@ -763,6 +803,18 @@ export async function POST(req: Request): Promise<Response> {
       { error: err instanceof Error ? err.message : 'Access denied' },
       { status },
     )
+  }
+  if (
+    ownedChannel.userId == null &&
+    (ownedChannel.organizationId ?? null) === null &&
+    !(await hasUnrestrictedOAuthFeatureAccess({
+      rbac: rbacForChannel,
+      userId,
+      features: ['communication_channels.manage'],
+      tenantId,
+    }))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   if (body.action === 'purge-inbound') {
@@ -1022,7 +1074,8 @@ export const openApi = {
         'Test-only: seed a connected channel, ingest a real inbound message, emit a seeded inbound link, purge one, or queue and inspect a system email delivery (env-gated)',
       tags: ['CommunicationChannels'],
       responses: [
-        { status: 201, description: 'Channel seeded / inbound message emitted' },
+        { status: 200, description: 'Capture/inspection/disconnect/purge completed or ingest skipped' },
+        { status: 201, description: 'Channel seeded / inbound message emitted / delivery queued' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Organization access denied or forbidden' },
         {
@@ -1032,6 +1085,7 @@ export const openApi = {
         },
         { status: 422, description: 'Invalid request body or unavailable organization selection' },
         { status: 500, description: 'Seed failed' },
+        { status: 503, description: 'Integration credentials service unavailable' },
       ],
     },
   },

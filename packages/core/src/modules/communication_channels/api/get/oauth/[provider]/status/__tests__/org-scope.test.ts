@@ -7,6 +7,7 @@ const mockResolveCredentials = jest.fn()
 const mockBuildOAuthUrl = jest.fn()
 const mockGetAdapter = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
+const mockResolveFeatureOrganizationAccess = jest.fn()
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrgScope(...args),
@@ -15,7 +16,12 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (token: string) => {
-      if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
+      if (token === 'rbacService') {
+        return {
+          userHasAllFeatures: mockUserHasAllFeatures,
+          resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
+        }
+      }
       if (token === 'integrationCredentialsService') return { resolve: mockResolveCredentials }
       return undefined
     },
@@ -282,6 +288,41 @@ describe('GET /api/communication_channels/oauth/[provider]/status — selected o
     )
     expect(missingTenantRes.status).toBe(403)
     expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
+    expect(mockResolveCredentials).not.toHaveBeenCalled()
+  })
+
+  it('denies org-less status when adapter requires extra features that are not unrestricted tenant-wide', async () => {
+    mockGetAdapter.mockReturnValue({
+      providerKey: 'google_calendar',
+      channelType: 'calendar',
+      requiredConnectFeatures: ['calendar_sync.connect'],
+      buildOAuthAuthorizeUrl: mockBuildOAuthUrl,
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({ unrestricted: false })
+
+    const res = await GET(
+      new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/status', {
+        headers: { cookie: 'om_selected_org=__all__' },
+      }),
+      {
+        params: Promise.resolve({ provider: 'google_calendar' }),
+        auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: null },
+      },
+    )
+
+    expect(res.status).toBe(403)
+    expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+      USER_ID,
+      ['calendar_sync.connect'],
+      { tenantId: TENANT_ID },
+    )
     expect(mockResolveCredentials).not.toHaveBeenCalled()
   })
 })

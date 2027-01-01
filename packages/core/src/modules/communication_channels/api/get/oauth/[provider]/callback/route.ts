@@ -14,8 +14,10 @@ import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
 import { resolveProviderRequiredConnectFeatures } from '../../../../../lib/provider-policy'
 import {
+  hasUnrestrictedOAuthFeatureAccess,
   resolveOAuthActiveOrganizationId,
   resolveValidatedOrganizationScopeForOAuth,
+  type OAuthFeatureAccessRbacLike,
 } from '../../../../../lib/oauth-org-scope'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
@@ -56,7 +58,7 @@ type CredentialsServiceLike = Pick<ChannelCredentialsService, 'saveInstance'> & 
   ) => Promise<void>
 }
 
-type RbacServiceLike = {
+type RbacServiceLike = OAuthFeatureAccessRbacLike & {
   userHasAllFeatures: (
     userId: string,
     features: string[],
@@ -270,11 +272,27 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
         provider,
       })
     }
+    const featureOrgId = statePayload.organizationId ?? currentOrgId ?? null
     const allowed = await rbac.userHasAllFeatures(auth.sub as string, requiredFeatures, {
       tenantId: statePayload.tenantId,
-      organizationId: statePayload.organizationId ?? currentOrgId ?? null,
+      organizationId: featureOrgId,
     })
     if (!allowed) {
+      return redirectWithFlash(req, returnUrl, {
+        type: 'error',
+        code: 'forbidden',
+        provider,
+      })
+    }
+    if (
+      featureOrgId === null &&
+      !(await hasUnrestrictedOAuthFeatureAccess({
+        rbac,
+        userId: auth.sub as string,
+        features: extraRequiredFeatures,
+        tenantId: statePayload.tenantId,
+      }))
+    ) {
       return redirectWithFlash(req, returnUrl, {
         type: 'error',
         code: 'forbidden',

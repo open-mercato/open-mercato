@@ -30,9 +30,10 @@ export type ValidatedOAuthOrganizationScope = {
 
 /**
  * Derives the active organization id for OAuth status/initiate/callback routes
- * solely from the validated organization scope — never reading raw `auth.orgId`.
- * Non-calendar (messaging) channels stay in profile/tenant-wide (`null`) scope
- * when an unrestricted caller operates under "All organizations".
+ * from the validated organization scope without inspecting raw `auth.orgId` in
+ * route handlers. Non-calendar (messaging) channels stay in profile/tenant-wide
+ * (`null`) scope when an unrestricted caller operates under "All organizations",
+ * while calendar-only channels retain `validatedOrgScope.organizationId`.
  */
 export function resolveOAuthActiveOrganizationId(
   validatedOrgScope: ValidatedOAuthOrganizationScope,
@@ -42,6 +43,40 @@ export function resolveOAuthActiveOrganizationId(
     return null
   }
   return validatedOrgScope.organizationId
+}
+
+export type OAuthFeatureAccessRbacLike = {
+  resolveFeatureOrganizationAccess?: (
+    userId: string,
+    features: readonly string[],
+    scope: { tenantId: string | null },
+  ) => Promise<{ unrestricted: boolean }>
+}
+
+/**
+ * When adapter-specific `extraRequiredFeatures` are evaluated under org-less
+ * (`organizationId === null`) scope, `userHasAllFeatures(..., { organizationId: null })`
+ * merges org-restricted roles. Require `resolveFeatureOrganizationAccess` to
+ * confirm unrestricted tenant-wide access for those extra features (fail closed
+ * when unavailable).
+ */
+export async function hasUnrestrictedOAuthFeatureAccess(params: {
+  rbac: OAuthFeatureAccessRbacLike | null | undefined
+  userId: string
+  features: readonly string[]
+  tenantId: string
+}): Promise<boolean> {
+  const { rbac, userId, features, tenantId } = params
+  if (features.length === 0) return true
+  if (!rbac || typeof rbac.resolveFeatureOrganizationAccess !== 'function') {
+    return false
+  }
+  try {
+    const access = await rbac.resolveFeatureOrganizationAccess(userId, features, { tenantId })
+    return access.unrestricted === true
+  } catch {
+    return false
+  }
 }
 
 /**
