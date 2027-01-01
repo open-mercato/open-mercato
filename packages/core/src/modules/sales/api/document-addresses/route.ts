@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveFeatureScopedOrganizationIds } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -54,6 +55,162 @@ const DOCUMENT_ADDRESS_FEATURES: Record<DocumentKind, Record<DocumentAddressAcce
   quote: { view: 'sales.quotes.view', manage: 'sales.quotes.manage' },
 }
 
+function normalizeOrganizationId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function normalizeOrganizationIds(values: readonly string[] | null | undefined): string[] | null {
+  if (!Array.isArray(values)) return null
+  return Array.from(
+    new Set(
+      values
+        .map((value) => normalizeOrganizationId(value))
+        .filter((value): value is string => value !== null),
+    ),
+  )
+}
+
+function hasDeniedOrEmptyOrganizationScope(ctx: CrudCtx): boolean {
+  return (
+    ctx.organizationScope?.selectionRejected === true
+    || isExplicitlyEmptyOrganizationScope(ctx.organizationScope)
+    || (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0)
+  )
+}
+
+function isAuthorizedAllOrganizationsRead(ctx: CrudCtx): boolean {
+  return (
+    ctx.organizationScope?.allowedIds === null
+    && (ctx.organizationScope.filterIds === null || ctx.organizationScope.filterIds === undefined)
+    && !normalizeOrganizationId(ctx.selectedOrganizationId)
+    && !normalizeOrganizationId(ctx.organizationScope.selectedId)
+  )
+}
+
+function resolveSingleAuthorizedReadOrganizationId(ctx: CrudCtx): string | null {
+  if (hasDeniedOrEmptyOrganizationScope(ctx)) return null
+
+  const selectedId =
+    normalizeOrganizationId(ctx.selectedOrganizationId)
+    ?? normalizeOrganizationId(ctx.organizationScope?.selectedId)
+  const explicitOrgIds = normalizeOrganizationIds(ctx.organizationIds)
+  const scopeFilterIds = normalizeOrganizationIds(ctx.organizationScope?.filterIds)
+  const scopeAllowedIds = normalizeOrganizationIds(ctx.organizationScope?.allowedIds)
+  const allowedSet = scopeAllowedIds !== null ? new Set(scopeAllowedIds) : null
+
+  if (selectedId) {
+    if (
+      (allowedSet !== null && !allowedSet.has(selectedId))
+      || (scopeFilterIds !== null && !scopeFilterIds.includes(selectedId))
+      || (explicitOrgIds !== null && !explicitOrgIds.includes(selectedId))
+    ) {
+      return null
+    }
+    return selectedId
+  }
+
+  const candidateIds = explicitOrgIds ?? scopeFilterIds
+  if (candidateIds !== null) {
+    const effectiveIds = allowedSet ? candidateIds.filter((id) => allowedSet.has(id)) : candidateIds
+    return effectiveIds.length === 1 ? effectiveIds[0] : null
+  }
+
+  if (scopeAllowedIds !== null) {
+    return scopeAllowedIds.length === 1 ? scopeAllowedIds[0] : null
+  }
+
+  return null
+}
+
+function resolveAuthorizedAccessOrganizationId(
+  ctx: CrudCtx,
+): { allowed: true; organizationId: string | null } | { allowed: false } {
+  if (hasDeniedOrEmptyOrganizationScope(ctx)) {
+    return { allowed: false }
+  }
+
+  const selectedId =
+    normalizeOrganizationId(ctx.selectedOrganizationId)
+    ?? normalizeOrganizationId(ctx.organizationScope?.selectedId)
+  const explicitOrgIds = normalizeOrganizationIds(ctx.organizationIds)
+  const scopeFilterIds = normalizeOrganizationIds(ctx.organizationScope?.filterIds)
+  const scopeAllowedIds = normalizeOrganizationIds(ctx.organizationScope?.allowedIds)
+  const allowedSet = scopeAllowedIds !== null ? new Set(scopeAllowedIds) : null
+
+  if (selectedId) {
+    if (
+      (allowedSet !== null && !allowedSet.has(selectedId))
+      || (scopeFilterIds !== null && !scopeFilterIds.includes(selectedId))
+      || (explicitOrgIds !== null && !explicitOrgIds.includes(selectedId))
+    ) {
+      return { allowed: false }
+    }
+    return { allowed: true, organizationId: selectedId }
+  }
+
+  const candidateIds = explicitOrgIds ?? scopeFilterIds
+  if (candidateIds !== null) {
+    const effectiveIds = allowedSet ? candidateIds.filter((id) => allowedSet.has(id)) : candidateIds
+    if (effectiveIds.length === 0) return { allowed: false }
+    return { allowed: true, organizationId: effectiveIds.length === 1 ? effectiveIds[0] : null }
+  }
+
+  if (scopeAllowedIds !== null) {
+    if (scopeAllowedIds.length === 0) return { allowed: false }
+    return { allowed: true, organizationId: scopeAllowedIds.length === 1 ? scopeAllowedIds[0] : null }
+  }
+
+  if (isAuthorizedAllOrganizationsRead(ctx) || ctx.auth?.isSuperAdmin === true) {
+    return { allowed: true, organizationId: null }
+  }
+
+  return { allowed: false }
+}
+
+function resolveAuthorizedEnrichmentOrgIds(ctx: CrudCtx): string[] | 'all' | null {
+  if (hasDeniedOrEmptyOrganizationScope(ctx)) return null
+
+  const selectedId =
+    normalizeOrganizationId(ctx.selectedOrganizationId)
+    ?? normalizeOrganizationId(ctx.organizationScope?.selectedId)
+  const explicitOrgIds = normalizeOrganizationIds(ctx.organizationIds)
+  const scopeFilterIds = normalizeOrganizationIds(ctx.organizationScope?.filterIds)
+  const scopeAllowedIds = normalizeOrganizationIds(ctx.organizationScope?.allowedIds)
+  const allowedSet = scopeAllowedIds !== null ? new Set(scopeAllowedIds) : null
+
+  if (
+    selectedId
+    && (
+      (allowedSet !== null && !allowedSet.has(selectedId))
+      || (scopeFilterIds !== null && !scopeFilterIds.includes(selectedId))
+    )
+  ) {
+    return null
+  }
+
+  const candidateIds = explicitOrgIds ?? scopeFilterIds
+  if (candidateIds !== null) {
+    const effectiveIds = allowedSet ? candidateIds.filter((id) => allowedSet.has(id)) : candidateIds
+    return effectiveIds.length > 0 ? effectiveIds : null
+  }
+
+  if (selectedId) {
+    return [selectedId]
+  }
+
+  if (scopeAllowedIds !== null) {
+    return scopeAllowedIds.length > 0 ? scopeAllowedIds : null
+  }
+
+  if (isAuthorizedAllOrganizationsRead(ctx) || ctx.auth?.isSuperAdmin === true) {
+    return 'all'
+  }
+
+  return null
+}
+
 function toDocumentKind(value: unknown): DocumentKind | null {
   return value === 'order' || value === 'quote' ? value : null
 }
@@ -61,11 +218,8 @@ function toDocumentKind(value: unknown): DocumentKind | null {
 async function resolveDocumentKindForRead(query: { documentId?: string; documentKind?: DocumentKind }, ctx: CrudCtx): Promise<DocumentKind | null> {
   if (query.documentKind) return query.documentKind
 
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId =
-    ctx.selectedOrganizationId ??
-    ctx.auth?.orgId ??
-    (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 1 ? ctx.organizationIds[0] : null)
+  const tenantId = normalizeOrganizationId(ctx.auth?.tenantId)
+  const organizationId = resolveSingleAuthorizedReadOrganizationId(ctx)
   if (!query.documentId || !tenantId || !organizationId) return null
 
   const em = ctx.container.resolve('em') as EntityManager
@@ -83,7 +237,7 @@ async function ensureDocumentAddressReadAccess(query: { documentId?: string; doc
     ? [DOCUMENT_ADDRESS_FEATURES[documentKind].view]
     : [DOCUMENT_ADDRESS_FEATURES.order.view, DOCUMENT_ADDRESS_FEATURES.quote.view]
   await ensureDocumentAddressAccess(ctx, requiredFeatures)
-  if (!ctx.selectedOrganizationId && !ctx.auth?.orgId) {
+  if (!normalizeOrganizationId(ctx.selectedOrganizationId)) {
     const auth = ctx.auth
     ctx.organizationIds = auth?.sub && auth.tenantId
       ? await resolveFeatureScopedOrganizationIds({
@@ -134,9 +288,19 @@ async function ensureDocumentAddressAccess(
     rbac = null
   }
 
-  const organizationId = targetScope && 'organizationId' in targetScope
-    ? (targetScope.organizationId ?? null)
-    : (ctx.selectedOrganizationId ?? auth.orgId ?? null)
+  let organizationId: string | null
+  if (targetScope && 'organizationId' in targetScope) {
+    organizationId = targetScope.organizationId ?? null
+  } else {
+    const resolved = resolveAuthorizedAccessOrganizationId(ctx)
+    if (!resolved.allowed) {
+      throw new CrudHttpError(403, {
+        error: resolvedTranslate('api.errors.forbidden', 'Forbidden'),
+        requiredFeatures,
+      })
+    }
+    organizationId = resolved.organizationId
+  }
   const ok = rbac
     ? await rbac.userHasAllFeatures(auth.sub, requiredFeatures, {
         tenantId: auth.isSuperAdmin ? (targetScope?.tenantId ?? auth.tenantId ?? null) : (auth.tenantId ?? null),
@@ -196,11 +360,15 @@ async function attachDocumentAddressCustomValues(
     delete item.custom_values
   }
   if (ctx.query.format) return
-  const tenantId = ctx.auth?.tenantId
+  const tenantId = normalizeOrganizationId(ctx.auth?.tenantId)
   if (!tenantId || !payload.items?.length) return
+  const authorizedOrgIds = resolveAuthorizedEnrichmentOrgIds(ctx)
+  if (!authorizedOrgIds) return
+  const authorizedOrgSet = authorizedOrgIds === 'all' ? null : new Set(authorizedOrgIds)
   const itemsByOrganization = new Map<string, Map<string, Record<string, unknown>>>()
   for (const item of payload.items) {
     if (typeof item.id !== 'string' || typeof item.organization_id !== 'string') continue
+    if (authorizedOrgSet && !authorizedOrgSet.has(item.organization_id)) continue
     const group = itemsByOrganization.get(item.organization_id) ?? new Map()
     group.set(item.id, item)
     itemsByOrganization.set(item.organization_id, group)

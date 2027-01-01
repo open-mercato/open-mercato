@@ -4,11 +4,16 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SalesReturn, SalesReturnLine } from '../../../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -16,6 +21,95 @@ import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/rou
 import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('sales')
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+
+type AuthorizedReturnDetailScopeResult =
+  | { kind: 'allow'; organizationIds: string[] | null; decryptOrganizationId: string | null }
+  | { kind: 'empty' }
+  | { kind: 'forbidden' }
+  | { kind: 'selection_rejected' }
+
+function normalizeOrganizationId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function normalizeOrganizationIds(values: readonly string[] | null | undefined): string[] | null {
+  if (!Array.isArray(values)) return null
+  return Array.from(
+    new Set(
+      values
+        .map((value) => normalizeOrganizationId(value))
+        .filter((value): value is string => value !== null),
+    ),
+  )
+}
+
+function resolveAuthorizedReturnDetailScope(
+  scope: OrganizationScope | null | undefined,
+  auth: AuthContext | null | undefined,
+): AuthorizedReturnDetailScopeResult {
+  if (!scope) {
+    return { kind: 'empty' }
+  }
+
+  if (scope.selectionRejected === true) {
+    if (
+      (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0)
+      || (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope))
+    ) {
+      return { kind: 'forbidden' }
+    }
+    return { kind: 'selection_rejected' }
+  }
+
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    return { kind: 'empty' }
+  }
+
+  const selectedId = normalizeOrganizationId(scope.selectedId)
+  const filterIds = normalizeOrganizationIds(scope.filterIds)
+  const allowedIds = normalizeOrganizationIds(scope.allowedIds)
+
+  if (
+    selectedId
+    && (
+      (allowedIds !== null && !allowedIds.includes(selectedId))
+      || (filterIds !== null && !filterIds.includes(selectedId))
+    )
+  ) {
+    return { kind: 'forbidden' }
+  }
+
+  if (
+    selectedId === null
+    && scope.selectedId === null
+    && scope.filterIds === null
+    && scope.allowedIds === null
+    && (normalizeOrganizationId(scope.tenantId) !== null || auth?.isSuperAdmin === true)
+  ) {
+    return { kind: 'allow', organizationIds: null, decryptOrganizationId: null }
+  }
+
+  const allowedSet = allowedIds !== null ? new Set(allowedIds) : null
+  let organizationIds: string[] | null = null
+
+  if (filterIds !== null) {
+    organizationIds = allowedSet ? filterIds.filter((id) => allowedSet.has(id)) : filterIds
+  } else if (selectedId) {
+    organizationIds = [selectedId]
+  } else if (allowedIds !== null) {
+    organizationIds = allowedIds
+  }
+
+  if (!organizationIds || organizationIds.length === 0) {
+    return { kind: 'empty' }
+  }
+
+  const decryptOrganizationId = selectedId ?? (organizationIds.length === 1 ? organizationIds[0] : null)
+  return { kind: 'allow', organizationIds, decryptOrganizationId }
+}
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['sales.returns.view'] },
@@ -35,20 +129,43 @@ export async function GET(req: Request, ctx: { params: { id: string } }) {
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    // Scope by the caller's visible organizations. Under "All organizations"
-    // (super-admin) `where` is empty and `rbacOrganizationId` is null, so the
-    // return is fetched by its tenant-unique id instead of 400-ing; restricted
-    // callers keep their `filterIds` `$in` guard.
-    const orgFilter = resolveOrganizationScopeFilter(scope, auth)
-    const decryptionOrganizationId = orgFilter.rbacOrganizationId ?? undefined
+    const authorizedScope = resolveAuthorizedReturnDetailScope(scope, auth)
+
+    if (authorizedScope.kind === 'selection_rejected') {
+      return NextResponse.json(
+        {
+          error: translate(
+            'directory.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        {
+          status: 422,
+          headers: { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE },
+        },
+      )
+    }
+
+    if (authorizedScope.kind === 'forbidden') {
+      throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+    }
+
+    if (authorizedScope.kind === 'empty') {
+      throw notFound(translate('sales.returns.notFound', 'Return not found.'))
+    }
+
+    const orgWhere = authorizedScope.organizationIds
+      ? { organizationId: { $in: authorizedScope.organizationIds } }
+      : {}
 
     const em = (container.resolve('em') as EntityManager).fork()
     const header = await findOneWithDecryption(
       em,
       SalesReturn,
-      { id, deletedAt: null, tenantId: auth.tenantId, ...orgFilter.where },
+      { id, deletedAt: null, tenantId: auth.tenantId, ...orgWhere },
       { populate: ['order'] },
-      { tenantId: auth.tenantId, organizationId: decryptionOrganizationId },
+      { tenantId: auth.tenantId, organizationId: authorizedScope.decryptOrganizationId },
     )
     if (!header || !header.order) {
       throw notFound(translate('sales.returns.notFound', 'Return not found.'))
@@ -62,12 +179,16 @@ export async function GET(req: Request, ctx: { params: { id: string } }) {
       throw notFound(translate('sales.returns.notFound', 'Return not found.'))
     }
 
+    const headerOrganizationId = normalizeOrganizationId(header.organizationId)
+    const lineOrgWhere = headerOrganizationId ? { organizationId: headerOrganizationId } : orgWhere
+    const lineDecryptOrganizationId = headerOrganizationId ?? authorizedScope.decryptOrganizationId
+
     const lines = await findWithDecryption(
       em,
       SalesReturnLine,
-      { salesReturn: header.id, deletedAt: null },
+      { salesReturn: header.id, tenantId: auth.tenantId, ...lineOrgWhere, deletedAt: null },
       { populate: ['orderLine'] },
-      { tenantId: auth.tenantId, organizationId: decryptionOrganizationId },
+      { tenantId: auth.tenantId, organizationId: lineDecryptOrganizationId },
     )
 
     const totals = lines.reduce(

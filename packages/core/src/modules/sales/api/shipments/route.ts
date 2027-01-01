@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
@@ -54,21 +55,117 @@ const toNumber = (value: unknown): number => {
   return 0
 }
 
+type AuthorizedShipmentListScope = {
+  tenantId: string
+  organizationFilter: { organizationId: { $in: string[] } } | Record<string, never>
+  decryptOrganizationId: string | null
+}
+
+function normalizeOrganizationId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function normalizeOrganizationIds(values: readonly string[] | null | undefined): string[] | null {
+  if (!Array.isArray(values)) return null
+  return Array.from(
+    new Set(
+      values
+        .map((value) => normalizeOrganizationId(value))
+        .filter((value): value is string => value !== null),
+    ),
+  )
+}
+
+function resolveAuthorizedShipmentListScope(ctx: CrudCtx): AuthorizedShipmentListScope | null {
+  const tenantId = normalizeOrganizationId(ctx.auth?.tenantId)
+  if (!tenantId) return null
+  if (ctx.organizationScope?.selectionRejected === true) return null
+  if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) return null
+  if (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0) return null
+
+  const selectedId =
+    normalizeOrganizationId(ctx.selectedOrganizationId)
+    ?? normalizeOrganizationId(ctx.organizationScope?.selectedId)
+  const explicitOrgIds = normalizeOrganizationIds(ctx.organizationIds)
+  const scopeFilterIds = normalizeOrganizationIds(ctx.organizationScope?.filterIds)
+  const scopeAllowedIds = normalizeOrganizationIds(ctx.organizationScope?.allowedIds)
+  const allowedSet = scopeAllowedIds !== null ? new Set(scopeAllowedIds) : null
+
+  if (
+    selectedId
+    && (
+      (allowedSet !== null && !allowedSet.has(selectedId))
+      || (scopeFilterIds !== null && !scopeFilterIds.includes(selectedId))
+    )
+  ) {
+    return null
+  }
+
+  const candidateIds = explicitOrgIds ?? scopeFilterIds
+  if (candidateIds !== null) {
+    const effectiveIds = allowedSet ? candidateIds.filter((id) => allowedSet.has(id)) : candidateIds
+    if (effectiveIds.length === 0) return null
+    const decryptOrganizationId =
+      selectedId && effectiveIds.includes(selectedId)
+        ? selectedId
+        : effectiveIds.length === 1
+          ? effectiveIds[0]
+          : null
+    return {
+      tenantId,
+      organizationFilter: { organizationId: { $in: effectiveIds } },
+      decryptOrganizationId,
+    }
+  }
+
+  if (selectedId) {
+    return {
+      tenantId,
+      organizationFilter: { organizationId: { $in: [selectedId] } },
+      decryptOrganizationId: selectedId,
+    }
+  }
+
+  if (scopeAllowedIds !== null) {
+    if (scopeAllowedIds.length === 0) return null
+    return {
+      tenantId,
+      organizationFilter: { organizationId: { $in: scopeAllowedIds } },
+      decryptOrganizationId: scopeAllowedIds.length === 1 ? scopeAllowedIds[0] : null,
+    }
+  }
+
+  if (
+    ctx.organizationScope?.allowedIds === null
+    && (ctx.organizationScope.filterIds === null || ctx.organizationScope.filterIds === undefined)
+  ) {
+    return {
+      tenantId,
+      organizationFilter: {},
+      decryptOrganizationId: null,
+    }
+  }
+
+  return null
+}
+
 export async function enrichShipmentListResponse(
   payload: { items?: unknown[] },
   ctx: CrudCtx,
 ): Promise<void> {
   const items = Array.isArray(payload.items) ? payload.items : []
   if (!items.length) return
-  const tenantId = ctx.auth?.tenantId
-  if (!tenantId) return
+  const scope = resolveAuthorizedShipmentListScope(ctx)
+  if (!scope) return
   const referenceScope = {
-    tenantId,
-    ...(ctx.organizationIds
-      ? { organizationId: { $in: ctx.organizationIds } }
-      : ctx.organizationScope?.allowedIds === null
-        ? {}
-        : { organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null }),
+    tenantId: scope.tenantId,
+    ...scope.organizationFilter,
+  }
+  const decryptScope = {
+    tenantId: scope.tenantId,
+    organizationId: scope.decryptOrganizationId,
   }
   const snapshotMap = new Map<string, ReturnType<typeof readShipmentItemsSnapshot>>()
   items.forEach((item: unknown) => {
@@ -108,7 +205,7 @@ export async function enrichShipmentListResponse(
       SalesShipmentItem,
       { shipment: { $in: shipmentIds }, ...referenceScope },
       { populate: ['orderLine'] },
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
+      decryptScope,
     ),
     (async () => {
       const ids: string[] = Array.from(
@@ -123,9 +220,9 @@ export async function enrichShipmentListResponse(
         )
       )
       if (!ids.length) return []
-      return findWithDecryption(em, SalesShippingMethod, { id: { $in: ids }, ...referenceScope }, {}, { tenantId })
+      return findWithDecryption(em, SalesShippingMethod, { id: { $in: ids }, ...referenceScope }, {}, decryptScope)
     })(),
-    statusIds.length ? findWithDecryption(em, DictionaryEntry, { id: { $in: statusIds }, ...referenceScope }, {}, { tenantId }) : [],
+    statusIds.length ? findWithDecryption(em, DictionaryEntry, { id: { $in: statusIds }, ...referenceScope }, {}, decryptScope) : [],
   ])
   const orderLineIds = Array.from(
     new Set(
@@ -139,7 +236,7 @@ export async function enrichShipmentListResponse(
     )
   )
   const orderLines = orderLineIds.length
-    ? await findWithDecryption(em, SalesOrderLine, { id: { $in: orderLineIds }, ...referenceScope }, {}, { tenantId })
+    ? await findWithDecryption(em, SalesOrderLine, { id: { $in: orderLineIds }, ...referenceScope }, {}, decryptScope)
     : []
   const lineMap = new Map(
     orderLines.map((line) => [

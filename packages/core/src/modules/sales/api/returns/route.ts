@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { decimalToNumber, decimalToString, parseDecimal, toDecimal, type DecimalValue } from '@open-mercato/shared/lib/decimal'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { withScopedPayload } from '../utils'
@@ -31,6 +32,151 @@ const routeMetadata = {
   POST: { requireAuth: true, requireFeatures: ['sales.returns.create'] },
   PUT: { requireAuth: true, requireFeatures: ['sales.returns.manage'] },
   DELETE: { requireAuth: true, requireFeatures: ['sales.returns.manage'] },
+}
+
+type AuthorizedReturnListScope = {
+  tenantId: string
+  organizationFilter: { organizationId: { $in: string[] } } | Record<string, never>
+  decryptOrganizationId: string | null
+}
+
+function normalizeOrganizationId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function normalizeOrganizationIds(values: readonly string[] | null | undefined): string[] | null {
+  if (!Array.isArray(values)) return null
+  return Array.from(
+    new Set(
+      values
+        .map((value) => normalizeOrganizationId(value))
+        .filter((value): value is string => value !== null),
+    ),
+  )
+}
+
+function resolveAuthorizedReturnListScope(ctx: CrudCtx): AuthorizedReturnListScope | null {
+  const tenantId = normalizeOrganizationId(ctx.auth?.tenantId)
+  if (!tenantId) return null
+  if (ctx.organizationScope?.selectionRejected === true) return null
+  if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) return null
+  if (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0) return null
+
+  const selectedId =
+    normalizeOrganizationId(ctx.selectedOrganizationId)
+    ?? normalizeOrganizationId(ctx.organizationScope?.selectedId)
+  const explicitOrgIds = normalizeOrganizationIds(ctx.organizationIds)
+  const scopeFilterIds = normalizeOrganizationIds(ctx.organizationScope?.filterIds)
+  const scopeAllowedIds = normalizeOrganizationIds(ctx.organizationScope?.allowedIds)
+  const allowedSet = scopeAllowedIds !== null ? new Set(scopeAllowedIds) : null
+
+  if (
+    selectedId
+    && (
+      (allowedSet !== null && !allowedSet.has(selectedId))
+      || (scopeFilterIds !== null && !scopeFilterIds.includes(selectedId))
+    )
+  ) {
+    return null
+  }
+
+  const candidateIds = explicitOrgIds ?? scopeFilterIds
+  if (candidateIds !== null) {
+    const effectiveIds = allowedSet ? candidateIds.filter((id) => allowedSet.has(id)) : candidateIds
+    if (effectiveIds.length === 0) return null
+    const decryptOrganizationId =
+      selectedId && effectiveIds.includes(selectedId)
+        ? selectedId
+        : effectiveIds.length === 1
+          ? effectiveIds[0]
+          : null
+    return {
+      tenantId,
+      organizationFilter: { organizationId: { $in: effectiveIds } },
+      decryptOrganizationId,
+    }
+  }
+
+  if (selectedId) {
+    return {
+      tenantId,
+      organizationFilter: { organizationId: { $in: [selectedId] } },
+      decryptOrganizationId: selectedId,
+    }
+  }
+
+  if (scopeAllowedIds !== null) {
+    if (scopeAllowedIds.length === 0) return null
+    return {
+      tenantId,
+      organizationFilter: { organizationId: { $in: scopeAllowedIds } },
+      decryptOrganizationId: scopeAllowedIds.length === 1 ? scopeAllowedIds[0] : null,
+    }
+  }
+
+  if (
+    ctx.organizationScope?.allowedIds === null
+    && (ctx.organizationScope.filterIds === null || ctx.organizationScope.filterIds === undefined)
+  ) {
+    return {
+      tenantId,
+      organizationFilter: {},
+      decryptOrganizationId: null,
+    }
+  }
+
+  return null
+}
+
+export async function enrichReturnListResponse(
+  payload: { items?: unknown[] },
+  ctx: CrudCtx,
+): Promise<void> {
+  const items = Array.isArray(payload.items) ? payload.items : []
+  if (!items.length) return
+  const scope = resolveAuthorizedReturnListScope(ctx)
+  if (!scope) return
+  const returnIds = items
+    .map((item: unknown) => (item && typeof item === 'object' ? (item as Record<string, unknown>).id : null))
+    .filter((value): value is string => typeof value === 'string')
+  if (!returnIds.length) return
+  const em = ctx.container.resolve('em') as EntityManager
+  const lines = await findWithDecryption(
+    em,
+    SalesReturnLine,
+    {
+      salesReturn: { $in: returnIds },
+      tenantId: scope.tenantId,
+      ...scope.organizationFilter,
+      deletedAt: null,
+    },
+    {},
+    { tenantId: scope.tenantId, organizationId: scope.decryptOrganizationId },
+  )
+  const totals = lines.reduce<Map<string, { net: DecimalValue; gross: DecimalValue }>>((acc, line) => {
+    const returnId = typeof line.salesReturn === 'string' ? line.salesReturn : line.salesReturn?.id ?? null
+    if (!returnId) return acc
+    const current = acc.get(returnId) ?? { net: toDecimal(0), gross: toDecimal(0) }
+    acc.set(returnId, {
+      net: current.net.plus(parseDecimal(line.totalNetAmount) ?? 0),
+      gross: current.gross.plus(parseDecimal(line.totalGrossAmount) ?? 0),
+    })
+    return acc
+  }, new Map())
+  items.forEach((item: unknown) => {
+    if (!item || typeof item !== 'object') return
+    const map = item as Record<string, unknown>
+    const id = map.id
+    if (typeof id !== 'string') return
+    const sum = totals.get(id)
+    if (!sum) return
+    map['total_net_amount'] = decimalToNumber(sum.net)
+    map['total_net_amount_exact'] = decimalToString(sum.net)
+    map['total_gross_amount'] = decimalToNumber(sum.gross)
+    map['total_gross_amount_exact'] = decimalToString(sum.gross)
+  })
 }
 
 const crud = makeCrudRoute({
@@ -113,44 +259,7 @@ const crud = makeCrudRoute({
     },
   },
   hooks: {
-    afterList: async (payload, ctx) => {
-      const items = Array.isArray(payload.items) ? payload.items : []
-      if (!items.length) return
-      const returnIds = items
-        .map((item: unknown) => (item && typeof item === 'object' ? (item as Record<string, unknown>).id : null))
-        .filter((value: string | null): value is string => typeof value === 'string')
-      if (!returnIds.length) return
-      const em = ctx.container.resolve('em') as EntityManager
-      const lines = await findWithDecryption(
-        em,
-        SalesReturnLine,
-        { salesReturn: { $in: returnIds }, deletedAt: null },
-        {},
-        { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
-      )
-      const totals = lines.reduce<Map<string, { net: DecimalValue; gross: DecimalValue }>>((acc, line) => {
-        const returnId = typeof line.salesReturn === 'string' ? line.salesReturn : line.salesReturn?.id ?? null
-        if (!returnId) return acc
-        const current = acc.get(returnId) ?? { net: toDecimal(0), gross: toDecimal(0) }
-        acc.set(returnId, {
-          net: current.net.plus(parseDecimal(line.totalNetAmount) ?? 0),
-          gross: current.gross.plus(parseDecimal(line.totalGrossAmount) ?? 0),
-        })
-        return acc
-      }, new Map())
-      items.forEach((item: unknown) => {
-        if (!item || typeof item !== 'object') return
-        const map = item as Record<string, unknown>
-        const id = map.id
-        if (typeof id !== 'string') return
-        const sum = totals.get(id)
-        if (!sum) return
-        map['total_net_amount'] = decimalToNumber(sum.net)
-        map['total_net_amount_exact'] = decimalToString(sum.net)
-        map['total_gross_amount'] = decimalToNumber(sum.gross)
-        map['total_gross_amount_exact'] = decimalToString(sum.gross)
-      })
-    },
+    afterList: (payload, ctx) => enrichReturnListResponse(payload, ctx),
   },
 })
 
