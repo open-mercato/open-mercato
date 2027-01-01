@@ -6,6 +6,7 @@ const TENANT_ID = '22222222-2222-4222-8222-222222222222'
 
 const mockGetAuthFromRequest = jest.fn()
 const mockResolveOrganizationScope = jest.fn()
+const mockIsSelectionRejectedByFeatureScope = jest.fn()
 const mockExecute = jest.fn()
 const mockRunRouteMutationGuards = jest.fn()
 const mockRunAfterSuccess = jest.fn()
@@ -34,6 +35,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScope(args)),
+  isSelectionRejectedByFeatureScope: jest.fn((scope: unknown) => mockIsSelectionRejectedByFeatureScope(scope)),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -66,6 +68,7 @@ const buildRequest = () =>
 describe('ledger accounts/import-default-chart-of-accounts route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
     mockDatabase.mockReset().mockResolvedValue([{ idempotency_key_required: false }])
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
@@ -73,7 +76,12 @@ describe('ledger accounts/import-default-chart-of-accounts route', () => {
       orgId: HOME_ORG_ID,
       features: ['ledger.accounts.manage'],
     })
-    mockResolveOrganizationScope.mockResolvedValue({ tenantId: TENANT_ID, selectedId: ORG_ID, filterIds: [ORG_ID] })
+    mockResolveOrganizationScope.mockResolvedValue({
+      tenantId: TENANT_ID,
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+    })
     mockRunRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess: mockRunAfterSuccess })
     mockExecute.mockResolvedValue({ result: { createdAccountTypeIds: ['t1', 't2'], createdAccountIds: ['a1'] } })
   })
@@ -85,7 +93,14 @@ describe('ledger accounts/import-default-chart-of-accounts route', () => {
     await expect(response.json()).resolves.toEqual({ ok: true, createdAccountTypeCount: 2, createdAccountCount: 1 })
     expect(mockExecute).toHaveBeenCalledWith(
       'ledger.importDefaultChartOfAccounts',
-      expect.objectContaining({ input: { organizationId: ORG_ID, tenantId: TENANT_ID } }),
+      expect.objectContaining({
+        input: { organizationId: ORG_ID, tenantId: TENANT_ID },
+        ctx: expect.objectContaining({
+          auth: expect.objectContaining({ orgId: ORG_ID, tenantId: TENANT_ID }),
+          selectedOrganizationId: ORG_ID,
+          organizationIds: [ORG_ID],
+        }),
+      }),
     )
     expect(mockRunAfterSuccess).toHaveBeenCalledTimes(1)
     expect(mockReportError).not.toHaveBeenCalled()
@@ -135,6 +150,7 @@ describe('ledger accounts/import-default-chart-of-accounts route', () => {
     expect(response.status).toBe(422)
     await expect(response.json()).resolves.toEqual({
       error: 'Select a single organization before importing the default chart of accounts.',
+      code: 'organization_scope_required',
     })
     expect(mockExecute).not.toHaveBeenCalled()
     expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
@@ -154,7 +170,23 @@ describe('ledger accounts/import-default-chart-of-accounts route', () => {
     expect(response.status).toBe(422)
     await expect(response.json()).resolves.toEqual({
       error: 'Your selected organization is no longer available. Select an organization and try again.',
+      code: 'organization_selection_invalid',
     })
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(mockExecute).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when organization scope is explicitly empty', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+    })
+
+    const response = await postHandler(buildRequest())
+
+    expect(response.status).toBe(403)
     expect(mockExecute).not.toHaveBeenCalled()
   })
 

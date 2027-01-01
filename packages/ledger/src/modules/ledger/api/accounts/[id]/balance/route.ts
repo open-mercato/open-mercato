@@ -19,12 +19,27 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  isExplicitlyEmptyOrganizationScope,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { accountBalanceParamsSchema, accountBalanceQuerySchema } from '../../../../data/validators'
+import {
+  assertAuthorizedTenantId,
+  buildCrudErrorResponse,
+  isAllOrganizationsCookieSelected,
+  isOrganizationAllowedByScope,
+  isUnresolvedScopeSentinel,
+  normalizeScopeId,
+  throwIfSelectionRejected,
+} from '../../../../lib/authorizedOrgScope'
 import { getAccountBalance, type AccountBalanceFailure } from '../../../../lib/getAccountBalance'
 import {
   SHARED_REPORT_FAILURES,
@@ -59,8 +74,40 @@ export async function GET(req: Request, context: RouteContext) {
   const { translate } = await resolveTranslations()
   try {
     const auth = await getAuthFromRequest(req)
-    if (!auth || !auth.sub || !auth.tenantId) {
+    if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
       return reportErrorResponse(401, 'unauthorized', translate('ledger.errors.unauthorized', 'Unauthorized'))
+    }
+
+    const container = await createRequestContainer()
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    throwIfSelectionRejected(scope, req, translate, { bodyMode: 'report' })
+    if (isExplicitlyEmptyOrganizationScope(scope)) {
+      return reportErrorResponse(403, 'forbidden', translate('api.errors.forbidden', 'Forbidden'))
+    }
+    if (!scope || isUnresolvedScopeSentinel(scope)) {
+      return NextResponse.json(
+        {
+          error: 'organization_required',
+          code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+          message: translate('ledger.errors.organizationRequired', 'Organization context is required'),
+        },
+        { status: 400 },
+      )
+    }
+    const tenantId = assertAuthorizedTenantId(scope, auth, translate)
+    const organizationId = normalizeScopeId(scope.selectedId)
+    if (isAllOrganizationsCookieSelected(req) || !organizationId) {
+      return NextResponse.json(
+        {
+          error: 'organization_required',
+          code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+          message: translate('ledger.errors.organizationRequired', 'Organization context is required'),
+        },
+        { status: 400 },
+      )
+    }
+    if (!isOrganizationAllowedByScope(scope, organizationId)) {
+      return reportFailureResponse('account_not_found', FAILURES.account_not_found, translate)
     }
 
     const params = accountBalanceParamsSchema.safeParse(await context.params)
@@ -69,21 +116,6 @@ export async function GET(req: Request, context: RouteContext) {
     if (!params.success || !query.success) {
       const issues = [...(params.success ? [] : params.error.issues), ...(query.success ? [] : query.error.issues)]
       return invalidReportInputResponse(issues, translate)
-    }
-
-    const container = await createRequestContainer()
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const tenantId = scope.tenantId ?? auth.tenantId
-    const organizationId = scope.selectedId
-    if (!tenantId || !organizationId) {
-      return reportErrorResponse(
-        400,
-        'organization_required',
-        translate('ledger.errors.organizationRequired', 'Organization context is required'),
-      )
-    }
-    if (Array.isArray(scope.filterIds) && !scope.filterIds.includes(organizationId)) {
-      return reportFailureResponse('account_not_found', FAILURES.account_not_found, translate)
     }
 
     const result = await getAccountBalance(container, {
@@ -97,6 +129,7 @@ export async function GET(req: Request, context: RouteContext) {
     }
     return NextResponse.json(result.value)
   } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('ledger.accounts.balance failed', { err })
     getTelemetryRuntime()?.reportError(err, {
       module: 'ledger',

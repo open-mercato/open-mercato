@@ -1,5 +1,6 @@
 const mockGetTrialBalance = jest.fn()
 const mockResolveScope = jest.fn()
+const mockIsSelectionRejectedByFeatureScope = jest.fn()
 const mockAuth = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: () => mockAuth() }))
@@ -8,6 +9,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: () => mockResolveScope(),
+  isSelectionRejectedByFeatureScope: (...args: unknown[]) => mockIsSelectionRejectedByFeatureScope(...args),
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback: string) => `${key}|${fallback}` }),
@@ -23,8 +25,14 @@ const call = (query: string) => GET(new Request(`http://localhost/api/ledger/rep
 
 beforeEach(() => {
   jest.resetAllMocks()
-  mockAuth.mockResolvedValue({ sub: 'user-1', tenantId: 'home-tenant', orgId: 'home-org' })
-  mockResolveScope.mockResolvedValue({ selectedId: 'selected-org', tenantId: 'resolved-tenant', filterIds: ['selected-org'] })
+  mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
+  mockAuth.mockResolvedValue({ sub: 'user-1', tenantId: 'resolved-tenant', orgId: 'home-org' })
+  mockResolveScope.mockResolvedValue({
+    selectedId: 'selected-org',
+    tenantId: 'resolved-tenant',
+    filterIds: ['selected-org'],
+    allowedIds: ['selected-org'],
+  })
 })
 
 describe('GET /api/ledger/reports/trial-balance', () => {
@@ -71,10 +79,43 @@ describe('GET /api/ledger/reports/trial-balance', () => {
   })
 
   it('refuses "all organizations" instead of falling back to auth.orgId', async () => {
-    mockResolveScope.mockResolvedValue({ selectedId: null, tenantId: 'resolved-tenant', filterIds: null })
+    mockResolveScope.mockResolvedValue({ selectedId: null, tenantId: 'resolved-tenant', filterIds: null, allowedIds: null })
     const response = await call(`?periodId=${PERIOD_ID}`)
     expect(response.status).toBe(400)
-    expect((await response.json()).error).toBe('organization_required')
+    expect(await response.json()).toMatchObject({
+      error: 'organization_required',
+      code: 'organization_scope_required',
+    })
+  })
+
+  it('returns 422 and clears om_selected_org cookie when selectionRejected is true', async () => {
+    mockResolveScope.mockResolvedValue({
+      selectedId: null,
+      tenantId: 'resolved-tenant',
+      filterIds: ['selected-org'],
+      allowedIds: ['selected-org'],
+      selectionRejected: true,
+    })
+    const response = await call(`?periodId=${PERIOD_ID}`)
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({
+      error: 'organization_selection_invalid',
+      code: 'organization_selection_invalid',
+    })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(mockGetTrialBalance).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when organization scope is explicitly empty', async () => {
+    mockResolveScope.mockResolvedValue({
+      selectedId: null,
+      tenantId: 'resolved-tenant',
+      filterIds: [],
+      allowedIds: [],
+    })
+    const response = await call(`?periodId=${PERIOD_ID}`)
+    expect(response.status).toBe(403)
+    expect(mockGetTrialBalance).not.toHaveBeenCalled()
   })
 
   it.each([

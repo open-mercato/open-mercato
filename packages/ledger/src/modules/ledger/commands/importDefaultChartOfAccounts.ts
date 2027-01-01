@@ -24,6 +24,7 @@ import { DEFAULT_CHART_OF_ACCOUNTS_PL, type DefaultChartOfAccountsAccountTypeSee
 import { chartImportResponse } from '../lib/defaultChartOfAccountsCounts'
 import { completeIdempotencyReceiptInTransaction } from '../lib/idempotency'
 import { PL_JURISDICTION, accountNumberFitsType, checkTypeNumber } from '../lib/accountNumbering'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 import { seedPolishAccountGroups } from '../lib/seeds'
 
 type Scope = { organizationId: string; tenantId: string }
@@ -358,8 +359,8 @@ const importDefaultChartOfAccountsCommand: CommandHandler<
       actionLabel: translate('ledger.audit.importDefaultChartOfAccounts', 'Import default chart of accounts'),
       resourceKind: 'ledger.chart_of_accounts_import',
       resourceId: null,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
       payload: {
         undo: {
           createdAccountTypeIds: result.createdAccountTypeIds,
@@ -382,6 +383,8 @@ const importDefaultChartOfAccountsCommand: CommandHandler<
     const organizationId = logEntry.organizationId
     const tenantId = logEntry.tenantId
     if (!organizationId || !tenantId) return
+    ensureTenantScope(ctx, tenantId)
+    ensureOrganizationScope(ctx, organizationId)
 
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()

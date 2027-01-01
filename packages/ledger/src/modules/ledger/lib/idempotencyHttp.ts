@@ -5,9 +5,23 @@
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  isExplicitlyEmptyOrganizationScope,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { BalanceScope } from './accountBalances'
+import {
+  assertAuthorizedTenantId,
+  buildCrudErrorResponse,
+  isAllOrganizationsCookieSelected,
+  isOrganizationAllowedByScope,
+  isUnresolvedScopeSentinel,
+  normalizeScopeId,
+  throwIfSelectionRejected,
+} from './authorizedOrgScope'
 import { readScopeState } from './scopeState'
 import {
   IDEMPOTENCY_HEADER,
@@ -65,11 +79,37 @@ export async function withIdempotencyKey(
   const { translate } = await resolveTranslations()
   const rawKey = req.headers.get(IDEMPOTENCY_HEADER)
   const { auth, container, organizationScope: scope } = options.ctx
-  if (!auth?.sub || !auth.tenantId || !scope) {
-    return errorJson(400, 'organization_required', translate('ledger.errors.organizationRequired', 'Organization context is required'))
+  if (!auth?.sub || !scope || isUnresolvedScopeSentinel(scope)) {
+    return errorJson(
+      400,
+      'organization_required',
+      translate('ledger.errors.organizationRequired', 'Organization context is required'),
+      { code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
+    )
   }
-  const tenantId = scope.tenantId ?? auth.tenantId
-  const organizationId = scope.selectedId
+  let tenantId: string
+  try {
+    throwIfSelectionRejected(scope, req, translate, { bodyMode: 'report' })
+    if (isExplicitlyEmptyOrganizationScope(scope)) {
+      return errorJson(403, 'forbidden', translate('api.errors.forbidden', 'Forbidden'))
+    }
+    tenantId = assertAuthorizedTenantId(scope, auth, translate)
+  } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
+    throw err
+  }
+  if (isAllOrganizationsCookieSelected(req)) {
+    return errorJson(
+      400,
+      'organization_required',
+      translate('ledger.errors.organizationRequired', 'Organization context is required'),
+      { code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
+    )
+  }
+  const organizationId = normalizeScopeId(scope.selectedId)
+  if (organizationId && !isOrganizationAllowedByScope(scope, organizationId)) {
+    return errorJson(403, 'forbidden', translate('api.errors.forbidden', 'Forbidden'))
+  }
   const em = container.resolve('em') as EntityManager
 
   const readStateAndDay = (scopeKey: BalanceScope) =>
@@ -80,7 +120,7 @@ export async function withIdempotencyKey(
     })
 
   if (rawKey === null) {
-    if (organizationId && (!Array.isArray(scope.filterIds) || scope.filterIds.includes(organizationId))) {
+    if (organizationId) {
       const state = await readScopeState(em, { tenantId, organizationId })
       if (state.idempotencyKeyRequired) {
         return errorJson(428, 'idempotency_key_required', translate(
@@ -92,8 +132,13 @@ export async function withIdempotencyKey(
     return options.handle()
   }
 
-  if (!organizationId || (Array.isArray(scope.filterIds) && !scope.filterIds.includes(organizationId))) {
-    return errorJson(400, 'organization_required', translate('ledger.errors.organizationRequired', 'Organization context is required'))
+  if (!organizationId) {
+    return errorJson(
+      400,
+      'organization_required',
+      translate('ledger.errors.organizationRequired', 'Organization context is required'),
+      { code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
+    )
   }
   const key = parseIdempotencyKey(rawKey.trim())
   if (!key) {
