@@ -140,7 +140,9 @@ export function BackupHistoryTable({
       {
         id: 'verified',
         header: t('backups.ui.history.columns.verified', 'Verified'),
-        cell: ({ row }) => <BackupVerifyStatusBadge status={row.original.verifyStatus} />,
+        cell: ({ row }) => row.original.verificationStale
+          ? <BackupRunStatusBadge status="interrupted" />
+          : <BackupVerifyStatusBadge status={row.original.verifyStatus} />,
       },
     ],
     [locale, t],
@@ -154,11 +156,11 @@ export function BackupHistoryTable({
 
       const isForeign = run.matchesActiveTarget === false
 
-      if (canManage && !isForeign && !run.deletionPending && run.status === 'completed' && run.verifyStatus !== 'running') {
+      if (canManage && !isForeign && !run.deletionPending && run.status === 'completed' && (run.verifyStatus !== 'running' || run.verificationStale)) {
         items.push({
           id: 'verify',
           label:
-            run.verifyStatus === 'passed' || run.verifyStatus === 'failed'
+            run.verifyStatus !== 'none'
               ? t('backups.ui.history.actions.verifyAgain', 'Verify again')
               : t('backups.ui.history.actions.verify', 'Verify'),
           onSelect: () => onVerify(run),

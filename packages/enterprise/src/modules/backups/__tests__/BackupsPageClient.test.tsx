@@ -73,7 +73,7 @@ jest.mock('../components/BackupKpiRow', () => ({
 jest.mock('../components/BackupRunNowDialog', () => ({ BackupRunNowDialog: () => null }))
 jest.mock('../components/BackupScheduleCard', () => ({ BackupScheduleCard: () => null }))
 
-type TestRun = Pick<BackupRunDto, 'id' | 'status' | 'updatedAt' | 'verifyStatus'>
+type TestRun = Pick<BackupRunDto, 'id' | 'status' | 'updatedAt' | 'verifyStatus' | 'verificationStale'>
 
 function mockRunList(getItems: () => TestRun[], getFreshness = (): BackupStatusDto['freshnessState'] => 'ok') {
   apiCallMock.mockImplementation(async (path: string) => {
@@ -133,6 +133,25 @@ it('acknowledges queued deletion without reporting that the archive is already d
 
   await waitFor(() => expect(flashMock).toHaveBeenCalledWith('Backup archive deletion queued.', 'success'))
   expect(flashMock).not.toHaveBeenCalledWith('Backup archive deleted.', 'success')
+})
+
+it('switches to idle polling after a verification lease expires', async () => {
+  jest.useFakeTimers()
+  let stale = false
+  mockRunList(() => [{
+    id: 'existing', status: 'completed', updatedAt: '2026-12-07', verifyStatus: 'running', verificationStale: stale,
+  }])
+  render(<BackupsPageClient />)
+  expect(await screen.findByText('idle')).toBeVisible()
+  stale = true
+  apiCallMock.mockClear()
+  await act(async () => jest.advanceTimersByTimeAsync(2000))
+  expect(apiCallMock).toHaveBeenCalledWith('/api/backups/runs?pageSize=25')
+  apiCallMock.mockClear()
+  await act(async () => jest.advanceTimersByTimeAsync(2000))
+  expect(apiCallMock).not.toHaveBeenCalled()
+  await act(async () => jest.advanceTimersByTimeAsync(13000))
+  expect(apiCallMock).toHaveBeenCalledWith('/api/backups/runs?pageSize=1')
 })
 
 it('discovers and follows a scheduled backup from an idle page without an SSE event', async () => {

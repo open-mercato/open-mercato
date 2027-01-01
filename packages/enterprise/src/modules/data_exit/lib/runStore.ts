@@ -389,7 +389,7 @@ async function applyRunFinalization(tx: EntityManager, run: DataExitRun, input: 
   run.finishedAt = now
   run.errorCode = input.errorCode ?? null
   run.resumable = input.resumable ?? false
-  run.retentionExpiresAt = input.retentionExpiresAt ?? null
+  run.retentionExpiresAt = isErasureRunKind(run.kind) ? null : input.retentionExpiresAt ?? null
   run.lastHeartbeatAt = now
   run.leaseId = null
   if (input.status === 'completed' || input.status === 'incomplete') {
@@ -579,6 +579,19 @@ export function isResumable(run: DataExitRun, now: Date = new Date()): boolean {
   return run.resumable && (run.status === 'failed' || run.status === 'cancelled')
 }
 
+async function resetIncompleteSubjectExport(tx: EntityManager, run: DataExitRun): Promise<void> {
+  const parts = await tx.find(DataExitPart, { runId: run.id, deletedAt: null }, { fields: ['storageKey'] })
+  run.checkpoint = {
+    failedFiles: [],
+    pendingPartUploads: [...new Set([...pendingUploads(run), ...parts.map((part) => part.storageKey)])],
+  }
+  await tx.nativeDelete(DataExitPartFile, { runId: run.id })
+  await tx.nativeDelete(DataExitPart, { runId: run.id })
+  await tx.nativeDelete(DataExitRunItem, { runId: run.id })
+  run.startedAt = null
+  run.totals = totalsOf([], 0)
+}
+
 export async function requestResume(
   em: EntityManager,
   run: DataExitRun,
@@ -603,6 +616,7 @@ export async function requestResume(
       deletedAt: null,
     })
     if (active > 0) return { ok: false, code: 'run_limit' }
+    if (retryableIncompleteSubject) await resetIncompleteSubjectExport(tx, current)
     current.status = 'queued'
     current.attempt = 0
     current.resumable = false
@@ -639,15 +653,43 @@ function scopesOverlap(orgA: string | null | undefined, orgB: string | null | un
   return orgA === orgB
 }
 
+async function lockErasureAdmission(tx: EntityManager, tenantId: string): Promise<void> {
+  await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${tenantId}:erasure`])
+}
+
+async function assertErasureAvailable(
+  tx: EntityManager,
+  candidate: Pick<DataExitRun, 'tenantId' | 'organizationId' | 'subjectKeys'>,
+  excludeId?: string,
+): Promise<void> {
+  const keys = new Set(candidate.subjectKeys)
+  const activeRuns = await tx.find(DataExitRun, {
+    ...(excludeId ? { id: { $ne: excludeId } } : {}),
+    tenantId: candidate.tenantId,
+    kind: { $in: ['subject_anonymize', 'subject_delete'] },
+    status: { $in: [...DATA_EXIT_ACTIVE_ERASURE_STATUSES] },
+    deletedAt: null,
+  }, { fields: ['organizationId', 'subjectKeys'] })
+
+  for (const active of activeRuns) {
+    if (!scopesOverlap(active.organizationId, candidate.organizationId)) continue
+    if (active.subjectKeys?.some((key) => keys.has(key))) {
+      throw new DataExitError(
+        'already_in_progress',
+        'An active erasure run already covers one or more of the selected subjects',
+      )
+    }
+  }
+}
+
 export async function createOrFindErasureRunRecord(
   em: EntityManager,
   input: CreateErasureRunInput,
 ): Promise<{ run: DataExitRun; created: boolean }> {
   const kind: DataExitRunKind = input.mode === 'hard_delete' ? 'subject_delete' : 'subject_anonymize'
-  const keySet = new Set(input.subjectKeys)
 
   return em.transactional(async (tx) => {
-    await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${input.tenantId}:erasure`])
+    await lockErasureAdmission(tx, input.tenantId)
     if (input.originKey) {
       const existing = await tx.findOne(DataExitRun, {
         tenantId: input.tenantId,
@@ -661,23 +703,7 @@ export async function createOrFindErasureRunRecord(
         return { run: existing, created: false }
       }
     }
-    const activeRuns = await tx.find(DataExitRun, {
-      tenantId: input.tenantId,
-      kind: { $in: ['subject_anonymize', 'subject_delete'] },
-      status: { $in: [...DATA_EXIT_ACTIVE_ERASURE_STATUSES] },
-      deletedAt: null,
-    })
-
-    for (const active of activeRuns) {
-      if (!scopesOverlap(active.organizationId ?? null, input.organizationId)) continue
-      const existingKeys = active.subjectKeys ?? []
-      if (existingKeys.some((key) => keySet.has(key))) {
-        throw new DataExitError(
-          'already_in_progress',
-          'An active erasure run already covers one or more of the selected subjects',
-        )
-      }
-    }
+    await assertErasureAvailable(tx, input)
 
     const run = tx.create(DataExitRun, {
       tenantId: input.tenantId,
@@ -861,6 +887,7 @@ export async function finalizeErasureRun(
       ? 'cancelled'
       : input.status
     run.finishedAt = now
+    run.retentionExpiresAt = null
     run.errorCode = run.status === 'cancelled' ? null : input.errorCode ?? null
     run.resumable = false
     run.lastHeartbeatAt = now
@@ -983,6 +1010,8 @@ export async function retryErasureRun(
     if (run.status !== 'incomplete' && run.status !== 'failed') {
       throw new DataExitError('not_retryable', 'Only incomplete or failed erasure runs can be retried')
     }
+    await lockErasureAdmission(tx, run.tenantId)
+    await assertErasureAvailable(tx, run, run.id)
     const items = await tx.find(DataExitRunItem, { runId: run.id, deletedAt: null })
     for (const item of items) {
       if (item.status === 'failed') {
@@ -994,6 +1023,7 @@ export async function retryErasureRun(
     run.attempt = 0
     run.errorCode = null
     run.finishedAt = null
+    run.retentionExpiresAt = null
     run.leaseId = null
     run.lastHeartbeatAt = now
     await tx.flush()

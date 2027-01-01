@@ -227,6 +227,9 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
     },
     async executeSubject(run, ctx) {
       const scope = runScope(run)
+      for (const storageKey of run.checkpoint?.pendingPartUploads ?? []) {
+        await deletePendingPartUpload(em, run.id, storageKey, () => storage.removePending(scope, storageKey))
+      }
       const decryptedRun = await findOneWithDecryption(
         em.fork(),
         DataExitRun,

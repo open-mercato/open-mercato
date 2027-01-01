@@ -4,6 +4,10 @@ import { z } from 'zod'
 import { createModelFactory, type CreateModelFactoryDependencies } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import { createModelReplaySession, isOfflineModelReplay } from '../lib/eval/modelReplay'
 
+jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-loader', () => ({
+  ensureModuleToolsLoaded: async () => undefined,
+}))
+
 type Model = ReturnType<typeof wrapLanguageModel>
 type Result = Awaited<ReturnType<Model['doGenerate']>>
 const usage: Result['usage'] = {
@@ -152,7 +156,11 @@ it('replays URL attachments through the actual object runtime with its prepared 
   const providers = [...llmProviderRegistry.list()]
   const live = factory([textResult('{"ok":true}')])
   const originalFetch = globalThis.fetch
-  const downloadFetch = jest.fn(async () => new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), { headers: { 'content-type': 'image/png' } }))
+  const downloadFetch = jest.fn(async (resource: Parameters<typeof fetch>[0]) => {
+    const url = resource instanceof Request ? resource.url : String(resource)
+    if (url !== 'https://example.com/synthetic.png') throw new Error('[internal] Unexpected attachment request')
+    return new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), { headers: { 'content-type': 'image/png' } })
+  })
   try {
     llmProviderRegistry.reset()
     llmProviderRegistry.register({

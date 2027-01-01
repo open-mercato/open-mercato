@@ -90,6 +90,7 @@ export interface BackupRunDto {
   deletionPending?: boolean
   resumeUnavailableReason: string | null
   verifyStatus: BackupVerifyStatus
+  verificationStale?: boolean
   verifiedAt: string | null
   retentionExpiresAt: string | null
   errorCode: string | null

@@ -22,7 +22,7 @@ import { computeDataExitEstimate } from './lib/estimateService'
 import { moveIntoOutputDir, prepareFreshOutputDir } from './lib/localOutput'
 import { executeDataExit } from './lib/runExecutor'
 import { DataExitPart, DataExitRun, DataExitRunItem } from './data/entities'
-import { createRunRecord, findRun, requestResume } from './lib/runStore'
+import { createRunRecord, findRun, isResumable, requestResume } from './lib/runStore'
 import { createRunWorkerDeps } from './lib/runService'
 import { createRunLifecycleHooks } from './lib/runHooks'
 import { processDataExitRun, type RunWorkerOutcome } from './lib/runWorker'
@@ -230,8 +230,14 @@ async function printStatus(em: EntityManager, runId: string): Promise<boolean> {
   const items = await fork.find(DataExitRunItem, { runId, deletedAt: null }, { orderBy: { position: 'asc' } })
   const parts = await fork.find(DataExitPart, { runId, deletedAt: null }, { orderBy: { seq: 'asc' } })
   const totals = run.totals ?? { records: 0, files: 0, bytes: 0, parts: 0 }
+<<<<<<< HEAD
   console.log(`Run ${run.id}: ${run.status}${run.errorCode ? ` (${run.errorCode})` : ''}${run.resumable ? ', resumable' : ''}`)
   console.log(`Scope: tenant ${run.tenantId}${run.organizationId ? `, organization ${run.organizationId}` : ' (whole tenant)'}; mode ${run.mode}; attempt ${run.attempt}`)
+=======
+  const profile = runProfile(run)
+  console.log(`Run ${run.id}: ${run.status}${run.errorCode ? ` (${run.errorCode})` : ''}${isResumable(run) ? ', resumable' : ''}`)
+  console.log(`Scope: tenant ${run.tenantId}${run.organizationId ? `, organization ${run.organizationId}` : ' (whole tenant)'}; mode ${run.mode}${profile === 'gdpr_return' ? '; profile gdpr_return' : ''}; attempt ${run.attempt}`)
+>>>>>>> 79bad88cf7 (fix(enterprise): preserve queued workflows, recovery and admin settings (#14515) (#14518))
   console.log(`Totals: ${totals.records} records, ${totals.files} files, ${formatBytes(totals.bytes)}, ${totals.parts} part(s)`)
   const failedItems = items.filter((item) => item.status === 'failed')
   if (failedItems.length > 0) console.log(`Failed items: ${failedItems.map((item) => `${item.strategyId} (${item.errorCode ?? 'error'})`).join(', ')}`)

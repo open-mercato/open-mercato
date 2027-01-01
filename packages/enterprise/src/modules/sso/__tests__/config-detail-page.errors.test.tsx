@@ -100,6 +100,142 @@ describe('SSO config detail page error surfacing', () => {
 
   afterEach(dismissRecordConflict)
 
+  it.each([false, true])('preserves a pending rename and refreshes the version when toggling active=%s', async (isActive) => {
+    const latest = { ...CONFIG, isActive: !isActive, updatedAt: '2026-11-01T00:00:01.000Z' }
+    apiCallMock.mockResolvedValueOnce(respond({ ...CONFIG, isActive }))
+    apiCallOrThrowMock.mockResolvedValueOnce(respond(latest))
+    renderPage()
+    fireEvent.change(await screen.findByDisplayValue(CONFIG.name), { target: { value: 'Draft name' } })
+    apiCallMock.mockResolvedValueOnce(respond(latest))
+    fireEvent.click(screen.getByRole('button', { name: isActive ? 'Deactivate' : 'Activate' }))
+    await screen.findByRole('button', { name: isActive ? 'Activate' : 'Deactivate' })
+    expect(screen.getByDisplayValue('Draft name')).toBeTruthy()
+    expect(screen.getByTestId('sso-general-unsaved')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(withScopedApiRequestHeaders).toHaveBeenLastCalledWith(
+      { [OPTIMISTIC_LOCK_HEADER_NAME]: latest.updatedAt }, expect.any(Function),
+    ))
+  })
+
+  it('merges independent edits and accepts a concurrent rename matching the draft', async () => {
+    const latest = { ...CONFIG, name: 'New name', autoLinkByEmail: false, isActive: true, updatedAt: '2026-11-01T00:00:02.000Z' }
+    renderPage()
+    fireEvent.change(await screen.findByDisplayValue(CONFIG.name), { target: { value: latest.name } })
+    fireEvent.change(screen.getByLabelText('Accepted ACR values'), { target: { value: 'urn:example:mfa' } })
+    apiCallOrThrowMock.mockResolvedValueOnce(respond(latest))
+    apiCallMock.mockResolvedValueOnce(respond(latest))
+    fireEvent.click(screen.getByRole('button', { name: 'Activate' }))
+    await screen.findByRole('button', { name: 'Deactivate' })
+    expect(getRecordConflictForTest()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(apiCallOrThrowMock).toHaveBeenCalledTimes(2))
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[1][1].body)).toMatchObject({
+      name: latest.name,
+      autoLinkByEmail: false,
+      mfaAssuranceAcrValues: ['urn:example:mfa'],
+    })
+  })
+
+  it('blocks a conflicting rename on automatic refresh until the operator explicitly reloads', async () => {
+    const latest = { ...CONFIG, name: 'Concurrent rename', isActive: true, updatedAt: '2026-11-01T00:00:02.000Z' }
+    renderPage()
+    fireEvent.change(await screen.findByDisplayValue(CONFIG.name), { target: { value: 'Draft name' } })
+    apiCallOrThrowMock.mockResolvedValueOnce(respond({ ...CONFIG, isActive: true }))
+    apiCallMock.mockResolvedValueOnce(respond(latest))
+    fireEvent.click(screen.getByRole('button', { name: 'Activate' }))
+    await screen.findByRole('button', { name: 'Deactivate' })
+    expect(screen.getByDisplayValue('Draft name')).toBeTruthy()
+    expect(getRecordConflictForTest()?.currentUpdatedAt).toBe(latest.updatedAt)
+    dismissRecordConflict()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+    expect(getRecordConflictForTest()?.currentUpdatedAt).toBe(latest.updatedAt)
+    apiCallMock.mockResolvedValueOnce(respond(latest))
+    await act(async () => getRecordConflictForTest()?.onRefresh?.())
+    expect(await screen.findByDisplayValue(latest.name)).toBeTruthy()
+    expect(screen.queryByTestId('sso-general-unsaved')).toBeNull()
+    fireEvent.change(screen.getByDisplayValue(latest.name), { target: { value: 'Reviewed name' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(withScopedApiRequestHeaders).toHaveBeenLastCalledWith(
+      { [OPTIMISTIC_LOCK_HEADER_NAME]: latest.updatedAt }, expect.any(Function),
+    ))
+  })
+
+  it('preserves pending General edits while reloading a newly added domain', async () => {
+    const domains = [...CONFIG.allowedDomains, 'other.example.com']
+    apiCallOrThrowMock.mockResolvedValue(respond({ domains }))
+    renderPage()
+    fireEvent.change(await screen.findByDisplayValue(CONFIG.name), { target: { value: 'Draft name' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Domains' }))
+    apiCallMock.mockImplementation(async (url: string) => url.endsWith('/domains')
+      ? respond({ domains, verification: [], ownershipEnforced: true })
+      : respond({ ...CONFIG, allowedDomains: domains }))
+    fireEvent.change(screen.getByPlaceholderText('example.com'), { target: { value: 'other.example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await screen.findByText('other.example.com')
+    fireEvent.click(screen.getByRole('button', { name: 'General' }))
+    expect(screen.getByDisplayValue('Draft name')).toBeTruthy()
+    expect(screen.getByTestId('sso-general-unsaved')).toBeTruthy()
+  })
+
+  it('blocks a pending secret after a same-client rotation until an explicit refresh', async () => {
+    const latest = { ...CONFIG, updatedAt: '2026-11-01T00:00:02.000Z' }
+    apiCallOrThrowMock.mockRejectedValueOnce(Object.assign(new Error('record_modified'), {
+      status: 409,
+      body: { code: 'optimistic_lock_conflict', currentUpdatedAt: latest.updatedAt, expectedUpdatedAt: CONFIG.updatedAt },
+    }))
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
+    fireEvent.change(screen.getByLabelText('Client Secret'), { target: { value: 'draft-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Role Mappings' }))
+    await screen.findByRole('option', { name: 'sample-reader' })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(getRecordConflictForTest()?.currentUpdatedAt).toBe(latest.updatedAt))
+    apiCallMock.mockResolvedValueOnce(respond(latest))
+    await act(async () => getRecordConflictForTest()?.onRefresh?.())
+    fireEvent.click(await screen.findByRole('button', { name: 'General' }))
+    expect(screen.getByDisplayValue('draft-secret')).toBeTruthy()
+    dismissRecordConflict()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+    expect(getRecordConflictForTest()?.currentUpdatedAt).toBe(latest.updatedAt)
+    apiCallMock.mockResolvedValueOnce(respond(latest))
+    await act(async () => getRecordConflictForTest()?.onRefresh?.())
+    expect(screen.queryByDisplayValue('draft-secret')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    fireEvent.change(screen.getByLabelText('Client Secret'), { target: { value: 'reviewed-secret' } })
+    apiCallOrThrowMock.mockResolvedValueOnce(respond(latest))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(apiCallOrThrowMock).toHaveBeenCalledTimes(2))
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[1][1].body).clientSecret).toBe('reviewed-secret')
+    expect(withScopedApiRequestHeaders).toHaveBeenLastCalledWith(
+      { [OPTIMISTIC_LOCK_HEADER_NAME]: latest.updatedAt }, expect.any(Function),
+    )
+  })
+
+  it('does not send a pending secret for a different client after a role mapping conflict refresh', async () => {
+    const latest = { ...CONFIG, clientId: 'other-client', updatedAt: '2026-11-01T00:00:02.000Z' }
+    apiCallOrThrowMock.mockRejectedValueOnce(Object.assign(new Error('record_modified'), {
+      status: 409,
+      body: { code: 'optimistic_lock_conflict', currentUpdatedAt: latest.updatedAt, expectedUpdatedAt: CONFIG.updatedAt },
+    }))
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
+    fireEvent.change(screen.getByLabelText('Client Secret'), { target: { value: 'draft' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Role Mappings' }))
+    await screen.findByRole('option', { name: 'sample-reader' })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(getRecordConflictForTest()?.currentUpdatedAt).toBe(latest.updatedAt))
+    apiCallMock.mockResolvedValueOnce(respond(latest))
+    await act(async () => getRecordConflictForTest()?.onRefresh?.())
+    fireEvent.click(await screen.findByRole('button', { name: 'General' }))
+    expect(screen.getByDisplayValue(latest.clientId)).toBeTruthy()
+    dismissRecordConflict()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(getRecordConflictForTest()?.currentUpdatedAt).toBe(latest.updatedAt)
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+  })
+
   it('shows the configuration list recovery link for a missing ID', async () => {
     apiCallMock.mockResolvedValueOnce(respond({ error: 'SSO configuration not found.' }, 404))
     renderWithProviders(<SsoConfigDetailPage params={{ id: 'invalid-id' }} />)

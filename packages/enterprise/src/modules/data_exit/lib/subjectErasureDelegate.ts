@@ -12,7 +12,7 @@ import type { DataExitRun } from '../data/entities'
 import { isTwoPersonErasureApprovalRequired } from './erasureApprovalPolicy'
 import { findRun, findRunByOriginKey } from './runStore'
 import { createDataExitSubjectErasureService, type DataExitSubjectErasureServiceDeps } from './subjectErasureService'
-import { assertActorScope } from './subjectService'
+import { assertActorScope, subjectRunState } from './subjectService'
 import { decodePlanHashToken } from './subjectErasurePlanner'
 import { DataExitError } from './tableJsonExporter'
 
@@ -38,12 +38,15 @@ function scopedRun(run: DataExitRun | null, scope: DataExitSubjectScope) {
 
 function summarize(run: DataExitRun): DataExitSubjectRunSummary {
   return {
-    runId: run.id,
+    ...subjectRunState(run),
     kind: run.kind,
+<<<<<<< HEAD
     action: run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize',
     status: run.status,
     tenantId: run.tenantId,
     organizationId: run.organizationId ?? null,
+=======
+>>>>>>> 79bad88cf7 (fix(enterprise): preserve queued workflows, recovery and admin settings (#14515) (#14518))
     originKey: run.originKey ?? null,
     progressJobId: run.progressJobId ?? null,
     requiresIndependentApproval: run.status === 'pending_approval',
@@ -53,7 +56,6 @@ function summarize(run: DataExitRun): DataExitSubjectRunSummary {
     createdAt: run.createdAt.toISOString(),
     finishedAt: run.finishedAt?.toISOString() ?? null,
     errorCode: run.errorCode ?? null,
-    retryable: run.status === 'incomplete' || run.status === 'failed',
   }
 }
 
@@ -213,6 +215,21 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
       try {
         await service.retryErasure(caller, run)
       } catch (error) {
+<<<<<<< HEAD
+=======
+        if (error instanceof DataExitError && error.code === 'erasure_forbidden') {
+          throw new DataExitSubjectError('forbidden', error.message, 403)
+        }
+        if (error instanceof DataExitError && error.code === 'not_found') {
+          throw new DataExitSubjectError('run_not_found', error.message, 404)
+        }
+        if (error instanceof DataExitError && error.code === 'blocked') {
+          throw new DataExitSubjectError('plan_blocked', error.message)
+        }
+        if (error instanceof DataExitError && error.code === 'already_in_progress') {
+          throw new DataExitSubjectError('run_limit')
+        }
+>>>>>>> 79bad88cf7 (fix(enterprise): preserve queued workflows, recovery and admin settings (#14515) (#14518))
         if (error instanceof DataExitError && error.code === 'not_retryable') {
           throw new DataExitSubjectError('retry_unavailable')
         }
