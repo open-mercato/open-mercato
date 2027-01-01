@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test'
+import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
@@ -35,4 +37,49 @@ test.describe('TC-PHONE-001: Tillio pull readiness', () => {
     expect(body?.blocker, 'the environment blocker should be reported').toBe('environment_not_ready')
     expect(body?.operatorId, 'no operator id without an operator').toBeNull()
   })
+})
+
+test('TC-PHONE-001: selected organization owns the operator configuration and pull time zone', async ({ request }) => {
+  const actor = await createMultiOrgAdmin(request, {
+    label: 'tillio-selection',
+    features: ['integrations.manage', 'integrations.credentials.manage', 'tillio.manage', 'phone_calls.manage'],
+  })
+  const selected = { token: actor.token, headers: actor.selectedOrgHeaders }
+  try {
+    const save = (timeZone: string) => apiRequest(request, 'PUT', '/api/integrations/tillio/credentials', {
+      ...selected, data: { credentials: {
+        apiUrl: 'https://tillio.example.org', apiKey: 'fixture', tenantSystemId: 'selected', timeZone,
+      } },
+    })
+    const invalid = await save('Unknown/Zone')
+    expect(invalid.status()).toBe(422)
+    expect(await invalid.json()).toMatchObject({
+      details: { fieldErrors: { timeZone: expect.stringContaining('Tillio') } },
+    })
+    for (const timeZone of ['Europe/Berlin', '  ']) {
+      const result = await save(timeZone)
+      expect(result.status()).toBe(200)
+      const readiness = await apiRequest(request, 'GET', '/api/tillio/pull', selected)
+      expect(readiness.status()).toBe(200)
+      expect(await readiness.json()).toMatchObject({ timeZone: timeZone.trim() || 'Europe/Warsaw' })
+    }
+    const operators = await apiRequest(request, 'GET', '/api/tillio/operators', selected)
+    expect(operators.status()).toBe(200)
+    expect(await operators.json()).toMatchObject({ tenantSystemId: 'selected', operators: [] })
+    const home = await apiRequest(request, 'GET', '/api/tillio/operators', {
+      token: actor.token, headers: { Cookie: `om_selected_org=${actor.homeOrgId}` },
+    })
+    expect(home.status()).toBe(200)
+    expect((await home.json()).tenantSystemId).not.toBe('selected')
+  } finally {
+    try {
+      await withClient(async (client) => {
+        await client.query('delete from integration_credentials where tenant_id = $1 and organization_id = $2 and integration_id = $3', [
+          actor.tenantId, actor.otherOrgId, 'tillio',
+        ])
+      })
+    } finally {
+      await actor.cleanup()
+    }
+  }
 })

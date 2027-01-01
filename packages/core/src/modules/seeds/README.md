@@ -37,15 +37,19 @@ it). This module separates the two concerns:
 
 - `data` keys are the **entity's property names** (camelCase, as declared on the
   MikroORM entity), e.g. `displayName`, `primaryEmail`.
-- **Do not** put `tenantId`/`organizationId` in `data` — the loader injects the
-  target scope at load time, so the same blob seeds any tenant.
+- Omit `tenantId` and `organizationId` from `data`. The loader supplies the target scope.
 - Records apply **in array order**; create parents before children for FK refs
   (use explicit `id`s in `data` to reference them).
 - `match` enables idempotent re-runs (skip if a row already matches). Match fields
   **must be non-encrypted natural keys** (`id`, `slug`, `code`, `*_hash`) —
   encrypted fields have non-deterministic ciphertext and cannot be matched.
 
-See `examples/sample-seed.json` for a runnable template.
+In [the runnable sample](examples/sample-seed.json), the address’s `data.entity`
+references the customer’s `data.id`. Both records match on their own IDs, so a
+second import into the same scope skips both. Primary keys are unique across
+scopes. Before preparing a seed for another tenant or organization, generate
+two fresh UUIDs and update the parent reference to match the new customer ID.
+Keep those IDs stable on subsequent imports into that scope.
 
 ## CLI
 

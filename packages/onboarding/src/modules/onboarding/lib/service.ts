@@ -5,7 +5,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { OnboardingRequest } from '../data/entities'
 import type { OnboardingStartInput } from '../data/validators'
-import { ONBOARDING_PROCESSING_LOCK_MS } from './provisioning-lease'
+import { ONBOARDING_PROCESSING_LOCK_MS, PROVISIONING_LEASE_STALE_MS, ProvisioningLeaseLostError, startProvisioningLeaseHeartbeat } from './provisioning-lease'
 
 export type OnboardingTermsSnapshot = {
   termsDocumentId: string | null
@@ -322,6 +322,64 @@ export class OnboardingService {
     request.lastEmailSentAt = null
   }
 
+  async deliverReadyEmailOnce(request: OnboardingRequest, deliver: (current: OnboardingRequest) => Promise<void>) {
+    const binding = {
+      id: request.id,
+      tokenHash: request.tokenHash,
+      tenantId: request.tenantId,
+      organizationId: request.organizationId,
+      status: 'completed' as const,
+      preparationCompletedAt: { $ne: null },
+      readyEmailSentAt: null,
+      deletedAt: null,
+    }
+    const claimedAt = new Date()
+    const claimed = await this.em.nativeUpdate(OnboardingRequest, {
+      ...binding,
+      $or: [
+        { processingStartedAt: null },
+        { processingStartedAt: { $lt: new Date(claimedAt.getTime() - PROVISIONING_LEASE_STALE_MS) } },
+      ],
+    }, { processingStartedAt: claimedAt, updatedAt: claimedAt })
+    if (!claimed) return false
+
+    const leaseEm = this.em.fork()
+    const lease = startProvisioningLeaseHeartbeat({
+      renewProcessing: async (_requestId, expected, renewedAt) => {
+        const renewed = await leaseEm.nativeUpdate(OnboardingRequest, {
+          ...binding, processingStartedAt: expected,
+        }, { processingStartedAt: renewedAt, updatedAt: renewedAt })
+        return renewed > 0
+      },
+    }, request.id, claimedAt)
+    let completed = false
+    try {
+      const current = await findOneWithDecryption(leaseEm, OnboardingRequest, {
+        ...binding, processingStartedAt: claimedAt,
+      }, { refresh: true })
+      if (!current) return false
+      lease.assertHeld()
+      await deliver(current)
+      const heldSince = await lease.release()
+      if (!heldSince) throw new ProvisioningLeaseLostError()
+      const sentAt = new Date()
+      const marked = await this.em.nativeUpdate(OnboardingRequest, {
+        ...binding, processingStartedAt: heldSince,
+      }, { readyEmailSentAt: sentAt, processingStartedAt: null, updatedAt: sentAt })
+      if (!marked) throw new ProvisioningLeaseLostError()
+      completed = true
+      request.readyEmailSentAt = sentAt
+      return true
+    } finally {
+      const heldSince = await lease.release()
+      if (!completed && heldSince) {
+        await this.em.nativeUpdate(OnboardingRequest, {
+          ...binding, processingStartedAt: heldSince,
+        }, { processingStartedAt: null, updatedAt: new Date() })
+      }
+    }
+  }
+
   async markReadyEmailSent(request: OnboardingRequest, sentAt: Date) {
     request.readyEmailSentAt = sentAt
     await this.em.flush()
@@ -360,6 +418,20 @@ export class OnboardingService {
     return renewedRows > 0
   }
 
+  async startIndexProcessing(request: OnboardingRequest) {
+    const updated = await this.em.nativeUpdate(OnboardingRequest, {
+      id: request.id,
+      tokenHash: request.tokenHash,
+      tenantId: request.tenantId,
+      organizationId: request.organizationId,
+      status: 'completed',
+      preparationCompletedAt: null,
+      preparationStartedAt: { $ne: null },
+      deletedAt: null,
+    }, { processingStartedAt: new Date(), updatedAt: new Date() })
+    return updated > 0
+  }
+
   async markPreparationCompleted(request: OnboardingRequest, completedAt: Date) {
     const updated = await this.em.nativeUpdate(OnboardingRequest, {
       id: request.id,
@@ -369,8 +441,9 @@ export class OnboardingService {
       status: 'completed',
       preparationCompletedAt: null,
       deletedAt: null,
-    }, { preparationCompletedAt: completedAt, preparationStartedAt: null, updatedAt: new Date() })
+    }, { preparationCompletedAt: completedAt, preparationStartedAt: null, processingStartedAt: null, updatedAt: new Date() })
     if (updated === 0) return
+    request.processingStartedAt = null
     request.preparationCompletedAt = completedAt
     request.preparationStartedAt = null
   }

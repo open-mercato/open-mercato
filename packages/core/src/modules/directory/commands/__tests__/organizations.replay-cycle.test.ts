@@ -183,6 +183,50 @@ async function expectReplayCycleRefusal(run: Promise<unknown>) {
 describe('directory.organizations replay refuses to write a parent cycle', () => {
   afterEach(() => jest.clearAllMocks())
 
+  it('undoes only the rename when a child and the organization itself have since moved', async () => {
+    const target = makeRow(ORG_A, ORG_P, { name: 'Renamed' })
+    const rows = [target, makeRow(ORG_P, null), makeRow(ORG_C, ORG_B), makeRow(ORG_B, null)]
+    const before = makeSnapshot(ORG_A, null, [{ childId: ORG_C, parentId: ORG_A }])
+    const entry = logEntry({ before, after: { ...before, name: 'Renamed' } })
+    await replay('directory.organizations.update', 'undo', entry, rows)
+    expect(target.name).toBe(before.name)
+    expect(target.parentId).toBe(ORG_P)
+    expect(parentOf(rows, ORG_C)).toBe(ORG_B)
+  })
+
+  it.each([ORG_P, null])('allows a target-scoped actor to undo only a rename after moving to %s', async (parentId) => {
+    const target = makeRow(ORG_A, parentId, { name: 'Renamed' })
+    const rows = [target, makeRow(ORG_P, null), makeRow(ORG_B, null)]
+    const before = makeSnapshot(ORG_A, ORG_B)
+    const ctx = makeCtx(rows)
+    ctx.organizationScope = { tenantId: TENANT_ID, allowedIds: [ORG_A], filterIds: [ORG_A], selectedId: ORG_A }
+    const handler = commandRegistry.get('directory.organizations.update') as CommandHandler
+    await handler.undo!({ input: {}, ctx, logEntry: logEntry({ before, after: { ...before, name: 'Renamed' } }) })
+    expect(target.name).toBe(before.name)
+    expect(target.parentId).toBe(parentId)
+  })
+
+  it('refuses to undo a reparent when the same child has since moved again', async () => {
+    const rows = [makeRow(ORG_A, null), makeRow(ORG_C, ORG_B), makeRow(ORG_B, null)]
+    const entry = logEntry({
+      before: makeSnapshot(ORG_A, null, [{ childId: ORG_C, parentId: null }]),
+      after: makeSnapshot(ORG_A, null, [{ childId: ORG_C, parentId: ORG_A }]),
+    })
+    await expect(replay('directory.organizations.update', 'undo', entry, rows)).rejects.toMatchObject({ status: 409 })
+    expect(parentOf(rows, ORG_C)).toBe(ORG_B)
+    expect(rebuildMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves a later edit to a changed field and accepts a legacy before-only payload', async () => {
+    const target = makeRow(ORG_A, null, { name: 'Newest' })
+    const before = makeSnapshot(ORG_A, null)
+    const entry = logEntry({ before, after: { ...before, name: 'Renamed' } })
+    await expect(replay('directory.organizations.update', 'undo', entry, [target])).rejects.toMatchObject({ status: 409 })
+    expect(target.name).toBe('Newest')
+    await replay('directory.organizations.update', 'undo', logEntry({ before }), [target])
+    expect(target.name).toBe(before.name)
+  })
+
   it('update undo refuses when the restored parent became a descendant', async () => {
     const rows = [makeRow(ORG_B, null), makeRow(ORG_A, ORG_B)]
     const entry = logEntry({ before: makeSnapshot(ORG_B, ORG_A), after: makeSnapshot(ORG_B, null) })

@@ -73,10 +73,13 @@ function combineSignals(timeoutMs: number, externalSignal?: AbortSignal): AbortS
   return externalSignal
 }
 
-function isAbortOrTimeoutError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false
-  const name = (err as { name?: string }).name
-  return name === 'AbortError' || name === 'TimeoutError'
+async function readResponseText(response: Response, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted()
+  return new Promise<string>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    response.text().then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
 }
 
 export function mapGoogleHttpError(
@@ -159,6 +162,8 @@ export class GoogleCalendarClient {
       }
     }
 
+    const method = opts.method ?? 'GET'
+    const retryOnInterruption = method === 'GET' || method === 'DELETE'
     let lastError: Error | null = null
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
@@ -179,25 +184,24 @@ export class GoogleCalendarClient {
       }
 
       let res: Response
+      let text: string
       try {
         res = await this.transport(url.toString(), {
-          method: opts.method ?? 'GET',
+          method,
           headers,
           ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
           signal,
         })
+        text = res.status === 204 ? '' : await readResponseText(res, signal).catch((error: unknown) => {
+          if (res.ok || opts.signal.aborted) throw error
+          return ''
+        })
       } catch (err) {
-        const mapped =
-          err instanceof TypeError || isAbortOrTimeoutError(err)
-            ? new CalendarProviderUnavailableError(
-                err instanceof Error ? err.message : 'Google Calendar transport error',
-              )
-            : err instanceof Error
-              ? err
-              : new CalendarProviderUnavailableError('Google Calendar network failure')
-
+        const mapped = new CalendarProviderUnavailableError(
+          err instanceof Error ? err.message : 'Google Calendar transport error',
+        )
         lastError = mapped
-        if (opts.signal.aborted) throw mapped
+        if (opts.signal.aborted || !retryOnInterruption) throw mapped
         const sleepMs = BACKOFF_MS[attempt - 1] ?? 2000
         if (attempt < MAX_ATTEMPTS && opts.deadline - Date.now() >= effT + sleepMs) {
           await this.sleepFn(sleepMs, opts.signal)
@@ -207,13 +211,10 @@ export class GoogleCalendarClient {
       }
 
       if (res.ok) {
-        if (res.status === 204) return undefined as T
-        const text = await res.text()
         if (!text) return undefined as T
         return JSON.parse(text) as T
       }
 
-      const text = await res.text().catch(() => '')
       const mapped = mapGoogleHttpError(res.status, text, res.headers, opts.path)
       lastError = mapped
 
@@ -233,7 +234,7 @@ export class GoogleCalendarClient {
       }
 
       // 5xx: retry within budget
-      if (mapped instanceof CalendarProviderUnavailableError) {
+      if (mapped instanceof CalendarProviderUnavailableError && retryOnInterruption) {
         const sleepMs = BACKOFF_MS[attempt - 1] ?? 2000
         if (attempt < MAX_ATTEMPTS && opts.deadline - Date.now() >= effT + sleepMs) {
           await this.sleepFn(sleepMs, opts.signal)

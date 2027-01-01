@@ -1,10 +1,12 @@
 import { expect, test } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { RETRY_STATE_FIXTURE_ID } from '../lib/testing/batch-size-adapter'
 import { readJson, uniqueIntegrationId, type JsonRecord } from './helpers/support'
 import {
   decodeTokenScope,
   deleteIntegrationStatesByIntegration,
+  deleteSyncAdapterFixture,
   deleteSyncRunsByIntegration,
   seedIntegrationStates,
   seedSyncRun,
@@ -44,7 +46,7 @@ test.describe('TC-DS-015: Data sync retry refuses a disabled integration', () =>
   test('retry answers 409 integrationDisabled while disabled and 201 once enabled', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const scope = decodeTokenScope(token)
-    const integrationId = uniqueIntegrationId('test_ds015')
+    const integrationId = RETRY_STATE_FIXTURE_ID
     const spawnedRunIds: string[] = []
 
     try {
@@ -93,7 +95,7 @@ test.describe('TC-DS-015: Data sync retry refuses a disabled integration', () =>
       for (const runId of spawnedRunIds) {
         await apiRequest(request, 'POST', `/api/data_sync/runs/${runId}/cancel`, { token })
       }
-      await deleteSyncRunsByIntegration(integrationId)
+      await deleteSyncAdapterFixture(integrationId, scope)
       await deleteIntegrationStatesByIntegration(integrationId)
     }
   })

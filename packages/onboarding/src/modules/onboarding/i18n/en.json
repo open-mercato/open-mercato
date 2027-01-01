@@ -111,6 +111,8 @@
   "onboarding.verify.goToLogin": "Go to login",
   "onboarding.verify.invalidTitle": "Verification link unavailable",
   "onboarding.verify.loading": "Activating workspace...",
+  "onboarding.verify.processing": "Setup is already in progress. Check again in a few seconds.",
+  "onboarding.verify.retry": "Check again",
   "onboarding.verify.submit": "Activate workspace",
   "onboarding.verify.subtitle": "Confirm your details and choose a password to activate your account.",
   "onboarding.verify.title": "Finish setting up your workspace",

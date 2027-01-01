@@ -3,6 +3,11 @@
 import { createInvalidScheduleValueError } from '@open-mercato/shared/lib/schedule/invalidScheduleValue'
 
 const mockGetAuthFromRequest = jest.fn()
+const mockResolveAdapter = jest.fn()
+
+jest.mock('../../../lib/adapter-registry', () => ({
+  resolveAdapterForIntegration: (id: string) => mockResolveAdapter(id),
+}))
 const mockLoggerError = jest.fn()
 const mockReportError = jest.fn()
 
@@ -155,6 +160,18 @@ describe('data_sync schedule save write ordering', () => {
     mockScheduler.register.mockImplementation(async () => undefined)
     mockScheduler.unregister.mockImplementation(async () => undefined)
     mockScheduler.exists.mockImplementation(async () => false)
+  })
+
+  it('rejects a schedule with no matching stream before registering or saving it', async () => {
+    mockResolveAdapter.mockReturnValueOnce({ direction: 'export', streamExport: jest.fn() })
+    const response = await POST(new Request('http://localhost/api/data_sync/schedules', {
+      method: 'POST',
+      body: JSON.stringify(saveInput()),
+    }))
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'unsupportedDirection' })
+    expect(mockScheduler.register).not.toHaveBeenCalled()
+    expect(mockEm.persist).not.toHaveBeenCalled()
   })
 
   it('does not persist the schedule when the scheduler rejects an unparseable value', async () => {
