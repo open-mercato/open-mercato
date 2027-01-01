@@ -494,4 +494,127 @@ describe('GET /api/communication_channels/oauth/[provider]/callback — calendar
     expect(new URL(res.headers.get('location')!).searchParams.get('code')).toBe('organization_mismatch')
     expect(mockExchangeOAuthCode).not.toHaveBeenCalled()
   })
+
+  it('keeps unrestricted non-superadmin All organizations messaging callback in profile (null) scope even when auth.orgId is set', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_ID,
+    })
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'gmail',
+      channelType: 'email',
+      exchangeOAuthCode: mockExchangeOAuthCode,
+    })
+    mockCreateConnectedChannelRow.mockImplementationOnce(async ({ persistCredentials, scope }) => ({
+      id: CHANNEL_ID,
+      providerKey: 'gmail',
+      channelType: 'email',
+      userId: USER_ID,
+      organizationId: scope.organizationId,
+      credentialsRef: await persistCredentials({ channelId: CHANNEL_ID, organizationId: scope.organizationId }),
+    }))
+    const cookie = makeCookie({
+      state: 'gmail-non-sa-all-orgs-state',
+      providerKey: 'gmail',
+      organizationId: null,
+      returnUrl: '/backend/profile/communication-channels',
+    })
+
+    const res = await GET(
+      new Request(
+        'https://app.example.test/api/communication_channels/oauth/gmail/callback?code=abc&state=gmail-non-sa-all-orgs-state',
+        {
+          headers: {
+            cookie: `om_cc_oauth_state=${encodeURIComponent(cookie)}; om_selected_org=__all__`,
+            host: 'app.example.test',
+          },
+        },
+      ),
+      { params: { provider: 'gmail' } },
+    )
+
+    expect(res.status).toBe(302)
+    expect(new URL(res.headers.get('location')!).searchParams.get('oauth')).toBe('connected')
+    expect(mockResolveOAuthClientCredentials).toHaveBeenCalledWith(
+      expect.anything(),
+      'gmail',
+      { tenantId: TENANT_ID, organizationId: null },
+      expect.objectContaining({ requireComplete: true }),
+    )
+    expect(mockCreateConnectedChannelRow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { tenantId: TENANT_ID, organizationId: null },
+      }),
+    )
+  })
+
+  it('rejects callback with organization_mismatch on empty organization scope and restricted multi-org org-less state', async () => {
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'gmail',
+      channelType: 'email',
+      exchangeOAuthCode: mockExchangeOAuthCode,
+    })
+
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: TENANT_ID,
+    })
+    const emptyCookie = makeCookie({
+      state: 'gmail-empty-scope-state',
+      providerKey: 'gmail',
+      organizationId: ORG_ID,
+      returnUrl: '/backend/profile/communication-channels',
+    })
+    const emptyRes = await GET(
+      new Request(
+        'https://app.example.test/api/communication_channels/oauth/gmail/callback?code=abc&state=gmail-empty-scope-state',
+        {
+          headers: {
+            cookie: `om_cc_oauth_state=${encodeURIComponent(emptyCookie)}`,
+            host: 'app.example.test',
+          },
+        },
+      ),
+      { params: { provider: 'gmail' } },
+    )
+    expect(emptyRes.status).toBe(302)
+    expect(new URL(emptyRes.headers.get('location')!).searchParams.get('code')).toBe('organization_mismatch')
+
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [ORG_ID, OTHER_ORG_ID],
+      allowedIds: [ORG_ID, OTHER_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    const multiOrgCookie = makeCookie({
+      state: 'gmail-restricted-multi-orgless-state',
+      providerKey: 'gmail',
+      organizationId: null,
+      returnUrl: '/backend/profile/communication-channels',
+    })
+    const multiOrgRes = await GET(
+      new Request(
+        'https://app.example.test/api/communication_channels/oauth/gmail/callback?code=abc&state=gmail-restricted-multi-orgless-state',
+        {
+          headers: {
+            cookie: `om_cc_oauth_state=${encodeURIComponent(multiOrgCookie)}`,
+            host: 'app.example.test',
+          },
+        },
+      ),
+      { params: { provider: 'gmail' } },
+    )
+    expect(multiOrgRes.status).toBe(302)
+    expect(new URL(multiOrgRes.headers.get('location')!).searchParams.get('code')).toBe('organization_mismatch')
+    expect(mockExchangeOAuthCode).not.toHaveBeenCalled()
+  })
 })

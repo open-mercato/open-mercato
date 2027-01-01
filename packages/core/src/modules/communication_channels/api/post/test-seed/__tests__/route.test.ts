@@ -19,6 +19,7 @@ const mockEm = {
   create: jest.fn(),
   persist: jest.fn(),
   flush: jest.fn(),
+  find: jest.fn(),
   getConnection: jest.fn(() => ({ execute: mockExecute })),
 }
 
@@ -64,8 +65,26 @@ import { COMMUNICATION_CHANNELS_SYSTEM_USER_ID } from '../../../../lib/system-us
 const CALLER_USER = 'caller-user-id'
 const OTHER_USER = 'other-user-id'
 const CALLER_TENANT = '11111111-1111-4111-8111-111111111111'
+const OTHER_TENANT = '11111111-1111-4111-8111-111111111199'
 const CALLER_ORG = '22222222-2222-4222-8222-222222222222'
+const OTHER_ORG = '22222222-2222-4222-8222-222222222223'
+const THIRD_ORG = '22222222-2222-4222-8222-222222222224'
 const CHANNEL_ID = '33333333-3333-4333-8333-333333333333'
+const DELIVERY_ID = '44444444-4444-4444-8444-444444444444'
+
+const ORG_ROWS = [
+  { id: CALLER_ORG, descendantIds: [] },
+  { id: OTHER_ORG, descendantIds: [] },
+  { id: THIRD_ORG, descendantIds: [] },
+]
+
+function stubOrgFind(): void {
+  mockEm.find.mockImplementation(async (_entity: unknown, filter: Record<string, unknown>) => {
+    const requested = (filter?.id as { $in?: unknown } | undefined)?.$in
+    if (!Array.isArray(requested)) return ORG_ROWS
+    return ORG_ROWS.filter((org) => requested.includes(org.id))
+  })
+}
 
 function emitInboundRequest(channelId: string): Request {
   return new Request('http://localhost/api/communication_channels/test-seed', {
@@ -86,6 +105,7 @@ describe('POST /api/communication_channels/test-seed — emit-inbound channel au
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm.fork.mockReturnValue(mockEm)
+    stubOrgFind()
     mockEm.create.mockImplementation((_entity: unknown, data: Record<string, unknown>) => ({
       id: 'created-row-id',
       ...data,
@@ -237,6 +257,7 @@ describe('POST /api/communication_channels/test-seed — system capture authoriz
 
   beforeEach(() => {
     jest.clearAllMocks()
+    stubOrgFind()
     mockCreateRequestContainer.mockResolvedValue(mockContainer)
     mockLoadAcl.mockResolvedValue({
       isSuperAdmin: false,
@@ -297,9 +318,15 @@ describe('POST /api/communication_channels/test-seed — connect-channel', () =>
     jest.clearAllMocks()
     connectedRow = { id: CHANNEL_ID, providerKey: '__test_seed_chat__' }
     mockEm.fork.mockReturnValue(mockEm)
+    stubOrgFind()
     mockFindOneWithDecryption.mockResolvedValue(connectedRow)
     mockEm.flush.mockResolvedValue(undefined)
     mockCreateRequestContainer.mockResolvedValue(mockContainer)
+    mockLoadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: ['communication_channels.connect_user_channel'],
+      organizations: null,
+    })
     mockCommandExecute.mockResolvedValue({
       result: { status: 'connected', channelId: CHANNEL_ID, externalIdentifier: null },
     })
@@ -371,5 +398,242 @@ describe('POST /api/communication_channels/test-seed — connect-channel', () =>
 
     expect(res.status).toBe(422)
     expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/communication_channels/test-seed — authorized organization scope', () => {
+  function scopedRequest(body: Record<string, unknown>, cookie?: string): Request {
+    return new Request('http://localhost/api/communication_channels/test-seed', {
+      method: 'POST',
+      headers: cookie ? { cookie } : undefined,
+      body: JSON.stringify(body),
+    })
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockEm.fork.mockReturnValue(mockEm)
+    stubOrgFind()
+    mockEm.create.mockImplementation((_entity: unknown, data: Record<string, unknown>) => ({
+      id: 'created-row-id',
+      ...data,
+    }))
+    mockEm.flush.mockResolvedValue(undefined)
+    mockCreateTestSeedPlatformMessage.mockResolvedValue('seeded-message-id')
+    mockEmitEvent.mockResolvedValue(undefined)
+    mockCreateRequestContainer.mockResolvedValue(mockContainer)
+    mockListCapturedMessages.mockResolvedValue([])
+    mockClearCapturedMessages.mockResolvedValue(undefined)
+    mockCommandExecute.mockResolvedValue({
+      result: { status: 'connected', channelId: CHANNEL_ID, externalIdentifier: null },
+    })
+    mockLoadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: ['communication_channels.connect_user_channel', 'communication_channels.manage'],
+      organizations: [CALLER_ORG, OTHER_ORG],
+    })
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: CALLER_USER,
+      tenantId: CALLER_TENANT,
+      orgId: CALLER_ORG,
+    })
+  })
+
+  it('uses authorized selected organization instead of raw home auth.orgId for connect-channel and command context', async () => {
+    const res = await POST(
+      scopedRequest({ action: 'connect-channel' }, `om_selected_org=${OTHER_ORG}`),
+    )
+
+    expect(res.status).toBe(201)
+    const [, args] = mockCommandExecute.mock.calls[0]
+    expect(args.input.scope).toEqual({ tenantId: CALLER_TENANT, organizationId: OTHER_ORG })
+    expect(args.ctx.selectedOrganizationId).toBe(OTHER_ORG)
+    expect(args.ctx.organizationIds).toEqual([OTHER_ORG])
+    expect(args.ctx.auth).toMatchObject({ orgId: OTHER_ORG })
+    expect(args.ctx.organizationScope).toMatchObject({
+      selectedId: OTHER_ORG,
+      tenantId: CALLER_TENANT,
+    })
+  })
+
+  it('scopes list-capture, clear-capture, disconnect-channel, emit-inbound, and inspect-system-email-delivery to selected org', async () => {
+    const listRes = await POST(
+      scopedRequest({ action: 'list-capture' }, `om_selected_org=${OTHER_ORG}`),
+    )
+    expect(listRes.status).toBe(200)
+    expect(mockListCapturedMessages).toHaveBeenCalledWith(
+      { tenantId: CALLER_TENANT, organizationId: OTHER_ORG },
+      { systemRecipient: undefined, captureCorrelationToken: undefined },
+    )
+
+    const clearRes = await POST(
+      scopedRequest({ action: 'clear-capture' }, `om_selected_org=${OTHER_ORG}`),
+    )
+    expect(clearRes.status).toBe(200)
+    expect(mockClearCapturedMessages).toHaveBeenCalledWith(
+      { tenantId: CALLER_TENANT, organizationId: OTHER_ORG },
+      { systemRecipient: undefined, captureCorrelationToken: undefined },
+    )
+
+    mockCommandExecute.mockResolvedValueOnce({
+      result: { status: 'disconnected', channelId: CHANNEL_ID },
+    })
+    const disconnectRes = await POST(
+      scopedRequest({ action: 'disconnect-channel', channelId: CHANNEL_ID }, `om_selected_org=${OTHER_ORG}`),
+    )
+    expect(disconnectRes.status).toBe(200)
+    expect(mockCommandExecute).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        input: { channelId: CHANNEL_ID, userId: CALLER_USER, scope: { tenantId: CALLER_TENANT, organizationId: OTHER_ORG } },
+        ctx: expect.objectContaining({
+          selectedOrganizationId: OTHER_ORG,
+          organizationIds: [OTHER_ORG],
+          auth: expect.objectContaining({ orgId: OTHER_ORG }),
+        }),
+      }),
+    )
+
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: DELIVERY_ID,
+      status: 'sent',
+      attempts: 1,
+      providerKey: '__test_seed__',
+      lastError: null,
+      sentAt: null,
+    })
+    const deliveryRes = await POST(
+      scopedRequest({ action: 'inspect-system-email-delivery', deliveryId: DELIVERY_ID }, `om_selected_org=${OTHER_ORG}`),
+    )
+    expect(deliveryRes.status).toBe(200)
+    expect(mockFindOneWithDecryption).toHaveBeenLastCalledWith(
+      mockEm,
+      expect.anything(),
+      { id: DELIVERY_ID, tenantId: CALLER_TENANT, organizationId: OTHER_ORG },
+      undefined,
+      { tenantId: CALLER_TENANT, organizationId: OTHER_ORG },
+    )
+
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: CHANNEL_ID,
+      tenantId: CALLER_TENANT,
+      organizationId: OTHER_ORG,
+      userId: CALLER_USER,
+    })
+    const emitRes = await POST(
+      scopedRequest({ action: 'emit-inbound', channelId: CHANNEL_ID, subject: 'org-b' }, `om_selected_org=${OTHER_ORG}`),
+    )
+    expect(emitRes.status).toBe(201)
+    expect(mockFindOneWithDecryption).toHaveBeenLastCalledWith(
+      mockEm,
+      expect.anything(),
+      { id: CHANNEL_ID, tenantId: CALLER_TENANT, organizationId: OTHER_ORG, deletedAt: null },
+      undefined,
+      { tenantId: CALLER_TENANT, organizationId: OTHER_ORG },
+    )
+    expect(mockLoadAcl).toHaveBeenLastCalledWith(CALLER_USER, {
+      tenantId: CALLER_TENANT,
+      organizationId: OTHER_ORG,
+    })
+  })
+
+  it('rejects unauthorized om_selected_org with 422 organization_selection_invalid and performs no mutations', async () => {
+    const res = await POST(
+      scopedRequest({ action: 'connect-channel' }, `om_selected_org=${THIRD_ORG}`),
+    )
+
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(mockListCapturedMessages).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 on explicitly empty organization scope without falling back to home auth.orgId', async () => {
+    mockLoadAcl.mockResolvedValueOnce({
+      isSuperAdmin: false,
+      features: ['communication_channels.connect_user_channel'],
+      organizations: [],
+    })
+
+    const res = await POST(scopedRequest({ action: 'list-capture' }))
+
+    expect(res.status).toBe(403)
+    expect(mockListCapturedMessages).not.toHaveBeenCalled()
+  })
+
+  it('selects sole permitted organization without falling back to unpermitted home auth.orgId', async () => {
+    mockLoadAcl.mockResolvedValueOnce({
+      isSuperAdmin: false,
+      features: ['communication_channels.connect_user_channel'],
+      organizations: [OTHER_ORG],
+    })
+
+    const res = await POST(scopedRequest({ action: 'list-capture' }))
+
+    expect(res.status).toBe(200)
+    expect(mockListCapturedMessages).toHaveBeenCalledWith(
+      { tenantId: CALLER_TENANT, organizationId: OTHER_ORG },
+      { systemRecipient: undefined, captureCorrelationToken: undefined },
+    )
+  })
+
+  it('fails closed with 403 when home org is unpermitted and multiple permitted orgs exist with no selection', async () => {
+    mockLoadAcl.mockResolvedValueOnce({
+      isSuperAdmin: false,
+      features: ['communication_channels.connect_user_channel'],
+      organizations: [OTHER_ORG, THIRD_ORG],
+    })
+
+    const res = await POST(scopedRequest({ action: 'connect-channel' }))
+
+    expect(res.status).toBe(403)
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
+  it('preserves null organizationId for unrestricted superadmin under All organizations', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: CALLER_USER,
+      tenantId: CALLER_TENANT,
+      orgId: null,
+      actorOrgId: CALLER_ORG,
+      actorTenantId: CALLER_TENANT,
+      isSuperAdmin: true,
+    })
+    mockLoadAcl.mockResolvedValueOnce({
+      isSuperAdmin: true,
+      features: ['*'],
+      organizations: null,
+    })
+
+    const res = await POST(
+      scopedRequest({ action: 'list-capture' }, 'om_selected_org=__all__'),
+    )
+
+    expect(res.status).toBe(200)
+    expect(mockListCapturedMessages).toHaveBeenCalledWith(
+      { tenantId: CALLER_TENANT, organizationId: null },
+      { systemRecipient: undefined, captureCorrelationToken: undefined },
+    )
+  })
+
+  it('fails closed with 403 when resolved scope tenantId mismatches auth.tenantId', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: CALLER_USER,
+      tenantId: CALLER_TENANT,
+      orgId: CALLER_ORG,
+      isSuperAdmin: true,
+    })
+    mockLoadAcl.mockResolvedValueOnce({
+      isSuperAdmin: true,
+      features: ['*'],
+      organizations: null,
+    })
+
+    const res = await POST(
+      scopedRequest({ action: 'list-capture' }, `om_selected_tenant=${OTHER_TENANT}`),
+    )
+
+    expect(res.status).toBe(403)
+    expect(mockListCapturedMessages).not.toHaveBeenCalled()
   })
 })

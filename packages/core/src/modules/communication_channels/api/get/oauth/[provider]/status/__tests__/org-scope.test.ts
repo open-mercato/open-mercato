@@ -198,4 +198,90 @@ describe('GET /api/communication_channels/oauth/[provider]/status — selected o
       userId: null,
     })
   })
+
+  it('keeps unrestricted non-superadmin All organizations messaging status in profile (null) scope even when auth.orgId is set', async () => {
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+
+    const res = await GET(
+      new Request('https://app.example.test/api/communication_channels/oauth/gmail/status', {
+        headers: { cookie: 'om_selected_org=__all__' },
+      }),
+      {
+        params: Promise.resolve({ provider: 'gmail' }),
+        auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+      },
+    )
+
+    expect(res.status).toBe(200)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith(
+      USER_ID,
+      ['communication_channels.connect_user_channel'],
+      { tenantId: TENANT_ID, organizationId: null },
+    )
+    expect(mockResolveCredentials).toHaveBeenCalledWith('channel_gmail', {
+      tenantId: TENANT_ID,
+      organizationId: null,
+      userId: null,
+    })
+  })
+
+  it('fails closed with 403 for restricted multi-org callers when selectedId is null without falling back to home auth.orgId', async () => {
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [HOME_ORG_ID, SELECTED_ORG_ID],
+      allowedIds: [HOME_ORG_ID, SELECTED_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+
+    const res = await GET(
+      new Request('https://app.example.test/api/communication_channels/oauth/gmail/status'),
+      {
+        params: Promise.resolve({ provider: 'gmail' }),
+        auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+      },
+    )
+
+    expect(res.status).toBe(403)
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
+    expect(mockResolveCredentials).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 on explicitly empty organization scope and missing scope tenantId', async () => {
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: TENANT_ID,
+    })
+    const emptyRes = await GET(
+      new Request('https://app.example.test/api/communication_channels/oauth/gmail/status'),
+      {
+        params: Promise.resolve({ provider: 'gmail' }),
+        auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+      },
+    )
+    expect(emptyRes.status).toBe(403)
+
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: HOME_ORG_ID,
+      filterIds: [HOME_ORG_ID],
+      allowedIds: [HOME_ORG_ID],
+      tenantId: null,
+    })
+    const missingTenantRes = await GET(
+      new Request('https://app.example.test/api/communication_channels/oauth/gmail/status'),
+      {
+        params: Promise.resolve({ provider: 'gmail' }),
+        auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+      },
+    )
+    expect(missingTenantRes.status).toBe(403)
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
+    expect(mockResolveCredentials).not.toHaveBeenCalled()
+  })
 })

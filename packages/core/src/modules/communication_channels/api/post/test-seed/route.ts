@@ -1,9 +1,17 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -23,6 +31,7 @@ import { resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/c
 import { prepareSystemEmailBody } from '../../../lib/system-email'
 import { enqueueSystemEmailDelivery } from '../../../lib/system-email-queue'
 import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../lib/access-control'
+import { withScopedAuthOrg } from '../../../lib/request-org-scope'
 import {
   COMMUNICATION_CHANNELS_CONNECT_CREDENTIAL_CHANNEL_COMMAND_ID,
   type ConnectCredentialChannelInput,
@@ -295,6 +304,89 @@ const logger = createLogger('communication_channels').child({ component: 'test-s
 
 const TEST_SEED_CONVERSATION_PREFIX = 'inbound-seed:'
 
+type ResolvedTestSeedOrgScope =
+  | {
+      ok: true
+      organizationId: string | null
+      organizationIds: string[] | null
+      organizationScope: OrganizationScope
+    }
+  | {
+      ok: false
+      response: Response
+    }
+
+async function resolveTestSeedOrganizationScope(params: {
+  container: AwilixContainer
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+  request: Request
+}): Promise<ResolvedTestSeedOrgScope> {
+  const { container, auth, request } = params
+  const tenantId = auth.tenantId as string
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
+  if (scope.selectionRejected) {
+    if (isSelectionRejectedByFeatureScope(scope)) {
+      return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+    }
+    const { translate } = await resolveTranslations()
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          error: translate(
+            'api.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        { status: 422 },
+      ),
+    }
+  }
+  if (!scope.tenantId || scope.tenantId !== tenantId) {
+    return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  }
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  }
+
+  const isAllowed = (orgId: string): boolean => {
+    if (Array.isArray(scope.allowedIds) && !scope.allowedIds.includes(orgId)) return false
+    if (Array.isArray(scope.filterIds) && !scope.filterIds.includes(orgId)) return false
+    return true
+  }
+
+  let organizationId: string | null
+  if (typeof scope.selectedId === 'string' && scope.selectedId.trim().length > 0) {
+    const selectedId = scope.selectedId.trim()
+    if (!isAllowed(selectedId)) {
+      return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+    }
+    organizationId = selectedId
+  } else if (scope.allowedIds === null && scope.filterIds === null) {
+    organizationId = null
+  } else if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1 && isAllowed(scope.filterIds[0])) {
+    organizationId = scope.filterIds[0]
+  } else if (scope.filterIds === null && Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) {
+    organizationId = scope.allowedIds[0]
+  } else {
+    return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  }
+
+  const organizationIds = organizationId !== null
+    ? [organizationId]
+    : Array.isArray(scope.filterIds)
+      ? scope.filterIds
+      : null
+
+  return {
+    ok: true,
+    organizationId,
+    organizationIds,
+    organizationScope: scope,
+  }
+}
+
 async function ingestFailureResponse(err: unknown): Promise<Response> {
   if (err instanceof z.ZodError) {
     return NextResponse.json({ error: err.message, issues: err.issues }, { status: 422 })
@@ -330,8 +422,14 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const tenantId = auth.tenantId as string
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
   const userId = auth.sub as string
+  const container = await createRequestContainer()
+  const resolvedScope = await resolveTestSeedOrganizationScope({ container, auth, request: req })
+  if (!resolvedScope.ok) {
+    return resolvedScope.response
+  }
+  const { organizationId, organizationIds, organizationScope } = resolvedScope
+  const scopedAuth = withScopedAuthOrg(auth, organizationId)
   const captureScope = { tenantId, organizationId }
 
   if (
@@ -362,7 +460,6 @@ export async function POST(req: Request): Promise<Response> {
     })
   }
 
-  const container = await createRequestContainer()
   // Defensive: make sure the stub adapter is registered for this process even if
   // a worker-only node skipped module di registration.
   ensureTestSeedAdapterRegistered()
@@ -482,7 +579,7 @@ export async function POST(req: Request): Promise<Response> {
     const delivery = await findOneWithDecryption(
       em,
       SystemEmailDelivery,
-      { id: body.deliveryId, tenantId },
+      { id: body.deliveryId, tenantId, ...(organizationId !== null ? { organizationId } : {}) },
       undefined,
       { tenantId, organizationId },
     )
@@ -510,10 +607,10 @@ export async function POST(req: Request): Promise<Response> {
         input: { channelId: body.channelId, userId, scope: { tenantId, organizationId } },
         ctx: {
           container,
-          auth: auth as never,
-          organizationScope: null,
+          auth: scopedAuth as never,
+          organizationScope,
           selectedOrganizationId: organizationId,
-          organizationIds: organizationId ? [organizationId] : null,
+          organizationIds,
         },
       },
     )
@@ -564,10 +661,10 @@ export async function POST(req: Request): Promise<Response> {
       input,
       ctx: {
         container,
-        auth: auth as never,
-        organizationScope: null,
+        auth: scopedAuth as never,
+        organizationScope,
         selectedOrganizationId: organizationId,
-        organizationIds: organizationId ? [organizationId] : null,
+        organizationIds,
       },
     })
     if (result.status !== 'connected') {
@@ -783,10 +880,10 @@ export async function POST(req: Request): Promise<Response> {
         input: ingestInput,
         ctx: {
           container,
-          auth: auth as never,
-          organizationScope: null,
+          auth: scopedAuth as never,
+          organizationScope,
           selectedOrganizationId: organizationId,
-          organizationIds: organizationId ? [organizationId] : null,
+          organizationIds,
         },
       })
       result = execution.result
@@ -919,12 +1016,13 @@ export const openApi = {
       responses: [
         { status: 201, description: 'Channel seeded / inbound message emitted' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Organization access denied or forbidden' },
         {
           status: 404,
           description:
             'Test channel seeding disabled (production default), or the requested channel does not belong to the caller',
         },
-        { status: 422, description: 'Invalid request body' },
+        { status: 422, description: 'Invalid request body or unavailable organization selection' },
         { status: 500, description: 'Seed failed' },
       ],
     },

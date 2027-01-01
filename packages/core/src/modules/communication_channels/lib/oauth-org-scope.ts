@@ -12,17 +12,36 @@ import {
   resolveOrganizationScopeFilter,
   type OrganizationScopeFilter,
 } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isCalendarOnlyChannelType } from './provider-policy'
 
 export type ValidatedOAuthOrganizationScope = {
   organizationId: string | null
   /** True when no single organization is explicitly selected (e.g. "All organizations"). */
   isAllOrganizations: boolean
+  /** True when no single organization is selected and the caller has unrestricted tenant-wide org access. */
+  isUnrestrictedAllOrganizations: boolean
   /** Checks whether a concrete organization id is allowed within the resolved scope. */
   isOrganizationPermitted: (orgId: string) => boolean
   rejected: boolean
   empty: boolean
   scope: OrganizationScope
   filter: OrganizationScopeFilter
+}
+
+/**
+ * Derives the active organization id for OAuth status/initiate/callback routes
+ * solely from the validated organization scope — never reading raw `auth.orgId`.
+ * Non-calendar (messaging) channels stay in profile/tenant-wide (`null`) scope
+ * when an unrestricted caller operates under "All organizations".
+ */
+export function resolveOAuthActiveOrganizationId(
+  validatedOrgScope: ValidatedOAuthOrganizationScope,
+  channelType: string | undefined,
+): string | null {
+  if (!isCalendarOnlyChannelType(channelType) && validatedOrgScope.isUnrestrictedAllOrganizations) {
+    return null
+  }
+  return validatedOrgScope.organizationId
 }
 
 /**
@@ -53,7 +72,7 @@ export async function resolveValidatedOrganizationScopeForOAuth(params: {
     // Missing rbacService is already handled by resolveOrganizationScopeForRequest.
   }
   const scope = await resolveOrganizationScopeForRequest({ container: scopeContainer, auth, request })
-  const filter = resolveOrganizationScopeFilter(scope, auth)
+  const filter = resolveOrganizationScopeFilter(scope, null)
 
   const isOrganizationPermitted = (orgId: string): boolean => {
     if (scope.filterIds && !scope.filterIds.includes(orgId)) return false
@@ -61,10 +80,11 @@ export async function resolveValidatedOrganizationScopeForOAuth(params: {
     return true
   }
 
-  if (scope.selectionRejected || (scope.tenantId && auth?.tenantId && scope.tenantId !== auth.tenantId)) {
+  if (scope.selectionRejected || (auth?.tenantId && scope.tenantId !== auth.tenantId)) {
     return {
       organizationId: null,
       isAllOrganizations: false,
+      isUnrestrictedAllOrganizations: false,
       isOrganizationPermitted: () => false,
       rejected: true,
       empty: false,
@@ -77,6 +97,7 @@ export async function resolveValidatedOrganizationScopeForOAuth(params: {
     return {
       organizationId: null,
       isAllOrganizations: false,
+      isUnrestrictedAllOrganizations: false,
       isOrganizationPermitted: () => false,
       rejected: false,
       empty: true,
@@ -91,6 +112,7 @@ export async function resolveValidatedOrganizationScopeForOAuth(params: {
       return {
         organizationId: null,
         isAllOrganizations: false,
+        isUnrestrictedAllOrganizations: false,
         isOrganizationPermitted: () => false,
         rejected: true,
         empty: false,
@@ -101,6 +123,21 @@ export async function resolveValidatedOrganizationScopeForOAuth(params: {
     return {
       organizationId: scope.selectedId,
       isAllOrganizations: false,
+      isUnrestrictedAllOrganizations: false,
+      isOrganizationPermitted,
+      rejected: false,
+      empty: false,
+      scope,
+      filter,
+    }
+  }
+
+  const isUnrestrictedAllOrganizations = scope.allowedIds === null && scope.filterIds === null
+  if (!isUnrestrictedAllOrganizations) {
+    return {
+      organizationId: null,
+      isAllOrganizations,
+      isUnrestrictedAllOrganizations: false,
       isOrganizationPermitted,
       rejected: false,
       empty: false,
@@ -118,6 +155,7 @@ export async function resolveValidatedOrganizationScopeForOAuth(params: {
   return {
     organizationId,
     isAllOrganizations,
+    isUnrestrictedAllOrganizations: true,
     isOrganizationPermitted,
     rejected: false,
     empty: false,
