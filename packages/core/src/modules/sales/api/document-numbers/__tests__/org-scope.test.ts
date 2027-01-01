@@ -189,6 +189,21 @@ describe('POST /api/sales/document-numbers authorized organization scope', () =>
     expect(mockGenerate).not.toHaveBeenCalled()
   })
 
+  it('rejects snake_case organization_id targeting another allowed organization when camelCase organizationId is omitted', async () => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: SELECTED_ORG_ID,
+      filterIds: [SELECTED_ORG_ID],
+      allowedIds: [SELECTED_ORG_ID, OTHER_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+
+    const response = await POST(makeRequest({ organization_id: OTHER_ORG_ID }))
+
+    expect(response.status).toBe(403)
+    expect(mockResolveAncestorIds).not.toHaveBeenCalled()
+    expect(mockGenerate).not.toHaveBeenCalled()
+  })
+
   it('generates number in the authorized selected organization rather than raw auth.orgId', async () => {
     jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
       selectedId: SELECTED_ORG_ID,

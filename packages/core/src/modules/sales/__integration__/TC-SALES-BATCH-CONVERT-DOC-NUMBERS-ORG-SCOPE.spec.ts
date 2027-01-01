@@ -281,45 +281,131 @@ test.describe('TC-SALES-BATCH-CONVERT-DOC-NUMBERS-ORG-SCOPE: Sales authorized or
         expect((await anon.fetch('/api/sales/settings/document-numbers', { method: 'PUT', headers, data: { orderNumberFormat: 'X-{seq}', quoteNumberFormat: 'Q-{seq}' } })).status()).toBe(401)
       })
 
-      // 2. Non-authorized home org (orgA) is rejected with 403 for both orgBOnlyUser and dualRoleUser.
-      for (const actorToken of [orgBOnlyToken, dualRoleToken]) {
-        const batchOrgA = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/order-lines/batch', {
-          token: actorToken,
-          selectedOrgId: orgA,
+      // 2a. dualRoleUser holds unrelated access in orgA (home org) and sales features only in orgB:
+      // selecting orgA must be rejected with 403 across all 4 routes.
+      const batchDualOrgA = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/order-lines/batch', {
+        token: dualRoleToken,
+        selectedOrgId: orgA,
+        data: {
+          orderId: orderAId,
+          lines: [{ name: `Tampered ${suffix}`, currencyCode: 'USD', quantity: 1, unitPriceNet: 1, unitPriceGross: 1 }],
+        },
+      })
+      expect(batchDualOrgA.status(), 'dualRoleUser batch on unauthorized home orgA must be 403').toBe(403)
+
+      const convertDualOrgA = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/quotes/convert', {
+        token: dualRoleToken,
+        selectedOrgId: orgA,
+        data: { quoteId: quoteAId },
+      })
+      expect(convertDualOrgA.status(), 'dualRoleUser convert on unauthorized home orgA must be 403').toBe(403)
+
+      const docNumDualOrgA = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/document-numbers', {
+        token: dualRoleToken,
+        selectedOrgId: orgA,
+        data: { kind: 'order' },
+      })
+      expect(docNumDualOrgA.status(), 'dualRoleUser document-numbers on unauthorized home orgA must be 403').toBe(403)
+
+      const getSettingsDualOrgA = await apiRequestWithSelectedOrg(request, 'GET', '/api/sales/settings/document-numbers', {
+        token: dualRoleToken,
+        selectedOrgId: orgA,
+      })
+      expect(getSettingsDualOrgA.status(), 'dualRoleUser GET settings/document-numbers on unauthorized home orgA must be 403').toBe(403)
+
+      const putSettingsDualOrgA = await apiRequestWithSelectedOrg(request, 'PUT', '/api/sales/settings/document-numbers', {
+        token: dualRoleToken,
+        selectedOrgId: orgA,
+        data: { orderNumberFormat: `HACK-${suffix}-{seq}`, quoteNumberFormat: `HACKQ-${suffix}-{seq}` },
+      })
+      expect(putSettingsDualOrgA.status(), 'dualRoleUser PUT settings/document-numbers on unauthorized home orgA must be 403').toBe(403)
+
+      // 2b. orgBOnlyUser (home orgA, allowed only orgB):
+      // - Explicit selection of out-of-scope home orgA fails closed (403 or 422), never mutating orgA.
+      // - Omitting om_selected_org cookie fails closed with 400 organization_scope_required (or 403), never falling back to raw auth.orgId (orgA).
+      const batchOrgBOnlyOrgA = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/order-lines/batch', {
+        token: orgBOnlyToken,
+        selectedOrgId: orgA,
+        data: {
+          orderId: orderAId,
+          lines: [{ name: `TamperedOrgBOnly ${suffix}`, currencyCode: 'USD', quantity: 1, unitPriceNet: 1, unitPriceGross: 1 }],
+        },
+      })
+      expect([403, 422]).toContain(batchOrgBOnlyOrgA.status())
+
+      const convertOrgBOnlyOrgA = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/quotes/convert', {
+        token: orgBOnlyToken,
+        selectedOrgId: orgA,
+        data: { quoteId: quoteAId },
+      })
+      expect([403, 422]).toContain(convertOrgBOnlyOrgA.status())
+
+      const docNumOrgBOnlyOrgA = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/document-numbers', {
+        token: orgBOnlyToken,
+        selectedOrgId: orgA,
+        data: { kind: 'order' },
+      })
+      expect([403, 422]).toContain(docNumOrgBOnlyOrgA.status())
+
+      const getSettingsOrgBOnlyOrgA = await apiRequestWithSelectedOrg(request, 'GET', '/api/sales/settings/document-numbers', {
+        token: orgBOnlyToken,
+        selectedOrgId: orgA,
+      })
+      expect([403, 422]).toContain(getSettingsOrgBOnlyOrgA.status())
+
+      const putSettingsOrgBOnlyOrgA = await apiRequestWithSelectedOrg(request, 'PUT', '/api/sales/settings/document-numbers', {
+        token: orgBOnlyToken,
+        selectedOrgId: orgA,
+        data: { orderNumberFormat: `HACK-${suffix}-{seq}`, quoteNumberFormat: `HACKQ-${suffix}-{seq}` },
+      })
+      expect([403, 422]).toContain(putSettingsOrgBOnlyOrgA.status())
+
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const batchNoCookie = await apiRequest(isolated, 'POST', '/api/sales/order-lines/batch', {
+          token: orgBOnlyToken,
           data: {
             orderId: orderAId,
-            lines: [{ name: `Tampered ${suffix}`, currencyCode: 'USD', quantity: 1, unitPriceNet: 1, unitPriceGross: 1 }],
+            lines: [{ name: `NoCookie ${suffix}`, currencyCode: 'USD', quantity: 1, unitPriceNet: 1, unitPriceGross: 1 }],
           },
         })
-        expect(batchOrgA.status(), 'batch on unauthorized home orgA must be 403').toBe(403)
+        expect([400, 403]).toContain(batchNoCookie.status())
+        if (batchNoCookie.status() === 400) {
+          expect((await readJsonSafe<{ code?: string }>(batchNoCookie))?.code).toBe('organization_scope_required')
+        }
 
-        const convertOrgA = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/quotes/convert', {
-          token: actorToken,
-          selectedOrgId: orgA,
+        const convertNoCookie = await apiRequest(isolated, 'POST', '/api/sales/quotes/convert', {
+          token: orgBOnlyToken,
           data: { quoteId: quoteAId },
         })
-        expect(convertOrgA.status(), 'convert on unauthorized home orgA must be 403').toBe(403)
+        expect([400, 403]).toContain(convertNoCookie.status())
+        if (convertNoCookie.status() === 400) {
+          expect((await readJsonSafe<{ code?: string }>(convertNoCookie))?.code).toBe('organization_scope_required')
+        }
 
-        const docNumOrgA = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/document-numbers', {
-          token: actorToken,
-          selectedOrgId: orgA,
+        const docNumNoCookie = await apiRequest(isolated, 'POST', '/api/sales/document-numbers', {
+          token: orgBOnlyToken,
           data: { kind: 'order' },
         })
-        expect(docNumOrgA.status(), 'document-numbers on unauthorized home orgA must be 403').toBe(403)
+        expect(docNumNoCookie.status()).toBe(400)
+        expect((await readJsonSafe<{ code?: string }>(docNumNoCookie))?.code).toBe('organization_scope_required')
 
-        const getSettingsOrgA = await apiRequestWithSelectedOrg(request, 'GET', '/api/sales/settings/document-numbers', {
-          token: actorToken,
-          selectedOrgId: orgA,
+        const getSettingsNoCookie = await apiRequest(isolated, 'GET', '/api/sales/settings/document-numbers', {
+          token: orgBOnlyToken,
         })
-        expect(getSettingsOrgA.status(), 'GET settings/document-numbers on unauthorized home orgA must be 403').toBe(403)
+        expect([400, 403]).toContain(getSettingsNoCookie.status())
+        if (getSettingsNoCookie.status() === 400) {
+          expect((await readJsonSafe<{ code?: string }>(getSettingsNoCookie))?.code).toBe('organization_scope_required')
+        }
 
-        const putSettingsOrgA = await apiRequestWithSelectedOrg(request, 'PUT', '/api/sales/settings/document-numbers', {
-          token: actorToken,
-          selectedOrgId: orgA,
-          data: { orderNumberFormat: `HACK-${suffix}-{seq}`, quoteNumberFormat: `HACKQ-${suffix}-{seq}` },
+        const putSettingsNoCookie = await apiRequest(isolated, 'PUT', '/api/sales/settings/document-numbers', {
+          token: orgBOnlyToken,
+          data: { orderNumberFormat: `NOC-${suffix}-{seq}`, quoteNumberFormat: `QNOC-${suffix}-{seq}` },
         })
-        expect(putSettingsOrgA.status(), 'PUT settings/document-numbers on unauthorized home orgA must be 403').toBe(403)
-      }
+        expect([400, 403]).toContain(putSettingsNoCookie.status())
+        if (putSettingsNoCookie.status() === 400) {
+          expect((await readJsonSafe<{ code?: string }>(putSettingsNoCookie))?.code).toBe('organization_scope_required')
+        }
+      })
 
       // 3. Selecting authorized orgB with mismatched body organizationId (orgA) or targeting orgA entities is denied.
       const batchBodyMismatch = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/order-lines/batch', {

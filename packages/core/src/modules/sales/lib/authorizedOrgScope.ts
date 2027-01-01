@@ -282,7 +282,11 @@ export function assertExplicitBodyScopeMatches(
       seenOrganizationId = requested
 
       if (allowAuthorizedScopeTargets) {
-        if (!superAdmin) {
+        if (key === 'organization_id' && !Object.prototype.hasOwnProperty.call(record, 'organizationId')) {
+          if (requested !== resolved.organizationId) {
+            throw forbidden()
+          }
+        } else if (!superAdmin) {
           if (!scope || isUnresolvedScopeSentinel(scope)) {
             throw forbidden()
           }
@@ -322,7 +326,11 @@ export function assertExplicitBodyScopeMatches(
       seenTenantId = requested
 
       if (allowAuthorizedScopeTargets) {
-        if (!superAdmin && requested !== resolved.tenantId) {
+        if (key === 'tenant_id' && !Object.prototype.hasOwnProperty.call(record, 'tenantId')) {
+          if (requested !== resolved.tenantId) {
+            throw forbidden()
+          }
+        } else if (!superAdmin && requested !== resolved.tenantId) {
           throw forbidden()
         }
       } else if (requested !== resolved.tenantId) {
