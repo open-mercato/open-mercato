@@ -18,6 +18,7 @@ import {
   buildCrudErrorResponse,
   buildScopedCommandContext,
   normalizeScopeId,
+  readExplicitBodyOrganizationId,
   resolveAuthorizedSingleOrgScope,
   type AuthorizedSingleOrgScope,
 } from '../../../lib/authorizedOrgScope'
@@ -31,7 +32,8 @@ export const metadata = {
 }
 
 async function buildContext(
-  req: Request
+  req: Request,
+  options?: { requestedOrganizationId?: string },
 ): Promise<{ ctx: CommandRuntimeContext; resolved: AuthorizedSingleOrgScope; translate: (key: string, fallback?: string) => string }> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
@@ -39,12 +41,18 @@ async function buildContext(
   if (!auth || !normalizeScopeId(auth.sub)) {
     throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
   }
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const scope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+    ...(options?.requestedOrganizationId !== undefined ? { selectedId: options.requestedOrganizationId } : {}),
+  })
   const resolved = await resolveAuthorizedSingleOrgScope({
     container,
     scope,
     auth,
     request: req,
+    requestedOrganizationId: options?.requestedOrganizationId,
     translate,
   })
   const ctx = buildScopedCommandContext({ container, resolved, request: req })
@@ -53,9 +61,10 @@ async function buildContext(
 
 export async function POST(req: Request) {
   try {
-    const { ctx, resolved, translate } = await buildContext(req)
-    const { tenantId, organizationId } = resolved
     const rawBody = await req.json().catch(() => ({}))
+    const requestedOrganizationId = readExplicitBodyOrganizationId(rawBody)
+    const { ctx, resolved, translate } = await buildContext(req, { requestedOrganizationId })
+    const { tenantId, organizationId } = resolved
     const body = assertExplicitBodyScopeMatches(rawBody, resolved, translate) as Record<string, unknown>
     const scoped = withScopedPayload(body, ctx, translate)
     let input = tagAssignmentSchema.parse(scoped)

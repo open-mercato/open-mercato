@@ -84,14 +84,20 @@ export async function POST(req: Request) {
       auth,
       request: req,
       requestedOrganizationId,
+      rejectedBodyOrganizationStatus: 'invalid_selection',
       translate,
     })
     let body = labelAssignmentRequestSchema.parse(rawBody)
     assertExplicitBodyScopeMatches(rawBody, resolved, translate)
     const { tenantId, organizationId } = resolved
 
-    const rbac = container.resolve('rbacService') as RbacService | undefined
-    if (!rbac) {
+    let rbac: Partial<RbacService> | null | undefined
+    try {
+      rbac = container.resolve('rbacService') as Partial<RbacService> | null | undefined
+    } catch {
+      rbac = null
+    }
+    if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
       throw new CrudHttpError(500, { error: translate('customers.errors.internal', 'Internal error') })
     }
     const [canManagePeople, canManageCompanies] = await Promise.all([

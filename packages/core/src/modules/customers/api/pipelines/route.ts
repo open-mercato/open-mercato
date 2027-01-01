@@ -10,6 +10,7 @@ import {
   buildCrudErrorResponse,
   buildScopedCommandContext,
   normalizeScopeId,
+  readExplicitBodyOrganizationId,
   resolveAuthorizedMultiOrgScope,
   resolveAuthorizedSingleOrgScope,
   type AuthorizedMultiOrgScope,
@@ -70,6 +71,7 @@ async function buildReadContext(
 
 async function buildWriteContext(
   req: Request,
+  options?: { requestedOrganizationId?: string; organizationForbiddenError?: () => CrudHttpError },
 ): Promise<{
   ctx: CommandRuntimeContext
   resolved: AuthorizedSingleOrgScope
@@ -81,12 +83,19 @@ async function buildWriteContext(
   if (!auth || !normalizeScopeId(auth.sub)) {
     throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
   }
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const scope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+    ...(options?.requestedOrganizationId !== undefined ? { selectedId: options.requestedOrganizationId } : {}),
+  })
   const resolved = await resolveAuthorizedSingleOrgScope({
     container,
     scope,
     auth,
     request: req,
+    requestedOrganizationId: options?.requestedOrganizationId,
+    organizationForbiddenError: options?.organizationForbiddenError,
     translate,
   })
   const ctx = buildScopedCommandContext({ container, resolved, request: req })
@@ -133,9 +142,10 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const { ctx, resolved, translate } = await buildWriteContext(req)
-    const { organizationId, tenantId } = resolved
     const rawBody = await req.json().catch(() => ({}))
+    const requestedOrganizationId = readExplicitBodyOrganizationId(rawBody)
+    const { ctx, resolved, translate } = await buildWriteContext(req, { requestedOrganizationId })
+    const { organizationId, tenantId } = resolved
     const body = assertExplicitBodyScopeMatches(rawBody, resolved, translate) as Record<string, unknown>
     const scoped = withScopedPayload(body, ctx, translate)
     let input = pipelineCreateSchema.parse(scoped)

@@ -303,15 +303,39 @@ export function assertExplicitBodyScopeMatches(
   return normalized ?? rawInput
 }
 
+export function readExplicitBodyOrganizationId(rawBody: unknown): string | undefined {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) return undefined
+  const record = rawBody as Record<string, unknown>
+  for (const key of ['organizationId', 'organization_id'] as const) {
+    if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined && record[key] !== null) {
+      if (typeof record[key] !== 'string') return undefined
+      const trimmed = record[key].trim()
+      if (trimmed.length > 0) return trimmed
+    }
+  }
+  return undefined
+}
+
 export async function resolveAuthorizedSingleOrgScope(input: {
   container?: AwilixContainer
   scope: OrganizationScope | null | undefined
   auth: AuthContext | null | undefined
   request?: Request
   requestedOrganizationId?: string | null
+  rejectedBodyOrganizationStatus?: 'forbid' | 'invalid_selection'
+  organizationForbiddenError?: () => CrudHttpError
   translate: ScopeTranslateFn
 }): Promise<AuthorizedSingleOrgScope> {
-  const { container, scope, auth, request, requestedOrganizationId, translate } = input
+  const {
+    container,
+    scope,
+    auth,
+    request,
+    requestedOrganizationId,
+    rejectedBodyOrganizationStatus = 'forbid',
+    organizationForbiddenError,
+    translate,
+  } = input
   if (!auth || !normalizeScopeId(auth.sub)) {
     throw new CrudHttpError(401, {
       error: translate('customers.errors.unauthorized', 'Unauthorized'),
@@ -321,11 +345,14 @@ export async function resolveAuthorizedSingleOrgScope(input: {
     throw organizationScopeRequiredError(translate)
   }
   const tenantId = assertAuthorizedTenantId(scope, auth, translate)
+  const normalizedRequestedId = normalizeScopeId(requestedOrganizationId)
+  if (normalizedRequestedId && scope.selectionRejected === true && rejectedBodyOrganizationStatus === 'forbid') {
+    throw organizationForbiddenError ? organizationForbiddenError() : forbidden()
+  }
   throwIfSelectionRejected(scope, request, translate)
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
-  const normalizedRequestedId = normalizeScopeId(requestedOrganizationId)
   if (!normalizedRequestedId && isAllOrganizationsCookieSelected(request)) {
     throw organizationScopeRequiredError(translate)
   }
@@ -335,7 +362,7 @@ export async function resolveAuthorizedSingleOrgScope(input: {
       throw organizationScopeRequiredError(translate)
     }
     if (selectedId !== normalizedRequestedId) {
-      throw forbidden()
+      throw organizationForbiddenError ? organizationForbiddenError() : forbidden()
     }
   }
   if (selectedId) {

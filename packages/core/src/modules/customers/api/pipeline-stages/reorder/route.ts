@@ -17,6 +17,7 @@ import {
   buildCrudErrorResponse,
   buildScopedCommandContext,
   normalizeScopeId,
+  readExplicitBodyOrganizationId,
   resolveAuthorizedSingleOrgScope,
 } from '../../../lib/authorizedOrgScope'
 
@@ -36,18 +37,25 @@ export async function POST(req: Request) {
     if (!auth || !normalizeScopeId(auth.sub)) {
       throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
     }
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const rawBody = await req.json().catch(() => ({}))
+    const requestedOrganizationId = readExplicitBodyOrganizationId(rawBody)
+    const scope = await resolveOrganizationScopeForRequest({
+      container,
+      auth,
+      request: req,
+      ...(requestedOrganizationId !== undefined ? { selectedId: requestedOrganizationId } : {}),
+    })
     const resolved = await resolveAuthorizedSingleOrgScope({
       container,
       scope,
       auth,
       request: req,
+      requestedOrganizationId,
       translate,
     })
     const ctx = buildScopedCommandContext({ container, resolved, request: req })
     const { organizationId, tenantId } = resolved
 
-    const rawBody = await req.json().catch(() => ({}))
     const body = assertExplicitBodyScopeMatches(rawBody, resolved, translate) as Record<string, unknown>
     const scoped = withScopedPayload(body, ctx, translate)
     let input = pipelineStageReorderSchema.parse(scoped)

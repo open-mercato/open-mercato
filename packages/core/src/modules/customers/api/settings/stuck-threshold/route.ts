@@ -24,6 +24,7 @@ import {
   buildCrudErrorResponse,
   buildScopedCommandContext,
   normalizeScopeId,
+  readExplicitBodyOrganizationId,
   resolveAuthorizedSingleOrgScope,
   type AuthorizedSingleOrgScope,
 } from '../../../lib/authorizedOrgScope'
@@ -46,7 +47,10 @@ type SettingsRouteContext = {
   em: EntityManager
 }
 
-async function resolveSettingsContext(req: Request): Promise<SettingsRouteContext> {
+async function resolveSettingsContext(
+  req: Request,
+  options?: { requestedOrganizationId?: string },
+): Promise<SettingsRouteContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
@@ -56,12 +60,18 @@ async function resolveSettingsContext(req: Request): Promise<SettingsRouteContex
     })
   }
 
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const scope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+    ...(options?.requestedOrganizationId !== undefined ? { selectedId: options.requestedOrganizationId } : {}),
+  })
   const resolved = await resolveAuthorizedSingleOrgScope({
     container,
     scope,
     auth,
     request: req,
+    requestedOrganizationId: options?.requestedOrganizationId,
     translate,
   })
   const ctx = buildScopedCommandContext({ container, resolved, request: req })
@@ -99,8 +109,11 @@ export async function GET(req: Request) {
 
 export async function PUT(req: Request) {
   try {
-    const { ctx, resolved, tenantId, organizationId, translate } = await resolveSettingsContext(req)
     const rawPayload = await readJsonSafe(req, {})
+    const requestedOrganizationId = readExplicitBodyOrganizationId(rawPayload)
+    const { ctx, resolved, tenantId, organizationId, translate } = await resolveSettingsContext(req, {
+      requestedOrganizationId,
+    })
     const payload = assertExplicitBodyScopeMatches(rawPayload, resolved, translate) as Record<string, unknown>
     const scoped = withScopedPayload(payload, ctx, translate)
     let input = customerStuckThresholdUpsertSchema.parse(scoped)

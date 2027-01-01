@@ -38,6 +38,7 @@ import {
   buildCrudErrorResponse,
   buildScopedCommandContext,
   normalizeScopeId,
+  readExplicitBodyOrganizationId,
   resolveAuthorizedSingleOrgScope,
   type AuthorizedSingleOrgScope,
 } from '../../../lib/authorizedOrgScope'
@@ -71,7 +72,10 @@ const dictionarySortModesErrorSchema = z.object({
   error: z.string(),
 })
 
-async function resolveSettingsContext(req: Request): Promise<SettingsRouteContext> {
+async function resolveSettingsContext(
+  req: Request,
+  options?: { requestedOrganizationId?: string },
+): Promise<SettingsRouteContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
@@ -81,12 +85,18 @@ async function resolveSettingsContext(req: Request): Promise<SettingsRouteContex
     })
   }
 
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const scope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+    ...(options?.requestedOrganizationId !== undefined ? { selectedId: options.requestedOrganizationId } : {}),
+  })
   const resolved = await resolveAuthorizedSingleOrgScope({
     container,
     scope,
     auth,
     request: req,
+    requestedOrganizationId: options?.requestedOrganizationId,
     translate,
   })
   const ctx = buildScopedCommandContext({ container, resolved, request: req })
@@ -172,16 +182,18 @@ export async function GET(req: Request) {
 
 export async function PATCH(req: Request) {
   try {
+    const rawPayload = await readJsonSafe(req, {})
+    const requestedOrganizationId = readExplicitBodyOrganizationId(rawPayload)
     let settingsContext: SettingsRouteContext
     try {
-      settingsContext = await resolveSettingsContext(req)
+      settingsContext = await resolveSettingsContext(req, { requestedOrganizationId })
     } catch (err) {
       if (
         isCrudHttpError(err)
         && err.status === 400
         && (err.body as { code?: unknown } | null)?.code === ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE
       ) {
-        const parsedRaw = dictionarySortModesPayloadSchema.safeParse(await readJsonSafe(req, {}))
+        const parsedRaw = dictionarySortModesPayloadSchema.safeParse(rawPayload)
         if (
           parsedRaw.success
           && Object.keys(parsedRaw.data.dictionarySortModes).some((kind) => mapDictionaryKind(kind).mappedKind === DEAL_TYPE_KIND)
@@ -197,7 +209,6 @@ export async function PATCH(req: Request) {
     }
 
     const { ctx, resolved, tenantId, organizationId, translate, cache, em } = settingsContext
-    const rawPayload = await readJsonSafe(req, {})
     const checkedPayload = assertExplicitBodyScopeMatches(rawPayload, resolved, translate)
     const payload = dictionarySortModesPayloadSchema.parse(checkedPayload)
     const record = await loadCustomerSettings(em, { tenantId, organizationId })

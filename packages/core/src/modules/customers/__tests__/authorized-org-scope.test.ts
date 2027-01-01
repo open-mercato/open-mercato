@@ -820,4 +820,68 @@ describe('13 customers action & settings routes enforce authorized organization 
     expect(mockEm.findOne).not.toHaveBeenCalled()
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
+
+  it.each([
+    [
+      'POST /api/customers/pipelines',
+      () =>
+        createPipeline(
+          makeRequest('http://localhost/api/customers/pipelines', {
+            method: 'POST',
+            cookie: `om_selected_org=${orgA}`,
+            body: { name: 'Sibling Pipeline', organizationId: orgB },
+          }),
+        ),
+      'customers.pipelines.create',
+      201,
+    ],
+    [
+      'PUT /api/customers/settings/stuck-threshold',
+      () =>
+        putStuckThreshold(
+          makeRequest('http://localhost/api/customers/settings/stuck-threshold', {
+            method: 'PUT',
+            cookie: `om_selected_org=${orgA}`,
+            body: { stuckThresholdDays: 11, organizationId: orgB },
+          }),
+        ),
+      'customers.settings.save_stuck_threshold',
+      200,
+    ],
+  ] as const)(
+    '%s honors an authorized sibling body organizationId override and returns 403 when rejected (#12248)',
+    async (_name, invoke, commandId, expectedStatus) => {
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        tenantId,
+        selectedId: orgB,
+        filterIds: [orgB],
+        allowedIds: null,
+      })
+      const okRes = await invoke()
+      expect(okRes.status).toBe(expectedStatus)
+      expect(mockResolveOrganizationScopeForRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ selectedId: orgB }),
+      )
+      expect(mockCommandBus.execute).toHaveBeenCalledWith(
+        commandId,
+        expect.objectContaining({
+          input: expect.objectContaining({ organizationId: orgB, tenantId }),
+          ctx: expect.objectContaining({ selectedOrganizationId: orgB, organizationIds: [orgB] }),
+        }),
+      )
+
+      mockCommandBus.execute.mockClear()
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        tenantId,
+        selectedId: orgA,
+        filterIds: [orgA],
+        allowedIds: null,
+        selectionRejected: true,
+      })
+      const deniedRes = await invoke()
+      expect(deniedRes.status).toBe(403)
+      expect(await deniedRes.json()).toMatchObject({ error: 'Forbidden' })
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    },
+  )
 })
