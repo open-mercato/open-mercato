@@ -319,6 +319,16 @@ function stripEnabledModuleEntry(content: string, moduleId: string, rel: string)
   if (closeIndex === -1) failTemplateTransform(rel, `the '${moduleId}' registration has no closing brace`)
 
   let end = closeIndex + 1
+  // The monorepo example is a guarded push. Drop its whole wrapper so the
+  // standalone registry still requires an explicit entry, even in integration runs.
+  if (moduleId === 'example') {
+    const prefix = 'if (integrationTest || parseBooleanWithDefault(process.env.OM_ENABLE_EXAMPLE_MODULE, false)) {\n  enabledModules.push('
+    const suffix = ')\n}\n\n'
+    if (!content.slice(0, openIndex).endsWith(prefix) || !content.startsWith(suffix, end)) {
+      failTemplateTransform(rel, 'unexpected example opt-in wrapper')
+    }
+    return content.slice(0, openIndex - prefix.length) + content.slice(end + suffix.length)
+  }
   if (content[end] === ',') end++
   while (content[end] === ' ' || content[end] === '\t') end++
   if (content[end] === '\n') end++
