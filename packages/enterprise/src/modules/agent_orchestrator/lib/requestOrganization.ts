@@ -13,6 +13,7 @@ import {
 } from '@open-mercato/shared/lib/scope/cookies'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   isSelectionRejectedByFeatureScope,
   resolveOrganizationScopeForRequest,
@@ -20,6 +21,10 @@ import {
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 
 const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+const ORGANIZATION_SELECTION_INVALID_KEY = 'api.errors.organizationSelectionInvalid'
+const ORGANIZATION_SELECTION_INVALID_FALLBACK =
+  'Your selected organization is no longer available. Please re-select an organization and try again.'
+const ORGANIZATION_REQUIRED_KEY = 'api.errors.organizationRequired'
 
 function normalizeScopeId(value: unknown): string | null {
   if (typeof value !== 'string') return null
@@ -32,18 +37,27 @@ function isFeatureRejectedSelection(scope: OrganizationScope): boolean {
     || (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope))
 }
 
-function organizationSelectionInvalidError(req?: Request): CrudHttpError {
+function organizationSelectionInvalidError(req?: Request, message?: string): CrudHttpError {
   const headers = req?.method?.toUpperCase() === 'GET'
     ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
     : undefined
   return new CrudHttpError(
     422,
     {
-      error: 'Your selected organization is no longer available. Please re-select an organization and try again.',
+      error: message ?? ORGANIZATION_SELECTION_INVALID_KEY,
       code: 'organization_selection_invalid',
     },
     headers ? { headers } : undefined,
   )
+}
+
+async function translatedSelectionInvalidMessage(): Promise<string> {
+  try {
+    const { translate } = await resolveTranslations()
+    return translate(ORGANIZATION_SELECTION_INVALID_KEY, ORGANIZATION_SELECTION_INVALID_FALLBACK)
+  } catch {
+    return ORGANIZATION_SELECTION_INVALID_FALLBACK
+  }
 }
 
 export function isExplicitAllOrganizationsRequest(req?: Request): boolean {
@@ -57,12 +71,20 @@ export function assertValidRequestOrganizationScope(
   scope: OrganizationScope | null | undefined,
   auth: AuthContext | null | undefined,
   req?: Request,
+  options?: {
+    requireTenantId?: boolean
+    allowEmptyScope?: boolean
+    selectionInvalidMessage?: string
+  },
 ): void {
   if (!scope) {
     throw forbidden()
   }
   const authTenantId = normalizeScopeId(auth?.tenantId)
   const scopeTenantId = normalizeScopeId(scope.tenantId)
+  if (options?.requireTenantId && scope.tenantId !== undefined && !scopeTenantId && !isSuperAdminAuth(auth)) {
+    throw forbidden()
+  }
   if (scopeTenantId && authTenantId && scopeTenantId !== authTenantId && !isSuperAdminAuth(auth)) {
     throw forbidden()
   }
@@ -70,11 +92,26 @@ export function assertValidRequestOrganizationScope(
     if (isFeatureRejectedSelection(scope)) {
       throw forbidden()
     }
-    throw organizationSelectionInvalidError(req)
+    throw organizationSelectionInvalidError(req, options?.selectionInvalidMessage)
   }
-  if (isExplicitlyEmptyOrganizationScope(scope)) {
+  if (!options?.allowEmptyScope && isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
+}
+
+export async function assertValidRequestOrganizationSelection(
+  scope: OrganizationScope | null | undefined,
+  auth: AuthContext | null | undefined,
+  req?: Request,
+  options?: { allowEmptyScope?: boolean },
+): Promise<void> {
+  if (scope?.selectionRejected === true && !isFeatureRejectedSelection(scope)) {
+    const message = await translatedSelectionInvalidMessage()
+    throw organizationSelectionInvalidError(req, message)
+  }
+  assertValidRequestOrganizationScope(scope, auth, req, {
+    allowEmptyScope: options?.allowEmptyScope,
+  })
 }
 
 export function isOrganizationAllowedInScope(
@@ -108,26 +145,20 @@ export function resolveAuthorizedCrudWriteScope(ctx: CrudCtx): { tenantId: strin
   const auth = ctx.auth ?? null
   const tenantId = normalizeScopeId(auth?.tenantId)
   if (!auth || !tenantId) {
-    throw new CrudHttpError(400, { error: '[internal] organization and tenant context required' })
+    throw new CrudHttpError(400, {
+      error: ORGANIZATION_REQUIRED_KEY,
+      code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+    })
   }
   const scope = ctx.organizationScope ?? null
-  if (!scope) {
-    throw forbidden()
-  }
-  if (scope.tenantId !== undefined) {
-    const scopeTenantId = normalizeScopeId(scope.tenantId)
-    if (!scopeTenantId && !isSuperAdminAuth(auth)) {
-      throw forbidden()
-    }
-  }
-  assertValidRequestOrganizationScope(scope, auth, ctx.request)
+  assertValidRequestOrganizationScope(scope, auth, ctx.request, { requireTenantId: true })
   if (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0) {
     throw forbidden()
   }
-  const organizationId = normalizeScopeId(ctx.selectedOrganizationId ?? scope.selectedId)
+  const organizationId = normalizeScopeId(ctx.selectedOrganizationId ?? scope!.selectedId)
   if (!organizationId) {
     throw new CrudHttpError(400, {
-      error: 'Select an organization to access this resource',
+      error: ORGANIZATION_REQUIRED_KEY,
       code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
     })
   }
@@ -193,7 +224,7 @@ export async function resolveRequestOrganizationId({
   container: AwilixContainer
 }): Promise<string | null> {
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  assertValidRequestOrganizationScope(scope, auth, req)
+  await assertValidRequestOrganizationSelection(scope, auth, req)
   const selectedId = normalizeScopeId(scope.selectedId)
   if (!selectedId && isExplicitAllOrganizationsRequest(req)) {
     return null

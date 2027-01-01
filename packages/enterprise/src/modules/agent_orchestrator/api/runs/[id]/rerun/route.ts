@@ -11,7 +11,7 @@ import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { assertValidRequestOrganizationScope } from '../../../../lib/requestOrganization'
+import { assertValidRequestOrganizationSelection } from '../../../../lib/requestOrganization'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AgentRun } from '../../../../data/entities'
 import { agentRerunRequestSchema, guardrailKind, guardrailPhase } from '../../../../data/validators'
@@ -106,7 +106,7 @@ export async function POST(req: Request, ctx: RouteContext) {
   // must land in one concretely selected organization.
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   try {
-    assertValidRequestOrganizationScope(scope, auth, req)
+    await assertValidRequestOrganizationSelection(scope, auth, req)
   } catch (err) {
     if (isCrudHttpError(err)) {
       return crudHttpErrorResponse(err)

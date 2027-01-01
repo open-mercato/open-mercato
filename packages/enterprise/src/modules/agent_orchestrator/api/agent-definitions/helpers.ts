@@ -11,7 +11,7 @@ import {
   resolveOrganizationScopeForRequest,
   type OrganizationScope,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { assertValidRequestOrganizationScope } from '../../lib/requestOrganization'
+import { assertValidRequestOrganizationSelection } from '../../lib/requestOrganization'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -66,7 +66,7 @@ export async function resolveAgentDefinitionRequestScope(
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   try {
-    assertValidRequestOrganizationScope(scope, auth, req)
+    await assertValidRequestOrganizationSelection(scope, auth, req)
   } catch (err) {
     if (isCrudHttpError(err)) {
       return { ok: false, response: await crudHttpErrorResponse(err) }

@@ -53,6 +53,20 @@ describe('resolveRequestOrganizationId', () => {
     await expect(resolveRequestOrganizationId({ req: allOrgsReq, auth, container })).resolves.toBeNull()
   })
 
+  it('returns null under explicit om_selected_org=__all__ when role is limited to org B without throwing 403 or falling back to home org A', async () => {
+    resolveScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [SELECTED_ORG],
+      allowedIds: [SELECTED_ORG],
+      tenantId: TENANT,
+    })
+    const allOrgsReq = new Request('http://localhost/api/agent_orchestrator/runs', {
+      method: 'POST',
+      headers: { cookie: 'om_selected_org=__all__' },
+    })
+    await expect(resolveRequestOrganizationId({ req: allOrgsReq, auth, container })).resolves.toBeNull()
+  })
+
   it('returns null without a selection or a home organization', async () => {
     resolveScope.mockResolvedValue({ selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT })
     await expect(resolveRequestOrganizationId({ req, auth: { ...auth, orgId: null }, container })).resolves.toBeNull()
@@ -108,7 +122,7 @@ describe('resolveRequestOrganizationId', () => {
     expect((error as { status: number }).status).toBe(403)
   })
 
-  it('rejects with 403 on non-superadmin cross-tenant scope mismatch', async () => {
+  it('rejects with 403 on non-superadmin cross-tenant scope mismatch and allows verified superadmin cross-tenant scope', async () => {
     resolveScope.mockResolvedValue({
       selectedId: SELECTED_ORG,
       filterIds: [SELECTED_ORG],
@@ -118,6 +132,10 @@ describe('resolveRequestOrganizationId', () => {
     const error = await resolveRequestOrganizationId({ req, auth, container }).catch((err: unknown) => err)
     expect(isCrudHttpError(error)).toBe(true)
     expect((error as { status: number }).status).toBe(403)
+
+    await expect(
+      resolveRequestOrganizationId({ req, auth: { ...auth, isSuperAdmin: true }, container }),
+    ).resolves.toBe(SELECTED_ORG)
   })
 })
 
@@ -193,7 +211,7 @@ describe('resolveAuthorizedCrudWriteScope', () => {
     }
   })
 
-  it('fails closed with 422 when selectionRejected is true on write', () => {
+  it('fails closed with 422 when selectionRejected is true on write and 403 when rejected by feature scope', () => {
     const ctx = makeCrudCtx({
       organizationScope: {
         selectedId: HOME_ORG,
@@ -214,6 +232,59 @@ describe('resolveAuthorizedCrudWriteScope', () => {
     expect(isCrudHttpError(caught)).toBe(true)
     expect((caught as { status: number; body: { code?: string } }).status).toBe(422)
     expect((caught as { body: { code?: string } }).body.code).toBe('organization_selection_invalid')
+
+    isSelectionRejectedByFeatureScope.mockReturnValue(true)
+    let featureCaught: unknown
+    try {
+      resolveAuthorizedCrudWriteScope(
+        makeCrudCtx({
+          organizationScope: {
+            selectedId: null,
+            filterIds: [],
+            allowedIds: [SELECTED_ORG],
+            tenantId: TENANT,
+            selectionRejected: true,
+          },
+          selectedOrganizationId: null,
+          organizationIds: [],
+        }),
+      )
+    } catch (err) {
+      featureCaught = err
+    }
+    expect(isCrudHttpError(featureCaught)).toBe(true)
+    expect((featureCaught as { status: number }).status).toBe(403)
+  })
+
+  it('allows unrestricted scope with valid selectedOrganizationId and enforces null scope.tenantId only for non-superadmins', () => {
+    expect(
+      resolveAuthorizedCrudWriteScope(
+        makeCrudCtx({
+          organizationScope: { selectedId: SELECTED_ORG, filterIds: null, allowedIds: null, tenantId: TENANT },
+          selectedOrganizationId: SELECTED_ORG,
+          organizationIds: null,
+        }),
+      ),
+    ).toEqual({ tenantId: TENANT, organizationId: SELECTED_ORG })
+
+    const nullTenantCtx = makeCrudCtx({
+      organizationScope: { selectedId: SELECTED_ORG, filterIds: [SELECTED_ORG], allowedIds: [SELECTED_ORG], tenantId: null },
+    })
+    let nonSuperErr: unknown
+    try {
+      resolveAuthorizedCrudWriteScope(nullTenantCtx)
+    } catch (err) {
+      nonSuperErr = err
+    }
+    expect(isCrudHttpError(nonSuperErr)).toBe(true)
+    expect((nonSuperErr as { status: number }).status).toBe(403)
+
+    expect(
+      resolveAuthorizedCrudWriteScope({
+        ...nullTenantCtx,
+        auth: { ...auth, isSuperAdmin: true },
+      }),
+    ).toEqual({ tenantId: TENANT, organizationId: SELECTED_ORG })
   })
 })
 
@@ -235,5 +306,27 @@ describe('resolveAuthorizedCrudListItemOrganizationId', () => {
     expect(resolveAuthorizedCrudListItemOrganizationId(ctx, { organization_id: OTHER_ORG })).toBe(OTHER_ORG)
     expect(resolveAuthorizedCrudListItemOrganizationId(ctx, { organization_id: HOME_ORG })).toBeNull()
     expect(resolveAuthorizedCrudListItemOrganizationId(ctx, {})).toBeNull()
+  })
+
+  it('allows superadmin cross-tenant/null-tenant scope items while denying non-superadmin cross-tenant scope', () => {
+    const crossTenantCtx: CrudCtx = {
+      container,
+      auth,
+      organizationScope: {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: OTHER_TENANT,
+      },
+      selectedOrganizationId: null,
+      organizationIds: null,
+    }
+    expect(resolveAuthorizedCrudListItemOrganizationId(crossTenantCtx, { organization_id: SELECTED_ORG })).toBeNull()
+    expect(
+      resolveAuthorizedCrudListItemOrganizationId(
+        { ...crossTenantCtx, auth: { ...auth, isSuperAdmin: true } },
+        { organization_id: SELECTED_ORG },
+      ),
+    ).toBe(SELECTED_ORG)
   })
 })

@@ -7,6 +7,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { pricingOverrideCreateSchema } from '../../../data/validators'
 import {
   CREATE_PRICING_OVERRIDE_COMMAND_ID,
@@ -45,7 +46,7 @@ async function commandContext(req: Request, handlerCtx: HandlerContext) {
   try {
     organizationId = await resolveRequestOrganizationId({ req, auth, container })
   } catch (err) {
-    if (isCrudHttpError(err)) return { error: NextResponse.json(err.body, { status: err.status }) }
+    if (isCrudHttpError(err)) return { error: await crudHttpErrorResponse(err) }
     throw err
   }
   if (!organizationId) {

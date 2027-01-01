@@ -9,7 +9,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { assertValidRequestOrganizationScope } from '../../../../lib/requestOrganization'
+import { assertValidRequestOrganizationSelection } from '../../../../lib/requestOrganization'
 import { agentRunRequestSchema } from '../../../../data/validators'
 import type { AgentRunCtx, AgentRuntimeService } from '../../../../lib/runtime/agentRuntime'
 import { callerHasAuthorFeature } from '../../../../lib/authoring/agentDefinitionValidation'
@@ -61,7 +61,7 @@ export async function POST(req: Request, ctx: RouteContext) {
   // orphaning the proposal from human disposition (#3629). Fail closed instead.
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   try {
-    assertValidRequestOrganizationScope(scope, auth, req)
+    await assertValidRequestOrganizationSelection(scope, auth, req)
   } catch (err) {
     if (isCrudHttpError(err)) {
       return crudHttpErrorResponse(err)

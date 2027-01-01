@@ -5,10 +5,13 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { canViewTenantAuditLogs } from '@open-mercato/core/modules/audit_logs/api/audit-logs/readScope'
+import { assertValidRequestOrganizationSelection } from '../../../../lib/requestOrganization'
 import { resolveActionAgentAttribution } from '../../../../lib/identity/actionAgentAttribution'
 import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../../../../lib/identity/userDisplayNames'
 import {
@@ -113,6 +116,14 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   const container = await createRequestContainer()
   const { scope } = await resolveFeatureCheckContext({ container, auth, request: req })
+  try {
+    await assertValidRequestOrganizationSelection(scope, auth, req, { allowEmptyScope: true })
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return crudHttpErrorResponse(err)
+    }
+    throw err
+  }
   const scopedOrganizationIds = scope.selectedId ? [scope.selectedId] : scope.filterIds
   const organizationId = scopedOrganizationIds?.length === 1 ? scopedOrganizationIds[0] : null
   if (Array.isArray(scopedOrganizationIds) && scopedOrganizationIds.length === 0) {

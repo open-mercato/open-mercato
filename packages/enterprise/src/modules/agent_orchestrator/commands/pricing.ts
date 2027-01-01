@@ -57,7 +57,7 @@ function assertTenant(ctx: CommandRuntimeContext, tenantId: string): void {
 }
 
 async function resolveCommandOrganizationId(ctx: CommandRuntimeContext, inputOrganizationId?: string | null): Promise<string> {
-  const ctxOrgId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const ctxOrgId = ctx.selectedOrganizationId ?? null
   const resolved = inputOrganizationId ?? ctxOrgId
   if (!resolved || !z.string().uuid().safeParse(resolved).success) {
     const { translate } = await resolveTranslations()

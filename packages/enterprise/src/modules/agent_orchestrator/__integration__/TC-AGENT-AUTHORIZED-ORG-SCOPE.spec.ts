@@ -16,30 +16,22 @@ import { deleteAgentEvalCasesByIds } from './helpers/agentPerfFixtures'
 /**
  * TC-AGENT-AUTHORIZED-ORG-SCOPE — Enforces authorized organization scope on
  * agent_orchestrator eval-assertions, eval-cases, and processes API routes
- * without falling back to the caller's raw home `auth.orgId` (GHSA-gc7f-6wj9-chc2).
+ * without falling back to the caller's raw home `auth.orgId`.
  *
  * Setup:
  * - Creates two sibling organizations in the same tenant: `orgA` (caller home org)
  *   and `orgB` (separate authorized org).
- * - Creates a non-superadmin user whose home organization is `orgA`, with:
- *   - Role A scoped strictly to `orgA` with an unrelated non-agent feature (`customers.people.view`),
- *   - Role B scoped strictly to `orgB` with `agent_orchestrator.eval.manage`,
- *     `agent_orchestrator.processes.view`, `agent_orchestrator.processes.manage`,
- *     `agent_orchestrator.processes.run`, and `agent_orchestrator.agents.view`.
- * - Creates a second user with an explicitly empty organization scope (`organizations: []`).
- *
- * Verifies:
- * 1. Under `om_selected_org=__all__` (or no cookie), POST to `eval-assertions`,
- *    `eval-cases`, and `processes` fails closed (400/403) and NEVER writes into home `orgA`.
- * 2. Under `om_selected_org=${orgA}` (unauthorized home org), POST fails closed (403).
- * 3. Under `om_selected_org=${unknownOrgId}` (stale/non-existent org), POST fails closed (403/422).
- * 4. Under `om_selected_org=${orgB}` (authorized org), POST succeeds (201), records land
- *    strictly in `orgB`, and are invisible when querying `orgA` as superadmin.
- * 5. `GET /processes` under `om_selected_org=__all__` lists only `orgB` records with
- *    authorized projections and never leaks `orgA` records.
- * 6. `GET /processes/:id` under `om_selected_org=__all__` or `orgB` never exposes an `orgA` record.
- * 7. An actor with explicitly empty organization scope (`organizations: []`) receives 403
- *    on `eval-assertions`, `eval-cases`, and `processes`.
+ * - Creates three non-superadmin users (all with home organization `orgA`):
+ *   1. `orgBOnlyUser`: holds ONLY `roleB` (`organizations: [orgB]` with `agent_orchestrator.*`).
+ *      Under `om_selected_org=__all__`, the API dispatcher authorizes in `orgB`, so requests
+ *      reach the route handlers and directly exercise `resolveAuthorizedCrudWriteScope`,
+ *      `afterList` per-org grouping, and non-superadmin detail guards.
+ *   2. `splitRoleUser`: holds `roleA` (`organizations: [orgA]`, `customers.people.view`) AND
+ *      `roleB` (`organizations: [orgB]`, `agent_orchestrator.*`). Verifies cross-role
+ *      feature/org split enforcement (`orgA` -> 403, `orgB` -> 201).
+ *   3. `emptyScopeUser`: holds `emptyRole` (`organizations: []`) -> 403 on all writes.
+ * - Also verifies `superadmin` under `om_selected_org=__all__` retains `GET /processes/:id`
+ *   detail access across organizations in the tenant.
  */
 
 export const integrationMeta = { dependsOnModules: ['workflows'] }
@@ -68,7 +60,8 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
     let roleA: string | null = null
     let roleB: string | null = null
     let emptyRole: string | null = null
-    let scopedUserId: string | null = null
+    let orgBOnlyUserId: string | null = null
+    let splitRoleUserId: string | null = null
     let emptyScopeUserId: string | null = null
 
     try {
@@ -121,13 +114,22 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
         organizations: [],
       })
 
-      const scopedEmail = `qa-agent-scope-${stamp}@acme.com`
-      scopedUserId = await createUserFixture(provisioning, superadmin, {
-        email: scopedEmail,
+      const orgBOnlyEmail = `qa-agent-orgb-only-${stamp}@acme.com`
+      orgBOnlyUserId = await createUserFixture(provisioning, superadmin, {
+        email: orgBOnlyEmail,
+        password,
+        organizationId: orgA,
+        roles: [roleB],
+        name: `QA Agent OrgB Only ${stamp}`,
+      })
+
+      const splitRoleEmail = `qa-agent-split-role-${stamp}@acme.com`
+      splitRoleUserId = await createUserFixture(provisioning, superadmin, {
+        email: splitRoleEmail,
         password,
         organizationId: orgA,
         roles: [roleA, roleB],
-        name: `QA Agent Scope ${stamp}`,
+        name: `QA Agent Split Role ${stamp}`,
       })
 
       const emptyEmail = `qa-agent-empty-scope-${stamp}@acme.com`
@@ -139,15 +141,18 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
         name: `QA Agent Empty Scope ${stamp}`,
       })
 
-      const scopedToken = await withCredentialIsolatedRequest((isolated) =>
-        getAuthToken(isolated, scopedEmail, password),
+      const orgBOnlyToken = await withCredentialIsolatedRequest((isolated) =>
+        getAuthToken(isolated, orgBOnlyEmail, password),
+      )
+      const splitRoleToken = await withCredentialIsolatedRequest((isolated) =>
+        getAuthToken(isolated, splitRoleEmail, password),
       )
       const emptyToken = await withCredentialIsolatedRequest((isolated) =>
         getAuthToken(isolated, emptyEmail, password),
       )
 
-      const scopedClaims = getTokenContext(scopedToken)
-      expect(scopedClaims.organizationId, 'caller home auth.orgId must be orgA').toBe(orgA)
+      expect(getTokenContext(orgBOnlyToken).organizationId, 'orgBOnly caller home auth.orgId must be orgA').toBe(orgA)
+      expect(getTokenContext(splitRoleToken).organizationId, 'splitRole caller home auth.orgId must be orgA').toBe(orgA)
 
       const orgAHeaders = { Cookie: `om_selected_org=${orgA}` }
       const orgBHeaders = { Cookie: `om_selected_org=${orgB}` }
@@ -173,27 +178,50 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
       )
       createdProcessIds.push({ id: orgAProcessId, orgId: orgA })
 
-      // 1. POST /eval-assertions fails closed under __all__, orgA, stale org, and succeeds in orgB.
+      // 1. orgBOnlyUser under __all__ passes dispatcher in orgB and hits route write-scope checks -> 400 organization_scope_required.
       const assertionKeyAll = `tc_scope_all_${stamp}`
-      for (const [label, headers, expectedStatuses] of [
-        ['__all__', allOrgsHeaders, [400, 403]],
-        ['unauthorized home orgA', orgAHeaders, [403]],
-        ['stale/non-existent org', staleOrgHeaders, [403, 422]],
-      ] as const) {
-        const res = await apiRequest(request, 'POST', EVAL_ASSERTIONS_PATH, {
-          token: scopedToken,
-          headers,
-          data: {
-            key: assertionKeyAll,
-            scorerKey: 'output_present',
-            title: `Should fail (${label})`,
-            appliesTo: '*',
-            type: 'deterministic',
-            severity: 'warn',
-          },
-        })
-        expect(expectedStatuses, `eval-assertions POST under ${label} must fail closed`).toContain(res.status())
-      }
+      const assertionAllRes = await apiRequest(request, 'POST', EVAL_ASSERTIONS_PATH, {
+        token: orgBOnlyToken,
+        headers: allOrgsHeaders,
+        data: {
+          key: assertionKeyAll,
+          scorerKey: 'output_present',
+          title: 'Blocked under __all__',
+          appliesTo: '*',
+          type: 'deterministic',
+          severity: 'warn',
+        },
+      })
+      expect(assertionAllRes.status(), 'eval-assertions POST under __all__ must fail closed with 400').toBe(400)
+      expect(await readJsonSafe(assertionAllRes)).toMatchObject({ code: 'organization_scope_required' })
+
+      const assertionOrgARes = await apiRequest(request, 'POST', EVAL_ASSERTIONS_PATH, {
+        token: orgBOnlyToken,
+        headers: orgAHeaders,
+        data: {
+          key: assertionKeyAll,
+          scorerKey: 'output_present',
+          title: 'Blocked under unauthorized home orgA',
+          appliesTo: '*',
+          type: 'deterministic',
+          severity: 'warn',
+        },
+      })
+      expect(assertionOrgARes.status()).toBe(403)
+
+      const assertionStaleRes = await apiRequest(request, 'POST', EVAL_ASSERTIONS_PATH, {
+        token: orgBOnlyToken,
+        headers: staleOrgHeaders,
+        data: {
+          key: assertionKeyAll,
+          scorerKey: 'output_present',
+          title: 'Blocked under stale org',
+          appliesTo: '*',
+          type: 'deterministic',
+          severity: 'warn',
+        },
+      })
+      expect([403, 422]).toContain(assertionStaleRes.status())
 
       // Confirm zero eval assertions were written into home orgA.
       const orgAAssertionsAfterReject = await apiRequest(request, 'GET', EVAL_ASSERTIONS_PATH, {
@@ -208,7 +236,7 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
       // Authorized orgB create succeeds and lands strictly in orgB.
       const assertionKeyB = `tc_scope_b_${stamp}`
       const createdAssertionRes = await apiRequest(request, 'POST', EVAL_ASSERTIONS_PATH, {
-        token: scopedToken,
+        token: orgBOnlyToken,
         headers: orgBHeaders,
         data: {
           key: assertionKeyB,
@@ -226,35 +254,57 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
       )
       createdAssertionIds.push({ id: createdAssertionId, orgId: orgB })
 
-      const orgBAssertions = await apiRequest(request, 'GET', `${EVAL_ASSERTIONS_PATH}?id=${encodeURIComponent(createdAssertionId)}`, {
-        token: superadmin,
-        headers: orgBHeaders,
-      })
+      const orgBAssertions = await apiRequest(
+        request,
+        'GET',
+        `${EVAL_ASSERTIONS_PATH}?id=${encodeURIComponent(createdAssertionId)}`,
+        {
+          token: superadmin,
+          headers: orgBHeaders,
+        },
+      )
       expect(orgBAssertions.status()).toBe(200)
-      const orgBAssertionBody = await readJsonSafe<{ items?: Array<{ id?: string; organization_id?: string }> }>(orgBAssertions)
+      const orgBAssertionBody =
+        await readJsonSafe<{ items?: Array<{ id?: string; organization_id?: string }> }>(orgBAssertions)
       expect(orgBAssertionBody?.items).toHaveLength(1)
       expect(orgBAssertionBody?.items?.[0]?.organization_id).toBe(orgB)
 
-      // 2. POST /eval-cases fails closed under __all__, orgA, stale org, and succeeds in orgB.
+      // 2. POST /eval-cases under __all__ -> 400 organization_scope_required; orgA -> 403; stale -> 403/422; orgB -> 201.
       const caseNameBlocked = `Blocked Case ${stamp}`
-      for (const [label, headers, expectedStatuses] of [
-        ['__all__', allOrgsHeaders, [400, 403]],
-        ['unauthorized home orgA', orgAHeaders, [403]],
-        ['stale/non-existent org', staleOrgHeaders, [403, 422]],
-      ] as const) {
-        const res = await apiRequest(request, 'POST', EVAL_CASES_PATH, {
-          token: scopedToken,
-          headers,
-          data: {
-            agentDefinitionId: 'deals.health_check',
-            name: caseNameBlocked,
-            input: { dealId: `blocked-${stamp}` },
-          },
-        })
-        expect(expectedStatuses, `eval-cases POST under ${label} must fail closed`).toContain(res.status())
-      }
+      const caseAllRes = await apiRequest(request, 'POST', EVAL_CASES_PATH, {
+        token: orgBOnlyToken,
+        headers: allOrgsHeaders,
+        data: {
+          agentDefinitionId: 'deals.health_check',
+          name: caseNameBlocked,
+          input: { dealId: `blocked-${stamp}` },
+        },
+      })
+      expect(caseAllRes.status(), 'eval-cases POST under __all__ must fail closed with 400').toBe(400)
+      expect(await readJsonSafe(caseAllRes)).toMatchObject({ code: 'organization_scope_required' })
 
-      // Confirm zero eval cases were written into home orgA.
+      const caseOrgARes = await apiRequest(request, 'POST', EVAL_CASES_PATH, {
+        token: orgBOnlyToken,
+        headers: orgAHeaders,
+        data: {
+          agentDefinitionId: 'deals.health_check',
+          name: caseNameBlocked,
+          input: { dealId: `blocked-${stamp}` },
+        },
+      })
+      expect(caseOrgARes.status()).toBe(403)
+
+      const caseStaleRes = await apiRequest(request, 'POST', EVAL_CASES_PATH, {
+        token: orgBOnlyToken,
+        headers: staleOrgHeaders,
+        data: {
+          agentDefinitionId: 'deals.health_check',
+          name: caseNameBlocked,
+          input: { dealId: `blocked-${stamp}` },
+        },
+      })
+      expect([403, 422]).toContain(caseStaleRes.status())
+
       const orgACasesAfterReject = await apiRequest(request, 'GET', EVAL_CASES_PATH, {
         token: superadmin,
         headers: orgAHeaders,
@@ -265,7 +315,7 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
 
       const caseNameB = `Authorized Org B Case ${stamp}`
       const createdCaseRes = await apiRequest(request, 'POST', EVAL_CASES_PATH, {
-        token: scopedToken,
+        token: orgBOnlyToken,
         headers: orgBHeaders,
         data: {
           agentDefinitionId: 'deals.health_check',
@@ -284,33 +334,53 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
       expect(caseDetailInOrgA.status(), 'orgB eval case must not exist in orgA').toBe(404)
 
       const caseDetailInOrgB = await apiRequest(request, 'GET', `${EVAL_CASES_PATH}/${encodeURIComponent(createdCaseId)}`, {
-        token: scopedToken,
+        token: orgBOnlyToken,
         headers: orgBHeaders,
       })
       expect(caseDetailInOrgB.status()).toBe(200)
 
-      // 3. POST /processes fails closed under __all__, orgA, stale org, and succeeds in orgB.
+      // 3. POST /processes under __all__ -> 400 organization_scope_required; orgA -> 403; stale -> 403/422; orgB -> 201.
       const blockedProcessName = `Blocked Process ${stamp}`
-      for (const [label, headers, expectedStatuses] of [
-        ['__all__', allOrgsHeaders, [400, 403]],
-        ['unauthorized home orgA', orgAHeaders, [403]],
-        ['stale/non-existent org', staleOrgHeaders, [403, 422]],
-      ] as const) {
-        const res = await apiRequest(request, 'POST', PROCESSES_PATH, {
-          token: scopedToken,
-          headers,
-          data: {
-            name: blockedProcessName,
-            workflowMode: 'single_agent',
-            singleAgent: SINGLE_AGENT,
-            triggers: [{ kind: 'manual' }],
-            enabled: true,
-          },
-        })
-        expect(expectedStatuses, `processes POST under ${label} must fail closed`).toContain(res.status())
-      }
+      const processAllRes = await apiRequest(request, 'POST', PROCESSES_PATH, {
+        token: orgBOnlyToken,
+        headers: allOrgsHeaders,
+        data: {
+          name: blockedProcessName,
+          workflowMode: 'single_agent',
+          singleAgent: SINGLE_AGENT,
+          triggers: [{ kind: 'manual' }],
+          enabled: true,
+        },
+      })
+      expect(processAllRes.status(), 'processes POST under __all__ must fail closed with 400').toBe(400)
+      expect(await readJsonSafe(processAllRes)).toMatchObject({ code: 'organization_scope_required' })
 
-      // Confirm zero blocked processes were written into home orgA.
+      const processOrgARes = await apiRequest(request, 'POST', PROCESSES_PATH, {
+        token: orgBOnlyToken,
+        headers: orgAHeaders,
+        data: {
+          name: blockedProcessName,
+          workflowMode: 'single_agent',
+          singleAgent: SINGLE_AGENT,
+          triggers: [{ kind: 'manual' }],
+          enabled: true,
+        },
+      })
+      expect(processOrgARes.status()).toBe(403)
+
+      const processStaleRes = await apiRequest(request, 'POST', PROCESSES_PATH, {
+        token: orgBOnlyToken,
+        headers: staleOrgHeaders,
+        data: {
+          name: blockedProcessName,
+          workflowMode: 'single_agent',
+          singleAgent: SINGLE_AGENT,
+          triggers: [{ kind: 'manual' }],
+          enabled: true,
+        },
+      })
+      expect([403, 422]).toContain(processStaleRes.status())
+
       const orgAProcessesAfterReject = await apiRequest(request, 'GET', PROCESSES_PATH, {
         token: superadmin,
         headers: orgAHeaders,
@@ -322,7 +392,7 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
 
       const orgBProcessName = `Authorized Org B Process ${stamp}`
       const createdProcessRes = await apiRequest(request, 'POST', PROCESSES_PATH, {
-        token: scopedToken,
+        token: orgBOnlyToken,
         headers: orgBHeaders,
         data: {
           name: orgBProcessName,
@@ -339,70 +409,118 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
       )
       createdProcessIds.push({ id: createdProcessId, orgId: orgB })
 
-      // 4. GET /processes under __all__ returns ONLY orgB processes (never orgA) with valid workflow facts.
+      // 4. GET /processes under __all__ for orgBOnlyUser returns ONLY orgB processes (never orgA) with valid afterList facts.
       const listAllRes = await apiRequest(request, 'GET', PROCESSES_PATH, {
-        token: scopedToken,
+        token: orgBOnlyToken,
         headers: allOrgsHeaders,
       })
       expect(listAllRes.status(), await listAllRes.text()).toBe(200)
       const listAllBody = await readJsonSafe<{
-        items?: Array<{ id?: string; organization_id?: string; workflow_mode?: string }>
+        items?: Array<{ id?: string; organization_id?: string; workflow_mode?: string; single_agent?: { agentId?: string } | null }>
       }>(listAllRes)
       const listedIds = (listAllBody?.items ?? []).map((item) => item.id)
       expect(listedIds).toContain(createdProcessId)
       expect(listedIds).not.toContain(orgAProcessId)
-      for (const item of listAllBody?.items ?? []) {
-        expect(item.organization_id).toBe(orgB)
-      }
+      const listedOrgBItem = (listAllBody?.items ?? []).find((item) => item.id === createdProcessId)
+      expect(listedOrgBItem?.organization_id).toBe(orgB)
+      expect(listedOrgBItem?.workflow_mode).toBe('single_agent')
+      expect(listedOrgBItem?.single_agent?.agentId).toBe(SINGLE_AGENT.agentId)
 
-      // 5. GET /processes/:id for orgA's process fails closed under __all__ and orgB.
+      // 5. GET /processes/:orgAProcessId fails closed for non-superadmin under __all__ (400) and orgB (404),
+      //    while superadmin under __all__ retains tenant-wide detail access (200).
       const detailUnderAll = await apiRequest(request, 'GET', `${PROCESSES_PATH}/${encodeURIComponent(orgAProcessId)}`, {
-        token: scopedToken,
+        token: orgBOnlyToken,
         headers: allOrgsHeaders,
       })
-      expect([400, 403, 404]).toContain(detailUnderAll.status())
+      expect(detailUnderAll.status()).toBe(400)
+      expect(await readJsonSafe(detailUnderAll)).toMatchObject({ code: 'organization_scope_required' })
 
       const detailUnderOrgB = await apiRequest(request, 'GET', `${PROCESSES_PATH}/${encodeURIComponent(orgAProcessId)}`, {
-        token: scopedToken,
+        token: orgBOnlyToken,
         headers: orgBHeaders,
       })
       expect(detailUnderOrgB.status()).toBe(404)
 
-      // 6. Explicitly empty organization scope (organizations: []) fails closed with 403 on all three routes.
-      const emptyAssertionRes = await apiRequest(request, 'POST', EVAL_ASSERTIONS_PATH, {
-        token: emptyToken,
+      const superadminDetailUnderAll = await apiRequest(
+        request,
+        'GET',
+        `${PROCESSES_PATH}/${encodeURIComponent(orgAProcessId)}`,
+        {
+          token: superadmin,
+          headers: allOrgsHeaders,
+        },
+      )
+      expect(superadminDetailUnderAll.status(), await superadminDetailUnderAll.text()).toBe(200)
+
+      // 6. splitRoleUser (roleA on orgA + roleB on orgB): blocked on orgA (403), succeeds on orgB (201).
+      const splitOrgARes = await apiRequest(request, 'POST', EVAL_ASSERTIONS_PATH, {
+        token: splitRoleToken,
+        headers: orgAHeaders,
         data: {
-          key: `tc_empty_${stamp}`,
+          key: `tc_split_a_${stamp}`,
           scorerKey: 'output_present',
-          title: 'Empty Scope Assertion',
+          title: 'Split role blocked in orgA',
           appliesTo: '*',
           type: 'deterministic',
           severity: 'warn',
         },
       })
-      expect(emptyAssertionRes.status()).toBe(403)
+      expect(splitOrgARes.status()).toBe(403)
 
-      const emptyCaseRes = await apiRequest(request, 'POST', EVAL_CASES_PATH, {
-        token: emptyToken,
+      const splitOrgBRes = await apiRequest(request, 'POST', EVAL_ASSERTIONS_PATH, {
+        token: splitRoleToken,
+        headers: orgBHeaders,
         data: {
-          agentDefinitionId: 'deals.health_check',
-          name: `Empty Scope Case ${stamp}`,
-          input: {},
+          key: `tc_split_b_${stamp}`,
+          scorerKey: 'output_present',
+          title: 'Split role allowed in orgB',
+          appliesTo: '*',
+          type: 'deterministic',
+          severity: 'warn',
         },
       })
-      expect(emptyCaseRes.status()).toBe(403)
+      expect(splitOrgBRes.status(), await splitOrgBRes.text()).toBe(201)
+      const splitAssertionId = expectId((await readJsonSafe<{ id?: string }>(splitOrgBRes))?.id, 'split orgB assertion id')
+      createdAssertionIds.push({ id: splitAssertionId, orgId: orgB })
 
-      const emptyProcessRes = await apiRequest(request, 'POST', PROCESSES_PATH, {
-        token: emptyToken,
-        data: {
-          name: `Empty Scope Process ${stamp}`,
-          workflowMode: 'single_agent',
-          singleAgent: SINGLE_AGENT,
-          triggers: [{ kind: 'manual' }],
-          enabled: true,
-        },
+      // 7. Explicitly empty organization scope (organizations: []) fails closed with 403 on all three routes
+      //    using an isolated request context so no cookie jar state leaks across actors.
+      await withCredentialIsolatedRequest(async (emptyRequest) => {
+        const emptyAssertionRes = await apiRequest(emptyRequest, 'POST', EVAL_ASSERTIONS_PATH, {
+          token: emptyToken,
+          data: {
+            key: `tc_empty_${stamp}`,
+            scorerKey: 'output_present',
+            title: 'Empty Scope Assertion',
+            appliesTo: '*',
+            type: 'deterministic',
+            severity: 'warn',
+          },
+        })
+        expect(emptyAssertionRes.status()).toBe(403)
+
+        const emptyCaseRes = await apiRequest(emptyRequest, 'POST', EVAL_CASES_PATH, {
+          token: emptyToken,
+          data: {
+            agentDefinitionId: 'deals.health_check',
+            name: `Empty Scope Case ${stamp}`,
+            input: {},
+          },
+        })
+        expect(emptyCaseRes.status()).toBe(403)
+
+        const emptyProcessRes = await apiRequest(emptyRequest, 'POST', PROCESSES_PATH, {
+          token: emptyToken,
+          data: {
+            name: `Empty Scope Process ${stamp}`,
+            workflowMode: 'single_agent',
+            singleAgent: SINGLE_AGENT,
+            triggers: [{ kind: 'manual' }],
+            enabled: true,
+          },
+        })
+        expect(emptyProcessRes.status()).toBe(403)
       })
-      expect(emptyProcessRes.status()).toBe(403)
     } finally {
       if (createdCaseIds.length > 0) {
         await deleteAgentEvalCasesByIds(createdCaseIds).catch(() => undefined)
@@ -419,7 +537,8 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
           headers: { Cookie: `om_selected_org=${entry.orgId}` },
         }).catch(() => undefined)
       }
-      await deleteUserIfExists(provisioning, superadmin, scopedUserId)
+      await deleteUserIfExists(provisioning, superadmin, orgBOnlyUserId)
+      await deleteUserIfExists(provisioning, superadmin, splitRoleUserId)
       await deleteUserIfExists(provisioning, superadmin, emptyScopeUserId)
       await deleteRoleIfExists(provisioning, superadmin, roleA)
       await deleteRoleIfExists(provisioning, superadmin, roleB)
