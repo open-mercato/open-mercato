@@ -240,6 +240,7 @@ const updateAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSe
     features: ['planner.manage_availability'],
   },
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const { parsed } = parseWithCustomFields(plannerAvailabilityRuleSetUpdateSchema, input)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadAvailabilityRuleSetSnapshot(em, parsed.id, commandActorScope(ctx))
@@ -386,6 +387,7 @@ const deleteAvailabilityRuleSetCommand: CommandHandler<{ id?: string }, { ruleSe
     features: ['planner.manage_availability'],
   },
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Availability rule set id is required.' })
     const em = (ctx.container.resolve('em') as EntityManager)

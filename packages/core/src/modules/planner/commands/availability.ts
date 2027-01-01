@@ -485,6 +485,7 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
   authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityRuleUpdateInput>) =>
     authorizeAvailabilityRuleReplay('update', params),
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const parsed = plannerAvailabilityRuleUpdateSchema.parse(input)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadAvailabilityRuleSnapshot(em, parsed.id, commandActorScope(ctx))
@@ -578,6 +579,7 @@ const deleteAvailabilityRuleCommand: CommandHandler<{ id?: string }, { ruleId: s
   authorizeReplay: (params: CommandReplayAuthorizationArgs<{ id?: string }>) =>
     authorizeAvailabilityRuleReplay('delete', params),
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const id = input?.id
     if (!id) return {}
     const em = (ctx.container.resolve('em') as EntityManager)

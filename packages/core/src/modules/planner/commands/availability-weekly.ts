@@ -341,6 +341,7 @@ const replaceWeeklyAvailabilityCommand: CommandHandler<PlannerAvailabilityWeekly
   authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityWeeklyReplaceInput>) =>
     authorizeWeeklyAvailabilityReplay(params),
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const parsed = plannerAvailabilityWeeklyReplaceSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)

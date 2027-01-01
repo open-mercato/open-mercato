@@ -156,6 +156,7 @@ import {
   resolveAvailabilityWriteAccess,
 } from '../api/access'
 import {
+  assertValidCommandOrganizationScope,
   resolveAuthorizedPlannerCrudWriteScope,
   resolveAuthorizedPlannerRequestContext,
 } from '../lib/authorizedOrgScope'
@@ -788,6 +789,60 @@ describe('planner authorized organization scope enforcement', () => {
         requireTenant: true,
         requireOrganization: true,
       })
+    })
+
+    it('assertValidCommandOrganizationScope rejects selectionRejected (422), empty scope (403), and cross-tenant mismatch (403)', () => {
+      expect(() =>
+        assertValidCommandOrganizationScope({
+          container,
+          auth: currentAuth,
+          selectedOrganizationId: null,
+          organizationIds: [AUTHZ_ORG_B],
+          organizationScope: {
+            tenantId: TENANT_ID,
+            selectedId: null,
+            filterIds: [AUTHZ_ORG_B],
+            allowedIds: [AUTHZ_ORG_B],
+            selectionRejected: true,
+          },
+          request: makeRequest('availability'),
+        } as unknown as CommandRuntimeContext),
+      ).toThrow(expect.objectContaining({
+        status: 422,
+        body: expect.objectContaining({ code: 'organization_selection_invalid' }),
+      }))
+
+      expect(() =>
+        assertValidCommandOrganizationScope({
+          container,
+          auth: currentAuth,
+          selectedOrganizationId: null,
+          organizationIds: [],
+          organizationScope: {
+            tenantId: TENANT_ID,
+            selectedId: null,
+            filterIds: [],
+            allowedIds: [],
+          },
+          request: makeRequest('availability'),
+        } as unknown as CommandRuntimeContext),
+      ).toThrow(expect.objectContaining({ status: 403 }))
+
+      expect(() =>
+        assertValidCommandOrganizationScope({
+          container,
+          auth: currentAuth,
+          selectedOrganizationId: AUTHZ_ORG_B,
+          organizationIds: [AUTHZ_ORG_B],
+          organizationScope: {
+            tenantId: OTHER_TENANT_ID,
+            selectedId: AUTHZ_ORG_B,
+            filterIds: [AUTHZ_ORG_B],
+            allowedIds: [AUTHZ_ORG_B],
+          },
+          request: makeRequest('availability'),
+        } as unknown as CommandRuntimeContext),
+      ).toThrow(expect.objectContaining({ status: 403 }))
     })
   })
 })

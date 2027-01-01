@@ -464,6 +464,7 @@ const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailability
   authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityDateSpecificReplaceInput>) =>
     authorizeDateSpecificAvailabilityReplay(params),
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const parsed = await parseDateSpecificReplaceInput(input)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
