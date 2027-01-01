@@ -2,13 +2,8 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { ensureOrganizationScope } from '@open-mercato/shared/lib/commands/scope'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
@@ -20,6 +15,12 @@ import { loadSalesOrderWarehouseAssignmentView } from '@open-mercato/core/module
 import { executeWmsCustomPostRoute } from '@open-mercato/core/modules/wms/api/inventory/helpers'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { assertCommandFeatures, hasCommandFeatures } from '@open-mercato/core/modules/wms/commands/featureGuard'
+import {
+  buildWmsSalesCrudErrorResponse,
+  extractValidBodyOrganizationId,
+  readJsonObjectBody,
+  resolveAuthorizedWmsSalesContext,
+} from '../../../../lib/authorizedOrgScope'
 
 const logger = createLogger('wms')
 
@@ -70,47 +71,18 @@ export const metadata = {
   DELETE: { requireAuth: true, requireFeatures: ['wms.manage_reservations'] },
 }
 
-async function resolveCommandContext(request: Request): Promise<CommandRuntimeContext> {
-  const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(request)
-  if (!auth || !auth.tenantId) {
-    throw new CrudHttpError(401, { error: 'Unauthorized' })
-  }
-  const organizationScope = await resolveOrganizationScopeForRequest({
-    container,
-    auth,
-    request,
-  })
-  return {
-    container,
-    auth,
-    organizationScope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null,
-    organizationIds: organizationScope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
-    request,
-  }
-}
-
-function resolveScope(ctx: CommandRuntimeContext, requestedOrganizationId?: string) {
-  const organizationId = requestedOrganizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  const tenantId = ctx.auth?.tenantId ?? null
-  if (!organizationId || !tenantId) {
-    throw new CrudHttpError(401, { error: 'Unauthorized' })
-  }
-  return { organizationId, tenantId }
-}
-
 export async function GET(
   request: Request,
   { params }: { params: { salesOrderId: string } },
 ) {
   try {
     const parsedParams = paramsSchema.parse(params)
-    const ctx = await resolveCommandContext(request)
     const query = new URL(request.url).searchParams
     const { organizationId } = readQuerySchema.parse({ organizationId: query.get('organizationId') ?? undefined })
-    const scope = resolveScope(ctx, organizationId)
-    ensureOrganizationScope(ctx, scope.organizationId)
+    const { ctx, scope } = await resolveAuthorizedWmsSalesContext({
+      request,
+      requestedOrganizationId: organizationId,
+    })
     await assertCommandFeatures(ctx, [['wms.view']], scope)
     // Keep populated assignment relations isolated to this read.
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -124,8 +96,8 @@ export async function GET(
       : undefined
     return NextResponse.json({ assignment, canManageAssignment })
   } catch (error) {
-    if (error instanceof CrudHttpError) {
-      return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) {
+      return buildWmsSalesCrudErrorResponse(error)
     }
     if (error instanceof z.ZodError) {
       return validationErrorResponse(error)
@@ -138,44 +110,74 @@ export async function GET(
 }
 
 async function executeAssignMutation(request: Request, params: { salesOrderId: string }) {
-  const parsedParams = paramsSchema.safeParse(params)
-  if (!parsedParams.success) return validationErrorResponse(parsedParams.error)
+  try {
+    const parsedParams = paramsSchema.safeParse(params)
+    if (!parsedParams.success) return validationErrorResponse(parsedParams.error)
 
-  const body = await readJsonSafe<Record<string, unknown>>(request, {})
-  const parsedBody = salesOrderWarehouseAssignBodySchema.safeParse(body)
-  if (!parsedBody.success) return validationErrorResponse(parsedBody.error)
+    const body = readJsonObjectBody(await readJsonSafe<unknown>(request, {}))
+    const requestedOrganizationId = extractValidBodyOrganizationId(body)
+    const resolved = await resolveAuthorizedWmsSalesContext({
+      request,
+      requestedOrganizationId,
+    })
 
-  const { salesOrderId } = parsedParams.data
-  const scopedRequest = new Request(request.url, {
-    method: 'POST',
-    headers: request.headers,
-    body: JSON.stringify({
-      ...parsedBody.data,
-      salesOrderId,
-    }),
-  })
-  return executeWmsCustomPostRoute({
-    request: scopedRequest,
-    routePath: `wms/sales-orders/${salesOrderId}/warehouse-assignment`,
-    inputSchema: z.object({
-      salesOrderId: z.string().uuid(),
-      warehouseId: z.string().uuid(),
-      notes: z.string().trim().max(500).optional(),
-      tenantId: z.string().uuid().optional(),
-      organizationId: z.string().uuid().optional(),
-      metadata: z.record(z.string(), z.unknown()).optional(),
-    }),
-    commandId: 'wms.sales-order.assign-warehouse',
-    describeResource: (input) => ({
-      resourceKind: 'wms.sales_order_warehouse_assignment',
-      resourceId: input.salesOrderId,
-    }),
-    mapSuccess: (result: { assignmentId: string; warehouseId: string }) => ({
-      ok: true,
-      assignmentId: result.assignmentId,
-      warehouseId: result.warehouseId,
-    }),
-  })
+    const parsedBody = salesOrderWarehouseAssignBodySchema.safeParse(body)
+    if (!parsedBody.success) return validationErrorResponse(parsedBody.error)
+
+    await assertCommandFeatures(resolved.ctx, [['wms.manage_reservations']], resolved.scope)
+
+    const { salesOrderId } = parsedParams.data
+    const scopedRequest = new Request(request.url, {
+      method: 'POST',
+      headers: request.headers,
+      body: JSON.stringify({
+        ...parsedBody.data,
+        salesOrderId,
+        tenantId: resolved.scope.tenantId,
+        organizationId: resolved.scope.organizationId,
+      }),
+    })
+    return executeWmsCustomPostRoute({
+      request: scopedRequest,
+      routePath: `wms/sales-orders/${salesOrderId}/warehouse-assignment`,
+      inputSchema: z.object({
+        salesOrderId: z.string().uuid(),
+        warehouseId: z.string().uuid(),
+        notes: z.string().trim().max(500).optional(),
+        tenantId: z.string().uuid().optional(),
+        organizationId: z.string().uuid().optional(),
+        metadata: z.record(z.string(), z.unknown()).optional(),
+      }),
+      commandId: 'wms.sales-order.assign-warehouse',
+      requiredFeatureSets: [['wms.manage_reservations']],
+      resolvedContext: {
+        container: resolved.container,
+        auth: resolved.auth,
+        ctx: resolved.ctx,
+        featureCheckDone: true,
+      },
+      describeResource: (input) => ({
+        resourceKind: 'wms.sales_order_warehouse_assignment',
+        resourceId: input.salesOrderId,
+      }),
+      mapSuccess: (result: { assignmentId: string; warehouseId: string }) => ({
+        ok: true,
+        assignmentId: result.assignmentId,
+        warehouseId: result.warehouseId,
+      }),
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return buildWmsSalesCrudErrorResponse(error)
+    }
+    if (error instanceof z.ZodError) {
+      return validationErrorResponse(error)
+    }
+    logger.error('PUT/PATCH warehouse-assignment failed', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'wms_sales', code: 'wms_sales.warehouse_assignment_assign_failed' })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('wms.errors.internalServerError', 'Internal server error') }, { status: 500 })
+  }
 }
 
 export async function PUT(
@@ -198,11 +200,12 @@ export async function DELETE(
 ) {
   try {
     const parsedParams = paramsSchema.parse(routeContext.params)
-    const ctx = await resolveCommandContext(request)
-    const body = (await readJsonSafe<Record<string, unknown>>(request.clone(), {})) ?? {}
+    const body = readJsonObjectBody(await readJsonSafe<unknown>(request.clone(), {}))
     const { organizationId } = unassignBodySchema.parse(body)
-    const scope = resolveScope(ctx, organizationId)
-    ensureOrganizationScope(ctx, scope.organizationId)
+    const { ctx, scope } = await resolveAuthorizedWmsSalesContext({
+      request,
+      requestedOrganizationId: organizationId,
+    })
     await assertCommandFeatures(ctx, [['wms.manage_reservations']], scope)
     const resource = {
       resourceKind: 'wms.sales_order_warehouse_assignment',
@@ -269,8 +272,8 @@ export async function DELETE(
     if (interceptorRejection) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     }
-    if (error instanceof CrudHttpError) {
-      return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) {
+      return buildWmsSalesCrudErrorResponse(error)
     }
     if (error instanceof z.ZodError) {
       return validationErrorResponse(error)
@@ -295,9 +298,10 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Assignment state', schema: assignmentResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'Validation failed', schema: errorSchema },
+        { status: 400, description: 'Validation failed or organization scope required', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Organization scope denied', schema: errorSchema },
+        { status: 422, description: 'Organization selection invalid', schema: errorSchema },
       ],
     },
     PUT: {
@@ -310,10 +314,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 201, description: 'Warehouse assigned', schema: assignSuccessSchema },
       ],
       errors: [
-        { status: 400, description: 'Validation failed', schema: errorSchema },
+        { status: 400, description: 'Validation failed or organization scope required', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Organization scope denied', schema: errorSchema },
         { status: 404, description: 'Sales order or warehouse not found', schema: errorSchema },
-        { status: 422, description: 'Warehouse is inactive', schema: errorSchema },
+        { status: 422, description: 'Warehouse is inactive or organization selection invalid', schema: errorSchema },
         scopeVerificationUnavailable,
       ],
     },
@@ -323,10 +328,11 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: salesOrderWarehouseAssignBodySchema },
       responses: [{ status: 200, description: 'Warehouse assigned', schema: assignSuccessSchema }],
       errors: [
-        { status: 400, description: 'Validation failed', schema: errorSchema },
+        { status: 400, description: 'Validation failed or organization scope required', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Organization scope denied', schema: errorSchema },
         { status: 404, description: 'Sales order or warehouse not found', schema: errorSchema },
-        { status: 422, description: 'Warehouse is inactive', schema: errorSchema },
+        { status: 422, description: 'Warehouse is inactive or organization selection invalid', schema: errorSchema },
         scopeVerificationUnavailable,
       ],
     },
@@ -335,9 +341,10 @@ export const openApi: OpenApiRouteDoc = {
       description: 'Clears the explicit assignment. An optional JSON body can specify an allowed organizationId.',
       responses: [{ status: 200, description: 'Assignment removed', schema: okSchema }],
       errors: [
-        { status: 400, description: 'Validation failed', schema: errorSchema },
+        { status: 400, description: 'Validation failed or organization scope required', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Organization scope denied', schema: errorSchema },
+        { status: 422, description: 'Organization selection invalid', schema: errorSchema },
       ],
     },
   },
