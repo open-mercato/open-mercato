@@ -258,7 +258,7 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
         const regNoCookieRes = await withCredentialIsolatedRequest((isolated) =>
           apiRequest(isolated, 'POST', '/api/warranty_claims/registrations', {
             token: actorToken,
-            data: { serialNumber: `SN-NOCOOKIE-${randomUUID().slice(0, 8)}`, productName: 'Leak Probe' },
+            data: { serialNumber: `SN-NOCOOKIE-${randomUUID().slice(0, 8)}`, productName: `Leak Probe ${stamp}` },
           }),
         )
         expect([400, 403], 'POST registrations without om_selected_org must fail closed').toContain(regNoCookieRes.status())
@@ -267,7 +267,7 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
           apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/registrations', {
             token: actorToken,
             selectedOrgId: ALL_ORGS,
-            data: { serialNumber: `SN-LEAK-REG-${randomUUID().slice(0, 8)}`, productName: 'Leak Probe' },
+            data: { serialNumber: `SN-LEAK-REG-${randomUUID().slice(0, 8)}`, productName: `Leak Probe ${stamp}` },
           }),
         )
         expect([400, 403], 'POST registrations under __all__ must fail closed').toContain(regAllRes.status())
@@ -370,7 +370,7 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
       cleanup.guideIds.push({ id: createdGuideId, organizationId: orgB })
 
       // Confirm nothing leaked into Org A registrations.
-      const orgARegsRes = await apiRequest(request, 'GET', `/api/warranty_claims/registrations?search=${encodeURIComponent('Leak Probe')}`, {
+      const orgARegsRes = await apiRequest(request, 'GET', `/api/warranty_claims/registrations?search=${encodeURIComponent(`Leak Probe ${stamp}`)}`, {
         token: superadminToken,
         headers: selectedOrgHeaders(tenantId, orgA),
       })

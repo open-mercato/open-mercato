@@ -73,7 +73,8 @@ function intersectOrganizationIds(
 
 function isUnresolvedScopeSentinel(scope: OrganizationScope | null | undefined): boolean {
   if (!scope) return true
-  return scope.tenantId === null
+  if (scope.tenantId === null) return true
+  return typeof scope.tenantId === 'string' && scope.tenantId.trim().length === 0
 }
 
 export function isOrganizationAllowedByScope(
@@ -181,6 +182,7 @@ async function resolveSuperAdminDefaultOrganizationId(
   if (
     !homeScope
     || homeScope.selectionRejected === true
+    || (homeScope.tenantId !== undefined && normalizeScopeId(homeScope.tenantId) !== tenantId)
     || normalizeScopeId(homeScope.selectedId) !== homeOrgId
     || !isOrganizationAllowedByScope(homeScope, homeOrgId)
   ) {
@@ -308,7 +310,6 @@ export function resolveAuthorizedMultiOrgReadScope(input: {
 function assertExplicitBodyScopeMatches(
   rawInput: unknown,
   resolved: { organizationId: string; tenantId: string },
-  auth: NonNullable<AuthContext>,
 ): void {
   if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return
   const record = rawInput as Record<string, unknown>
@@ -323,7 +324,7 @@ function assertExplicitBodyScopeMatches(
   for (const key of ['tenantId', 'tenant_id'] as const) {
     if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined && record[key] !== null) {
       const requested = normalizeScopeId(record[key])
-      if (!requested || (requested !== resolved.tenantId && !isSuperAdminAuth(auth))) {
+      if (!requested || requested !== resolved.tenantId) {
         throw forbidden()
       }
     }
@@ -371,7 +372,7 @@ export function resolveCrudWriteOrganizationScope(
     throw forbidden()
   }
   const resolved = { organizationId, tenantId }
-  assertExplicitBodyScopeMatches(rawInput, resolved, ctx.auth)
+  assertExplicitBodyScopeMatches(rawInput, resolved)
   return resolved
 }
 
@@ -408,15 +409,15 @@ export function resolveCrudReadOrganizationScope(ctx: CrudCtx): AuthorizedCrudRe
   if (selectedId) {
     if (!isOrganizationAllowedByScope(scope, selectedId)) return null
     if (ctxOrgIds && !ctxOrgIds.includes(selectedId)) return null
+    const selectedScopeIds = scopeFilterIds !== null ? scopeEffectiveIds : [selectedId]
     if (ctxOrgIds !== null) {
-      const narrowed = intersectOrganizationIds(ctxOrgIds, scopeEffectiveIds)
+      const narrowed = intersectOrganizationIds(ctxOrgIds, selectedScopeIds)
       return narrowed && narrowed.length > 0 ? { tenantId, organizationIds: narrowed } : null
     }
-    if (scopeFilterIds !== null) {
-      const narrowed = intersectOrganizationIds(scopeFilterIds, scopeAllowedIds)
-      return narrowed && narrowed.length > 0 ? { tenantId, organizationIds: narrowed } : null
+    if (selectedScopeIds && selectedScopeIds.length > 0) {
+      return { tenantId, organizationIds: selectedScopeIds }
     }
-    return { tenantId, organizationIds: [selectedId] }
+    return null
   }
 
   if (ctxOrgIds !== null) {

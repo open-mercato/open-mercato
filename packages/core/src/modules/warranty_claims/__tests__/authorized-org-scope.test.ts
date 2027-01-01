@@ -443,6 +443,13 @@ describe('warranty_claims authorized organization scope helpers', () => {
         organizationScope: { tenantId: TENANT_ID, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B] },
       }), { organizationId: ORG_A })).toThrow(expect.objectContaining({ status: 403 }))
 
+      expect(() => resolveCrudWriteOrganizationScope(makeCrudCtx({
+        auth: makeAuth({ isSuperAdmin: true, orgId: ORG_B }),
+        selectedOrganizationId: ORG_B,
+        organizationIds: [ORG_B],
+        organizationScope: { tenantId: TENANT_ID, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: null },
+      }), { organizationId: ORG_B, tenantId: OTHER_TENANT_ID })).toThrow(expect.objectContaining({ status: 403 }))
+
       expect(resolveCrudWriteOrganizationScope(makeCrudCtx({
         selectedOrganizationId: ORG_B,
         organizationIds: [ORG_B],
@@ -480,6 +487,15 @@ describe('warranty_claims authorized organization scope helpers', () => {
         selectedOrganizationId: ORG_B,
         organizationIds: [ORG_B],
         isEmpty: false,
+      })
+
+      expect(resolveCrudReadOrganizationScope(makeCrudCtx({
+        selectedOrganizationId: ORG_B,
+        organizationIds: [ORG_A, ORG_B],
+        organizationScope: { tenantId: TENANT_ID, selectedId: ORG_B, filterIds: null, allowedIds: [ORG_A, ORG_B] },
+      }))).toEqual({
+        tenantId: TENANT_ID,
+        organizationIds: [ORG_B],
       })
 
       expect(resolveCrudReadOrganizationScope(makeCrudCtx({
