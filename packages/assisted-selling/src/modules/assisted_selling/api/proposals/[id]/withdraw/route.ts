@@ -112,6 +112,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Missing assisted_selling.proposals.author or cart.proposals.author in the proposal organization, or an API key without a user', schema: errorSchema },
         { status: 404, description: "proposal_not_found (unknown, erased or outside the caller's organizations), or cart_not_found", schema: errorSchema },
         { status: 409, description: 'proposal_not_live with the current status, proposal_already_resolved with the cart status, or a stale updatedAt', schema: errorSchema },
+        { status: 422, description: 'organization_selection_invalid', schema: errorSchema },
         { status: 503, description: 'organization_scope_unavailable', schema: errorSchema },
       ],
     },

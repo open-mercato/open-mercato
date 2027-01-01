@@ -27,13 +27,11 @@ import {
 import {
   SETTINGS_PATH,
   THREADS_PATH,
-  createActor,
   deleteConversationRows,
   deleteSettingsFixtures,
   insertProposalFixture,
   setMode,
   threadRowsForCart,
-  type Actor,
   type Json,
 } from './helpers';
 
@@ -102,7 +100,7 @@ test('TC-ASSIST-013: assisted_selling enforces authorized organization scope acr
   let tenantActor: SecondTenantCartActor | null = null;
   let orgB: string | null = null;
   let orgC: string | null = null;
-  let builderB: Actor | null = null;
+  let builderB: { userId: string; token: string } | null = null;
   let storeA: CartStorefrontFixture | null = null;
   let storeB: CartStorefrontFixture | null = null;
   const cartIds: string[] = [];
@@ -124,20 +122,6 @@ test('TC-ASSIST-013: assisted_selling enforces authorized organization scope acr
         tenantId,
       });
 
-      builderB = await createActor(adminReq, superadminToken, {
-        tenantId,
-        organizationId: orgB,
-        organizations: [orgB],
-        features: ['*'],
-        stamp,
-        label: 'scope-builder-b',
-      });
-
-      storeA = await createCartStorefrontFixture(adminReq, tenantActor.token);
-      storeB = await createCartStorefrontFixture(adminReq, builderB.token);
-      await setMode(adminReq, tenantActor.token, storeA.storeId, 'rep');
-      await setMode(adminReq, builderB.token, storeB.storeId, 'rep');
-
       const createScopedRole = async (label: string, features: string[], organizations: string[]) => {
         const roleId = await createRoleFixture(adminReq, superadminToken, {
           name: `QA ASSIST Scope ${label} ${stamp}`,
@@ -148,12 +132,12 @@ test('TC-ASSIST-013: assisted_selling enforces authorized organization scope acr
         return roleId;
       };
 
-      const createScopedUser = async (label: string, roleIds: string[]) => {
+      const createScopedUser = async (label: string, organizationId: string, roleIds: string[]) => {
         const email = `qa-assist-scope-${label}-${stamp}@test.invalid`.toLowerCase();
         const userId = await createUserFixture(adminReq, superadminToken, {
           email,
           password,
-          organizationId: orgA,
+          organizationId,
           roles: roleIds,
           name: `QA Assist Scope ${label}`,
         });
@@ -161,6 +145,14 @@ test('TC-ASSIST-013: assisted_selling enforces authorized organization scope acr
         const token = await mintIsolatedToken(email, password);
         return { userId, token };
       };
+
+      const roleBuilderB = await createScopedRole('builder-b', ['*'], [orgB]);
+      builderB = await createScopedUser('builder-b', orgB, [roleBuilderB]);
+
+      storeA = await createCartStorefrontFixture(adminReq, tenantActor.token);
+      storeB = await createCartStorefrontFixture(adminReq, builderB.token);
+      await setMode(adminReq, tenantActor.token, storeA.storeId, 'rep');
+      await setMode(adminReq, builderB.token, storeB.storeId, 'rep');
 
       const roleOrgAVisibilityOnly = await createScopedRole(
         'orga-vis',
@@ -179,9 +171,9 @@ test('TC-ASSIST-013: assisted_selling enforces authorized organization scope acr
       );
 
       // Every test user has home org A so any raw auth.orgId fallback targets org A.
-      const orgBOnlyUser = await createScopedUser('orgb-only', [roleOrgBFull]);
-      const splitRoleUser = await createScopedUser('split-role', [roleOrgAVisibilityOnly, roleOrgBFull]);
-      const emptyScopeUser = await createScopedUser('empty-scope', [roleEmptyScope]);
+      const orgBOnlyUser = await createScopedUser('orgb-only', orgA, [roleOrgBFull]);
+      const splitRoleUser = await createScopedUser('split-role', orgA, [roleOrgAVisibilityOnly, roleOrgBFull]);
+      const emptyScopeUser = await createScopedUser('empty-scope', orgA, [roleEmptyScope]);
 
       const { cartId: basketA } = await createStorefrontCart(storeA.hostname);
       const { cartId: basketB } = await createStorefrontCart(storeB.hostname);
@@ -461,10 +453,6 @@ test('TC-ASSIST-013: assisted_selling enforces authorized organization scope acr
       }
       for (const roleId of [...createdRoleIds].reverse()) {
         await deleteRoleIfExists(adminReq, superadminToken, roleId).catch(() => undefined);
-      }
-      if (builderB) {
-        await deleteUserIfExists(adminReq, superadminToken, builderB.userId).catch(() => undefined);
-        await deleteRoleIfExists(adminReq, superadminToken, builderB.roleId).catch(() => undefined);
       }
       await deleteOrganizationIfExists(adminReq, superadminToken, orgC).catch(() => undefined);
       await deleteOrganizationIfExists(adminReq, superadminToken, orgB).catch(() => undefined);

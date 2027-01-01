@@ -110,7 +110,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Missing assisted_selling.proposals.author or cart.proposals.author in the thread organization, or an API key without a user', schema: errorSchema },
         { status: 404, description: "thread_not_found (unknown, erased or outside the caller's organizations), or cart_not_found", schema: errorSchema },
         { status: 409, description: 'thread_closed, assisted_selling_unavailable, idempotency_key_mismatch, or cart_not_active with the basket status', schema: errorSchema },
-        { status: 422, description: 'proposal_empty: every line was rejected; rejectedLines lists why', schema: errorSchema },
+        { status: 422, description: 'proposal_empty (every line was rejected; rejectedLines lists why) or organization_selection_invalid', schema: errorSchema },
         { status: 423, description: 'cart_locked: the basket is in checkout; checkoutSessionId names the session', schema: errorSchema },
         { status: 503, description: 'organization_scope_unavailable, cart_read_unavailable, or assortment_scope_unavailable', schema: errorSchema },
       ],

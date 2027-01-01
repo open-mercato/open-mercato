@@ -85,7 +85,7 @@ export function organizationIdsFromAssistedSellingScope(
     return [selectedId]
   }
   if (allowedIds !== null) return allowedIds
-  return null
+  return normalizeOrganizationId(scope.tenantId) ? null : []
 }
 
 type ResolveScopeParams = Parameters<typeof resolveOrganizationScopeForRequest>[0]
@@ -135,8 +135,12 @@ export async function resolveAssistedSellingSettingsScope(
   params: ResolveScopeParams,
 ): Promise<ResolvedAssistedSellingSettingsScope> {
   const scope = await loadValidatedAssistedSellingScope(params, 'api.errors.forbidden')
+  const selectedId = normalizeOrganizationId(scope.selectedId)
   let allowedOrganizationIds: string[] | null
   if (scope.allowedIds === null) {
+    if (!normalizeOrganizationId(scope.tenantId)) {
+      throw new CrudHttpError(403, { error: 'api.errors.forbidden', code: 'forbidden' })
+    }
     if (Array.isArray(scope.filterIds)) {
       const normalizedFilterIds = normalizeOrganizationIds(scope.filterIds)
       if (!normalizedFilterIds || normalizedFilterIds.length === 0) {
@@ -147,6 +151,9 @@ export async function resolveAssistedSellingSettingsScope(
   } else if (Array.isArray(scope.allowedIds)) {
     const normalizedAllowedIds = normalizeOrganizationIds(scope.allowedIds)
     if (!normalizedAllowedIds || normalizedAllowedIds.length === 0) {
+      throw new CrudHttpError(403, { error: 'api.errors.forbidden', code: 'forbidden' })
+    }
+    if (selectedId !== null && !normalizedAllowedIds.includes(selectedId)) {
       throw new CrudHttpError(403, { error: 'api.errors.forbidden', code: 'forbidden' })
     }
     if (Array.isArray(scope.filterIds)) {

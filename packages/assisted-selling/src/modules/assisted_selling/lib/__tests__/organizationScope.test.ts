@@ -35,6 +35,7 @@ describe('organizationIdsFromAssistedSellingScope', () => {
     expect(organizationIdsFromAssistedSellingScope(null, null)).toEqual([])
     expect(organizationIdsFromAssistedSellingScope(scope({ tenantId: null }), ORG_A)).toEqual([])
     expect(organizationIdsFromAssistedSellingScope(scope({ tenantId: '   ' }), ORG_A)).toEqual([])
+    expect(organizationIdsFromAssistedSellingScope({ selectedId: null, filterIds: null, allowedIds: null } as unknown as OrganizationScope, ORG_A)).toEqual([])
   })
 
   it('maps resolved scopes strictly from authorized scope fields', () => {
@@ -207,6 +208,8 @@ describe('resolveAssistedSellingSettingsScope', () => {
   it.each([
     ['null scope', null],
     ['unresolved tenantId', scope({ tenantId: null })],
+    ['missing tenantId on unrestricted scope', { selectedId: null, filterIds: null, allowedIds: null }],
+    ['selectedId outside allowedIds', scope({ selectedId: ORG_A, filterIds: null, allowedIds: [ORG_B] })],
     ['empty allowedIds', scope({ allowedIds: [], filterIds: [] })],
     ['empty filterIds', scope({ allowedIds: [ORG_B], filterIds: [] })],
     ['disjoint filterIds and allowedIds', scope({ allowedIds: [ORG_B], filterIds: [ORG_A] })],
