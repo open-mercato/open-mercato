@@ -52,6 +52,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+const USER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const logger = createLogger('auth').child({ component: 'users' })
 
 function resolveScopedOrganizationId(scope: OrganizationScope | null | undefined): string | null {
@@ -204,8 +205,6 @@ const errorResponseSchema = z.object({ error: z.string(), code: z.string().optio
 
 type CrudInput = Record<string, unknown>
 type UserListFilter = Record<string, unknown>
-
-const USER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 // PostgreSQL rejects statements with more than 65,535 bind parameters, and `{ id: { $in } }`
 // binds one parameter per ID. Above `ARRAY_BOUND_LIST_THRESHOLD`, bind a single `uuid[]` array

@@ -2012,22 +2012,30 @@ describe('GET /api/auth/users', () => {
   })
 
   test('GET scopeToActiveOrganization=1 does not pick filterIds[0] when multiple organizations are authorized without a selected org', async () => {
-    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+    const multiOrgScope = {
       selectedId: null,
       filterIds: [organizationId, secondaryOrganizationId],
       allowedIds: [organizationId, secondaryOrganizationId],
       tenantId,
-    })
+    }
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce(multiOrgScope)
     mockEm.findAndCount.mockResolvedValueOnce([[], 0])
 
-    const response = await GET(makeRequest('/api/auth/users?page=1&pageSize=20&scopeToActiveOrganization=1&search=alice'))
-    expect(response.status).toBe(200)
-    const where = mockEm.findAndCount.mock.calls[0]?.[1] as { $and?: Array<Record<string, unknown>> } | undefined
-    if (where?.$and) {
-      expect(where.$and).toEqual(expect.arrayContaining([{ organizationId: null }]))
-      expect(where.$and).not.toEqual(expect.arrayContaining([{ organizationId }]))
-    }
+    const listResponse = await GET(makeRequest('/api/auth/users?page=1&pageSize=20&scopeToActiveOrganization=1'))
+    expect(listResponse.status).toBe(200)
+    expect(mockEm.findAndCount).toHaveBeenCalledTimes(1)
+    const where = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string, unknown>> }
+    expect(where.$and).toEqual(expect.arrayContaining([{ organizationId: null }]))
+    expect(where.$and).not.toEqual(expect.arrayContaining([{ organizationId }]))
+
+    mockEm.findAndCount.mockClear()
+    mockSelectFrom.mockClear()
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce(multiOrgScope)
+
+    const searchResponse = await GET(makeRequest('/api/auth/users?page=1&pageSize=20&scopeToActiveOrganization=1&search=alice'))
+    expect(searchResponse.status).toBe(200)
     expect(mockSelectFrom).not.toHaveBeenCalled()
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
   })
 
   test('GET fails closed with 403 when organization selection is rejected with an empty allowed scope', async () => {
@@ -2457,5 +2465,23 @@ describe('GET /api/auth/users', () => {
     expect((await putRejected.json()).code).toBe('organization_selection_invalid')
     expect(delRejected.status).toBe(422)
     expect((await delRejected.json()).code).toBe('organization_selection_invalid')
+
+    // Feature-scope rejected selection -> 403
+    mockIsSelectionRejectedByFeatureScope.mockReturnValue(true)
+    const postFeatureRejected = await POST(new Request('http://localhost/api/auth/users', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'a@example.com', password: 'StrongSecret123!', organizationId: secondaryOrganizationId }),
+    }))
+    const putFeatureRejected = await PUT(new Request('http://localhost/api/auth/users', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: userId, name: 'Updated' }),
+    }))
+    const delFeatureRejected = await DELETE(new Request(`http://localhost/api/auth/users?id=${userId}`, { method: 'DELETE' }))
+
+    expect(postFeatureRejected.status).toBe(403)
+    expect(putFeatureRejected.status).toBe(403)
+    expect(delFeatureRejected.status).toBe(403)
   })
 })
