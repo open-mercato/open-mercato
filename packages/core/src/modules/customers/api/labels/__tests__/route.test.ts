@@ -17,11 +17,17 @@ const commandBus = {
   execute: (...args: unknown[]) => commandBusExecuteMock(...args),
 }
 
+const userHasAllFeaturesMock = jest.fn()
+const rbacService = {
+  userHasAllFeatures: (...args: unknown[]) => userHasAllFeaturesMock(...args),
+}
+
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'em') return em
     if (name === 'commandBus') return commandBus
+    if (name === 'rbacService') return rbacService
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -102,6 +108,7 @@ describe('customer labels route', () => {
     em.flush.mockResolvedValue(undefined)
     mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
     mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
+    userHasAllFeaturesMock.mockResolvedValue(true)
     commandBusExecuteMock.mockResolvedValue({
       result: {
         labelId: '44444444-4444-4444-8444-444444444444',
@@ -128,17 +135,16 @@ describe('customer labels route', () => {
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
-  it('keeps using the resolved fallback for label reads', async () => {
+  it('rejects label reads with 422 and clears the selected org cookie when the selection was rejected', async () => {
     resolveScope.mockResolvedValueOnce(rejectedSelectionScope)
 
     const response = await GET(new Request('http://localhost/api/customers/labels'))
 
-    expect(response.status).toBe(200)
-    expect(em.find).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ tenantId, organizationId: selectedOrganizationId }),
-      expect.anything(),
-    )
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=0')
+    expect(em.find).not.toHaveBeenCalled()
   })
 
   it('applies create guards before issuing the label creation command', async () => {

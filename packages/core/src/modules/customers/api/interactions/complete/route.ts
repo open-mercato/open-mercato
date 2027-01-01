@@ -2,9 +2,9 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { interactionCompleteSchema, type InteractionCompleteInput } from '../../../data/validators'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -13,6 +13,13 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveAuthActorId } from '../../../lib/interactionRequestContext'
 import { withOperationMetadata } from '../../../lib/operationMetadata'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  buildScopedCommandContext,
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../lib/authorizedOrgScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
@@ -27,28 +34,29 @@ export async function POST(req: Request) {
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(req)
     const { translate } = await resolveTranslations()
-    if (!auth || !auth.tenantId) {
+    if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
       throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
     }
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const ctx: CommandRuntimeContext = {
+    const resolved = await resolveAuthorizedSingleOrgScope({
       container,
+      scope,
       auth,
-      organizationScope: scope,
-      selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
       request: req,
-    }
+      translate,
+    })
+    const ctx = buildScopedCommandContext({ container, resolved, request: req })
 
-    const body = await readJsonSafe<Record<string, unknown>>(req, {})
+    const rawBody = await readJsonSafe<Record<string, unknown>>(req, {})
+    const body = assertExplicitBodyScopeMatches(rawBody, resolved, translate)
     let parsed = interactionCompleteSchema.parse(body)
-    const guardUserId = resolveAuthActorId(auth)
+    const guardUserId = resolveAuthActorId(resolved.scopedAuth)
     const guardResult = await runRouteMutationGuards({
       container,
       req,
       auth: {
-        tenantId: auth.tenantId,
-        organizationId: ctx.selectedOrganizationId,
+        tenantId: resolved.tenantId,
+        organizationId: resolved.organizationId,
         userId: guardUserId,
       },
       input: {
@@ -79,7 +87,7 @@ export async function POST(req: Request) {
     )
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

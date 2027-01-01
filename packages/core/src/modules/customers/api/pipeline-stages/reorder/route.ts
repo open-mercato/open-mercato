@@ -3,8 +3,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { pipelineStageReorderSchema, type PipelineStageReorderInput } from '../../../data/validators'
 import { withScopedPayload } from '../../utils'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -13,6 +12,14 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  buildScopedCommandContext,
+  normalizeScopeId,
+  readExplicitBodyOrganizationId,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../lib/authorizedOrgScope'
 
 const logger = createLogger('customers')
 
@@ -27,30 +34,36 @@ export async function POST(req: Request) {
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(req)
     const { translate } = await resolveTranslations()
-    if (!auth) throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const ctx: CommandRuntimeContext = {
+    if (!auth || !normalizeScopeId(auth.sub)) {
+      throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
+    }
+    const rawBody = await req.json().catch(() => ({}))
+    const requestedOrganizationId = readExplicitBodyOrganizationId(rawBody)
+    const scope = await resolveOrganizationScopeForRequest({
       container,
       auth,
-      organizationScope: scope,
-      selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
       request: req,
-    }
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-    const tenantId = auth.tenantId ?? null
-    if (!organizationId || !tenantId) {
-      return NextResponse.json({ error: translate('customers.errors.context_required', 'Organization and tenant context required') }, { status: 400 })
-    }
+      ...(requestedOrganizationId !== undefined ? { selectedId: requestedOrganizationId } : {}),
+    })
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      requestedOrganizationId,
+      translate,
+    })
+    const ctx = buildScopedCommandContext({ container, resolved, request: req })
+    const { organizationId, tenantId } = resolved
 
-    const body = await req.json().catch(() => ({}))
+    const body = assertExplicitBodyScopeMatches(rawBody, resolved, translate) as Record<string, unknown>
     const scoped = withScopedPayload(body, ctx, translate)
     let input = pipelineStageReorderSchema.parse(scoped)
 
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
       req,
-      auth: { tenantId, organizationId, userId: auth.sub },
+      auth: { tenantId, organizationId, userId: resolved.scopedAuth.sub },
       input: {
         resourceKind: PIPELINE_STAGE_RESOURCE_KIND,
         resourceId: organizationId,
@@ -79,7 +92,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

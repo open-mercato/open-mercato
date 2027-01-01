@@ -3,8 +3,9 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -24,7 +25,6 @@ import { withScopedPayload } from '../../utils'
 import {
   BUILTIN_DICTIONARY_ROUTE_KINDS,
   dictionaryKindSchema,
-  isAllOrganizationsScope,
   mapDictionaryKind,
 } from '../../dictionaries/context'
 import { DEAL_TYPE_KIND } from '../../../lib/dealTypeConstants'
@@ -33,6 +33,15 @@ import { invalidateDictionaryCache } from '../../dictionaries/cache'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  buildScopedCommandContext,
+  normalizeScopeId,
+  readExplicitBodyOrganizationId,
+  resolveAuthorizedSingleOrgScope,
+  type AuthorizedSingleOrgScope,
+} from '../../../lib/authorizedOrgScope'
 
 const logger = createLogger('customers')
 
@@ -43,9 +52,9 @@ export const metadata = {
 
 type SettingsRouteContext = {
   ctx: CommandRuntimeContext
+  resolved: AuthorizedSingleOrgScope
   tenantId: string
   organizationId: string
-  allOrganizationsSelected: boolean
   translate: (key: string, fallback?: string) => string
   em: EntityManager
   cache?: CacheStrategy
@@ -63,32 +72,34 @@ const dictionarySortModesErrorSchema = z.object({
   error: z.string(),
 })
 
-async function resolveSettingsContext(req: Request): Promise<SettingsRouteContext> {
+async function resolveSettingsContext(
+  req: Request,
+  options?: { requestedOrganizationId?: string },
+): Promise<SettingsRouteContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
-  if (!auth || !auth.tenantId) {
+  if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
     throw new CrudHttpError(401, {
       error: translate('customers.errors.unauthorized', 'Unauthorized'),
     })
   }
 
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, {
-      error: translate('customers.errors.organization_required', 'Organization context is required'),
-    })
-  }
-
-  const ctx: CommandRuntimeContext = {
+  const scope = await resolveOrganizationScopeForRequest({
     container,
     auth,
-    organizationScope: scope,
-    selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
     request: req,
-  }
+    ...(options?.requestedOrganizationId !== undefined ? { selectedId: options.requestedOrganizationId } : {}),
+  })
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    requestedOrganizationId: options?.requestedOrganizationId,
+    translate,
+  })
+  const ctx = buildScopedCommandContext({ container, resolved, request: req })
 
   let cache: CacheStrategy | undefined
   try {
@@ -97,9 +108,9 @@ async function resolveSettingsContext(req: Request): Promise<SettingsRouteContex
 
   return {
     ctx,
-    tenantId: auth.tenantId,
-    organizationId,
-    allOrganizationsSelected: isAllOrganizationsScope(scope),
+    resolved,
+    tenantId: resolved.tenantId,
+    organizationId: resolved.organizationId,
     translate,
     em: container.resolve('em') as EntityManager,
     cache,
@@ -158,7 +169,7 @@ export async function GET(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const { translate } = await resolveTranslations()
     logger.error('customers.settings.dictionary-sort-modes.get failed', { err })
@@ -171,17 +182,35 @@ export async function GET(req: Request) {
 
 export async function PATCH(req: Request) {
   try {
-    const { ctx, tenantId, organizationId, allOrganizationsSelected, translate, cache, em } = await resolveSettingsContext(req)
-    const payload = dictionarySortModesPayloadSchema.parse(await readJsonSafe(req, {}))
-    if (
-      allOrganizationsSelected
-      && Object.keys(payload.dictionarySortModes).some((kind) => mapDictionaryKind(kind).mappedKind === DEAL_TYPE_KIND)
-    ) {
-      throw new CrudHttpError(400, {
-        error: translate('customers.errors.organization_required', 'Organization context is required'),
-        code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE,
-      })
+    const rawPayload = await readJsonSafe(req, {})
+    const requestedOrganizationId = readExplicitBodyOrganizationId(rawPayload)
+    let settingsContext: SettingsRouteContext
+    try {
+      settingsContext = await resolveSettingsContext(req, { requestedOrganizationId })
+    } catch (err) {
+      if (
+        isCrudHttpError(err)
+        && err.status === 400
+        && (err.body as { code?: unknown } | null)?.code === ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE
+      ) {
+        const parsedRaw = dictionarySortModesPayloadSchema.safeParse(rawPayload)
+        if (
+          parsedRaw.success
+          && Object.keys(parsedRaw.data.dictionarySortModes).some((kind) => mapDictionaryKind(kind).mappedKind === DEAL_TYPE_KIND)
+        ) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(400, {
+            error: translate('customers.errors.organization_required', 'Organization context is required'),
+            code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE,
+          })
+        }
+      }
+      throw err
     }
+
+    const { ctx, resolved, tenantId, organizationId, translate, cache, em } = settingsContext
+    const checkedPayload = assertExplicitBodyScopeMatches(rawPayload, resolved, translate)
+    const payload = dictionarySortModesPayloadSchema.parse(checkedPayload)
     const record = await loadCustomerSettings(em, { tenantId, organizationId })
     const dictionarySortModes = {
       ...normalizeDictionarySortModes(record?.dictionarySortModes),
@@ -228,7 +257,7 @@ export async function PATCH(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

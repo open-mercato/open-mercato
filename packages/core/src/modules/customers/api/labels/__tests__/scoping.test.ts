@@ -230,7 +230,9 @@ describe('customer label route scoping', () => {
 
   it('returns 403 when actor lacks the kind-appropriate manage feature', async () => {
     em.findOne.mockResolvedValueOnce({ id: entityId, kind: 'company' })
-    userHasAllFeaturesMock.mockResolvedValueOnce(false)
+    userHasAllFeaturesMock.mockImplementation(async (_sub: unknown, features: string[]) =>
+      features.includes('customers.people.manage'),
+    )
 
     const response = await assignLabel(
       new Request('http://localhost/api/customers/labels/assign', {
@@ -241,6 +243,26 @@ describe('customer label route scoping', () => {
     )
 
     expect(response.status).toBe(403)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['assign', assignLabel],
+    ['unassign', unassignLabel],
+  ] as const)('%s returns 403 before querying CustomerEntity when actor lacks both manage features', async (action, handler) => {
+    userHasAllFeaturesMock.mockResolvedValue(false)
+
+    const response = await handler(
+      new Request(`http://localhost/api/customers/labels/${action}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ labelId, entityId, organizationId }),
+      }),
+    )
+
+    expect(response.status).toBe(403)
+    expect(em.findOne).not.toHaveBeenCalled()
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
     expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
   })
@@ -288,7 +310,9 @@ describe('customer label route scoping', () => {
 
   it('unassign returns 403 when actor lacks the kind-appropriate manage feature', async () => {
     em.findOne.mockResolvedValueOnce({ id: entityId, kind: 'company' })
-    userHasAllFeaturesMock.mockResolvedValueOnce(false)
+    userHasAllFeaturesMock.mockImplementation(async (_sub: unknown, features: string[]) =>
+      features.includes('customers.people.manage'),
+    )
 
     const response = await unassignLabel(
       new Request('http://localhost/api/customers/labels/unassign', {
@@ -323,13 +347,13 @@ describe('customer label route scoping', () => {
         )
 
         expect(response.status).toBe(403)
-        expect(userHasAllFeaturesMock).toHaveBeenCalledTimes(1)
         expect(userHasAllFeaturesMock).toHaveBeenCalledWith(
           apiKeyPrincipal,
           [requiredFeature],
           { tenantId, organizationId },
         )
         expect(userHasAllFeaturesMock).not.toHaveBeenCalledWith(apiKeyCreatorId, expect.anything(), expect.anything())
+        expect(em.findOne).not.toHaveBeenCalled()
         expect(commandBusExecuteMock).not.toHaveBeenCalled()
         expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
       },
@@ -354,12 +378,12 @@ describe('customer label route scoping', () => {
         )
 
         expect(response.status).toBe(expectedStatus)
-        expect(userHasAllFeaturesMock).toHaveBeenCalledTimes(1)
         expect(userHasAllFeaturesMock).toHaveBeenCalledWith(
           apiKeyPrincipal,
           [requiredFeature],
           { tenantId, organizationId },
         )
+        expect(userHasAllFeaturesMock).not.toHaveBeenCalledWith(apiKeyCreatorId, expect.anything(), expect.anything())
         expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
           expect.objectContaining({ userId: apiKeyCreatorId, resourceKind }),
         )

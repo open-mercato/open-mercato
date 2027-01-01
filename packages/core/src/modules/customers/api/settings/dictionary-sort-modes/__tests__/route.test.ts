@@ -181,12 +181,14 @@ describe('customer dictionary sort modes settings route', () => {
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
-  it('still saves other dictionaries in the all-organizations view', async () => {
+  it('rejects other dictionaries in the all-organizations view with organization_scope_required instead of falling back to auth.orgId', async () => {
     jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValueOnce({ tenantId, selectedId: null, filterIds: null, allowedIds: null })
 
     const response = await patchSortModes({ statuses: 'label_asc' })
 
-    expect(response.status).toBe(200)
-    expect(commandBusExecuteMock).toHaveBeenCalled()
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: 'organization_scope_required' })
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 })

@@ -4,19 +4,21 @@ import { CustomerLabel, CustomerLabelAssignment } from '../../data/entities'
 import { labelCreateCommandSchema, labelCreateSchema, type LabelCreateCommandInput } from '../../data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import {
-  getSelectedOrganizationFromRequest,
-  isSelectionRejectedByFeatureScope,
-  resolveOrganizationScopeForRequest,
-} from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { resolveWriteOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  buildScopedCommandContext,
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+} from '../../lib/authorizedOrgScope'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
-import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { decryptEntitiesWithFallbackScope } from '@open-mercato/shared/lib/encryption/subscriber'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { resolveEncryptedSortMaxRows, sortRowsInMemory } from '@open-mercato/shared/lib/query/encrypted-sort'
@@ -33,12 +35,30 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
-function resolveOptionalRbacService(container: { resolve: (name: string) => unknown }): Partial<RbacService> | null {
+function resolveRequiredRbacService(
+  container: { resolve: (name: string) => unknown },
+  translate: (key: string, fallback?: string) => string,
+): Pick<RbacService, 'userHasAllFeatures'> {
+  let rbac: Partial<RbacService> | null | undefined
   try {
-    return (container.resolve('rbacService') as Partial<RbacService> | null | undefined) ?? null
+    rbac = container.resolve('rbacService') as Partial<RbacService> | null | undefined
   } catch {
-    return null
+    rbac = null
   }
+  if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
+    throw new CrudHttpError(500, { error: translate('customers.errors.internal', 'Internal error') })
+  }
+  return rbac as Pick<RbacService, 'userHasAllFeatures'>
+}
+
+const uuidSchema = z.string().uuid()
+
+function extractRequestedOrganizationId(rawBody: unknown): string | undefined {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) return undefined
+  const candidate = (rawBody as Record<string, unknown>).organizationId
+  if (typeof candidate !== 'string') return undefined
+  const trimmed = candidate.trim()
+  return uuidSchema.safeParse(trimmed).success ? trimmed : undefined
 }
 
 const logger = createLogger('customers')
@@ -69,7 +89,7 @@ export async function GET(req: Request) {
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(req)
     const actorUserId = resolveLabelActorUserId(auth)
-    if (!auth || !auth.tenantId || !actorUserId) {
+    if (!auth || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId)) || !actorUserId) {
       return NextResponse.json({ error: translate('customers.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
 
@@ -92,20 +112,23 @@ export async function GET(req: Request) {
     if (query.organizationId && (scope.selectionRejected || scope.selectedId !== query.organizationId)) {
       throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
     }
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-    if (!organizationId) {
-      throw new CrudHttpError(400, { error: translate('customers.errors.organization_required', 'Organization context is required') })
-    }
-    if (query.organizationId && auth.sub) {
-      const rbac = resolveOptionalRbacService(container)
-      if (rbac && typeof rbac.userHasAllFeatures === 'function') {
-        const allowed = await rbac.userHasAllFeatures(auth.sub, ['customers.people.view'], {
-          tenantId: scope.tenantId ?? auth.tenantId,
-          organizationId,
-        })
-        if (!allowed) {
-          throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
-        }
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      requestedOrganizationId: query.organizationId,
+      translate,
+    })
+    const { tenantId, organizationId } = resolved
+    if (query.organizationId && resolved.scopedAuth.sub) {
+      const rbac = resolveRequiredRbacService(container, translate)
+      const allowed = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, ['customers.people.view'], {
+        tenantId,
+        organizationId,
+      })
+      if (!allowed) {
+        throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
       }
     }
 
@@ -113,7 +136,7 @@ export async function GET(req: Request) {
     // candidate set is decrypted and sorted in memory below.
     const cap = resolveEncryptedSortMaxRows()
     const candidateLabels = await em.find(CustomerLabel, {
-      tenantId: auth.tenantId,
+      tenantId,
       organizationId,
       userId: actorUserId,
     } as FilterQuery<CustomerLabel>, cap !== null ? { limit: cap, orderBy: { id: 'asc' } } : {})
@@ -121,13 +144,13 @@ export async function GET(req: Request) {
       logger.warn('Encrypted sort candidate scan hit OM_ENCRYPTED_SORT_MAX_ROWS cap; results may be incomplete', {
         component: 'labels.GET',
         cap,
-        tenantId: auth.tenantId,
+        tenantId,
         organizationId,
       })
     }
 
     await mapWithConcurrency(candidateLabels, DECRYPT_CONCURRENCY, (label) =>
-      decryptEntitiesWithFallbackScope(label, { em, tenantId: auth.tenantId, organizationId }),
+      decryptEntitiesWithFallbackScope(label, { em, tenantId, organizationId }),
     )
 
     const labels = sortRowsInMemory(
@@ -139,22 +162,22 @@ export async function GET(req: Request) {
     let assignedLabelIds: string[] = []
     if (query.entityId) {
       const assignments = await findWithDecryption(em, CustomerLabelAssignment, {
-        tenantId: auth.tenantId,
+        tenantId,
         organizationId,
         userId: actorUserId,
         entity: query.entityId,
-      } as FilterQuery<CustomerLabelAssignment>, {}, { tenantId: auth.tenantId, organizationId })
+      } as FilterQuery<CustomerLabelAssignment>, {}, { tenantId, organizationId })
       assignedLabelIds = assignments.map((a) => {
         try { return a.label.id } catch { return '' }
       })
       // Handle unloaded references
       if (assignedLabelIds.some((id) => !id)) {
         const loaded = await findWithDecryption(em, CustomerLabelAssignment, {
-          tenantId: auth.tenantId,
+          tenantId,
           organizationId,
           userId: actorUserId,
           entity: query.entityId,
-        } as FilterQuery<CustomerLabelAssignment>, { populate: ['label'] }, { tenantId: auth.tenantId, organizationId })
+        } as FilterQuery<CustomerLabelAssignment>, { populate: ['label'] }, { tenantId, organizationId })
         assignedLabelIds = loaded.map((a) => a.label.id)
       }
     }
@@ -196,7 +219,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ items: [], assignedIds: [] })
     }
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate('customers.errors.validationFailed', 'Validation failed'), details: err.issues }, { status: 400 })
@@ -220,37 +243,38 @@ export async function POST(req: Request) {
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(req)
     const actorUserId = resolveLabelActorUserId(auth)
-    if (!auth || !auth.tenantId || !actorUserId) {
+    if (!auth || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId)) || !actorUserId) {
       return NextResponse.json({ error: translate('customers.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
 
-    let body = createLabelRequestSchema.parse(await readJsonSafe(req, {}))
+    const rawBody = await readJsonSafe(req, {})
+    const requestedOrganizationId = extractRequestedOrganizationId(rawBody)
     const scope = await resolveOrganizationScopeForRequest({
       container,
       auth,
       request: req,
-      selectedId: body.organizationId ?? undefined,
+      selectedId: requestedOrganizationId,
     })
-    if (body.organizationId && isSelectionRejectedByFeatureScope(scope)) {
-      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
-    }
-    const organizationId = resolveWriteOrganizationIdOrDeny(scope, auth, {
-      requestedOrganizationId: body.organizationId ?? getSelectedOrganizationFromRequest(req),
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      requestedOrganizationId,
+      rejectedBodyOrganizationStatus: 'invalid_selection',
       translate,
     })
-    if (!organizationId) {
-      throw new CrudHttpError(400, { error: translate('customers.errors.organization_required', 'Organization context is required') })
-    }
-    if (body.organizationId && auth.sub) {
-      const rbac = resolveOptionalRbacService(container)
-      if (rbac && typeof rbac.userHasAllFeatures === 'function') {
-        const allowed = await rbac.userHasAllFeatures(auth.sub, ['customers.people.manage'], {
-          tenantId: scope.tenantId ?? auth.tenantId,
-          organizationId,
-        })
-        if (!allowed) {
-          throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
-        }
+    let body = createLabelRequestSchema.parse(rawBody)
+    assertExplicitBodyScopeMatches(rawBody, resolved, translate)
+    const { tenantId, organizationId } = resolved
+    if (body.organizationId && resolved.scopedAuth.sub) {
+      const rbac = resolveRequiredRbacService(container, translate)
+      const allowed = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, ['customers.people.manage'], {
+        tenantId,
+        organizationId,
+      })
+      if (!allowed) {
+        throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
       }
     }
     function resolveSlug(label: string, requestedSlug?: string | null) {
@@ -265,7 +289,7 @@ export async function POST(req: Request) {
     const guardResult = await runRouteMutationGuards({
       container,
       req,
-      auth: { tenantId: auth.tenantId, organizationId, userId: actorUserId, featurePrincipalId: auth.sub },
+      auth: { tenantId, organizationId, userId: actorUserId, featurePrincipalId: resolved.scopedAuth.sub },
       input: {
         resourceKind: 'customers.label',
         resourceId: organizationId,
@@ -283,7 +307,7 @@ export async function POST(req: Request) {
     }
 
     const commandInput = labelCreateCommandSchema.parse({
-      tenantId: auth.tenantId,
+      tenantId,
       organizationId,
       userId: actorUserId,
       slug,
@@ -295,14 +319,7 @@ export async function POST(req: Request) {
       'customers.labels.create',
       {
         input: commandInput,
-        ctx: {
-          container,
-          auth,
-          organizationScope: scope,
-          selectedOrganizationId: organizationId,
-          organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
-          request: req,
-        },
+        ctx: buildScopedCommandContext({ container, resolved, request: req }),
       },
     )
 
@@ -334,7 +351,7 @@ export async function POST(req: Request) {
       return NextResponse.json(migrationError.body, { status: migrationError.status })
     }
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate('customers.errors.validationFailed', 'Validation failed'), details: err.issues }, { status: 400 })

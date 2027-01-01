@@ -3,9 +3,19 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter, resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  buildScopedCommandContext,
+  normalizeScopeId,
+  readExplicitBodyOrganizationId,
+  resolveAuthorizedMultiOrgScope,
+  resolveAuthorizedSingleOrgScope,
+  type AuthorizedMultiOrgScope,
+  type AuthorizedSingleOrgScope,
+} from '../../lib/authorizedOrgScope'
 import { CustomerPipeline } from '../../data/entities'
 import {
   pipelineCreateSchema,
@@ -35,39 +45,77 @@ export const metadata = {
   DELETE: { requireAuth: true, requireFeatures: ['customers.pipelines.manage'] },
 }
 
-async function buildContext(
-  req: Request
-): Promise<{ ctx: CommandRuntimeContext; organizationId: string | null; tenantId: string | null; translate: (key: string, fallback?: string) => string }> {
+async function buildReadContext(
+  req: Request,
+): Promise<{
+  container: Awaited<ReturnType<typeof createRequestContainer>>
+  resolved: AuthorizedMultiOrgScope
+  translate: (key: string, fallback?: string) => string
+}> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
-  if (!auth) throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
+  if (!auth || !normalizeScopeId(auth.sub)) {
+    throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
+  }
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const ctx: CommandRuntimeContext = {
+  const resolved = resolveAuthorizedMultiOrgScope({
+    scope,
+    auth,
+    request: req,
+    translate,
+    emptyScopeBehavior: 'empty',
+  })
+  return { container, resolved, translate }
+}
+
+async function buildWriteContext(
+  req: Request,
+  options?: { requestedOrganizationId?: string; organizationForbiddenError?: () => CrudHttpError },
+): Promise<{
+  ctx: CommandRuntimeContext
+  resolved: AuthorizedSingleOrgScope
+  translate: (key: string, fallback?: string) => string
+}> {
+  const container = await createRequestContainer()
+  const auth = await getAuthFromRequest(req)
+  const { translate } = await resolveTranslations()
+  if (!auth || !normalizeScopeId(auth.sub)) {
+    throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
+  }
+  const scope = await resolveOrganizationScopeForRequest({
     container,
     auth,
-    organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
     request: req,
-  }
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  const tenantId = auth.tenantId ?? null
-  return { ctx, organizationId, tenantId, translate }
+    ...(options?.requestedOrganizationId !== undefined ? { selectedId: options.requestedOrganizationId } : {}),
+  })
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    requestedOrganizationId: options?.requestedOrganizationId,
+    organizationForbiddenError: options?.organizationForbiddenError,
+    translate,
+  })
+  const ctx = buildScopedCommandContext({ container, resolved, request: req })
+  return { ctx, resolved, translate }
 }
 
 export async function GET(req: Request) {
   try {
-    const { ctx, tenantId, translate } = await buildContext(req)
-    if (!tenantId) {
-      return NextResponse.json({ error: translate('customers.errors.context_required', 'Organization and tenant context required') }, { status: 400 })
+    const { container, resolved } = await buildReadContext(req)
+    if (resolved.isEmpty) {
+      return NextResponse.json({ items: [], total: 0 })
     }
-    const orgFilter = resolveOrganizationScopeFilter(ctx.organizationScope, ctx.auth)
     const url = new URL(req.url)
     const isDefaultParam = url.searchParams.get('isDefault')
 
-    const em = (ctx.container.resolve('em') as EntityManager)
-    const where: Record<string, unknown> = { tenantId, ...orgFilter.where }
+    const em = (container.resolve('em') as EntityManager)
+    const where: Record<string, unknown> = {
+      tenantId: resolved.tenantId,
+      ...(resolved.organizationIds ? { organizationId: { $in: resolved.organizationIds } } : {}),
+    }
     if (isDefaultParam === 'true') where.isDefault = true
     if (isDefaultParam === 'false') where.isDefault = false
 
@@ -85,7 +133,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ items, total: items.length })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     logger.error('customers.pipelines GET failed', { err })
     return NextResponse.json({ error: 'Failed to load pipelines' }, { status: 500 })
@@ -94,18 +142,18 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const { ctx, organizationId, tenantId, translate } = await buildContext(req)
-    if (!organizationId || !tenantId) {
-      return NextResponse.json({ error: translate('customers.errors.context_required', 'Organization and tenant context required') }, { status: 400 })
-    }
-    const body = await req.json().catch(() => ({}))
+    const rawBody = await req.json().catch(() => ({}))
+    const requestedOrganizationId = readExplicitBodyOrganizationId(rawBody)
+    const { ctx, resolved, translate } = await buildWriteContext(req, { requestedOrganizationId })
+    const { organizationId, tenantId } = resolved
+    const body = assertExplicitBodyScopeMatches(rawBody, resolved, translate) as Record<string, unknown>
     const scoped = withScopedPayload(body, ctx, translate)
     let input = pipelineCreateSchema.parse(scoped)
 
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
       req,
-      auth: { tenantId, organizationId, userId: ctx.auth!.sub },
+      auth: { tenantId, organizationId, userId: resolved.scopedAuth.sub },
       input: {
         resourceKind: PIPELINE_RESOURCE_KIND,
         resourceId: organizationId,
@@ -149,7 +197,7 @@ export async function POST(req: Request) {
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -162,20 +210,22 @@ export async function POST(req: Request) {
 
 export async function PUT(req: Request) {
   try {
-    const { ctx, organizationId, tenantId, translate } = await buildContext(req)
-    if (!organizationId || !tenantId) {
-      return NextResponse.json({ error: translate('customers.errors.context_required', 'Organization and tenant context required') }, { status: 400 })
-    }
-    const body = await req.json().catch(() => ({}))
+    const { ctx, resolved, translate } = await buildWriteContext(req)
+    const { organizationId, tenantId } = resolved
+    const rawBody = await req.json().catch(() => ({}))
+    const notFoundOnCrossOrg = () => notFound(translate('customers.errors.pipeline_not_found', 'Pipeline not found'))
+    const body = assertExplicitBodyScopeMatches(rawBody, resolved, translate, {
+      organizationForbiddenError: notFoundOnCrossOrg,
+    }) as Record<string, unknown>
     const scoped = withScopedPayload(body, ctx, translate, {
-      organizationForbiddenError: () => notFound(translate('customers.errors.pipeline_not_found', 'Pipeline not found')),
+      organizationForbiddenError: notFoundOnCrossOrg,
     })
     let input = pipelineUpdateSchema.parse(scoped)
 
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
       req,
-      auth: { tenantId, organizationId, userId: ctx.auth!.sub },
+      auth: { tenantId, organizationId, userId: resolved.scopedAuth.sub },
       input: {
         resourceKind: PIPELINE_RESOURCE_KIND,
         resourceId: input.id,
@@ -217,7 +267,7 @@ export async function PUT(req: Request) {
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -230,20 +280,22 @@ export async function PUT(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
-    const { ctx, organizationId, tenantId, translate } = await buildContext(req)
-    if (!organizationId || !tenantId) {
-      return NextResponse.json({ error: translate('customers.errors.context_required', 'Organization and tenant context required') }, { status: 400 })
-    }
-    const body = await req.json().catch(() => ({}))
+    const { ctx, resolved, translate } = await buildWriteContext(req)
+    const { organizationId, tenantId } = resolved
+    const rawBody = await req.json().catch(() => ({}))
+    const notFoundOnCrossOrg = () => notFound(translate('customers.errors.pipeline_not_found', 'Pipeline not found'))
+    const body = assertExplicitBodyScopeMatches(rawBody, resolved, translate, {
+      organizationForbiddenError: notFoundOnCrossOrg,
+    }) as Record<string, unknown>
     const scoped = withScopedPayload(body, ctx, translate, {
-      organizationForbiddenError: () => notFound(translate('customers.errors.pipeline_not_found', 'Pipeline not found')),
+      organizationForbiddenError: notFoundOnCrossOrg,
     })
     const input = pipelineDeleteSchema.parse(scoped)
 
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
       req,
-      auth: { tenantId, organizationId, userId: ctx.auth!.sub },
+      auth: { tenantId, organizationId, userId: resolved.scopedAuth.sub },
       input: {
         resourceKind: PIPELINE_RESOURCE_KIND,
         resourceId: input.id,
@@ -264,7 +316,7 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ ok: true })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
