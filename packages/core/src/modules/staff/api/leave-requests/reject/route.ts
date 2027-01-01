@@ -3,7 +3,10 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../lib/authorizedOrgScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -26,27 +29,43 @@ export const metadata = {
 
 async function buildContext(
   req: Request
-): Promise<{ ctx: CommandRuntimeContext; translate: (key: string, fallback?: string) => string }> {
+): Promise<{
+  ctx: CommandRuntimeContext
+  translate: (key: string, fallback?: string) => string
+  resolvedScope: { tenantId: string; organizationId: string }
+}> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
   if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
   const ctx: CommandRuntimeContext = {
     container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    auth: resolved.scopedAuth,
+    organizationScope: resolved.organizationScope,
+    selectedOrganizationId: resolved.organizationId,
+    organizationIds: resolved.organizationIds,
     request: req,
   }
-  return { ctx, translate }
+  return {
+    ctx,
+    translate,
+    resolvedScope: { tenantId: resolved.tenantId, organizationId: resolved.organizationId },
+  }
 }
 
 export async function POST(req: Request) {
   try {
-    const { ctx, translate } = await buildContext(req)
-    const body = await req.json().catch(() => ({}))
+    const { ctx, translate, resolvedScope } = await buildContext(req)
+    const rawBody = await req.json().catch(() => ({}))
+    const body = assertExplicitBodyScopeMatches(rawBody, resolvedScope, translate)
     const { decidedByUserId: _ignoredDecidedByUserId, ...sanitizedInput } = parseScopedCommandInput(
       staffLeaveRequestDecisionSchema,
       body,
@@ -56,8 +75,8 @@ export async function POST(req: Request) {
     const input: StaffLeaveRequestDecisionInput = sanitizedInput
 
     const auth = ctx.auth
-    const tenantId = auth?.tenantId ?? ''
-    const organizationId = ctx.selectedOrganizationId ?? null
+    const tenantId = resolvedScope.tenantId
+    const organizationId = resolvedScope.organizationId
     const guardResult = await runStaffMutationGuards(
       ctx.container,
       {
@@ -116,7 +135,10 @@ export async function POST(req: Request) {
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, {
+        status: err.status,
+        ...(err.headers ? { headers: err.headers } : {}),
+      })
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -144,6 +166,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
+        { status: 422, description: 'Invalid organization selection', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },
   },

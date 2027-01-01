@@ -7,6 +7,7 @@
 
 const mockGetAuthFromRequest = jest.fn()
 const mockResolveOrganizationScope = jest.fn()
+const mockIsSelectionRejectedByFeatureScope = jest.fn()
 const mockExecute = jest.fn()
 const mockResolveProjectAccess = jest.fn()
 const mockRunStaffMutationGuards = jest.fn()
@@ -37,6 +38,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScope(args)),
+  isSelectionRejectedByFeatureScope: jest.fn((scope: unknown) => mockIsSelectionRejectedByFeatureScope(scope)),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -55,7 +57,9 @@ jest.mock('../../../guards', () => ({
 }))
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const OTHER_TENANT_ID = '11111111-1111-4111-8111-111111111112'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
+const OTHER_ORG_ID = '22222222-2222-4222-8222-222222222223'
 const VISIBLE_PROJECT_ID = '44444444-4444-4444-8444-444444444444'
 const HIDDEN_PROJECT_ID = '44444444-4444-4444-8444-4444444444ff'
 const TASK_ID = '66666666-6666-4666-8666-666666666666'
@@ -91,6 +95,7 @@ function entryRequest(method: string, body: unknown = { timeEntryId: ENTRY_ID, t
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
   mockGetAuthFromRequest.mockResolvedValue({
     sub: 'user-1',
     tenantId: TENANT_ID,
@@ -340,5 +345,155 @@ describe('time entry tag assignment route', () => {
 
     expect(response.status).toBe(400)
     expect(mockExecute).not.toHaveBeenCalled()
+  })
+})
+
+describe('authorized organization scope enforcement on timesheet tag assignment routes', () => {
+  const cases = [
+    {
+      label: 'task-assignments POST',
+      invoke: (req: Request) => taskRoute.POST(req),
+      url: '/api/staff/timesheets/tags/task-assignments',
+      method: 'POST',
+      body: { taskId: TASK_ID, tagIds: [TAG_ID] },
+      expectedCommand: 'staff.timesheets.tags.assign_task',
+    },
+    {
+      label: 'task-assignments DELETE',
+      invoke: (req: Request) => taskRoute.DELETE(req),
+      url: '/api/staff/timesheets/tags/task-assignments',
+      method: 'DELETE',
+      body: { taskId: TASK_ID, tagIds: [TAG_ID] },
+      expectedCommand: 'staff.timesheets.tags.unassign_task',
+    },
+    {
+      label: 'entry-assignments POST',
+      invoke: (req: Request) => entryRoute.POST(req),
+      url: '/api/staff/timesheets/tags/entry-assignments',
+      method: 'POST',
+      body: { timeEntryId: ENTRY_ID, tagIds: [TAG_ID] },
+      expectedCommand: 'staff.timesheets.tags.assign_entry',
+    },
+    {
+      label: 'entry-assignments DELETE',
+      invoke: (req: Request) => entryRoute.DELETE(req),
+      url: '/api/staff/timesheets/tags/entry-assignments',
+      method: 'DELETE',
+      body: { timeEntryId: ENTRY_ID, tagIds: [TAG_ID] },
+      expectedCommand: 'staff.timesheets.tags.unassign_entry',
+    },
+  ] as const
+
+  it.each(cases)('$label enforces 401/400/403/422/body mismatch and never falls back to raw auth.orgId', async ({
+    invoke,
+    url,
+    method,
+    body,
+    expectedCommand,
+  }) => {
+    const buildReq = (payload: unknown = body, cookie?: string) =>
+      new Request(`http://localhost${url}`, {
+        method,
+        headers: {
+          'content-type': 'application/json',
+          ...(cookie ? { cookie } : {}),
+        },
+        body: JSON.stringify(payload),
+      })
+
+    mockGetAuthFromRequest.mockResolvedValueOnce(null)
+    expect((await invoke(buildReq())).status).toBe(401)
+
+    mockResolveOrganizationScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: [OTHER_ORG_ID],
+      allowedIds: [OTHER_ORG_ID],
+    })
+    const missingSingle = await invoke(buildReq())
+    expect(missingSingle.status).toBe(400)
+    await expect(missingSingle.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+
+    mockResolveOrganizationScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })
+    const allOrgs = await invoke(buildReq(body, 'om_selected_org=__all__'))
+    expect(allOrgs.status).toBe(400)
+    await expect(allOrgs.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+
+    for (const scope of [
+      { tenantId: TENANT_ID, selectedId: null, filterIds: [], allowedIds: [] },
+      { tenantId: TENANT_ID, selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [OTHER_ORG_ID] },
+      { tenantId: OTHER_TENANT_ID, selectedId: OTHER_ORG_ID, filterIds: [OTHER_ORG_ID], allowedIds: [OTHER_ORG_ID] },
+    ]) {
+      mockResolveOrganizationScope.mockResolvedValueOnce(scope)
+      expect((await invoke(buildReq())).status).toBe(403)
+    }
+
+    mockIsSelectionRejectedByFeatureScope.mockReturnValueOnce(true)
+    mockResolveOrganizationScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [OTHER_ORG_ID],
+      selectionRejected: true,
+    })
+    const featureRejected = await invoke(buildReq())
+    expect(featureRejected.status).toBe(403)
+    expect(featureRejected.headers.get('set-cookie')).toBeNull()
+
+    mockResolveOrganizationScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: [OTHER_ORG_ID],
+      allowedIds: [OTHER_ORG_ID],
+      selectionRejected: true,
+    })
+    const stale = await invoke(buildReq())
+    expect(stale.status).toBe(422)
+    await expect(stale.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(stale.headers.get('set-cookie')).toBeNull()
+
+    const mismatchOrg = await invoke(buildReq({ ...body, organizationId: OTHER_ORG_ID }))
+    expect(mismatchOrg.status).toBe(403)
+
+    const mismatchTenant = await invoke(buildReq({ ...body, tenantId: OTHER_TENANT_ID }))
+    expect(mismatchTenant.status).toBe(403)
+
+    const invalidOrg = await invoke(buildReq({ ...body, organizationId: '   ' }))
+    expect(invalidOrg.status).toBe(400)
+
+    expect(mockExecute).not.toHaveBeenCalled()
+
+    mockResolveOrganizationScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: OTHER_ORG_ID,
+      filterIds: [OTHER_ORG_ID],
+      allowedIds: [OTHER_ORG_ID],
+    })
+    mockFindOne.mockResolvedValueOnce({
+      id: 'taskId' in body ? TASK_ID : ENTRY_ID,
+      tenantId: TENANT_ID,
+      organizationId: OTHER_ORG_ID,
+      timeProjectId: VISIBLE_PROJECT_ID,
+      staffMemberId: 'member-1',
+      lockedReportId: null,
+    })
+    const okRes = await invoke(buildReq())
+    expect(okRes.status).toBe(200)
+    expect(mockExecute).toHaveBeenCalledWith(
+      expectedCommand,
+      expect.objectContaining({
+        input: expect.objectContaining({ tenantId: TENANT_ID, organizationId: OTHER_ORG_ID }),
+        ctx: expect.objectContaining({
+          selectedOrganizationId: OTHER_ORG_ID,
+          organizationIds: [OTHER_ORG_ID],
+          auth: expect.objectContaining({ orgId: OTHER_ORG_ID, tenantId: TENANT_ID }),
+        }),
+      }),
+    )
   })
 })

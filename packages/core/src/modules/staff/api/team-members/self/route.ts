@@ -4,7 +4,12 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  resolveAuthorizedSelfReadScope,
+  resolveAuthorizedSingleOrgScope,
+  type AuthorizedSelfReadScope,
+} from '../../../lib/authorizedOrgScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -32,23 +37,58 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['staff.leave_requests.send'] },
 }
 
-async function buildContext(
+async function buildReadContext(
   req: Request
-): Promise<{ ctx: CommandRuntimeContext; translate: (key: string, fallback?: string) => string }> {
+): Promise<{
+  container: CommandRuntimeContext['container']
+  resolvedRead: AuthorizedSelfReadScope | null
+}> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
   if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const resolvedRead = resolveAuthorizedSelfReadScope({
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
+  return { container, resolvedRead }
+}
+
+async function buildWriteContext(
+  req: Request
+): Promise<{
+  ctx: CommandRuntimeContext
+  translate: (key: string, fallback?: string) => string
+  resolvedScope: { tenantId: string; organizationId: string }
+}> {
+  const container = await createRequestContainer()
+  const auth = await getAuthFromRequest(req)
+  const { translate } = await resolveTranslations()
+  if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
   const ctx: CommandRuntimeContext = {
     container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    auth: resolved.scopedAuth,
+    organizationScope: resolved.organizationScope,
+    selectedOrganizationId: resolved.organizationId,
+    organizationIds: resolved.organizationIds,
     request: req,
   }
-  return { ctx, translate }
+  return {
+    ctx,
+    translate,
+    resolvedScope: { tenantId: resolved.tenantId, organizationId: resolved.organizationId },
+  }
 }
 
 const selfMemberResponseSchema = z.object({
@@ -66,19 +106,13 @@ const selfMemberResponseSchema = z.object({
 
 export async function GET(req: Request) {
   try {
-    const { ctx } = await buildContext(req)
-    const auth = ctx.auth
-    const organizationScope = ctx.organizationScope
-    const tenantId = organizationScope?.tenantId
-    if (!auth?.sub || !tenantId) return NextResponse.json({ member: null })
-    const allowedIds = organizationScope.allowedIds === null
-      ? null
-      : organizationScope.allowedIds ?? ctx.organizationIds ?? []
-    const selectedId = ctx.selectedOrganizationId
-    const preferredId = selectedId && (allowedIds === null || allowedIds.includes(selectedId)) ? selectedId : null
+    const { container, resolvedRead } = await buildReadContext(req)
+    if (!resolvedRead) return NextResponse.json({ member: null })
+    const { tenantId, preferredOrganizationId: preferredId, allowedOrganizationIds: allowedIds, scopedAuth } = resolvedRead
+    if (!scopedAuth.sub) return NextResponse.json({ member: null })
     const remainingIds = allowedIds?.filter((id) => id !== preferredId) ?? null
-    const em = ctx.container.resolve<EntityManager>('em')
-    const memberFilter = { userId: auth.sub, tenantId, deletedAt: null }
+    const em = container.resolve<EntityManager>('em')
+    const memberFilter = { userId: scopedAuth.sub, tenantId, deletedAt: null }
     const preferred = preferredId ? await findOneWithDecryption(
       em,
       StaffTeamMember,
@@ -106,7 +140,12 @@ export async function GET(req: Request) {
       },
     })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, {
+        status: err.status,
+        ...(err.headers ? { headers: err.headers } : {}),
+      })
+    }
     logger.error('staff.teamMembers.self.load failed', { err })
     return NextResponse.json({ member: null })
   }
@@ -114,25 +153,31 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const { ctx, translate } = await buildContext(req)
+    const { ctx, translate, resolvedScope } = await buildWriteContext(req)
     const auth = ctx.auth
     if (!auth?.sub) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
-    const body = await req.json().catch(() => ({}))
+    const rawBody = await req.json().catch(() => ({}))
+    const body = assertExplicitBodyScopeMatches(rawBody, resolvedScope, translate)
     const parsed = parseScopedCommandInput(staffTeamMemberSelfCreateSchema, body, ctx, translate)
     const em = (ctx.container.resolve('em') as any)
     const existing = await findOneWithDecryption(
       em,
       StaffTeamMember,
-      { userId: auth.sub, deletedAt: null },
+      {
+        userId: auth.sub,
+        tenantId: resolvedScope.tenantId,
+        organizationId: resolvedScope.organizationId,
+        deletedAt: null,
+      },
       undefined,
-      { tenantId: auth.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null },
+      { tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId },
     )
     if (existing) {
       throw new CrudHttpError(409, { error: translate('staff.teamMembers.self.exists', 'Team member profile already exists.') })
     }
 
-    const tenantId = auth.tenantId ?? ''
-    const organizationId = ctx.selectedOrganizationId ?? null
+    const tenantId = resolvedScope.tenantId
+    const organizationId = resolvedScope.organizationId
     const guardResult = await runStaffMutationGuards(
       ctx.container,
       {
@@ -203,7 +248,10 @@ export async function POST(req: Request) {
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, {
+        status: err.status,
+        ...(err.headers ? { headers: err.headers } : {}),
+      })
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -225,6 +273,8 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Team member profile', schema: selfMemberResponseSchema },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
+        { status: 422, description: 'Invalid organization selection', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },
     POST: {
@@ -238,7 +288,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 201, description: 'Team member created', schema: z.object({ id: z.string().uuid().nullable() }) },
         { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'Already exists', schema: z.object({ error: z.string() }) },
+        { status: 422, description: 'Invalid organization selection', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },
   },
