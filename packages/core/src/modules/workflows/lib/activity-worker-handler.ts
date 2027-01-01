@@ -6,7 +6,9 @@
  */
 
 import { emitStepChanged } from './step-state-events'
-import type { InvokeAgentCallSettings } from '../data/activity-config-schemas'
+import { callWebhookRuntimeConfigSchema, type InvokeAgentCallSettings } from '../data/activity-config-schemas'
+import { findDefinitionForInstance } from './find-definition'
+import { findHandTypedSecretHeaders, findLegacyTemplatedSecretHeaders } from './webhook-secret-refs'
 import type { JobContext, JobHandler, QueuedJob } from '@open-mercato/queue'
 import {
   WorkflowActivityJob,
@@ -36,7 +38,7 @@ import type { StepInstanceStatus } from '../data/entities'
 import type { WorkflowIoContract } from '../data/validators'
 import { logWorkflowEvent } from './event-logger'
 import './activity-registry-bootstrap'
-import { createInvokeAgentTriggerGrantError, CallApiRefusalError, SUB_WORKFLOW_SIGNAL_NAME, type ActivityContext } from './activity-executor'
+import { createInvokeAgentTriggerGrantError, CallApiRefusalError, interpolateVariables, SUB_WORKFLOW_SIGNAL_NAME, type ActivityContext } from './activity-executor'
 import { getActivityType, type ActivityExecuteDeps } from './activity-registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { runWithWorkerCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
@@ -205,6 +207,7 @@ export async function executeQueuedActivityJob(
       stepContext: payload.stepContext,
       stepInstanceId: payload.stepInstanceId,
       branchInstanceId: payload.branchInstanceId,
+      transitionId: payload.transitionId,
       userId: payload.userId,
     }
 
@@ -334,6 +337,79 @@ export async function executeQueuedActivityJob(
   }
 }
 
+function readWebhookConfigRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+async function findLegacyQueuedWebhookHeaderTemplates(
+  config: unknown,
+  activityId: string | undefined,
+  context: ActivityContext,
+  deps: ActivityExecuteDeps,
+): Promise<Record<string, string> | undefined> {
+  const record = readWebhookConfigRecord(config)
+  const rawHeaders = readWebhookConfigRecord(record?.headers)
+  if (!record || !rawHeaders || !activityId) return undefined
+  const headers: Record<string, string> = {}
+  for (const [name, value] of Object.entries(rawHeaders)) {
+    if (typeof value !== 'string') return undefined
+    headers[name] = value
+  }
+  const literalHeaders = findHandTypedSecretHeaders(headers, { allowLegacyTemplates: true })
+  if (literalHeaders.length === 0) return undefined
+  const scope = {
+    tenantId: context.workflowInstance.tenantId,
+    organizationId: context.workflowInstance.organizationId,
+  }
+  const definition = await findDefinitionForInstance(deps.em, context.workflowInstance, scope)
+  const definitionRecord = readWebhookConfigRecord(definition?.definition)
+  if (!definitionRecord) return undefined
+  const candidates: unknown[] = Array.isArray(definitionRecord.activities)
+    ? [...definitionRecord.activities]
+    : []
+  const branches: unknown[] = context.transitionId
+    ? (Array.isArray(definitionRecord.transitions) ? definitionRecord.transitions : [])
+    : (Array.isArray(definitionRecord.steps) ? definitionRecord.steps : [])
+  let stepId = context.workflowInstance.currentStepId
+  if (!context.transitionId && context.stepInstanceId) {
+    const step = await findOneWithDecryption(
+      deps.em,
+      StepInstance,
+      { id: context.stepInstanceId, workflowInstanceId: context.workflowInstance.id, ...scope },
+      undefined,
+      scope,
+    )
+    if (!step) return undefined
+    stepId = step.stepId
+  }
+  for (const branch of branches) {
+    const branchRecord = readWebhookConfigRecord(branch)
+    if (!branchRecord) continue
+    if (context.transitionId
+      ? branchRecord.transitionId !== context.transitionId
+      : branchRecord.stepId !== stepId) continue
+    if (Array.isArray(branchRecord.activities)) candidates.push(...branchRecord.activities)
+  }
+  const matches = candidates
+    .map(readWebhookConfigRecord)
+    .filter((activity): activity is Record<string, unknown> => (
+      activity !== null && activity.activityId === activityId && activity.activityType === 'CALL_WEBHOOK'
+    ))
+  if (matches.length !== 1) return undefined
+  const authored = callWebhookRuntimeConfigSchema.safeParse(matches[0]?.config)
+  if (!authored.success) return undefined
+  const legacyHeaders = new Set(findLegacyTemplatedSecretHeaders(authored.data.headers))
+  for (const headerName of literalHeaders) {
+    const template = authored.data.headers?.[headerName]
+    if (!template || !legacyHeaders.has(headerName)) return undefined
+    const expected: unknown = interpolateVariables(template, context.workflowContext, context.workflowInstance)
+    if (expected !== headers[headerName]) return undefined
+  }
+  return authored.data.headers
+}
+
 /**
  * Shared async dispatch through the Activity Registry — the single lookup
  * path for every queue consumer (this handler and the auto-discovered
@@ -342,7 +418,8 @@ export async function executeQueuedActivityJob(
  * place, so callers never need their own side-effect imports.
  */
 export async function executeRegistryActivity(
-  payload: Pick<WorkflowActivityJobActivity, 'activityType' | 'activityConfig' | 'timeoutMs'>,
+  payload: Pick<WorkflowActivityJobActivity, 'activityType' | 'activityConfig' | 'timeoutMs'>
+    & Partial<Pick<WorkflowActivityJobActivity, 'activityId'>>,
   activityContext: ActivityContext,
   deps: ActivityExecuteDeps
 ): Promise<unknown> {
@@ -357,7 +434,14 @@ export async function executeRegistryActivity(
     )
   }
   const runActivity = entry.executeAsync ?? entry.execute
-  return await runActivity(payload.activityConfig, activityContext, { ...deps, timeoutMs: payload.timeoutMs })
+  const webhookHeaderTemplates = payload.activityType === 'CALL_WEBHOOK'
+    ? await findLegacyQueuedWebhookHeaderTemplates(payload.activityConfig, payload.activityId, activityContext, deps)
+    : undefined
+  return await runActivity(payload.activityConfig, activityContext, {
+    ...deps,
+    timeoutMs: payload.timeoutMs,
+    ...(webhookHeaderTemplates ? { webhookHeaderTemplates } : {}),
+  })
 }
 
 /**

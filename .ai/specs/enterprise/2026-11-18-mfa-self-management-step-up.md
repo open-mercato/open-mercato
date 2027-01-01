@@ -34,7 +34,19 @@ Upgrade guidance and the `@pkarw`-approved BC Emergency Security Exception are r
 
 Module unit and route/service integration tests cover missing/invalid sudo, valid-token success, target binding, compulsory first enrollment versus existing factors, provider not invoked after denial, no command dispatch after denial, missing/wrong/expired/replayed OTP, wrong user, immutable destination, rate-limiting abuse bounds, and concurrent confirmation. API Playwright coverage (`TC-SEC-017-mfa-step-up.spec.ts`) exercises setup, sudo rejection and password step-up, OTP rejection/confirmation, recovery rotation and removal.
 
+## MCP key issuance integration (2027-01-01, PR #15124)
+
+Passwordless staff MCP-key issuance reuses the established provider-aware `SudoChallengeModal` through the additive OSS component host `section:ai_assistant.mcp-key.sudo-challenge`; the security module registers its replacement in `widgets/components.ts`. No OSS-to-Enterprise import is introduced. Existing TOTP, email OTP and passkey provider selection, `/api/security/sudo/prepare`, challenge widgets and verification payloads remain on the existing implementation.
+
+The `api_keys.create` target is registered with `challengeMethod: 'mfa'`. Passwordless callers must enroll a method first; a disabled/unavailable target cannot cause unverified issuance. The endpoint still validates target, authenticated user, tenant and organization bindings. Password-authenticated callers keep the existing password-confirmation flow. Closing/unmounting the host aborts pending issuance, and stale challenge callbacks are ignored.
+
+Coverage ships in MCP component/API tests, `SudoChallengeModal.mcp.test.tsx`, `SudoChallengeService.test.ts` and `TC-SEC-MCP-PASSWORDLESS.spec.ts`. The Playwright scenario provisions its own role/user and TOTP factor, removes only that fixture user's password, rejects session-only issuance, exercises the actual provider prepare/verify/key flow and cleans up fixture credentials, keys, sessions and principal records.
+
+This adoption does not reuse or extend the historical self-management exception waiver. PR #15124 has its own pending named-human compatibility record and operator upgrade guidance.
+
 ## Changelog
+
+- 2027-01-01: Reuse the provider-aware step-up flow for passwordless MCP issuance with an MFA-required default target and self-contained integration coverage.
 
 - 2026-12-16: Reconciled onto `main` post-portal-MFA (`#11510`) and secret-hash lookup (`#8987`), preserving portal MFA flows and updating `secretHash` on pending row reuse. Recorded `@pkarw` BC Emergency Security Exception waiver in `upgrade-notes/security-exceptions/2026-12-16-enterprise-mfa-step-up-email-otp.md`.
 - 2026-11-18: Document requested issue #9145 hardening, compatibility impact, migration obligations and security regression matrix.

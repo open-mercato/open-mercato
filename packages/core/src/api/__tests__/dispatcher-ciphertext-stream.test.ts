@@ -88,7 +88,7 @@ describe('API dispatcher streaming ciphertext guard', () => {
     expect(handler).not.toHaveBeenCalled()
   })
 
-  it('allows large multi-chunk multipart uploads to stream to the route handler without deadlocking after prefix scan', async () => {
+  it('allows large valid multi-chunk multipart uploads to stream to the route handler without deadlocking', async () => {
     let receivedBytes = 0
     const handler = jest.fn(async (req: Request) => {
       const reader = req.body?.getReader()
@@ -118,7 +118,17 @@ describe('API dispatcher streaming ciphertext guard', () => {
     })
 
     const chunk = new Uint8Array(32 * 1024).fill(65)
-    const chunks = Array.from({ length: 6 }, () => chunk) // 192 KiB > 64 KiB prefix limit
+    const encoder = new TextEncoder()
+    const separator = String.fromCharCode(13, 10)
+    const prefix = encoder.encode([
+      '------omtest',
+      'Content-Disposition: form-data; name="upload"; filename="file.bin"',
+      '',
+      '',
+    ].join(separator))
+    const suffix = encoder.encode(`${separator}------omtest--${separator}`)
+    const chunks = [prefix, ...Array.from({ length: 6 }, () => chunk), suffix]
+    const totalBytes = chunks.reduce((total, entry) => total + entry.byteLength, 0)
     const req = new NextRequest('http://localhost/api/test/upload', {
       method: 'POST',
       headers: { 'content-type': 'multipart/form-data; boundary=----omtest' },
@@ -129,7 +139,263 @@ describe('API dispatcher streaming ciphertext guard', () => {
 
     const res = await dispatcher.POST(req, { params: Promise.resolve({ slug: ['test', 'upload'] }) })
     expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toEqual({ receivedBytes: 192 * 1024 })
+    await expect(res.json()).resolves.toEqual({ receivedBytes: totalBytes })
     expect(handler).toHaveBeenCalledTimes(1)
   })
+})
+
+
+const ciphertext = 'YWJjZGVmZ2hpamts:dGVzdA==:MTIzNDU2Nzg5MDEyMzQ1Ng==:v1'
+
+async function dispatchBody(
+  handler: (request: NextRequest) => Promise<Response>,
+  contentType: string,
+  chunks: Uint8Array[],
+): Promise<Response> {
+  const dispatcher = createApiDispatcher({
+    bootstrap: jest.fn(),
+    apiRouteFacades: [{
+      moduleId: 'test',
+      kind: 'route-file',
+      path: '/test/guarded',
+      methods: ['POST'],
+      load: async () => ({ metadata: { POST: { requireAuth: false } }, POST: handler }),
+    }],
+  })
+  const request = new NextRequest('http://localhost/api/test/guarded', {
+    method: 'POST',
+    headers: { 'content-type': contentType },
+    body: createChunkedStream(chunks),
+    duplex: 'half',
+  } as RequestInit & { duplex: 'half' })
+  return dispatcher.POST(request, { params: Promise.resolve({ slug: ['test', 'guarded'] }) })
+}
+
+describe('API dispatcher decoded ciphertext boundaries', () => {
+  it('rejects Unicode-escaped JSON strings split across body chunks', async () => {
+    const handler = jest.fn(async () => NextResponse.json({ ok: true }))
+    const encoded = JSON.stringify({ value: ciphertext }).replace(ciphertext, ciphertext.replace(/:/g, '\\u003a'))
+    const encoder = new TextEncoder()
+    const response = await dispatchBody(handler, 'application/json', [
+      encoder.encode(encoded.slice(0, 29)),
+      encoder.encode(encoded.slice(29)),
+    ])
+    expect(response.status).toBe(400)
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('rejects long envelopes split farther apart than the former overlap window', async () => {
+    const handler = jest.fn(async () => NextResponse.json({ ok: true }))
+    const encoded = JSON.stringify({ value: ciphertext.replace('dGVzdA==', 'A'.repeat(4096)) })
+    const encoder = new TextEncoder()
+    const response = await dispatchBody(handler, 'application/json', [
+      encoder.encode(encoded.slice(0, 1200)),
+      encoder.encode(encoded.slice(1200, 2400)),
+      encoder.encode(encoded.slice(2400)),
+    ])
+    expect(response.status).toBe(400)
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('validates decoded JSON read by a handler regardless of its content-type header', async () => {
+    const persisted = jest.fn()
+    const encoder = new TextEncoder()
+    const response = await dispatchBody(async (request) => {
+      const value: unknown = await request.json()
+      persisted(value)
+      return NextResponse.json({ ok: true })
+    }, 'application/octet-stream', [encoder.encode(JSON.stringify({ value: ciphertext }))])
+    expect(response.status).toBe(400)
+    expect(persisted).not.toHaveBeenCalled()
+  })
+
+  it('rejects a later multipart text field after a large file without publishing parsed values', async () => {
+    const persisted = jest.fn()
+    const encoder = new TextEncoder()
+    const boundary = 'MixedCaseBoundary'
+    const metadata = JSON.stringify({ value: ciphertext }).replace(ciphertext, ciphertext.replace(/:/g, '\\u003a'))
+    const response = await dispatchBody(async (request) => {
+      const values = await request.formData()
+      persisted(values.get('metadata'))
+      return NextResponse.json({ ok: true })
+    }, `multipart/form-data; boundary="${boundary}"`, [
+      encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="upload"; filename="file.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+      ...Array.from({ length: 20 }, () => new Uint8Array(64 * 1024).fill(65)),
+      encoder.encode(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n${metadata}\r\n--${boundary}--\r\n`),
+    ])
+    expect(response.status).toBe(400)
+    expect(persisted).not.toHaveBeenCalled()
+  })
+
+  it('preserves native Request copies and allows ciphertext bytes in an uploaded file', async () => {
+    const encoder = new TextEncoder()
+    const boundary = 'NativeCopyBoundary'
+    const response = await dispatchBody(async (request) => {
+      expect(request).toBeInstanceOf(NextRequest)
+      const copied = new Request(request)
+      const values = await copied.formData()
+      const file = values.get('upload')
+      expect(file).toBeInstanceOf(Blob)
+      expect(await (file as Blob).text()).toBe(ciphertext)
+      expect(values.get('metadata')).toBe('ordinary text')
+      return NextResponse.json({ ok: true })
+    }, `multipart/form-data; boundary=${boundary}`, [
+      encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="upload"; filename="file.txt"\r\n\r\n${ciphertext}\r\n--${boundary}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\nordinary text\r\n--${boundary}--\r\n`),
+    ])
+    expect(response.status).toBe(200)
+  })
+
+  it('does not interpret filename-like text inside a field name as an uploaded file', async () => {
+    const encoder = new TextEncoder()
+    const boundary = 'FieldNameBoundary'
+    const response = await dispatchBody(async (request) => {
+      await request.formData()
+      return NextResponse.json({ ok: true })
+    }, `multipart/form-data; boundary=${boundary}`, [
+      encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="metadata; filename=ordinary"\r\n\r\n${ciphertext}\r\n--${boundary}--\r\n`),
+    ])
+    expect(response.status).toBe(400)
+  })
+
+  it('returns the policy rejection even when a route catches the failed body read', async () => {
+    const encoder = new TextEncoder()
+    const boundary = 'CaughtErrorBoundary'
+    const response = await dispatchBody(async (request) => {
+      try {
+        await request.formData()
+      } catch {
+        return NextResponse.json({ ignored: true })
+      }
+      return NextResponse.json({ ok: true })
+    }, `multipart/form-data; boundary=${boundary}`, [
+      encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n${ciphertext}\r\n--${boundary}--\r\n`),
+    ])
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({ code: 'encrypted_payload_input_rejected' })
+  })
+})
+
+
+describe('API dispatcher streaming guard regressions', () => {
+  it('guards native Request copies of JSON bodies with an opaque content type', async () => {
+    const persisted = jest.fn()
+    const encoder = new TextEncoder()
+    const response = await dispatchBody(async (request) => {
+      const value: unknown = await new Request(request).json()
+      persisted(value)
+      return NextResponse.json({ ok: true })
+    }, 'application/octet-stream', [encoder.encode(JSON.stringify({ value: ciphertext }))])
+    expect(response.status).toBe(400)
+    expect(persisted).not.toHaveBeenCalled()
+  })
+
+  it('handles multipart boundaries and suffixes split across individual bytes', async () => {
+    const encoder = new TextEncoder()
+    const boundary = 'SplitBoundary'
+    const separator = String.fromCharCode(13, 10)
+    const body = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="metadata"',
+      '',
+      'ordinary text',
+      `--${boundary}--`,
+      '',
+    ].join(separator)
+    const response = await dispatchBody(async (request) => {
+      expect((await request.formData()).get('metadata')).toBe('ordinary text')
+      return NextResponse.json({ ok: true })
+    }, `multipart/form-data; boundary=${boundary}`, Array.from(encoder.encode(body), (byte) => new Uint8Array([byte])))
+    expect(response.status).toBe(200)
+  })
+
+  it('bounds aggregate multipart text fields rather than only each individual field', async () => {
+    const encoder = new TextEncoder()
+    const boundary = 'BoundedFields'
+    const separator = String.fromCharCode(13, 10)
+    const field = (name: string) => encoder.encode([
+      `--${boundary}`,
+      `Content-Disposition: form-data; name="${name}"`,
+      '',
+      '',
+    ].join(separator))
+    const megabyte = new Uint8Array(1024 * 1024).fill(65)
+    const response = await dispatchBody(async (request) => {
+      await request.formData()
+      return NextResponse.json({ ok: true })
+    }, `multipart/form-data; boundary=${boundary}`, [
+      field('first'), ...Array.from({ length: 9 }, () => megabyte), encoder.encode(separator),
+      field('second'), ...Array.from({ length: 9 }, () => megabyte),
+      encoder.encode(`${separator}--${boundary}--${separator}`),
+    ])
+    expect(response.status).toBe(413)
+  })
+
+  it('keeps large opaque binary bodies streaming without applying the JSON byte limit', async () => {
+    const chunk = new Uint8Array(1024 * 1024).fill(0)
+    const response = await dispatchBody(async (request) => {
+      const reader = new Request(request).body!.getReader()
+      let received = 0
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        received += value.byteLength
+      }
+      return NextResponse.json({ received })
+    }, 'application/octet-stream', Array.from({ length: 18 }, () => chunk))
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ received: 18 * 1024 * 1024 })
+  })
+})
+
+
+it('rejects JSON disguised as multipart even through a native Request copy', async () => {
+  const encoder = new TextEncoder()
+  const persisted = jest.fn()
+  const response = await dispatchBody(async (request) => {
+    const value: unknown = await new Request(request).json()
+    persisted(value)
+    return NextResponse.json({ ok: true })
+  }, 'multipart/form-data; boundary=DeclaredBoundary', [encoder.encode(JSON.stringify({ value: ciphertext }))])
+  expect(response.status).toBe(400)
+  expect(persisted).not.toHaveBeenCalled()
+})
+
+
+it('keeps large FLAC-prefixed opaque binary bodies outside JSON limits', async () => {
+  const encoder = new TextEncoder()
+  const chunk = new Uint8Array(1024 * 1024).fill(0)
+  const response = await dispatchBody(async (request) => {
+    const reader = new Request(request).body!.getReader()
+    let received = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      received += value.byteLength
+    }
+    return NextResponse.json({ received })
+  }, 'application/octet-stream', [encoder.encode('fLaC'), ...Array.from({ length: 18 }, () => chunk)])
+  expect(response.status).toBe(200)
+  await expect(response.json()).resolves.toEqual({ received: 4 + 18 * 1024 * 1024 })
+})
+
+it('accepts a standard empty multipart form', async () => {
+  const encoder = new TextEncoder()
+  const response = await dispatchBody(async (request) => {
+    expect(Array.from((await request.formData()).entries())).toEqual([])
+    return NextResponse.json({ ok: true })
+  }, 'multipart/form-data; boundary=EmptyBoundary', [encoder.encode('--EmptyBoundary--' + String.fromCharCode(13, 10))])
+  expect(response.status).toBe(200)
+})
+
+it('does not treat a closing delimiter inside disguised JSON as an empty form', async () => {
+  const encoder = new TextEncoder()
+  const persisted = jest.fn()
+  const response = await dispatchBody(async (request) => {
+    persisted(await new Request(request).json())
+    return NextResponse.json({ ok: true })
+  }, 'multipart/form-data; boundary=DeclaredBoundary', [
+    encoder.encode(JSON.stringify({ value: ciphertext, marker: '--DeclaredBoundary--' })),
+  ])
+  expect(response.status).toBe(400)
+  expect(persisted).not.toHaveBeenCalled()
 })

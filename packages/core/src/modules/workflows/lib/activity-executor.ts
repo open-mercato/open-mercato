@@ -475,6 +475,8 @@ export async function enqueueActivity(
     )
   }
 
+  if (activity.activityType === 'CALL_WEBHOOK') parseCallWebhookRuntimeConfig(activity.config)
+
   // Interpolate config variables NOW (before queuing) — strict mode is
   // enforced here, at enqueue-time, before the job serializes frozen config.
   const interpolatedConfig = activity.activityType === 'INVOKE_AGENT'
@@ -1049,6 +1051,9 @@ async function executeActivityByType(
   context: ActivityContext,
   signal?: AbortSignal
 ): Promise<any> {
+  const webhookHeaderTemplates = activity.activityType === 'CALL_WEBHOOK'
+    ? parseCallWebhookRuntimeConfig(activity.config).headers
+    : undefined
   const interpolatedConfig =
     activity.activityType === 'INVOKE_AGENT'
       ? await interpolateInvokeAgentConfig(activity, context)
@@ -1152,6 +1157,7 @@ async function executeActivityByType(
     signal,
     timeoutMs: resolveActivityTimeoutMs(activity),
     activityId: activity.activityId,
+    ...(webhookHeaderTemplates ? { webhookHeaderTemplates } : {}),
   })
 }
 
@@ -1651,6 +1657,7 @@ export type CallWebhookDeps = {
   container?: AwilixContainer
   em?: PostgreSqlEntityManager
   grantedFeatures?: readonly string[]
+  headerTemplates?: Record<string, string>
 }
 
 const WEBHOOK_TIMEOUT_MS = 30_000
@@ -1684,19 +1691,50 @@ async function readWebhookResponse(response: Response, signal: AbortSignal): Pro
   }
 }
 
-export async function executeCallWebhook(
-  config: unknown,
-  context: ActivityContext,
-  deps: CallWebhookDeps = {}
-): Promise<any> {
-  const parsed = callWebhookRuntimeConfigSchema.safeParse(config)
+function parseCallWebhookRuntimeConfig(config: unknown, headerTemplates?: Record<string, string>) {
+  const candidate = headerTemplates && config !== null && typeof config === 'object' && !Array.isArray(config)
+    ? { ...config, headers: headerTemplates }
+    : config
+  const parsed = callWebhookRuntimeConfigSchema.safeParse(candidate)
   if (!parsed.success) {
     const issues = parsed.error.issues
       .map((issue) => `${issue.path.join('.') || 'config'}: ${issue.message}`)
       .join('; ')
     throw new Error(`CALL_WEBHOOK config invalid: ${issues}`)
   }
-  const { url, method, headers: rawHeaders, body } = parsed.data
+  return parsed.data
+}
+
+function readCallWebhookHeaders(config: unknown): Record<string, string> {
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) return {}
+  const rawHeaders = (config as Record<string, unknown>).headers
+  if (rawHeaders === undefined) return {}
+  if (rawHeaders === null || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) {
+    throw new Error('[internal] CALL_WEBHOOK headers must be a string record')
+  }
+  const headers: Record<string, string> = {}
+  for (const [name, value] of Object.entries(rawHeaders)) {
+    if (typeof value !== 'string') {
+      throw new Error('[internal] CALL_WEBHOOK header must be a string')
+    }
+    headers[name] = value
+  }
+  return headers
+}
+
+export async function executeCallWebhook(
+  config: unknown,
+  context: ActivityContext,
+  deps: CallWebhookDeps = {}
+): Promise<any> {
+  const { url, method, headers: rawHeaders, body } = parseCallWebhookRuntimeConfig(config, deps.headerTemplates)
+  let headers = readCallWebhookHeaders(config)
+  if (deps.headerTemplates && (
+    Object.keys(headers).length !== Object.keys(deps.headerTemplates).length
+    || Object.keys(headers).some((name) => !Object.prototype.hasOwnProperty.call(deps.headerTemplates, name))
+  )) {
+    throw new Error('[internal] CALL_WEBHOOK headers differ from the authored configuration')
+  }
   const legacyTemplatedHeaders = findLegacyTemplatedSecretHeaders(rawHeaders)
   if (legacyTemplatedHeaders.length > 0) {
     logger.warn('CALL_WEBHOOK uses deprecated non-secret template in sensitive header; migrate to {{secret.<integrationId>.<field>}}', {
@@ -1707,7 +1745,6 @@ export async function executeCallWebhook(
   const hasSecretRef = Object.values(rawHeaders ?? {}).some(
     (value) => typeof value === 'string' && containsSecretRefTemplate(value),
   )
-  let headers = rawHeaders ?? {}
   if (hasSecretRef) {
     let grantedFeatures: readonly string[] | undefined = deps.grantedFeatures
     if (!grantedFeatures && deps.em) {
@@ -1725,8 +1762,10 @@ export async function executeCallWebhook(
     const credentialsService = deps.container
       ? tryResolve<CredentialsResolverLike>(deps.container, 'integrationCredentialsService')
       : null
-    headers = await resolveWebhookSecretHeaderRefs(
-      rawHeaders ?? {},
+    const deferredHeaders = Object.fromEntries(Object.entries(rawHeaders ?? {})
+      .filter(([, value]) => containsSecretRefTemplate(value)))
+    const resolvedHeaders = await resolveWebhookSecretHeaderRefs(
+      deferredHeaders,
       credentialsService,
       {
         tenantId: context.workflowInstance.tenantId,
@@ -1735,6 +1774,17 @@ export async function executeCallWebhook(
       'workflows.call_webhook',
       { targetUrl: url },
     )
+    headers = { ...headers, ...resolvedHeaders }
+  }
+  if (!deps.headerTemplates) {
+    const authoredHeaders = rawHeaders ?? {}
+    for (const headerName of legacyTemplatedHeaders) {
+      const value: unknown = interpolateActivityConfig(authoredHeaders[headerName], context, 'CALL_WEBHOOK')
+      if (typeof value !== 'string') {
+        throw new Error('[internal] CALL_WEBHOOK header template must resolve to a string')
+      }
+      headers[headerName] = value
+    }
   }
 
   const allowPrivate = deps.allowPrivate ?? isAllowPrivateWorkflowWebhookUrlsEnabled()

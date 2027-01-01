@@ -40,6 +40,7 @@ export interface ActivityExecuteDeps {
   signal?: AbortSignal
   timeoutMs?: number
   activityId?: string
+  webhookHeaderTemplates?: Record<string, string>
 }
 
 export interface ActivityTypeEntry<TConfig = unknown> {

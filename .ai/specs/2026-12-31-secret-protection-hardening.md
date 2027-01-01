@@ -10,7 +10,7 @@ Hardens secret handling, tenant encryption boundaries, log redaction, webhook an
 ## Summary of Changes
 
 1. **Encryption Input Boundary & AES-GCM v2 AAD Support**
-   - Added `containsEncryptedPayloadShape` input guard (`@open-mercato/shared/lib/encryption/inputGuard`) enforced in the central API dispatcher (`POST`/`PUT`/`PATCH` JSON and URL-encoded bodies) and `customer_accounts` display-name validator, returning HTTP `400` (`encrypted_payload_input_rejected`) when user input carries an internal AES-GCM ciphertext envelope.
+   - Added `containsEncryptedPayloadShape` input guard (`@open-mercato/shared/lib/encryption/inputGuard`) enforced in the central API dispatcher (`POST`/`PUT`/`PATCH` decoded JSON, URL-encoded bodies, and multipart text fields) and `customer_accounts` display-name validator, returning HTTP `400` (`encrypted_payload_input_rejected`) when user input carries an internal AES-GCM ciphertext envelope.
    - Added `v2` AES-GCM envelope support with canonical AAD (`buildEncryptionAad`) binding ciphertext to `(keyId, entityId, field)`, opt-in for writes via `OM_ENCRYPTION_ENVELOPE_VERSION=v2` and verified on read for all `v2` envelopes while preserving `v1` decryption compatibility.
    - Removed automatic nested double-decryption unwrapping in `TenantDataEncryptionService.decryptFields` and `WidgetDataService`.
 
@@ -62,3 +62,23 @@ Hardens secret handling, tenant encryption boundaries, log redaction, webhook an
 ## Integration Coverage
 
 - Unit and API tests cover AES-GCM v2 AAD, ciphertext input rejection, mandatory encryption maps, deep log redaction, credential audit logging & masking, Tillio drift guard, S3 endpoint lock, webhook write-only headers, workflow `{{secret.*}}` resolution and `CALL_API` secret-route guard, API key CLI and MCP key expiry, derived sign-in `attemptId`, Railway env gitignore/role separation, queue payload encryption defaults, and Data Exit plain-export allowlist & password enforcement.
+
+
+## Correctness follow-up (2027-01-01)
+
+- The input boundary validates decoded JSON values and URL-encoded values, rather than a fixed raw-text overlap. Multipart text fields are inspected throughout the stream with a 16 MiB aggregate text bound; file parts remain streaming and opaque. Empty forms and split MIME delimiters remain supported. JSON objects, arrays and strings sent with an opaque MIME type are validated at the transport boundary so native Request copies cannot skip validation; non-JSON binary bodies continue streaming. Malformed multipart bodies are rejected. The guarded NextRequest retains native cloning and receives the existing trusted authentication and effective-organization context.
+- Maintenance repair inventories registered ORM metadata and resolved live/declared encryption maps, including fields outside the initial secret-table inventory. Tenant/organization-scoped compare-and-swap batches repair nested entity fields, configured custom values and index/custom documents, recompute lookup hashes, and preserve concurrent edits. Missing keys or unsupported nesting fail the action instead of silently recording success. Runtime request-time nested unwrapping remains removed.
+- Stored CALL_WEBHOOK definitions are validated before interpolation. Their URL, body and ordinary-header values keep the existing frozen semantics. A queued legacy sensitive header is accepted only when the instance-pinned, scoped source activity and queued context prove the exact frozen value; missing or changed proof fails closed and requires requeue. New literal-secret authoring remains blocked, and secret references retain grant/destination checks.
+- The MCP dialog exposes the additive optional component host `section:ai_assistant.mcp-key.sudo-challenge` with the established challenge/result contract. It cancels pending key issuance and rejects late callbacks. Provider-specific implementation and prerequisites are documented in the Enterprise step-up specification.
+
+### Follow-up coverage
+
+- `packages/core/src/api/__tests__/dispatcher-ciphertext-stream.test.ts`: decoded/long/chunked JSON, opaque-MIME/native-copy safety, valid/empty/split multipart, late metadata, cumulative text limits, cancellation/error handling and large binary streams.
+- `packages/core/src/modules/entities/upgrades/__tests__/0.12.0-encrypt-legacy-secrets-and-reindex.test.ts`: metadata-based entity repair, CAS concurrency, missing keys, excessive nesting and idempotence. `packages/core/src/__tests__/rule-identifiers-and-encryption-migrations.pg.test.ts` exercises the real EntityManager, customer/hash/custom/document fields, tenant isolation and compact search-token storage; it runs automatically in the existing Docker-capable main CI test job, while timezone shards retain the explicit opt-in.
+- Workflow executor, queue and worker tests exercise the real synchronous/enqueue/dispatch boundaries, frozen-value preservation, literal/mismatched-source refusal, and secret grant/destination checks.
+- The existing MCP component tests exercise optional-provider delegation, unavailable verification, cancellation and stale completions. Enterprise provider/route coverage is listed in its step-up specification.
+
+## Changelog
+
+- 2027-01-01: Complete metadata-based nested-data repair, reuse the optional step-up provider flow, preserve verified stored/queued webhook template behavior, and validate decoded/streamed input with focused regressions. Hosted results remain recorded on PR #15124; this specification does not supply the pending named-human compatibility waiver.
+- 2026-12-31: Specify secret protection and encryption hardening.

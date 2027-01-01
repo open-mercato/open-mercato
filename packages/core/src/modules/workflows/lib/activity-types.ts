@@ -312,6 +312,7 @@ export function registerBuiltinActivityTypes(): void {
       timeoutMs: deps.timeoutMs,
       container: deps.container,
       em: deps.em,
+      ...(deps.webhookHeaderTemplates ? { headerTemplates: deps.webhookHeaderTemplates } : {}),
     }),
     async: { capable: true },
     mock: (config) => {

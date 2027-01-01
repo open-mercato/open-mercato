@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { randomUUID } from 'node:crypto'
+import { EntitySchema } from '@mikro-orm/core'
 import type { Migration } from '@mikro-orm/migrations'
 import { MikroORM } from '@mikro-orm/postgresql'
 import { Client } from 'pg'
@@ -17,14 +18,18 @@ import { Migration20261231120000_backfill_declared_encryption_maps as DeclaredBa
 import { Migration20251030150038 as CreateQueryIndex } from '../modules/query_index/migrations/Migration20251030150038'
 import { Migration20261208000000_query_index_compact_search_tokens as CompactSearchTokens } from '../modules/query_index/migrations/Migration20261208000000_query_index_compact_search_tokens'
 import { EncryptionMap } from '../modules/entities/data/entities'
-import { buildEncryptionAad, decryptWithAesGcm, encryptWithAesGcm, generateDek, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { buildEncryptionAad, decryptWithAesGcm, encryptWithAesGcm, generateDek, hashForLookup, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import { invalidateSearchTokenStorageModeCache } from '@open-mercato/shared/lib/search/storageMode'
 import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
 import encryptLegacySecretsAndReindex from '../modules/entities/upgrades/0.12.0-encrypt-legacy-secrets-and-reindex'
 
-const describePostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
+const hostedPostgresJob = process.env.GITHUB_ACTIONS === 'true'
+  && process.env.GITHUB_WORKFLOW === 'CI for Main & Release Lines'
+  && process.env.GITHUB_JOB === 'test'
+const describePostgres = process.env.OM_PG_INTEGRATION === '1' || hostedPostgresJob ? describe : describe.skip
 type MigrationClass = { prototype: Migration }
 
 describePostgres('rule identifiers and encryption map upgrades against PostgreSQL', () => {
@@ -262,10 +267,32 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
     await client.query(`alter database module_migrations set search_path to "${testSchema}", public`)
     await client.query(`set search_path to "${testSchema}", public`)
 
+    const customerSchema = new EntitySchema<{
+      id: string
+      tenantId: string
+      organizationId: string
+      displayName: string
+      primaryEmail: string | null
+      primaryEmailHash: string | null
+      updatedAt: Date
+    }>({
+      name: 'CustomerEntity',
+      tableName: 'customer_entities',
+      properties: {
+        id: { type: 'uuid', primary: true },
+        tenantId: { type: 'uuid', fieldName: 'tenant_id' },
+        organizationId: { type: 'uuid', fieldName: 'organization_id' },
+        displayName: { type: 'text', fieldName: 'display_name' },
+        primaryEmail: { type: 'text', fieldName: 'primary_email', nullable: true },
+        primaryEmailHash: { type: 'text', fieldName: 'primary_email_hash', nullable: true },
+        updatedAt: { type: Date, fieldName: 'updated_at' },
+      },
+    })
+
     const orm = await MikroORM.init({
       clientUrl: connectionUrl,
       schema: testSchema,
-      entities: [EncryptionMap],
+      entities: [EncryptionMap, customerSchema],
     })
     const tenant = randomUUID()
     const org = randomUUID()
@@ -308,6 +335,77 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
         'insert into inbox_settings (id, tenant_id, organization_id, webhook_secret) values ($1, $2, $3, $4), ($5, $2, $3, $6)',
         [plainRowId, tenant, org, plaintextSecret, nestedRowId, doubleCipher],
       )
+
+      await client.query(`
+        create table customer_entities (
+          id uuid primary key,
+          tenant_id uuid not null,
+          organization_id uuid not null,
+          display_name text not null,
+          primary_email text,
+          primary_email_hash text,
+          updated_at timestamptz not null default now()
+        );
+        create table custom_field_defs (
+          id uuid primary key default gen_random_uuid(),
+          tenant_id uuid,
+          organization_id uuid,
+          entity_id text not null,
+          key text not null,
+          config_json jsonb,
+          is_active boolean not null default true,
+          deleted_at timestamptz
+        );
+        create table custom_field_values (
+          id uuid primary key,
+          tenant_id uuid,
+          organization_id uuid,
+          entity_id text not null,
+          field_key text not null,
+          value_text text,
+          value_multiline text
+        );
+        create table custom_entities_storage (
+          id uuid primary key,
+          tenant_id uuid,
+          organization_id uuid,
+          entity_type text not null,
+          entity_id text not null,
+          doc jsonb not null,
+          updated_at timestamptz not null default now()
+        )
+      `)
+      const customerId = randomUUID()
+      const otherTenant = randomUUID()
+      const otherCustomerId = randomUUID()
+      const customerName = 'Legacy nested customer'
+      const customerEmail = 'legacy-nested@example.test'
+      const nested = (value: string) => encryptWithAesGcm(encryptWithAesGcm(value, dekKey).raw, dekKey).raw
+      const otherCiphertext = nested('Untouched foreign customer')
+      await client.query(
+        'insert into customer_entities (id, tenant_id, organization_id, display_name, primary_email, primary_email_hash) values ($1,$2,$3,$4,$5,$6),($7,$8,$3,$9,null,null)',
+        [customerId, tenant, org, nested(customerName), nested(customerEmail), 'legacy-invalid-hash', otherCustomerId, otherTenant, otherCiphertext],
+      )
+      const customType = 'example:repair_fixture'
+      const customDocumentId = randomUUID()
+      const customValueId = randomUUID()
+      await client.query(
+        `insert into custom_field_defs (tenant_id, organization_id, entity_id, key, config_json) values ($1,$2,$3,'nickname','{"encrypted":true}'::jsonb),($1,$2,$4,'name','{"encrypted":true}'::jsonb),($1,$2,$4,'tags','{"encrypted":true}'::jsonb)`,
+        [tenant, org, 'customers:customer_entity', customType],
+      )
+      await client.query(
+        `insert into custom_field_values (id, tenant_id, organization_id, entity_id, field_key, value_text) values ($1,$2,$3,'customers:customer_entity','nickname',$4)`,
+        [customValueId, tenant, org, nested('Legacy nickname')],
+      )
+      await client.query(
+        'insert into custom_entities_storage (id, tenant_id, organization_id, entity_type, entity_id, doc) values ($1,$2,$3,$4,$1::text,$5::jsonb)',
+        [customDocumentId, tenant, org, customType, JSON.stringify({ name: nested('Custom document'), 'cf:tags': [nested('First tag'), 'plaintext tag'] })],
+      )
+      await client.query(
+        `insert into entity_indexes (id, entity_type, entity_id, tenant_id, organization_id, doc, created_at, updated_at) values (gen_random_uuid(),'customers:customer_entity',$1,$2,$3,$4::jsonb,now(),now())`,
+        [customerId, tenant, org, JSON.stringify({ display_name: nested(customerName), 'cf:nickname': nested('Indexed nickname') })],
+      )
+      registerEntityIds({ customers: { customer_entity: 'customers:customer_entity' }, entities: { encryption_map: 'entities:encryption_map' } })
 
       // Seed excluded entity in entity_indexes + compact smallint search_tokens.
       await client.query(
@@ -353,6 +451,10 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
         {
           id: 'inbox_ops',
           defaultEncryptionMaps: [{ entityId: 'inbox_ops:inbox_settings', fields: [{ field: 'webhook_secret' }] }],
+        } as never,
+        {
+          id: 'customers',
+          defaultEncryptionMaps: [{ entityId: 'customers:customer_entity', fields: [{ field: 'display_name' }, { field: 'primary_email', hashField: 'primary_email_hash' }] }],
         } as never,
       ])
 
@@ -403,6 +505,47 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
       )).rows[0].webhook_secret
       expect(isEncryptedPayloadShape(persistedNested)).toBe(true)
       expect(decryptWithAesGcm(persistedNested, dekKey, { aad })).toBe(nestedPlaintext)
+
+      const customerAad = buildEncryptionAad({ keyId: tenant, entityId: 'customers:customer_entity', field: 'display_name' })
+      const emailAad = buildEncryptionAad({ keyId: tenant, entityId: 'customers:customer_entity', field: 'primary_email' })
+      const repairedCustomer = (await client.query<{ display_name: string; primary_email: string; primary_email_hash: string }>(
+        'select display_name, primary_email, primary_email_hash from customer_entities where id = $1 and tenant_id = $2',
+        [customerId, tenant],
+      )).rows[0]
+      expect(decryptWithAesGcm(repairedCustomer.display_name, dekKey, { aad: customerAad })).toBe(customerName)
+      expect(decryptWithAesGcm(repairedCustomer.primary_email, dekKey, { aad: emailAad })).toBe(customerEmail)
+      expect(repairedCustomer.primary_email_hash).toBe(hashForLookup(customerEmail))
+      expect((await client.query<{ display_name: string }>('select display_name from customer_entities where id = $1', [otherCustomerId])).rows[0].display_name).toBe(otherCiphertext)
+      const repairedValue = (await client.query<{ value_text: string }>(
+        'select value_text from custom_field_values where id = $1 and tenant_id = $2', [customValueId, tenant],
+      )).rows[0].value_text
+      expect(decryptWithAesGcm(repairedValue, dekKey)).toBe('Legacy nickname')
+      const repairedCustomDoc = (await client.query<{ doc: { name: string; 'cf:tags': string[] } }>(
+        'select doc from custom_entities_storage where id = $1 and tenant_id = $2', [customDocumentId, tenant],
+      )).rows[0].doc
+      expect(decryptWithAesGcm(repairedCustomDoc.name, dekKey)).toBe('Custom document')
+      expect(decryptWithAesGcm(repairedCustomDoc['cf:tags'][0], dekKey)).toBe('First tag')
+      expect(repairedCustomDoc['cf:tags'][1]).toBe('plaintext tag')
+      const repairedIndexDoc = (await client.query<{ doc: { display_name: string; 'cf:nickname': string } }>(
+        `select doc from entity_indexes where entity_type = 'customers:customer_entity' and entity_id = $1 and tenant_id = $2`,
+        [customerId, tenant],
+      )).rows[0].doc
+      expect(decryptWithAesGcm(repairedIndexDoc.display_name, dekKey, { aad: customerAad })).toBe(customerName)
+      expect(decryptWithAesGcm(repairedIndexDoc['cf:nickname'], dekKey)).toBe('Indexed nickname')
+      await encryptLegacySecretsAndReindex.run({
+        em,
+        container: realContainer as never,
+        tenantId: tenant,
+        organizationId: null,
+        version: '0.12.0',
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+      } as never)
+      expect((await client.query<{ display_name: string; primary_email: string; primary_email_hash: string }>(
+        'select display_name, primary_email, primary_email_hash from customer_entities where id = $1 and tenant_id = $2',
+        [customerId, tenant],
+      )).rows[0]).toEqual(repairedCustomer)
+      expect((await client.query<{ doc: unknown }>('select doc from custom_entities_storage where id = $1', [customDocumentId])).rows[0].doc).toEqual(repairedCustomDoc)
+      expect((await client.query<{ value_text: string }>('select value_text from custom_field_values where id = $1', [customValueId])).rows[0].value_text).toBe(repairedValue)
 
       // 4. Excluded entity rows purged from BOTH entity_indexes AND compact smallint search_tokens.
       const remainingIdx = (await client.query(

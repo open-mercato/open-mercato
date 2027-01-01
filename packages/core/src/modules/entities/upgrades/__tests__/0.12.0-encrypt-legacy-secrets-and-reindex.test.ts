@@ -5,8 +5,10 @@ import {
   decryptWithAesGcm,
   encryptWithAesGcm,
   generateDek,
+  hashForLookup,
   isEncryptedPayloadShape,
 } from '@open-mercato/shared/lib/encryption/aes'
+import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import encryptLegacySecretsAndReindex from '../0.12.0-encrypt-legacy-secrets-and-reindex'
 
@@ -247,6 +249,142 @@ describe('0.12.0-encrypt-legacy-secrets-and-reindex upgrade action', () => {
     expect(decryptWithAesGcm(row.target_url, dekKey, { aad })).toBe(plaintextUrl)
     expect(row.payload).toBe(payload)
     expect(decryptWithAesGcm(row.payload, dekKey)).toBe(JSON.stringify({ event: 'order.created' }))
+  })
+
+  it('repairs discovered customer fields with scoped CAS retries, idempotence, and fail-closed key/depth boundaries', async () => {
+    const dekKey = generateDek()
+    const tenantId = '11111111-1111-4111-8111-111111111114'
+    const organizationId = '22222222-2222-4222-8222-222222222224'
+    const rowId = '33333333-3333-4333-8333-333333333334'
+    const nested = (value: string) => encryptWithAesGcm(encryptWithAesGcm(value, dekKey).raw, dekKey).raw
+    const foreignCiphertext = nested('Other tenant')
+    const row: Record<string, unknown> = {
+      id: rowId,
+      tenant_id: tenantId,
+      organization_id: organizationId,
+      display_name: nested('Before edit'),
+      primary_email: nested('person@example.test'),
+      primary_email_hash: 'old-hash',
+      updated_at: '2026-01-01T00:00:00Z',
+    }
+    const foreignRow = { ...row, id: 'foreign-row', tenant_id: 'other-tenant', display_name: foreignCiphertext }
+    let conflictRaised = false
+    const updates: Array<Record<string, unknown>> = []
+    const metadata = {
+      className: 'CustomerEntity',
+      name: 'CustomerEntity',
+      tableName: 'customer_entities',
+      properties: {
+        id: { name: 'id', fieldNames: ['id'] },
+        tenantId: { name: 'tenantId', fieldNames: ['tenant_id'] },
+        organizationId: { name: 'organizationId', fieldNames: ['organization_id'] },
+        displayName: { name: 'displayName', fieldNames: ['display_name'] },
+        primaryEmail: { name: 'primaryEmail', fieldNames: ['primary_email'] },
+        primaryEmailHash: { name: 'primaryEmailHash', fieldNames: ['primary_email_hash'] },
+        updatedAt: { name: 'updatedAt', fieldNames: ['updated_at'] },
+      },
+    }
+    const execute = jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('information_schema.tables')) return [{ exists: params[0] === 'customer_entities' }]
+      if (sql.includes('information_schema.columns')) {
+        return Object.keys(row).map((column_name) => ({ column_name, data_type: column_name === 'updated_at' ? 'timestamp with time zone' : 'text' }))
+      }
+      if (sql.startsWith('select ') && sql.includes('from "customer_entities"')) {
+        expect(params).toContain(tenantId)
+        return [row, foreignRow]
+          .filter((candidate) => sql.includes('where id = ?')
+            ? candidate.id === params[0] && candidate.tenant_id === params[1]
+            : candidate.tenant_id === params[0])
+          .map((candidate) => ({ ...candidate }))
+      }
+      if (sql.startsWith('update "customer_entities"')) {
+        expect(sql).toContain('organization_id is not distinct from ?')
+        expect(params[4]).toBe(tenantId)
+        expect(params[5]).toBe(organizationId)
+        if (!conflictRaised) {
+          conflictRaised = true
+          row.display_name = nested('Concurrent edit')
+          row.updated_at = '2026-01-01T00:05:00Z'
+          return []
+        }
+        expect(params.slice(-4)).toEqual([
+          row.updated_at,
+          row.display_name,
+          row.primary_email,
+          row.primary_email_hash,
+        ])
+        row.display_name = params[0]
+        row.primary_email = params[1]
+        row.primary_email_hash = params[2]
+        row.updated_at = '2026-01-01T00:10:00Z'
+        updates.push({ ...row })
+        return [{ id: rowId }]
+      }
+      return []
+    })
+    const encryptionService = {
+      getWriteDek: async () => ({ tenantId, key: dekKey, fetchedAt: Date.now() }),
+      getReadDeks: async () => [{ tenantId, key: dekKey, fetchedAt: Date.now() }],
+      getEncryptedFieldNames: async () => ['displayName', 'primary_email'],
+      encryptEntityPayload: async (entityId: string, values: Record<string, unknown>) => {
+        const sealed: Record<string, unknown> = {}
+        for (const [field, value] of Object.entries(values)) {
+          const column = field === 'displayName' ? 'display_name' : field
+          sealed[field] = encryptWithAesGcm(String(value), dekKey, {
+            aad: buildEncryptionAad({ keyId: tenantId, entityId, field: column }),
+          }).raw
+        }
+        sealed.primary_email_hash = hashForLookup(String(values.primary_email))
+        return sealed
+      },
+    }
+    registerEntityIds({ customers: { customer_entity: 'customers:customer_entity' } })
+    registerModules([{
+      id: 'customers',
+      defaultEncryptionMaps: [{ entityId: 'customers:customer_entity', fields: [{ field: 'display_name' }, { field: 'primary_email', hashField: 'primary_email_hash' }] }],
+    } as never])
+    const context = {
+      em: { getMetadata: () => ({ getAll: () => new Map([['CustomerEntity', metadata]]) }), getConnection: () => ({ execute }) },
+      container: {
+        hasRegistration: (key: string) => key === 'tenantEncryptionService',
+        resolve: (key: string) => key === 'tenantEncryptionService' ? encryptionService : undefined,
+      },
+      tenantId,
+      organizationId: null,
+      version: '0.12.0',
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    }
+
+    await encryptLegacySecretsAndReindex.run(context as never)
+
+    expect(updates).toHaveLength(1)
+    const displayAad = buildEncryptionAad({ keyId: tenantId, entityId: 'customers:customer_entity', field: 'display_name' })
+    const emailAad = buildEncryptionAad({ keyId: tenantId, entityId: 'customers:customer_entity', field: 'primary_email' })
+    expect(decryptWithAesGcm(String(row.display_name), dekKey, { aad: displayAad })).toBe('Concurrent edit')
+    expect(decryptWithAesGcm(String(row.primary_email), dekKey, { aad: emailAad })).toBe('person@example.test')
+    expect(row.primary_email_hash).toBe(hashForLookup('person@example.test'))
+    expect(foreignRow.display_name).toBe(foreignCiphertext)
+    expect(decryptWithAesGcm(foreignRow.display_name, dekKey)).toMatch(/:v1$/)
+    const repaired = { ...row }
+
+    await encryptLegacySecretsAndReindex.run(context as never)
+
+    expect(updates).toHaveLength(1)
+    expect(row).toEqual(repaired)
+
+    const missingInnerKey = generateDek()
+    row.display_name = encryptWithAesGcm(encryptWithAesGcm('Unavailable inner key', missingInnerKey).raw, dekKey).raw
+    const unreadable = row.display_name
+    await expect(encryptLegacySecretsAndReindex.run(context as never)).rejects.toThrow(/unavailable inner read key/)
+    expect(row.display_name).toBe(unreadable)
+    expect(updates).toHaveLength(1)
+
+    let excessiveNesting = 'Deep legacy value'
+    for (let layer = 0; layer < 6; layer += 1) excessiveNesting = encryptWithAesGcm(excessiveNesting, dekKey).raw
+    row.display_name = excessiveNesting
+    await expect(encryptLegacySecretsAndReindex.run(context as never)).rejects.toThrow(/supported repair depth/)
+    expect(row.display_name).toBe(excessiveNesting)
+    expect(updates).toHaveLength(1)
   })
 
   it('scrubs default and OM_SEARCH_FIELD_BLOCKLIST secret keys from entity_indexes without hardcoded SQL filters', async () => {

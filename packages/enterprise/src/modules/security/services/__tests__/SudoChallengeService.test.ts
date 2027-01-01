@@ -9,6 +9,7 @@ import {
   type SecurityModuleConfig,
 } from '../../lib/security-config'
 import { SudoChallengeService } from '../SudoChallengeService'
+import { sudoTargets } from '../../security.sudo'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
@@ -301,6 +302,38 @@ describe('SudoChallengeService', () => {
     expect(result.protected).toBe(true)
     expect(configs).toHaveLength(1)
     expect(configs[0].isDeveloperDefault).toBe(true)
+  })
+
+  test('provides an MFA-required MCP key target and binds its token to the actor and scope', async () => {
+    registerSecuritySudoTargetEntries([{ moduleId: 'security', targets: sudoTargets }])
+    const { service, mfaService, mfaVerificationService } = createServiceContext()
+    mfaService.getUserMethods.mockResolvedValue([{ id: 'mfa-1', providerType: 'totp' }] as never)
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const initiated = await service.initiate('user-1', 'api_keys.create', scope)
+    expect(initiated.required).toBe(true)
+    expect(initiated.method).toBe('mfa')
+    expect(initiated.availableMfaMethods).toEqual([{ type: 'totp', label: 'Authenticator app', icon: 'Smartphone' }])
+    await service.prepare(initiated.sessionId!, 'totp', { expectedUserId: 'user-1' })
+    expect(mfaVerificationService.prepareChallenge).toHaveBeenCalled()
+    const verified = await service.verify(initiated.sessionId!, 'totp', { code: '123456' }, {
+      ...scope,
+      expectedUserId: 'user-1',
+      targetIdentifier: 'api_keys.create',
+    })
+    await expect(service.validateToken(verified.sudoToken, 'api_keys.create', { ...scope, expectedUserId: 'user-1' })).resolves.toBe(true)
+    await expect(service.validateToken(verified.sudoToken, 'security.sudo.manage', { ...scope, expectedUserId: 'user-1' })).resolves.toBe(false)
+    await expect(service.validateToken(verified.sudoToken, 'api_keys.create', { ...scope, expectedUserId: 'user-2' })).resolves.toBe(false)
+    await expect(service.validateToken(verified.sudoToken, 'api_keys.create', { ...scope, organizationId: 'org-2' })).resolves.toBe(false)
+  })
+
+  test('does not downgrade passwordless MCP key verification when no MFA method is enrolled', async () => {
+    registerSecuritySudoTargetEntries([{ moduleId: 'security', targets: sudoTargets }])
+    const { service, passwordService } = createServiceContext()
+    await expect(service.initiate('user-1', 'api_keys.create', {
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    })).rejects.toThrow('This sudo target requires MFA, but no MFA methods are configured')
+    expect(passwordService.verifyPassword).not.toHaveBeenCalled()
   })
 
   test('initiates password sudo challenge when no MFA methods exist', async () => {

@@ -2,6 +2,10 @@ import type { SecuritySudoTarget } from './lib/module-security-registry'
 
 export const sudoTargets: SecuritySudoTarget[] = [
   {
+    identifier: 'api_keys.create',
+    challengeMethod: 'mfa',
+  },
+  {
     identifier: 'security.mfa.self.manage',
     challengeMethod: 'auto',
   },

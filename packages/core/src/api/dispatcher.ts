@@ -21,8 +21,6 @@ import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '
 import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
 import {
   ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
-  containsEmbeddedEncryptedPayloadShape,
-  containsEncryptedPayloadShape,
 } from '@open-mercato/shared/lib/encryption/inputGuard'
 import {
   getTelemetryRuntime,
@@ -81,6 +79,8 @@ import {
   ORGANIZATION_OUTSIDE_SCOPE_CODE,
   ORGANIZATION_SELECTION_ADJUSTED_CODE,
 } from '@open-mercato/shared/lib/access/effectiveOrganization'
+
+import { prepareCiphertextInputGuard, type CiphertextInputGuard } from './lib/ciphertext-input'
 
 const logger = createLogger('api')
 const ADMISSION_REJECTED_ROUTE_LABEL = '<admission>'
@@ -1221,174 +1221,44 @@ async function routeAdmittedRequest(
           return NextResponse.json(admission.body, { status: admission.statusCode })
         }
       }
-      if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
-        const rejectCiphertextInput = async () => {
-          void req.body?.cancel().catch(() => undefined)
-          const { t } = await resolveTranslations()
-          return NextResponse.json(
-            {
+      let inputGuard: CiphertextInputGuard | undefined
+      let handlerRequest = req
+      const inputFailureResponse = () => {
+        const failure = inputGuard?.failure()
+        if (!failure) return null
+        void handlerRequest.body?.cancel().catch(() => undefined)
+        return failure === 'too_large'
+          ? NextResponse.json({ error: t('api.errors.payloadTooLarge', 'Payload too large.') }, { status: 413 })
+          : NextResponse.json({
               error: t('api.errors.invalidPayload', 'Invalid payload.'),
-              code: ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
-            },
-            { status: 400 },
-          )
+              ...(failure === 'ciphertext' ? { code: ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE } : {}),
+            }, { status: 400 })
+      }
+      if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+        inputGuard = await prepareCiphertextInputGuard(req)
+        handlerRequest = inputGuard.request()
+        if (handlerRequest !== req) {
+          const sharedHandlerResolution = shareDispatcherAuthResolution(handlerRequest, authResolution)
+          if (!sharedHandlerResolution && isDatabaseRuntimeEnabled() && authResolution.status === 'authenticated' && auth) {
+            attachTrustedAuthContext(handlerRequest, { auth, status: authResolution.status })
+          }
+          const featureContext = getRouteFeatureContext(req)
+          if (featureContext) bindRouteFeatureContext(handlerRequest, featureContext)
         }
-
-        for (const paramValue of new URL(req.url).searchParams.values()) {
-          if (containsEncryptedPayloadShape(paramValue)) {
-            return await rejectCiphertextInput()
-          }
-        }
-
-        const MAX_TEXT_INSPECT_BYTES = 16 * 1024 * 1024
-        const MAX_MULTIPART_FULL_INSPECT_BYTES = 1024 * 1024
-        const MAX_MULTIPART_STREAM_PREFIX_BYTES = 64 * 1024
-        const OVERLAP_CHARS = 512
-
-        const scanBodyStreamForCiphertext = async (
-          clonedReq: Request,
-          maxBytes: number,
-          rejectOnLimit: boolean,
-        ): Promise<'ok' | 'ciphertext' | 'too_large'> => {
-          const stream = clonedReq.body
-          if (!stream) {
-            const textBody = await clonedReq.text()
-            if (Buffer.byteLength(textBody, 'utf8') > maxBytes) {
-              return rejectOnLimit ? 'too_large' : 'ok'
-            }
-            return containsEmbeddedEncryptedPayloadShape(textBody) ? 'ciphertext' : 'ok'
-          }
-          const reader = stream.getReader()
-          const decoder = new TextDecoder('utf-8', { fatal: false })
-          let totalBytes = 0
-          let tail = ''
-          try {
-            for (;;) {
-              const { done, value } = await reader.read()
-              if (done) break
-              if (!value || value.byteLength === 0) continue
-              totalBytes += value.byteLength
-              if (totalBytes > maxBytes) {
-                if (rejectOnLimit) return 'too_large'
-                const remaining = maxBytes - (totalBytes - value.byteLength)
-                const slice = remaining > 0 ? value.subarray(0, remaining) : new Uint8Array(0)
-                if (slice.byteLength > 0) {
-                  const windowText = tail + decoder.decode(slice, { stream: false })
-                  if (containsEmbeddedEncryptedPayloadShape(windowText)) return 'ciphertext'
-                }
-                return 'ok'
-              }
-              const chunkText = decoder.decode(value, { stream: true })
-              const windowText = tail + chunkText
-              if (containsEmbeddedEncryptedPayloadShape(windowText)) {
-                return 'ciphertext'
-              }
-              tail = windowText.length > OVERLAP_CHARS ? windowText.slice(-OVERLAP_CHARS) : windowText
-            }
-            const finalText = tail + decoder.decode()
-            if (containsEmbeddedEncryptedPayloadShape(finalText)) {
-              return 'ciphertext'
-            }
-            return 'ok'
-          } finally {
-            // Do NOT await reader.cancel() on a Request.clone() tee branch: per WHATWG
-            // ReadableStreamDefaultTee, cancel() on one branch blocks until the sibling
-            // branch (req.body) is also cancelled or drained, which deadlocks early
-            // rejection and prefix-only multipart scans. Fire-and-forget marks branch2
-            // cancelled immediately so it buffers zero further chunks.
-            void reader.cancel().catch(() => undefined)
-            try {
-              reader.releaseLock()
-            } catch {
-              // ignore lock release errors
-            }
-          }
-        }
-
-        const cancelOriginalBody = () => {
-          void req.body?.cancel().catch(() => undefined)
-        }
-
-        const contentLengthHeader = req.headers.get('content-length')
-        const contentLength = contentLengthHeader ? Number(contentLengthHeader) : Number.NaN
-        const contentType = (req.headers.get('content-type') ?? '').toLowerCase()
-        if (contentType.includes('multipart/form-data')) {
-          if (Number.isFinite(contentLength) && contentLength >= 0 && contentLength <= MAX_MULTIPART_FULL_INSPECT_BYTES) {
-            try {
-              const formData = await req.clone().formData()
-              for (const entry of formData.values()) {
-                if (typeof entry === 'string' && (containsEncryptedPayloadShape(entry) || containsEmbeddedEncryptedPayloadShape(entry))) {
-                  return await rejectCiphertextInput()
-                }
-              }
-            } catch {
-              // Unreadable multipart bodies are handled by the route handler itself.
-            }
-          } else {
-            // Chunked or large multipart uploads (e.g., streaming file uploads): inspect a
-            // bounded prefix and immediately cancel the cloned reader so the route handler's
-            // own streaming upload limits can run without buffering the entire upload.
-            try {
-              const outcome = await scanBodyStreamForCiphertext(req.clone(), MAX_MULTIPART_STREAM_PREFIX_BYTES, false)
-              if (outcome === 'ciphertext') {
-                return await rejectCiphertextInput()
-              }
-            } catch {
-              // Let the route handler report unreadable multipart streams.
-            }
-          }
-        } else if (contentType.includes('application/x-www-form-urlencoded')) {
-          if (Number.isFinite(contentLength) && contentLength > MAX_TEXT_INSPECT_BYTES) {
-            const { t } = await resolveTranslations()
-            return NextResponse.json(
-              { error: t('api.errors.payloadTooLarge', 'Payload too large.') },
-              { status: 413 },
-            )
-          }
-          try {
-            const outcome = await scanBodyStreamForCiphertext(req.clone(), MAX_TEXT_INSPECT_BYTES, true)
-            if (outcome === 'ciphertext') return await rejectCiphertextInput()
-            if (outcome === 'too_large') {
-              cancelOriginalBody()
-              const { t } = await resolveTranslations()
-              return NextResponse.json(
-                { error: t('api.errors.payloadTooLarge', 'Payload too large.') },
-                { status: 413 },
-              )
-            }
-          } catch {
-            // Ignore unreadable form bodies and let the route handler respond.
-          }
-        } else if (
-          !contentType ||
-          contentType.includes('json') ||
-          contentType.startsWith('text/')
-        ) {
-          if (Number.isFinite(contentLength) && contentLength > MAX_TEXT_INSPECT_BYTES) {
-            const { t } = await resolveTranslations()
-            return NextResponse.json(
-              { error: t('api.errors.payloadTooLarge', 'Payload too large.') },
-              { status: 413 },
-            )
-          }
-          try {
-            const outcome = await scanBodyStreamForCiphertext(req.clone(), MAX_TEXT_INSPECT_BYTES, true)
-            if (outcome === 'ciphertext') return await rejectCiphertextInput()
-            if (outcome === 'too_large') {
-              cancelOriginalBody()
-              const { t } = await resolveTranslations()
-              return NextResponse.json(
-                { error: t('api.errors.payloadTooLarge', 'Payload too large.') },
-                { status: 413 },
-              )
-            }
-          } catch {
-            // Invalid or unreadable body is handled by the route handler itself.
-          }
-        }
+        const rejected = inputFailureResponse()
+        if (rejected) return rejected
       }
       const handlerContext: HandlerContext = { params: match.params, auth, ...verifiedContext }
-      const runHandler = () => runWithCacheTenant(cacheTenantId, () => handler(req, handlerContext))
+      const runHandler = async () => {
+        try {
+          const response = await runWithCacheTenant(cacheTenantId, () => handler(handlerRequest, handlerContext))
+          return inputFailureResponse() ?? response
+        } catch (error) {
+          const rejected = inputFailureResponse()
+          if (rejected) return rejected
+          throw error
+        }
+      }
       const handlerResponse = methodMetadata?.skipModuleResourceUsageTracking !== true
         ? await withModuleResourceUsage(
           {

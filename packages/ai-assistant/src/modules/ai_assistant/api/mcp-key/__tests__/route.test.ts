@@ -275,6 +275,16 @@ describe('POST /api/ai_assistant/mcp-key', () => {
     }
     const ok = await POST(reqWithSudo as any)
     expect(ok.status).toBe(200)
-    expect(validateToken).toHaveBeenCalledWith('valid-sudo', 'api_keys.create', expect.objectContaining({ expectedUserId: 'user-1' }))
+    expect(validateToken).toHaveBeenCalledWith('valid-sudo', 'api_keys.create', {
+      expectedUserId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    })
+    const invalidSudo = await POST({
+      json: async () => ({ name: 'Key' }),
+      headers: new Headers({ 'x-sudo-token': 'wrong-target-or-scope' }),
+    } as never)
+    expect(invalidSudo.status).toBe(403)
+    expect(createApiKeyMock).toHaveBeenCalledTimes(1)
   })
 })
