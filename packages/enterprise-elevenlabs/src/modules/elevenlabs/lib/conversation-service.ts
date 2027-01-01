@@ -388,29 +388,32 @@ export async function declineConversation(container: ServiceResolver, conversati
  * post-call fallback is scheduled; the post-call webhook (Phase 4) settles outcome and transcript.
  */
 export async function reportClientEnded(container: ServiceResolver, conversation: ElevenLabsConversation): Promise<{ ok: boolean; status: ElevenLabsConversationStatus }> {
-  if (conversation.status === 'ending') return { ok: true, status: 'ending' }
-  let result: TransitionConversationResult
-  try {
-    result = await transitionConversation(container, {
-      ...scopeOf(conversation),
-      to: 'ending',
-      from: ['in_progress'],
-      endedAt: new Date(),
-    })
-  } catch (error) {
-    if (isInvalidTransitionError(error)) return { ok: false, status: conversation.status }
-    throw error
-  }
-  if (result.changed) {
-    await reportRunProgress(container, conversation.agentRunId, buildCallPhaseProgress('ending', conversation.id))
+  if (conversation.status !== 'ending') {
+    let result: TransitionConversationResult
     try {
-      await getConversationJobEnqueuer().enqueuePostCallFallback(
-        { tenantId: conversation.tenantId, organizationId: conversation.organizationId, conversationId: conversation.id },
-        ELEVENLABS_POST_CALL_FALLBACK_DELAY_MS,
-      )
+      result = await transitionConversation(container, {
+        ...scopeOf(conversation),
+        to: 'ending',
+        from: ['in_progress'],
+        endedAt: new Date(),
+      })
     } catch (error) {
-      reportFailure(error, 'elevenlabs.post_call_fallback_enqueue_failed', { conversationId: conversation.id })
+      if (isInvalidTransitionError(error)) return { ok: false, status: conversation.status }
+      throw error
     }
+    if (result.changed) {
+      await reportRunProgress(container, conversation.agentRunId, buildCallPhaseProgress('ending', conversation.id))
+    }
+  }
+  const elapsedMs = conversation.endedAt ? Math.max(0, Date.now() - conversation.endedAt.getTime()) : 0
+  try {
+    await getConversationJobEnqueuer().enqueuePostCallFallback(
+      { tenantId: conversation.tenantId, organizationId: conversation.organizationId, conversationId: conversation.id },
+      Math.max(0, ELEVENLABS_POST_CALL_FALLBACK_DELAY_MS - elapsedMs),
+    )
+  } catch (error) {
+    reportFailure(error, 'elevenlabs.post_call_fallback_enqueue_failed', { conversationId: conversation.id })
+    throw error
   }
   return { ok: true, status: 'ending' }
 }

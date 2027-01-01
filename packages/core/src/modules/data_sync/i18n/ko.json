@@ -84,6 +84,8 @@
   "data_sync.dashboard.status.running": "실행 중",
   "data_sync.dashboard.title": "동기화 실행",
   "data_sync.errors.integrationDisabled": "연동이 비활성화되어 있습니다",
+  "data_sync.errors.missingRunInput": "이 실행에는 저장된 입력이 없습니다. 통합을 다시 열고 매핑을 확인한 후 다시 가져오세요.",
+  "data_sync.errors.unsupportedDirection": "이 통합은 요청한 동기화 방향을 지원하지 않습니다.",
   "data_sync.integrationTab.columns.actions": "작업",
   "data_sync.integrationTab.columns.lastRun": "마지막 실행",
   "data_sync.integrationTab.columns.value": "값",

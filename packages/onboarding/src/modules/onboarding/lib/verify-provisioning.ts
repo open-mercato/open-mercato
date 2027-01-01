@@ -108,6 +108,68 @@ async function runModuleSetupHook(args: {
   }
 }
 
+async function seedWorkspaceDefaults(
+  tenantContainer: Awaited<ReturnType<typeof createRequestContainer>>,
+  tenantId: string,
+  organizationId: string,
+  activeLease: ProvisioningLease,
+) {
+  const modules = getModules()
+  for (const mod of modules) {
+    if (!mod.setup?.seedDefaults) continue
+    activeLease.assertHeld()
+    await runBestEffortProvisioningStep(`seedDefaults:${mod.id}`, () =>
+      runOnboardingTenant(tenantId, async (seedContainer) => runModuleSetupHook({
+        moduleId: mod.id,
+        phase: 'seedDefaults',
+        slowAfterMs: SEED_DEFAULTS_SLOW_AFTER_MS,
+        run: () => mod.setup!.seedDefaults!({
+          em: seedContainer.resolve('em') as EntityManager,
+          tenantId,
+          organizationId,
+          container: seedContainer,
+          creationSource: 'self-service',
+        }),
+      })),
+    )
+  }
+  await runModuleIntegrationPresets({
+    modules,
+    context: {
+      em: tenantContainer.resolve('em') as EntityManager,
+      tenantId,
+      organizationId,
+      container: tenantContainer,
+      creationSource: 'self-service',
+    },
+    invoke: async (mod) => {
+      throw new Error(
+        `[internal] applyIntegrationPresets (${mod.id}) must never run during self-service onboarding`,
+      )
+    },
+  })
+}
+
+export async function resumeWorkspaceSetup(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  request: OnboardingRequest,
+) {
+  const ids = resolveProvisioningIds(request)
+  if (!ids || request.status !== 'processing' || request.deletedAt || isProvisioningLeaseActive(request.processingStartedAt)) return false
+  const em = container.resolve('em') as EntityManager
+  const service = new OnboardingService(em)
+  const heldSince = await service.updateProvisioningIds(request, ids)
+  if (!heldSince) return false
+  const lease = startProvisioningLeaseHeartbeat(new OnboardingService(em.fork()), request.id, heldSince)
+  let currentLease: Date | null
+  try {
+    await seedWorkspaceDefaults(container, ids.tenantId, ids.organizationId, lease)
+  } finally {
+    currentLease = await lease.release()
+  }
+  return currentLease !== null && service.markCompleted(request, ids, currentLease)
+}
+
 export async function completeProvisionedRequest(request: OnboardingRequest) {
   const ids = resolveProvisioningIds(request)
   if (!ids || isProvisioningLeaseActive(request.processingStartedAt)) return null
@@ -123,12 +185,36 @@ export async function completeProvisionedRequest(request: OnboardingRequest) {
     const current = await service.findById(request.id)
     if (!current || current.tokenHash !== request.tokenHash || current.status !== 'processing'
       || current.deletedAt || isProvisioningLeaseActive(current.processingStartedAt) || current.tenantId !== ids.tenantId || current.organizationId !== ids.organizationId) return null
-    if (!await service.markCompleted(current, ids)) return null
+    if (current.userId !== ids.userId || !await resumeWorkspaceSetup(container, current)) return null
     after(async () => {
       await runDeferredProvisioning({ requestId: current.id, tenantId: ids.tenantId, organizationId: ids.organizationId })
     })
     return ids
   })
+}
+
+async function awaitWorkspaceBinding(em: EntityManager, request: OnboardingRequest) {
+  const service = new OnboardingService(em.fork())
+  for (let attempt = 0; attempt < 20; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    const current = await service.findById(request.id)
+    if (!current || current.deletedAt || current.tokenHash !== request.tokenHash) {
+      return { kind: 'invalid' } as const
+    }
+    if (current.status === 'pending' && current.expiresAt > new Date() && !current.tenantId) {
+      return { kind: 'preparing', tenantId: null, requestId: request.id } as const
+    }
+    if (current.status !== 'completed' && (current.status !== 'processing' || current.expiresAt <= new Date())) {
+      return { kind: 'invalid' } as const
+    }
+    if (!current.tenantId) continue
+    if (!await hasPersistedWorkspace(em, current)) return { kind: 'invalid' } as const
+    if (current.status === 'completed' && current.preparationCompletedAt) {
+      return { kind: 'login', tenantId: current.tenantId } as const
+    }
+    return { kind: 'preparing', tenantId: current.tenantId, requestId: request.id } as const
+  }
+  return { kind: 'preparing', tenantId: null, requestId: request.id } as const
 }
 
 export async function resolveOnboardingVerifyTokenState(
@@ -176,6 +262,7 @@ export async function resolveOnboardingVerifyTokenState(
   const processingStartedAt = request.processingStartedAt?.getTime() ?? 0
   const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - ONBOARDING_PROCESSING_LOCK_MS
   if (processingFresh) {
+    if (!request.tenantId) return awaitWorkspaceBinding(em, request)
     const recovered = await completeProvisionedRequest(request)
     if (recovered) return { kind: 'preparing', tenantId: recovered.tenantId, requestId: request.id }
     return { kind: 'preparing', tenantId: request.tenantId ?? null, requestId: request.id }
@@ -183,6 +270,7 @@ export async function resolveOnboardingVerifyTokenState(
   if (request.status === 'processing' && !processingFresh) {
     const recovered = await completeProvisionedRequest(request)
     if (recovered) return { kind: 'preparing', tenantId: recovered.tenantId, requestId: request.id }
+    if (request.tenantId) return { kind: 'preparing', tenantId: request.tenantId, requestId: request.id }
     await service.resetProcessing(request)
   }
   if (request.status !== 'pending') {
@@ -284,7 +372,8 @@ export async function provisionVerifiedOnboardingRequest(args: {
       const recovered = await completeProvisionedRequest(current)
       if (recovered) return { kind: 'preparing', tenantId: recovered.tenantId, requestId: request.id }
     }
-    return { kind: 'preparing', tenantId: current?.tenantId ?? request.tenantId ?? null, requestId: request.id }
+    if (!current?.tenantId) return awaitWorkspaceBinding(em, request)
+    return { kind: 'preparing', tenantId: current.tenantId, requestId: request.id }
   }
 
   // From here on the request row is written only through lease-guarded native updates.
@@ -402,40 +491,7 @@ export async function provisionVerifiedOnboardingRequest(args: {
         })
       }
 
-      const modules = getModules()
-      for (const mod of modules) {
-        if (!mod.setup?.seedDefaults) continue
-        activeLease.assertHeld()
-        await runBestEffortProvisioningStep(`seedDefaults:${mod.id}`, () =>
-          runOnboardingTenant(resolvedTenantId, async (seedContainer) => runModuleSetupHook({
-            moduleId: mod.id,
-            phase: 'seedDefaults',
-            slowAfterMs: SEED_DEFAULTS_SLOW_AFTER_MS,
-            run: () => mod.setup!.seedDefaults!({
-              em: seedContainer.resolve('em') as EntityManager,
-              tenantId: resolvedTenantId,
-              organizationId: resolvedOrganizationId,
-              container: seedContainer,
-              creationSource: 'self-service',
-            }),
-          })),
-        )
-      }
-      await runModuleIntegrationPresets({
-        modules,
-        context: {
-          em: tenantEm,
-          tenantId: resolvedTenantId,
-          organizationId: resolvedOrganizationId,
-          container: tenantContainer,
-          creationSource: 'self-service',
-        },
-        invoke: async (mod) => {
-          throw new Error(
-            `[internal] applyIntegrationPresets (${mod.id}) must never run during self-service onboarding`,
-          )
-        },
-      })
+      await seedWorkspaceDefaults(tenantContainer, resolvedTenantId, resolvedOrganizationId, activeLease)
       const heldSince = await activeLease.release()
       if (!heldSince) throw new ProvisioningLeaseLostError()
       const completed = await tenantService.markCompleted(current, {
@@ -468,7 +524,7 @@ export async function provisionVerifiedOnboardingRequest(args: {
       module: 'onboarding',
       code: 'onboarding.verify_provisioning_failed',
     })
-    await service.resetProcessing(request, heldSince)
+    if (!resolveProvisioningIds(request)) await service.resetProcessing(request, heldSince)
     return { kind: 'error' }
   }
 }

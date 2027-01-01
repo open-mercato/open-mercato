@@ -13,7 +13,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   },
 }))
 
-import { putTourState } from '../runtime/standalone/api'
+import { fetchGuidedTours, putTourState } from '../runtime/standalone/api'
 import { createTourPersistence, type GuardedRunMutation } from '../runtime/standalone/persistence'
 
 const steps = [{ key: 'a' }, { key: 'b' }, { key: 'c' }]
@@ -111,6 +111,35 @@ describe('tour persistence', () => {
     const outcome = await persistence.save({ tourId: 'workflows.first-run', tourVersion: 1, status: 'in_progress', stepKey: 'b', stepIndex: 1 })
     expect(outcome).toEqual({ kind: 'adopt', state: server })
     expect(apiCallMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops queued progress behind a remote completion and permits a later restart', async () => {
+    const persistence = make()
+    const intent = { tourId: 'workflows.first-run', tourVersion: 1, status: 'in_progress', stepKey: 'a', stepIndex: 0 } as const
+    const server = serverState({ status: 'completed', updatedAt: 'v9' })
+    apiCallMock.mockResolvedValueOnce({ ok: false, status: 409 })
+    fetchTours.mockResolvedValue([listItem(server)])
+    const first = persistence.save(intent)
+    const queued = persistence.save({ ...intent, stepKey: 'b', stepIndex: 1 })
+    await expect(first).resolves.toEqual({ kind: 'adopt', state: server })
+    await expect(queued).resolves.toEqual({ kind: 'adopt', state: server })
+    expect(apiCallMock).toHaveBeenCalledTimes(1)
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { state: serverState() } })
+    await expect(persistence.save(intent)).resolves.toMatchObject({ kind: 'saved' })
+    expect(scopedHeaders[1]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: 'v9' })
+  })
+
+  it('retains the last version when the conflict refresh fails', async () => {
+    const persistence = make()
+    const intent = { tourId: 'workflows.first-run', tourVersion: 1, status: 'in_progress', stepKey: 'a', stepIndex: 0 } as const
+    persistence.remember(serverState({ updatedAt: 'v1' }), intent.tourId)
+    fetchTours.mockImplementation(fetchGuidedTours)
+    apiCallMock.mockResolvedValueOnce({ ok: false, status: 409 }).mockResolvedValueOnce({ ok: false, status: 503 })
+    await expect(persistence.save(intent)).resolves.toEqual({ kind: 'failed' })
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+    apiCallMock.mockResolvedValueOnce({ ok: false, status: 503 })
+    await persistence.save(intent)
+    expect(scopedHeaders).toEqual(Array(2).fill({ [OPTIMISTIC_LOCK_HEADER_NAME]: 'v1' }))
   })
 
   it('reports a failure without retrying on other errors', async () => {

@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { requireRunInput, withRunInput } from '../../../../lib/run-input'
+
 const mockGetAuthFromRequest = jest.fn()
 const mockCreateRequestContainer = jest.fn()
 const mockGetIntegration = jest.fn()
@@ -32,7 +34,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/http/readJsonSafe', () => ({
-  readJsonSafe: jest.fn(async () => ({})),
+  readJsonSafe: jest.fn((request: Request) => request.json()),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -69,8 +71,8 @@ beforeAll(async () => {
   postHandler = routeModule.POST
 })
 
-function callRetry() {
-  const request = new Request(`http://localhost/api/data_sync/runs/${RUN_ID}/retry`, { method: 'POST' })
+function callRetry(fromBeginning = false) {
+  const request = new Request(`http://localhost/api/data_sync/runs/${RUN_ID}/retry`, { method: 'POST', body: JSON.stringify({ fromBeginning }) })
   return postHandler(request, { params: { id: RUN_ID } } as never)
 }
 
@@ -105,12 +107,79 @@ describe('data_sync retry route — integration state', () => {
       providerKey: 'excel',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
       runParameters: [],
     })
     mockStartDataSyncRun.mockResolvedValue({
       run: { id: '44444444-4444-4444-8444-444444444444' },
       progressJob: null,
     })
+  })
+
+  const provider = requireRunInput({
+    providerKey: 'excel', runMode: 'provider', direction: 'import',
+    supportedEntities: ['customers.person'], streamImport: jest.fn(), getMapping: jest.fn(),
+  })
+
+  it('refuses to queue a retry after the provider has been unregistered', async () => {
+    mockIntegrationStateService.isEnabled.mockResolvedValue(true)
+    mockGetDataSyncAdapter.mockReturnValueOnce(undefined)
+    const response = await callRetry()
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'unsupportedDirection' })
+    expect(mockStartDataSyncRun).not.toHaveBeenCalled()
+  })
+
+  it('requires remapping when the provider needs a snapshot and the old run lacks one', async () => {
+    mockIntegrationStateService.isEnabled.mockResolvedValue(true)
+    mockGetDataSyncAdapter.mockReturnValueOnce(provider)
+    const response = await callRetry()
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'missingRunInput' })
+    expect(mockStartDataSyncRun).not.toHaveBeenCalled()
+  })
+
+  it('refuses to create a retry when cleanup removed the input before admission took the lock', async () => {
+    mockIntegrationStateService.isEnabled.mockResolvedValue(true)
+    const available = jest.fn().mockResolvedValue(false)
+    mockGetDataSyncAdapter.mockReturnValueOnce(requireRunInput(provider, available))
+    const initialCursor = JSON.stringify({ uploadId: 'original', offset: 0 })
+    mockSyncRunService.getRun.mockResolvedValueOnce({
+      id: RUN_ID, integrationId: 'sync_excel', entityType: 'customers.person', direction: 'import', status: 'failed',
+      parameters: withRunInput(null, {
+        initialCursor, mapping: { entityType: 'customers.person', fields: [], matchStrategy: 'email' },
+      }),
+    })
+    const tx = {}
+    const enqueue = jest.fn()
+    mockStartDataSyncRun.mockImplementationOnce(async ({ onAdmitted }) => {
+      await onAdmitted(tx)
+      enqueue()
+    })
+    const response = await callRetry(true)
+    expect(available).toHaveBeenCalledWith(tx, initialCursor, { tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'missingRunInput' })
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('keeps the original source and mapping with fromBeginning=%s', async (fromBeginning) => {
+    mockIntegrationStateService.isEnabled.mockResolvedValue(true)
+    mockGetDataSyncAdapter.mockReturnValueOnce(provider)
+    const initialCursor = JSON.stringify({ uploadId: 'original', offset: 0 })
+    const cursor = JSON.stringify({ uploadId: 'original', offset: 1 })
+    const parameters = withRunInput(null, {
+      initialCursor,
+      mapping: { entityType: 'customers.person', matchStrategy: 'email', fields: [{ externalField: 'Primary', localField: 'email' }] },
+    })
+    mockSyncRunService.getRun.mockResolvedValueOnce({
+      id: RUN_ID, integrationId: 'sync_excel', entityType: 'customers.person', direction: 'import', status: 'cancelled',
+      cursor, parameters,
+    })
+    const response = await callRetry(fromBeginning)
+    expect(response.status).toBe(201)
+    expect(mockStartDataSyncRun.mock.calls[0][0].input).toMatchObject({ cursor: fromBeginning ? null : cursor, parameters })
+    expect(mockStartDataSyncRun.mock.calls[0][0].input).not.toHaveProperty('resolveCursorOnAdmission')
   })
 
   it.each(['failed', 'cancelled'])('refuses to retry a %s run while its integration is disabled', async (status) => {

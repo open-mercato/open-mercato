@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
   lookup,
   restoreIntegration,
@@ -24,6 +26,44 @@ import {
  * so it never clobbers a shared environment.
  */
 test.describe('TC-GUS-003: GUS REGON fail-open lookup contract', () => {
+  test('status and lookup use the selected organization of a tenant administrator', async ({ request }) => {
+    const actor = await createMultiOrgAdmin(request, {
+      label: 'gus-selection',
+      features: ['gus_regon.lookup', 'integrations.manage', 'integrations.credentials.manage'],
+    })
+    const selected = { token: actor.token, headers: actor.selectedOrgHeaders }
+    try {
+      const credentials = await apiRequest(request, 'PUT', '/api/integrations/gus_regon/credentials', {
+        ...selected, data: { credentials: { environment: 'production', apiKey: '' } },
+      })
+      expect(credentials.status()).toBe(200)
+      for (const isEnabled of [false, true]) {
+        const updated = await apiRequest(request, 'PUT', '/api/integrations/gus_regon/state', {
+          ...selected, data: { isEnabled },
+        })
+        expect(updated.status()).toBe(200)
+        const status = await apiRequest(request, 'GET', '/api/gus_regon/status', selected)
+        expect(status.status()).toBe(200)
+        expect(await status.json()).toMatchObject({
+          enabled: isEnabled, environment: 'production', lookupAvailable: false,
+        })
+      }
+      const result = await apiRequest(request, 'GET', `/api/gus_regon/lookup?nip=${VALID_NIP}`, selected)
+      expect(result.status()).toBe(200)
+      expect(await result.json()).toEqual({ ok: false, reason: 'not_configured' })
+    } finally {
+      try {
+        await withClient(async (client) => {
+          const scope = [actor.tenantId, actor.otherOrgId, 'gus_regon']
+          await client.query('delete from integration_credentials where tenant_id = $1 and organization_id = $2 and integration_id = $3', scope)
+          await client.query('delete from integration_states where tenant_id = $1 and organization_id = $2 and integration_id = $3', scope)
+        })
+      } finally {
+        await actor.cleanup()
+      }
+    }
+  })
+
   test('reports not_configured for a disabled integration and for production without a key', async ({ request }) => {
     const token = await getAuthToken(request, 'superadmin')
     const snapshot = await snapshotIntegration(request, token)

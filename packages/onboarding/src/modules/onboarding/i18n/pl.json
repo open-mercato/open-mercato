@@ -111,6 +111,8 @@
   "onboarding.verify.goToLogin": "Przejdź do logowania",
   "onboarding.verify.invalidTitle": "Link weryfikacyjny jest niedostępny",
   "onboarding.verify.loading": "Aktywowanie obszaru roboczego...",
+  "onboarding.verify.processing": "Konfiguracja już trwa. Sprawdź stan ponownie za kilka sekund.",
+  "onboarding.verify.retry": "Sprawdź ponownie",
   "onboarding.verify.submit": "Aktywuj obszar roboczy",
   "onboarding.verify.subtitle": "Potwierdź swoje dane i ustaw hasło, aby aktywować konto.",
   "onboarding.verify.title": "Dokończ konfigurację obszaru roboczego",

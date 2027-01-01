@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test as base, expect } from '@playwright/test'
 import { z } from 'zod'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createRoleFixture, deleteRoleIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
@@ -22,34 +22,49 @@ const previewFields = {
   pl: ['Nazwa', 'Ilość', 'Cena jednostkowa', '12,3 EUR', 'Źródło wartości szansy sprzedaży', 'Obliczona z pozycji', 'Działanie na pozycji', 'Utworzenie'],
 } as const
 
-test('TC-AI-MCP-CRM-022: localized prices and stale consent on the same deal', async ({ request, page, baseURL }) => {
-  test.skip(resolveIntegrationMcpMutationMode() !== 'approval', 'requires approval mode')
+// Bootstrap the real CLI outside the browser scenario's default timeout.
+const test = base.extend<{ mcp: { admin: string; server: McpHttpServerHandle; secret: string } }>({
+  mcp: [async ({ request }, use, testInfo) => {
+    testInfo.skip(resolveIntegrationMcpMutationMode() !== 'approval', 'requires approval mode')
+    const admin = await getAuthToken(request, 'admin')
+    const roleId = await createRoleFixture(request, admin, { name: `MCP price ${uniqueStamp()}` })
+    let keyId: string | null = null
+    try {
+      await setRoleAclFeatures(request, admin, { roleId, features: REQUESTER_FEATURES, organizations: null })
+      const key = await createServerApiKey(request, admin, roleId)
+      keyId = key.id
+      const server = await startMcpHttpServer(key.secret, { mutationMode: 'approval', useRequestLanguage: true })
+      try {
+        await use({ admin, server, secret: key.secret })
+      } finally {
+        await server.stop()
+      }
+    } finally {
+      await deleteEntityIfExists(request, admin, '/api/api_keys/keys', keyId)
+      await deleteRoleIfExists(request, admin, roleId)
+    }
+  }, { timeout: 220_000 }],
+})
+
+test('TC-AI-MCP-CRM-022: localized prices and stale consent on the same deal', async ({ request, page, baseURL, mcp }) => {
   if (!baseURL) throw new Error('Missing Playwright base URL')
-  const admin = await getAuthToken(request, 'admin')
+  const { admin, server, secret } = mcp
   const title = `MCP price ${uniqueStamp()}`
-  let roleId: string | null = null
-  let keyId: string | null = null
   let proposer: ScopedUserFixture | null = null
   let reviewer: ScopedUserFixture | null = null
   let dealId: string | null = null
-  let server: McpHttpServerHandle | undefined
   const actions: string[] = []
   try {
-    roleId = await createRoleFixture(request, admin, { name: title })
-    await setRoleAclFeatures(request, admin, { roleId, features: REQUESTER_FEATURES, organizations: null })
-    const key = await createServerApiKey(request, admin, roleId)
-    keyId = key.id
     proposer = await createScopedUser(request, admin, { label: 'price-requester', features: REQUESTER_FEATURES })
     const session = await issueSessionToken(request, proposer.token)
     reviewer = await createScopedUser(request, admin, { label: 'price-approver', features: APPROVER_FEATURES })
     dealId = await createDealFixture(request, admin, { title, valueCurrency: 'EUR', status: 'open' })
-    server = await startMcpHttpServer(key.secret, { mutationMode: 'approval', useRequestLanguage: true })
     await loginAsScopedUser(page, reviewer)
 
     // Both proposals review the same unmodified deal. Only the second may be applied.
     for (const locale of ['en', 'pl'] as const) {
       const name = `Service ${locale}`
-      const result = await server.callTool(key.secret, 'customers.manage_deal_line_item', {
+      const result = await server.callTool(secret, 'customers.manage_deal_line_item', {
         _sessionToken: session, action: 'create', dealId, valueMode: 'line_items',
         line: { name, quantity: '2', unitPrice: { amount: '12.30', currencyCode: 'EUR' } },
       }, locale)
@@ -88,13 +103,10 @@ test('TC-AI-MCP-CRM-022: localized prices and stale consent on the same deal', a
       items: [{ id: dealId, value_amount: '24.6', value_currency: 'EUR', value_mode: 'line_items' }],
     })
   } finally {
-    await server?.stop()
     for (const id of actions) await deletePendingActionInDb(id)
     await deleteDeal(request, admin, dealId)
     if (proposer) await deleteSessionKeysInDb([proposer.userId], getTokenScope(admin).tenantId)
     await deleteScopedUser(request, admin, proposer)
     await deleteScopedUser(request, admin, reviewer)
-    await deleteEntityIfExists(request, admin, '/api/api_keys/keys', keyId)
-    await deleteRoleIfExists(request, admin, roleId)
   }
 })

@@ -75,8 +75,6 @@ const DEFAULT_TEST_TIMEOUT_MS = 20_000;
 // the Playwright worker, and cannot fit the default budget.
 const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-MCP-CRM-020-lead-replay.spec.ts': 300_000,
-  // Starts a real MCP HTTP server and reviews two proposals in a browser with a separate staff account.
-  'packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-MCP-CRM-022-line-approval.spec.ts': 240_000,
   // With manual workers the mail specs bootstrap the app for each queue drain.
   'packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-MCP-CRM-021-mail-delivery.spec.ts': 90_000,
   'packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-ACTIONS-SCOPE-012-transformed-attachments.spec.ts': 120_000,

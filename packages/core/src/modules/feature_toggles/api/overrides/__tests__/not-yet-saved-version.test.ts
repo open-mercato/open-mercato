@@ -32,7 +32,7 @@ type OverrideRow = {
   updatedAt: Date
 }
 
-const toggle = { id: TOGGLE_ID, identifier: 'checkout.beta' }
+const toggle = { id: TOGGLE_ID, identifier: 'checkout.beta', type: 'string' }
 
 const state: {
   committed: OverrideRow | null
@@ -68,6 +68,11 @@ function uniqueViolation(constraint: string): Error {
 }
 
 const mockEm = {
+  async transactional<Result>(work: (manager: unknown) => Promise<Result>) {
+    const result = await work(this)
+    await this.flush()
+    return result
+  },
   findOne: jest.fn(async (entity: unknown) => {
     if (entity === FeatureToggle) return toggle
     if (entity !== FeatureToggleOverride) return null
