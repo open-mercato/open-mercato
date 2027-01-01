@@ -30,8 +30,11 @@ jest.mock('@open-mercato/core/modules/attachments/data/entities', () => ({
   AttachmentPartition: class AttachmentPartition {},
 }))
 
+const ATT_LOGO_ID = '11111111-1111-4111-8111-111111111111'
+const GLOBAL_LOGO_ID = '22222222-2222-4222-8222-222222222222'
+
 const scopedLogo = {
-  id: 'att-logo',
+  id: ATT_LOGO_ID,
   mimeType: 'image/png',
   partitionCode: 'privateAttachments',
   storagePath: 'stored/logo.png',
@@ -44,8 +47,8 @@ let partitionIsPublic = false
 
 const mockEm = {
   findOne: jest.fn(async (_entity: unknown, where: { id?: string; code?: string }) => {
-    if (where.id === 'att-logo') return scopedLogo
-    if (where.id === 'global-logo') {
+    if (where.id === ATT_LOGO_ID) return scopedLogo
+    if (where.id === GLOBAL_LOGO_ID) {
       return { ...scopedLogo, id: where.id, tenantId: null, organizationId: null }
     }
     if (where.code) return { code: where.code, isPublic: partitionIsPublic }
@@ -98,11 +101,11 @@ describe('attachments image route for an anonymous visitor', () => {
   ])('enforces the anonymous budget with trusted proxy depth $depth', async ({ depth, key, limit }) => {
     mockRateLimiter.trustProxyDepth = depth
     mockRateLimiter.consume.mockResolvedValueOnce({ allowed: false, remainingPoints: 0, msBeforeNext: 1500 })
-    const request = new Request('http://localhost/api/attachments/image/global-logo?width=320', {
+    const request = new Request(`http://localhost/api/attachments/image/${GLOBAL_LOGO_ID}?width=320`, {
       headers: { 'x-forwarded-for': '192.0.2.10' },
     }) as Parameters<ImageRoute['GET']>[0]
 
-    const response = await GET(request, { params: Promise.resolve({ id: 'global-logo' }) })
+    const response = await GET(request, { params: Promise.resolve({ id: GLOBAL_LOGO_ID }) })
 
     expect(response.status).toBe(429)
     expect(response.headers.get('Retry-After')).toBe('2')
@@ -117,11 +120,11 @@ describe('attachments image route for an anonymous visitor', () => {
     jest.mocked(getAuthFromRequest).mockResolvedValueOnce({ sub: 'reader', tenantId: 'tenant-1', orgId: 'org-1' })
     mockRateLimiter.trustProxyDepth = 1
     mockRateLimiter.consume.mockResolvedValueOnce({ allowed: false, remainingPoints: 0, msBeforeNext: 1000 })
-    const request = new Request('http://localhost/api/attachments/image/att-logo', {
+    const request = new Request(`http://localhost/api/attachments/image/${ATT_LOGO_ID}`, {
       headers: { 'x-forwarded-for': '192.0.2.10' },
     }) as Parameters<ImageRoute['GET']>[0]
 
-    const response = await GET(request, { params: Promise.resolve({ id: 'att-logo' }) })
+    const response = await GET(request, { params: Promise.resolve({ id: ATT_LOGO_ID }) })
 
     expect(response.status).toBe(429)
     expect(mockRateLimiter.consume).toHaveBeenCalledWith(
@@ -132,9 +135,9 @@ describe('attachments image route for an anonymous visitor', () => {
 
   it('returns 503 without rendering when the rate limiter is degraded', async () => {
     mockRateLimiter.consume.mockResolvedValueOnce({ allowed: true, degraded: true })
-    const request = new Request('http://localhost/api/attachments/image/global-logo') as Parameters<ImageRoute['GET']>[0]
+    const request = new Request(`http://localhost/api/attachments/image/${GLOBAL_LOGO_ID}`) as Parameters<ImageRoute['GET']>[0]
 
-    const response = await GET(request, { params: Promise.resolve({ id: 'global-logo' }) })
+    const response = await GET(request, { params: Promise.resolve({ id: GLOBAL_LOGO_ID }) })
 
     expect(response.status).toBe(503)
     expect(mockStorageDriverFactory.resolveForPartition).not.toHaveBeenCalled()
@@ -143,9 +146,9 @@ describe('attachments image route for an anonymous visitor', () => {
 
   it('returns 503 without rendering when the rate limiter service is unregistered', async () => {
     registerRateLimiter = false
-    const request = new Request('http://localhost/api/attachments/image/global-logo') as Parameters<ImageRoute['GET']>[0]
+    const request = new Request(`http://localhost/api/attachments/image/${GLOBAL_LOGO_ID}`) as Parameters<ImageRoute['GET']>[0]
 
-    const response = await GET(request, { params: Promise.resolve({ id: 'global-logo' }) })
+    const response = await GET(request, { params: Promise.resolve({ id: GLOBAL_LOGO_ID }) })
 
     expect(response.status).toBe(503)
     expect(mockEm.findOne).not.toHaveBeenCalled()
@@ -163,8 +166,8 @@ describe('attachments image route for an anonymous visitor', () => {
       })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/global-logo') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'global-logo' }) },
+      new Request(`http://localhost/api/attachments/image/${GLOBAL_LOGO_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: GLOBAL_LOGO_ID }) },
     )
 
     expect(response.status).toBe(200)
@@ -178,8 +181,8 @@ describe('attachments image route for an anonymous visitor', () => {
     partitionIsPublic = isPublic
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-logo?width=640') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-logo' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_LOGO_ID}?width=640`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_LOGO_ID }) },
     )
 
     expect(response.status).toBe(401)
@@ -195,8 +198,8 @@ describe('attachments image route for an anonymous visitor', () => {
       })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/global-logo') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'global-logo' }) },
+      new Request(`http://localhost/api/attachments/image/${GLOBAL_LOGO_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: GLOBAL_LOGO_ID }) },
     )
 
     expect(response.status).toBe(422)

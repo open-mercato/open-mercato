@@ -10,12 +10,18 @@ import {
 import type { AgentResultKind } from '../sdk/defineAgent'
 import { hasProposalOptions, normalizeProposalEnvelope } from '../../data/proposalEnvelope'
 import { AgentOutputInvalidError } from './errors'
+import { loadInvokerAcl, resolveInvoker } from '../access/agentInvokeAccess'
 import { withAuditedCommand } from '../identity/agentWriteScope'
 import { resolveRunAgentVersion } from '../trace/definitionHash'
 import type { RunManifestEntryPoint } from '../trace/runManifest'
 import type { DispositionOnResult } from '../disposition/autoApprovalPolicy'
 import type { AgentDispositionReview } from '@open-mercato/core/modules/workflows/lib/agent-disposition-task'
-import type { AgentProposalSource, AgentRunInvokerKind, AgentRunSource } from '../../data/entities'
+import type {
+  AgentProposalSource,
+  AgentRunInvokerKind,
+  AgentRunSource,
+  PersistedRunInputAttachment,
+} from '../../data/entities'
 import type { IntegrityOutcome } from '../guardrails/integrity/summary'
 import type {
   AiAgentCallSettings,
@@ -83,6 +89,12 @@ export type AgentRunCtx = {
    * Runners invoke it inside try/catch: a throwing hook is logged, never fatal.
    */
   onRunPersisted?: (runId: string) => void
+  /**
+   * Set by an interactive caller that wants `agent_orchestrator.run.progress`
+   * events for this run, addressed to `userId` only. Native runner only; not
+   * inherited by delegated sub-agent runs.
+   */
+  progressClientRunId?: string
   /**
    * Marks the whole run tree as production traffic, an eval replay, or a draft
    * dry-run. Threaded into BOTH the AgentRun and any AgentProposal the run
@@ -296,21 +308,14 @@ export async function resolveCallerAcl(
   container: AwilixContainer,
   ctx: AgentRunCtx,
 ): Promise<{ features: string[]; isSuperAdmin: boolean }> {
-  try {
-    const rbac = container.resolve('rbacService') as {
-      loadAcl: (
-        userId: string,
-        scope: { tenantId: string | null; organizationId: string | null },
-      ) => Promise<{ isSuperAdmin: boolean; features: string[] }>
-    }
-    const loaded = await rbac.loadAcl(ctx.userId, {
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-    })
-    return { features: loaded.features ?? [], isSuperAdmin: !!loaded.isSuperAdmin }
-  } catch {
+  const invoker = resolveInvoker(ctx)
+  if (!invoker) {
     return { features: [], isSuperAdmin: false }
   }
+  return loadInvokerAcl(container, invoker, {
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId,
+  })
 }
 
 export async function createRun(
@@ -321,6 +326,8 @@ export async function createRun(
     organizationId: string
     agentId: string
     input: unknown
+    /** Verified attachment provenance for native `__files` runs (encrypted at rest; never raw bytes). */
+    inputAttachments?: PersistedRunInputAttachment[] | null
     /** Nested sub-agent run trace (Phase 4); omit/null for top-level runs. */
     parentRunId?: string | null
     /**

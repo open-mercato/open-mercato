@@ -1,5 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { notFound } from '@open-mercato/shared/lib/crud/errors'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -17,6 +19,19 @@ import {
 export { assertFound } from '@open-mercato/shared/lib/crud/errors'
 export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 export { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+
+export async function ensureOrderStatusWritePermission(
+  ctx: Pick<CommandRuntimeContext, 'auth' | 'container' | 'request'>,
+  scope: { tenantId: string; organizationId: string },
+): Promise<void> {
+  if (!ctx.request) return
+  if (ctx.auth?.sub) {
+    const rbac = ctx.container.resolve<RbacService>('rbacService')
+    if (await rbac.userHasAllFeatures(ctx.auth.sub, ['sales.orders.manage'], scope)) return
+  }
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+}
 
 /** Resource kinds used by the document-aggregate optimistic-lock check. */
 export const SALES_RESOURCE_KIND_CREDIT_MEMO = 'sales.credit.memo'

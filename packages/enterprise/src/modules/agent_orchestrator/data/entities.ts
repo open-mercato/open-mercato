@@ -19,6 +19,17 @@ export type AgentRunStatus = 'running' | 'waiting_external' | 'ok' | 'error' | '
 export const AGENT_RUN_RUNNING_STATUS = 'running' satisfies AgentRunStatus
 export const AGENT_RUN_WAITING_EXTERNAL_STATUS = 'waiting_external' satisfies AgentRunStatus
 
+/** Provenance entry stamped on `agent_runs.input_attachments` (encrypted at rest; plain FK id, no ORM relation). */
+export type PersistedRunInputAttachment = {
+  attachmentId: string
+  as?: string | null
+  fileName: string
+  mimeType: string
+  fileSize: number
+  sha256: string
+  delivery: 'bytes' | 'text'
+}
+
 /** Statuses of a run that has not settled yet: still executing, or parked on an external runtime. */
 export const AGENT_RUN_ACTIVE_STATUSES = [AGENT_RUN_RUNNING_STATUS, AGENT_RUN_WAITING_EXTERNAL_STATUS] as const
 
@@ -112,6 +123,7 @@ export class AgentRun {
   [OptionalProps]?:
     | 'source'
     | 'status'
+    | 'inputAttachments'
     | 'output'
     | 'resultKind'
     | 'agentType'
@@ -421,6 +433,10 @@ export class AgentRun {
   @Property({ name: 'input', type: 'jsonb' })
   input!: unknown
 
+  /** Encrypted attachment provenance for runs invoked with `__files` (FK ids only; never raw bytes or text). */
+  @Property({ name: 'input_attachments', type: 'jsonb', nullable: true })
+  inputAttachments?: PersistedRunInputAttachment[] | null
+
   @Property({ name: 'output', type: 'jsonb', nullable: true })
   output?: unknown | null
 
@@ -667,7 +683,7 @@ export type AgentEvalCaseStatus = 'draft' | 'approved' | 'archived'
 export class AgentEvalCase {
   [OptionalProps]?:
     | 'sourceId' | 'externalKey' | 'name' | 'processType' | 'inputKey' | 'expected' | 'assertions' | 'status'
-    | 'approvedByUserId'
+    | 'approvedByUserId' | 'mocks' | 'mockCount'
     | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
@@ -723,6 +739,14 @@ export class AgentEvalCase {
   /** Assertion keys to apply when this case runs. */
   @Property({ name: 'assertions', type: 'jsonb', nullable: true })
   assertions?: unknown | null
+
+  /** Normalized tool mocks (`lib/eval/caseMocks.ts`); null = the case runs with live tools. */
+  @Property({ name: 'mocks', type: 'jsonb', nullable: true })
+  mocks?: unknown | null
+
+  /** Plaintext mock count, so the list never reads the encrypted `mocks`. */
+  @Property({ name: 'mock_count', type: 'integer', default: 0 })
+  mockCount: number = 0
 
   @Property({ name: 'status', type: 'varchar', length: 20, default: 'draft' })
   status: AgentEvalCaseStatus = 'draft'
@@ -2158,7 +2182,7 @@ export class AgentEvalSetSnapshot {
 @Index({ name: 'agent_eval_suite_runs_release_idx', properties: ['releaseId', 'createdAt'] })
 export class AgentEvalSuiteRun {
   [OptionalProps]?:
-    | 'releaseId' | 'outcome' | 'evalSetVersion' | 'passScore' | 'scoreVariance'
+    | 'releaseId' | 'outcome' | 'evalSetVersion' | 'passScore' | 'minPassScore' | 'scoreVariance'
     | 'safetyRegressions' | 'baselineSuiteRunId' | 'summary' | 'triggeredBy'
     | 'startedAt' | 'finishedAt' | 'errorCount' | 'createdAt' | 'updatedAt'
     | 'evalSetSnapshotId' | 'manifestHash' | 'agentVersion' | 'callSettings'
@@ -2211,6 +2235,10 @@ export class AgentEvalSuiteRun {
   /** Mean over non-errored, non-skipped case runs. Null when nothing was measurable. */
   @Property({ name: 'pass_score', type: 'float', nullable: true })
   passScore?: number | null
+
+  /** Optional minimum pass score threshold (0..1); null disables threshold gating. */
+  @Property({ name: 'min_pass_score', type: 'float', nullable: true })
+  minPassScore?: number | null
 
   /** Null when repeatCount = 1 — variance is only meaningful across trials. */
   @Property({ name: 'score_variance', type: 'float', nullable: true })
@@ -2762,6 +2790,8 @@ export class AgentDefinition {
     | 'maxSteps'
     | 'sampleInput'
     | 'requiredFeatures'
+    | 'acceptedMediaTypes'
+    | 'attachmentLimits'
     | 'createdByUserId'
     | 'publishedByUserId'
     | 'publishedAt'
@@ -2840,6 +2870,12 @@ export class AgentDefinition {
 
   @Property({ name: 'required_features', type: 'jsonb' })
   requiredFeatures: string[] = ['agent_orchestrator.agents.run']
+
+  @Property({ name: 'accepted_media_types', type: 'jsonb', nullable: true })
+  acceptedMediaTypes?: string[] | null
+
+  @Property({ name: 'attachment_limits', type: 'jsonb', nullable: true })
+  attachmentLimits?: Record<string, number> | null
 
   @Property({ name: 'created_by_user_id', type: 'uuid', nullable: true })
   createdByUserId?: string | null

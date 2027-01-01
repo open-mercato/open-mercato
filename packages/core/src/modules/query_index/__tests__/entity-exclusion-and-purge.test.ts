@@ -567,7 +567,7 @@ describe('purgeSearchTokens helper & search-tokens:purge CLI', () => {
     expect(dispose).toHaveBeenCalledTimes(1)
   })
 
-  it('CLI search-tokens:purge --excluded picks up all 31 built-in defaults automatically when env is unset', async () => {
+  it('CLI search-tokens:purge --excluded picks up all 34 built-in defaults automatically when env is unset', async () => {
     delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
     const fakeEm = {} as EntityManager
     const dispose = jest.fn(async () => undefined)
@@ -808,13 +808,14 @@ describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_EN
     'customers:customer_label_assignment',
     'customers:customer_person_company_link',
     'customers:customer_tag_assignment',
-    // Catalog / Sales / Resources M:N join tables (5)
+    // Catalog / Sales / Resources append-only history & M:N join tables (6)
+    'catalog:catalog_price_history_entry',
     'catalog:catalog_product_category_assignment',
     'catalog:catalog_product_tag_assignment',
     'catalog:catalog_product_variant_relation',
     'resources:resources_resource_tag_assignment',
     'sales:sales_document_tag_assignment',
-    // Audit, operational logs, webhooks, tokens, scheduler executions, sync cursors (19)
+    // Audit, operational logs, webhooks, tokens, scheduler executions, sync cursors (21)
     'ai_assistant:ai_agent_run_step',
     'ai_assistant:ai_agent_run_tool_call',
     'ai_assistant:ai_token_usage_event',
@@ -843,8 +844,8 @@ describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_EN
     else process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = originalBlocklist
   })
 
-  it('exports the exact 33 verified default excluded entity types', () => {
-    expect(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES.size).toBe(33)
+  it('exports the exact 34 verified default excluded entity types', () => {
+    expect(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES.size).toBe(34)
     expect(Array.from(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES).sort()).toEqual([...EXPECTED_DEFAULTS].sort())
   })
 
@@ -852,7 +853,7 @@ describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_EN
     ['unset', undefined],
     ['empty string', ''],
     ['whitespace-only', '   ,  '],
-  ])('excludes all 33 default entities and allows ordinary entities when env is %s', (_label, value) => {
+  ])('excludes all 34 default entities and allows ordinary entities when env is %s', (_label, value) => {
     if (value === undefined) delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
     else process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = value
 
@@ -881,7 +882,7 @@ describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_EN
     expect(isQueryIndexEntityExcluded('custom:extra')).toBe(true)
     expect(isQueryIndexEntityExcluded('other:table')).toBe(true)
     expect(isQueryIndexEntityExcluded('customers:customer_entity')).toBe(false)
-    expect(getExcludedQueryIndexEntities()).toHaveLength(35)
+    expect(getExcludedQueryIndexEntities()).toHaveLength(36)
   })
 
   it('supports -module:entity opt-outs alongside additive entries', () => {
@@ -893,6 +894,18 @@ describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_EN
       if (entityType === 'customers:customer_interaction') continue
       expect(isQueryIndexEntityExcluded(entityType)).toBe(true)
     }
+    expect(getExcludedQueryIndexEntities()).toHaveLength(34)
+  })
+
+  it('excludes catalog:catalog_price_history_entry by default and allows opting back in via -catalog:catalog_price_history_entry', () => {
+    delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+    expect(isQueryIndexEntityExcluded('catalog:catalog_price_history_entry')).toBe(true)
+    expect(isTokenExcludedEntityType('catalog:catalog_price_history_entry')).toBe(true)
+
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = '-catalog:catalog_price_history_entry'
+    expect(isQueryIndexEntityExcluded('catalog:catalog_price_history_entry')).toBe(false)
+    expect(isTokenExcludedEntityType('catalog:catalog_price_history_entry')).toBe(false)
+    expect(isQueryIndexEntityExcluded('catalog:catalog_product_category_assignment')).toBe(true)
     expect(getExcludedQueryIndexEntities()).toHaveLength(33)
   })
 

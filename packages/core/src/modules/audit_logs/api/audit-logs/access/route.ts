@@ -156,7 +156,11 @@ export async function GET(req: Request) {
     tenantId: entry.tenantId,
     tenantName: entry.tenantId ? displayMaps.tenants[entry.tenantId] ?? null : null,
     organizationId: entry.organizationId,
-    organizationName: entry.organizationId ? displayMaps.organizations[entry.organizationId] ?? null : null,
+    organizationName: entry.organizationId
+      ? (displayMaps.organizationsByEntry
+          ? displayMaps.organizationsByEntry[entry.id] ?? null
+          : displayMaps.organizations[entry.organizationId] ?? null)
+      : null,
     fields: entry.fieldsJson ?? [],
     context: entry.contextJson,
     createdAt: entry.createdAt?.toISOString?.() ?? entry.createdAt,

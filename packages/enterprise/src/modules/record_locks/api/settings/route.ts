@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -30,7 +31,7 @@ export async function POST(req: Request) {
   const ctxOrResponse = await resolveRecordLocksApiContext(req)
   if (ctxOrResponse instanceof Response) return ctxOrResponse
 
-  const body = await req.json().catch(() => ({}))
+  const body = await readJsonSafe(req, null).catch(() => null)
   const parsed = recordLockSettingsUpsertSchema.safeParse(body)
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid settings payload', details: parsed.error.issues }, { status: 400 })

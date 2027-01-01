@@ -1,11 +1,14 @@
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { runEmailRetryTick, STUCK_HAND_OFF_AFTER_MS } from '../email-retry-tick.worker'
 import { Message, MessageExternalParticipant } from '../../data/entities'
 
+const findOneWithDecryptionMock = jest.fn()
 const findWithDecryptionMock = jest.fn()
 const enqueueMessageEmailJobMock = jest.fn(async () => undefined)
 const emitMessagesEventMock = jest.fn(async () => undefined)
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
 }))
 
@@ -58,6 +61,7 @@ describe('messages email retry tick', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    findOneWithDecryptionMock.mockResolvedValue({ id: 'user-1', isConfirmed: true })
   })
 
   it('selects only due pending participants of its own tenant and organization', async () => {
@@ -288,6 +292,33 @@ describe('messages email retry tick', () => {
         MessageExternalParticipant,
         expect.objectContaining({ id: 'p-1' }),
         expect.objectContaining({ deliveryStatus: 'failed', deliveryError: 'delivery window exceeded' }),
+      )
+    })
+
+    it('fails participants without handing off when the sender is deactivated', async () => {
+      prime([{ id: 'p-1', messageId: 'm-stuck' }], [stuckMessage(11 * 60_000)])
+      findOneWithDecryptionMock.mockResolvedValueOnce(null)
+      const em = makeEm()
+
+      await runEmailRetryTick(em as never, container, scope, now)
+
+      expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+        em,
+        User,
+        { id: 'user-1', tenantId: 'tenant-1', deletedAt: null, isConfirmed: true },
+        { fields: ['id', 'isConfirmed'] },
+        scope,
+      )
+      expect(handOffMock).not.toHaveBeenCalled()
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        MessageExternalParticipant,
+        { messageId: 'm-stuck', ...scope, deliveryStatus: 'pending', id: 'p-1' },
+        { deliveryStatus: 'failed', deliveryError: 'mailbox unavailable', nextAttemptAt: null },
+      )
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        Message,
+        expect.objectContaining({ id: 'm-stuck', ...scope }),
+        expect.objectContaining({ externalEmailError: 'mailbox unavailable' }),
       )
     })
 

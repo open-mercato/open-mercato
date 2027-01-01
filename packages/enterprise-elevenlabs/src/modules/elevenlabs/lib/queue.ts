@@ -51,7 +51,7 @@ export function getElevenLabsQueue(name: ElevenLabsQueueName): Queue<Record<stri
 
 export type ElevenLabsJobEnqueuer = {
   enqueueRingTimeout(job: RingTimeoutJob, delayMs: number): Promise<void>
-  enqueuePostCallFallback(job: PostCallFallbackJob, delayMs: number): Promise<void>
+  enqueuePostCallFallback(job: PostCallFallbackJob, delayMs: number, source?: 'client' | 'timeout'): Promise<void>
   enqueueRunSettlement(job: RunSettlementJob, delayMs: number): Promise<void>
 }
 
@@ -59,8 +59,11 @@ export const defaultElevenLabsJobEnqueuer: ElevenLabsJobEnqueuer = {
   async enqueueRingTimeout(job, delayMs) {
     await getElevenLabsQueue(ELEVENLABS_QUEUES.ringTimeout).enqueue({ ...job }, { delayMs: Math.max(0, delayMs) })
   },
-  async enqueuePostCallFallback(job, delayMs) {
-    await getElevenLabsQueue(ELEVENLABS_QUEUES.postCallFallback).enqueue({ ...job }, { delayMs: Math.max(0, delayMs) })
+  async enqueuePostCallFallback(job, delayMs, source = 'client') {
+    await getElevenLabsQueue(ELEVENLABS_QUEUES.postCallFallback).enqueue({ ...job }, {
+      delayMs: Math.max(0, delayMs),
+      coalesce: { key: `post-call-${source}-${job.conversationId}` },
+    })
   },
   async enqueueRunSettlement(job, delayMs) {
     await getElevenLabsQueue(ELEVENLABS_QUEUES.runSettlement).enqueue({ ...job }, { delayMs: Math.max(0, delayMs) })

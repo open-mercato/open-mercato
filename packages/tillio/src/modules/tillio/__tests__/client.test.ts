@@ -37,6 +37,29 @@ describe('createTillioClient', () => {
     fetchMock.mockReset()
   })
 
+  it('times out a stalled body after receiving headers', async () => {
+    jest.useFakeTimers()
+    try {
+      const response = jsonResponse({})
+      jest.spyOn(response, 'text').mockReturnValue(new Promise<string>(() => undefined))
+      fetchMock.mockResolvedValue(response)
+      const result = expect(client().getPlugins('test_connection')).rejects.toMatchObject({ detail: 'timeout' })
+      await jest.advanceTimersByTimeAsync(16_000)
+      await result
+      expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('cancels the discarded response before retrying', async () => {
+    const retry = jsonResponse({}, 503, { 'retry-after': '0' })
+    const cancel = jest.spyOn(retry.body!, 'cancel')
+    fetchMock.mockResolvedValueOnce(retry).mockResolvedValueOnce(jsonResponse({ plugins: [] }))
+    await client().getPlugins('test_connection')
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
   it('sends the environment identity headers on getPlugins', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ plugins: [] }))
     await client().getPlugins('test_connection')

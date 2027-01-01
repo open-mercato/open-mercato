@@ -23,6 +23,7 @@ const commandSchema = z.object({
 registerCommand({
   id: commandId,
   isUndoable: false,
+  replayAuthorization: { deny: true },
   authorizeReplay: denySudoConfigReplay,
 
   async prepare(rawInput, ctx) {

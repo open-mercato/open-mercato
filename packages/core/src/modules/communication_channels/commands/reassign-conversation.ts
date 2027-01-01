@@ -1,9 +1,19 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { z } from 'zod'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandReplayScopeResolver,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ChannelThreadMapping, CommunicationChannel, ExternalConversation } from '../data/entities'
@@ -31,9 +41,14 @@ const reassignConversationSchema = z.object({
 export type ReassignConversationInput = z.infer<typeof reassignConversationSchema>
 
 type RbacServiceLike = {
-  loadAcl: (
+  loadAcl?: (
     userId: string,
-    scope: { tenantId: string | null; organizationId: string | null },
+    scope: { tenantId: string | null; organizationId: string | null; tenantWide?: boolean },
+  ) => Promise<{ isSuperAdmin: boolean; features: string[] } | null>
+  loadAclWithEntityManager?: (
+    em: unknown,
+    userId: string,
+    scope: { tenantId: string | null; organizationId: string | null; tenantWide?: boolean },
   ) => Promise<{ isSuperAdmin: boolean; features: string[] } | null>
 }
 
@@ -46,14 +61,25 @@ async function resolveActorFeatures(
   ctx: CommandRuntimeContext,
   actorUserId: string | null,
   scope: ReassignConversationInput['scope'],
+  em?: unknown,
 ): Promise<string[]> {
   if (!actorUserId) return []
   try {
     const rbac = ctx.container.resolve('rbacService') as RbacServiceLike
-    const acl = await rbac.loadAcl(actorUserId, {
+    const baseScope = {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId ?? null,
-    })
+    }
+    const resolvedEm = em ?? ctx.transactionalEm
+    const aclScope = {
+      ...baseScope,
+      ...(scope.organizationId == null ? { tenantWide: true } : {}),
+    }
+    const acl = typeof rbac.loadAclWithEntityManager === 'function' && resolvedEm
+      ? await rbac.loadAclWithEntityManager(resolvedEm, actorUserId, aclScope)
+      : typeof rbac.loadAcl === 'function'
+        ? await rbac.loadAcl(actorUserId, aclScope)
+        : null
     return acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch (err) {
     logger.warn('actor ACL lookup failed; denying shared-channel reassignment', { err })
@@ -83,13 +109,14 @@ async function checkChannelAccess(
   ctx: CommandRuntimeContext,
   channel: CommunicationChannel,
   scope: ReassignConversationInput['scope'],
+  em?: unknown,
 ): Promise<string | null> {
   const actorUserId = ctx.auth?.sub ?? null
   try {
     assertCanManageChannel(
       { userId: channel.userId ?? null },
       actorUserId,
-      channel.userId == null ? await resolveActorFeatures(ctx, actorUserId, scope) : [],
+      channel.userId == null ? await resolveActorFeatures(ctx, actorUserId, scope, em) : [],
       'communication_channels.assign',
     )
     return null
@@ -440,6 +467,263 @@ async function executeReassignment(
  * The undo snapshot captures the previous owners of all affected rows. Undo
  * refuses with 409 when a later reassignment has replaced any of those owners.
  */
+function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
+  if (explicitEm && typeof explicitEm === 'object') return explicitEm as EntityManager
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  try {
+    const resolved = tryResolve<EntityManager>(ctx.container, 'em')
+    if (!resolved || typeof resolved !== 'object') return null
+    return typeof resolved.fork === 'function' ? resolved.fork() : resolved
+  } catch (error) {
+    reportTelemetryError(error, { module: 'communication_channels', code: 'communication_channels.replay_em_unavailable' })
+    return null
+  }
+}
+
+function readRedoInput(
+  operation: CommandReplayOperation,
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): ReassignConversationInput | null {
+  if (operation !== 'redo') return null
+  const candidate = input ?? (
+    logEntry.commandPayload && typeof logEntry.commandPayload === 'object' && !Array.isArray(logEntry.commandPayload)
+      ? (logEntry.commandPayload as Record<string, unknown>).__redoInput
+      : null
+  )
+  const parsed = reassignConversationSchema.safeParse(candidate)
+  return parsed.success ? parsed.data : null
+}
+
+function resolveConsistentUuid(values: readonly (string | null | undefined)[]): { ok: true; value: string | null } | { ok: false } {
+  let resolved: string | null = null
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    if (resolved !== null && resolved.toLowerCase() !== trimmed.toLowerCase()) return { ok: false }
+    resolved = trimmed
+  }
+  return { ok: true, value: resolved }
+}
+
+function resolveConsistentNullableUuid(
+  values: readonly (string | null | undefined)[],
+): { ok: true; value: string | null } | { ok: false } {
+  let seen = false
+  let resolved: string | null = null
+  for (const value of values) {
+    if (value === undefined) continue
+    const normalized = value === null ? null : (typeof value === 'string' && value.trim().length > 0 ? value.trim() : null)
+    if (seen) {
+      if (resolved === null && normalized !== null) return { ok: false }
+      if (resolved !== null && normalized === null) return { ok: false }
+      if (resolved !== null && normalized !== null && resolved.toLowerCase() !== normalized.toLowerCase()) {
+        return { ok: false }
+      }
+    }
+    seen = true
+    resolved = normalized
+  }
+  return { ok: true, value: resolved }
+}
+
+async function evaluateReassignConversationReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const actorUserId = typeof ctx.auth?.sub === 'string' ? ctx.auth.sub.trim() : ''
+  if (!actorUserId) return false
+  const em = resolveReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const snapshot = extractSnapshotFromLog(logEntry)
+  const redoInput = readRedoInput(operation, input, logEntry)
+  if (operation === 'redo' && !redoInput) return false
+  if (operation === 'undo' && !snapshot) return false
+
+  const tenantRes = resolveConsistentUuid([
+    redoInput?.scope.tenantId,
+    snapshot?.tenantId,
+    logEntry.tenantId,
+  ])
+  if (!tenantRes.ok || !tenantRes.value) return false
+  const tenantId = tenantRes.value
+
+  const orgRes = resolveConsistentNullableUuid([
+    redoInput ? (redoInput.scope.organizationId ?? null) : undefined,
+    snapshot?.mailbox ? (snapshot.mailbox.organizationId ?? null) : undefined,
+    logEntry.organizationId,
+  ])
+  if (!orgRes.ok) return false
+  const organizationId = orgRes.value
+
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' && ctx.auth.tenantId.trim().length > 0
+    ? ctx.auth.tenantId.trim()
+    : null
+  if (!actorTenantId || actorTenantId !== tenantId) return false
+  try {
+    ensureTenantScope(ctx, tenantId)
+  } catch {
+    return false
+  }
+  if (ctx.organizationScope?.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
+    return false
+  }
+  if (organizationId !== null) {
+    try {
+      ensureOrganizationScope(ctx, organizationId)
+    } catch {
+      return false
+    }
+  } else {
+    const allowedUnrestricted = ctx.organizationScope
+      ? ctx.organizationScope.allowedIds === null
+      : (ctx.auth?.isSuperAdmin === true || (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null) === null)
+    if (!allowedUnrestricted) return false
+  }
+
+  if (redoInput && snapshot?.mailbox && redoInput.threadId.toLowerCase() !== snapshot.mailbox.messageThreadId.toLowerCase()) {
+    return false
+  }
+
+  const dscope = { tenantId, organizationId }
+  const mapping = snapshot
+    ? await findOneWithDecryption(
+        em,
+        ChannelThreadMapping,
+        {
+          id: snapshot.threadMappingId,
+          tenantId,
+          ...(snapshot.mailbox
+            ? {
+                channelId: snapshot.mailbox.channelId,
+                messageThreadId: snapshot.mailbox.messageThreadId,
+                organizationId: snapshot.mailbox.organizationId,
+              }
+            : organizationId !== null
+              ? { organizationId }
+              : {}),
+        },
+        undefined,
+        dscope,
+      )
+    : await findOneWithDecryption(
+        em,
+        ChannelThreadMapping,
+        {
+          messageThreadId: redoInput!.threadId,
+          tenantId,
+          organizationId,
+        },
+        { orderBy: { createdAt: 'asc', id: 'asc' } },
+        dscope,
+      )
+  if (!mapping) return false
+
+  const mappingOrgId = mapping.organizationId ?? null
+  if (mappingOrgId !== null) {
+    if (organizationId !== null && mappingOrgId.toLowerCase() !== organizationId.toLowerCase()) {
+      return false
+    }
+    try {
+      ensureOrganizationScope(ctx, mappingOrgId)
+    } catch {
+      return false
+    }
+  }
+
+  const effectiveOrgId = mappingOrgId ?? organizationId ?? null
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    { id: mapping.channelId, tenantId, ...channelOrgScopeWhere(effectiveOrgId) },
+    undefined,
+    { tenantId, organizationId: effectiveOrgId },
+  )
+  if (!channel) return false
+
+  const denialReason = await checkChannelAccess(
+    ctx,
+    channel,
+    { tenantId, organizationId: effectiveOrgId },
+    em,
+  )
+  return denialReason === null
+}
+
+const authorizeReassignConversationReplay = async (
+  args: CommandReplayAuthorizationArgs<ReassignConversationInput>,
+): Promise<void> => {
+  const allowed = await evaluateReassignConversationReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) {
+    throw new CrudHttpError(404, { error: await resolveThreadNotFoundMessage() })
+  }
+}
+
+const resolveReassignConversationReplayScope: CommandReplayScopeResolver = async ({
+  operation,
+  ctx,
+  logEntry,
+  em: explicitEm,
+}) => {
+  const snapshot = extractSnapshotFromLog(logEntry)
+  const redoInput = readRedoInput(operation, undefined, logEntry)
+  const tenantRes = resolveConsistentUuid([
+    redoInput?.scope.tenantId,
+    snapshot?.tenantId,
+    logEntry.tenantId,
+  ])
+  const orgRes = resolveConsistentNullableUuid([
+    redoInput ? (redoInput.scope.organizationId ?? null) : undefined,
+    snapshot?.mailbox ? (snapshot.mailbox.organizationId ?? null) : undefined,
+    logEntry.organizationId,
+  ])
+  if (!tenantRes.ok || !orgRes.ok) {
+    throw new CrudHttpError(404, { error: await resolveThreadNotFoundMessage() })
+  }
+  const tenantId = tenantRes.value ?? ctx.auth?.tenantId ?? null
+  const em = resolveReplayEm(ctx, explicitEm)
+  const initialOrgId = orgRes.value
+  let mapping: ChannelThreadMapping | null = null
+  if (em && tenantId) {
+    if (snapshot?.threadMappingId) {
+      mapping = await findOneWithDecryption(
+        em,
+        ChannelThreadMapping,
+        { id: snapshot.threadMappingId, tenantId },
+        undefined,
+        { tenantId, organizationId: initialOrgId },
+      )
+    } else if (redoInput?.threadId) {
+      mapping = await findOneWithDecryption(
+        em,
+        ChannelThreadMapping,
+        { messageThreadId: redoInput.threadId, tenantId, organizationId: initialOrgId },
+        { orderBy: { createdAt: 'asc', id: 'asc' } },
+        { tenantId, organizationId: initialOrgId },
+      )
+    }
+  }
+  const resolvedTenantId = mapping?.tenantId ?? tenantId
+  const resolvedOrganizationId = mapping ? (mapping.organizationId ?? null) : initialOrgId
+  return {
+    tenantId: resolvedTenantId,
+    organizationId: resolvedOrganizationId,
+    ...(resolvedOrganizationId === null ? { tenantWide: true } : {}),
+  }
+}
+
 const reassignConversationCommand: CommandHandler<
   ReassignConversationInput,
   ReassignConversationResult
@@ -448,6 +732,11 @@ const reassignConversationCommand: CommandHandler<
   // Explicitly undoable (the bus also infers this from `undo` below, but
   // declaring it keeps undoability from silently dropping under a refactor).
   isUndoable: true,
+  replayAuthorization: {
+    features: ['communication_channels.assign'],
+    resolveScope: resolveReassignConversationReplayScope,
+  },
+  authorizeReplay: authorizeReassignConversationReplay,
   execute: (input, ctx) => executeReassignment(input, ctx),
   // Persist the undo snapshot into the action log. Without this, the command bus
   // mints an undo token (so the UI offers "Undo") but the snapshot returned from

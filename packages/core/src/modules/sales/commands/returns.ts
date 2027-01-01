@@ -674,6 +674,11 @@ function normalizeLinesInput(lines: ReturnCreateInput['lines']): ReturnLineInput
 
 const createReturnCommand: CommandHandler<ReturnCreateInput, { returnId: string }> = {
   id: 'sales.returns.create',
+  replayAuthorization: {
+    selfUndoFeatures: ['sales.returns.create'],
+    undoFeatures: ['sales.returns.manage'],
+    redoFeatures: ['sales.returns.create'],
+  },
   async execute(rawInput, ctx) {
     const input = returnCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
@@ -988,6 +993,7 @@ const createReturnCommand: CommandHandler<ReturnCreateInput, { returnId: string 
 
 const updateReturnCommand: CommandHandler<ReturnUpdateInput, { returnId: string }> = {
   id: 'sales.returns.update',
+  replayAuthorization: { features: ['sales.returns.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = returnUpdateSchema.parse(rawInput ?? {})
     const em = ctx.container.resolve('em') as EntityManager
@@ -1115,6 +1121,10 @@ const updateReturnCommand: CommandHandler<ReturnUpdateInput, { returnId: string 
 
 const deleteReturnCommand: CommandHandler<ReturnDeleteInput, { returnId: string }> = {
   id: 'sales.returns.delete',
+  replayAuthorization: {
+    undoFeatures: ['sales.returns.create'],
+    redoFeatures: ['sales.returns.manage'],
+  },
   async prepare(rawInput, ctx) {
     const parsed = returnDeleteSchema.parse(rawInput ?? {})
     const em = ctx.container.resolve('em') as EntityManager

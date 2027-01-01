@@ -60,6 +60,21 @@ function matchesAudience(item: PolicyRow, audienceFilter: unknown): boolean {
   return audience === audienceFilter
 }
 
+function matchesPolicyQuery(item: PolicyRow, query: Record<string, unknown>): boolean {
+  return Object.entries(query).every(([field, value]) => {
+    if (field === '$or') {
+      return (value as Record<string, unknown>[]).some((branch) => matchesPolicyQuery(item, branch))
+    }
+    if (field === 'audience') {
+      return matchesAudience(item, value)
+    }
+    if (value && typeof value === 'object' && '$in' in value && Array.isArray((value as { $in?: unknown[] }).$in)) {
+      return (value as { $in: unknown[] }).$in.includes(item[field as keyof PolicyRow])
+    }
+    return value === undefined || item[field as keyof PolicyRow] === value
+  })
+}
+
 function createContext() {
   const policies: PolicyRow[] = []
   const users: UserRow[] = []
@@ -140,6 +155,10 @@ function createContext() {
           }
           return true
         })
+      }
+
+      if (entity === MfaEnforcementPolicy) {
+        return policies.filter((row) => matchesPolicyQuery(row, query))
       }
 
       return []
@@ -1065,6 +1084,183 @@ describe('MfaEnforcementService', () => {
 
     const call = em.find.mock.calls.find((entry) => entry[0] === MfaEnforcementPolicy)
     expect(call?.[1]).not.toHaveProperty('tenantId')
+  })
+
+  test('listPolicies restricts a non-superadmin with allowedOrganizationIds to allowed orgs plus tenant-wide rows', async () => {
+    const { service, policies } = createContext()
+    const now = new Date()
+    policies.push(
+      {
+        id: 'tenant-wide',
+        audience: EnforcementAudience.BACKOFFICE,
+        scope: EnforcementScope.TENANT,
+        tenantId: 'tenant-1',
+        organizationId: null,
+        isEnforced: true,
+        allowedMethods: null,
+        enforcementDeadline: null,
+        enforcedBy: 'admin-1',
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+      {
+        id: 'org-1-policy',
+        audience: EnforcementAudience.BACKOFFICE,
+        scope: EnforcementScope.ORGANISATION,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        isEnforced: true,
+        allowedMethods: null,
+        enforcementDeadline: null,
+        enforcedBy: 'admin-1',
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+      {
+        id: 'org-2-policy',
+        audience: EnforcementAudience.BACKOFFICE,
+        scope: EnforcementScope.ORGANISATION,
+        tenantId: 'tenant-1',
+        organizationId: 'org-2',
+        isEnforced: true,
+        allowedMethods: null,
+        enforcementDeadline: null,
+        enforcedBy: 'admin-1',
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+      {
+        id: 'other-tenant-policy',
+        audience: EnforcementAudience.BACKOFFICE,
+        scope: EnforcementScope.TENANT,
+        tenantId: 'tenant-2',
+        organizationId: null,
+        isEnforced: true,
+        allowedMethods: null,
+        enforcementDeadline: null,
+        enforcedBy: 'admin-2',
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+    )
+
+    const restricted = await service.listPolicies(undefined, {
+      tenantId: 'tenant-1',
+      isSuperAdmin: false,
+      allowedOrganizationIds: ['org-1'],
+    })
+    expect(restricted.map((row) => row.id)).toEqual(['tenant-wide', 'org-1-policy'])
+
+    const emptyAllowed = await service.listPolicies(undefined, {
+      tenantId: 'tenant-1',
+      isSuperAdmin: false,
+      allowedOrganizationIds: [],
+    })
+    expect(emptyAllowed.map((row) => row.id)).toEqual(['tenant-wide'])
+
+    const unrestricted = await service.listPolicies(undefined, {
+      tenantId: 'tenant-1',
+      isSuperAdmin: false,
+      allowedOrganizationIds: null,
+    })
+    expect(unrestricted.map((row) => row.id)).toEqual(['tenant-wide', 'org-1-policy', 'org-2-policy'])
+
+    const tenantless = await service.listPolicies(undefined, {
+      tenantId: null,
+      isSuperAdmin: false,
+      allowedOrganizationIds: ['org-1'],
+    })
+    expect(tenantless).toEqual([])
+  })
+
+  test('listPolicies applies organization restrictions independently per audience', async () => {
+    const { service, policies } = createContext()
+    const now = new Date()
+    const makeRow = (id: string, audience: EnforcementAudience, organizationId: string | null) => ({
+      id,
+      audience,
+      scope: organizationId ? EnforcementScope.ORGANISATION : EnforcementScope.TENANT,
+      tenantId: 'tenant-1',
+      organizationId,
+      isEnforced: true,
+      allowedMethods: null,
+      enforcementDeadline: null,
+      enforcedBy: 'admin-1',
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    })
+    policies.push(
+      makeRow('backoffice-tenant', EnforcementAudience.BACKOFFICE, null),
+      makeRow('backoffice-org-1', EnforcementAudience.BACKOFFICE, 'org-1'),
+      makeRow('backoffice-org-2', EnforcementAudience.BACKOFFICE, 'org-2'),
+      makeRow('portal-tenant', EnforcementAudience.PORTAL, null),
+      makeRow('portal-org-1', EnforcementAudience.PORTAL, 'org-1'),
+      makeRow('portal-org-2', EnforcementAudience.PORTAL, 'org-2'),
+      makeRow('portal-org-3', EnforcementAudience.PORTAL, 'org-3'),
+    )
+
+    const mixedAudiences = await service.listPolicies(undefined, {
+      tenantId: 'tenant-1',
+      isSuperAdmin: false,
+      allowedOrganizationIdsByAudience: {
+        [EnforcementAudience.BACKOFFICE]: ['org-1'],
+        [EnforcementAudience.PORTAL]: ['org-1', 'org-2'],
+      },
+    })
+    expect(mixedAudiences.map((row) => row.id)).toEqual([
+      'backoffice-tenant',
+      'backoffice-org-1',
+      'portal-tenant',
+      'portal-org-1',
+      'portal-org-2',
+    ])
+
+    const portalUnrestricted = await service.listPolicies(undefined, {
+      tenantId: 'tenant-1',
+      isSuperAdmin: false,
+      allowedOrganizationIdsByAudience: {
+        [EnforcementAudience.BACKOFFICE]: ['org-1'],
+        [EnforcementAudience.PORTAL]: null,
+      },
+    })
+    expect(portalUnrestricted.map((row) => row.id)).toEqual([
+      'backoffice-tenant',
+      'backoffice-org-1',
+      'portal-tenant',
+      'portal-org-1',
+      'portal-org-2',
+      'portal-org-3',
+    ])
+
+    const filteredPortal = await service.listPolicies(
+      { audience: EnforcementAudience.PORTAL },
+      {
+        tenantId: 'tenant-1',
+        isSuperAdmin: false,
+        allowedOrganizationIdsByAudience: {
+          [EnforcementAudience.PORTAL]: ['org-1'],
+        },
+      },
+    )
+    expect(filteredPortal.map((row) => row.id)).toEqual(['portal-tenant', 'portal-org-1'])
+
+    const omittedAudienceFailsClosed = await service.listPolicies(undefined, {
+      tenantId: 'tenant-1',
+      isSuperAdmin: false,
+      allowedOrganizationIdsByAudience: {
+        [EnforcementAudience.PORTAL]: ['org-1'],
+      },
+    })
+    expect(omittedAudienceFailsClosed.map((row) => row.id)).toEqual([
+      'backoffice-tenant',
+      'portal-tenant',
+      'portal-org-1',
+    ])
   })
 
   test('createPolicy rejects a foreign tenant scope for a non-superadmin', async () => {

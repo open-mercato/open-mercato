@@ -11,7 +11,7 @@ test('TC-INBOX-019: partial execution refreshes the proposal and a sent draft ca
   const drafts = [0, 1, 2].map((sortOrder) => ({
     id: randomUUID(), proposalId, sortOrder, actionType: 'draft_reply', confidence: '0.95',
     description: `Draft ${sortOrder + 1}`, status: 'pending', updatedAt: now,
-    payload: { to: 'buyer@example.test', subject: 'Order update', body: 'Reviewed reply body' },
+    payload: { to: 'buyer@example.test', subject: 'Order update', body: `Reviewed reply body ${sortOrder + 1}` },
   }))
   let attempted = false
   await login(page, 'admin')
@@ -37,7 +37,7 @@ test('TC-INBOX-019: partial execution refreshes the proposal and a sent draft ca
   await page.getByRole('alertdialog').getByRole('button', { name: 'Confirm', exact: true }).click()
   await expect(page.getByText('1 executed, 1 failed, 1 untouched').first()).toBeVisible()
   await expect(page.getByText('Could not save draft')).toBeVisible()
-  await expect(page.getByText('Reviewed reply body')).toBeVisible()
+  await expect(page.getByText('Reviewed reply body 1')).toBeVisible()
   await expect(page.getByText('Reply sent successfully')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Send Reply' })).toHaveCount(0)
   let reloaded = false

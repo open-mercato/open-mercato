@@ -24,6 +24,17 @@ describe('feature toggle default value validation', () => {
     expect(parsed.error?.issues.map((issue) => issue.path.join('.'))).toEqual(['defaultValue'])
   })
 
+  test.each([
+    ['boolean', 'false'],
+    ['number', '0'],
+    ['number', Infinity],
+    ['string', false],
+    ['json', { invalid: undefined }],
+  ])('rejects a value that the %s reader cannot handle', (type, defaultValue) => {
+    const parsed = toggleCreateSchema.safeParse({ ...base, type, defaultValue })
+    expect(parsed.error?.issues.map((issue) => issue.path)).toEqual([['defaultValue']])
+  })
+
   test('update keeps accepting a null or omitted default value', () => {
     const id = '0b6f0a52-1d1e-4f2a-9a4b-0f4d6a8e2c11'
     expect(toggleUpdateSchema.safeParse({ id, defaultValue: null }).success).toBe(true)

@@ -40,6 +40,19 @@ export function parseSignatureHeader(header: string | null | undefined): ParsedS
   return { timestamp, signatures }
 }
 
+export function isPostCallSignatureHeaderPlausible(
+  header: string | null | undefined,
+  now: Date = new Date(),
+  toleranceSeconds: number = POST_CALL_SIGNATURE_TOLERANCE_SECONDS,
+): boolean {
+  const parsed = parseSignatureHeader(header)
+  if (!parsed) return false
+  const nowSeconds = Math.floor(now.getTime() / 1000)
+  if (parsed.timestamp < nowSeconds - toleranceSeconds) return false
+  if (parsed.timestamp > nowSeconds + POST_CALL_SIGNATURE_FUTURE_SKEW_SECONDS) return false
+  return true
+}
+
 export function computePostCallSignature(secret: string, timestamp: number, rawBody: string): string {
   return createHmac('sha256', secret).update(`${timestamp}.${rawBody}`, 'utf8').digest('hex')
 }

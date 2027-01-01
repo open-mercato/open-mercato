@@ -15,11 +15,11 @@
 
 import { NextResponse } from 'next/server'
 import { resolveFeatureAccess } from '../../../../../lib/time-tracking/featureAccess'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isSelectionRejectedByFeatureScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { z } from 'zod'
-import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -52,6 +52,29 @@ export async function POST(req: Request) {
     const context = await resolveReportRequestContext(req, { segment: 'unlock' })
     const { container, auth, organizationScope, tenantId, organizationId, reportId, translate, grantedFeatures } =
       context
+
+    if (
+      !organizationScope?.tenantId
+      || (auth.tenantId && organizationScope.tenantId !== auth.tenantId)
+      || (Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0)
+    ) {
+      throw forbidden(translate('staff.errors.forbidden', 'Forbidden'))
+    }
+    if (organizationScope.selectionRejected === true) {
+      if (isSelectionRejectedByFeatureScope(organizationScope)) {
+        throw forbidden(translate('staff.errors.forbidden', 'Forbidden'))
+      }
+      throw new CrudHttpError(422, {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      })
+    }
+    if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+      throw forbidden(translate('staff.errors.forbidden', 'Forbidden'))
+    }
 
     // Checked unconditionally. The `grantedFeatures &&` this replaces turned the
     // check off whenever the grant read failed — harmless here only because the
@@ -114,8 +137,8 @@ export async function POST(req: Request) {
       container,
       auth,
       organizationScope,
-      selectedOrganizationId: resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null,
-      organizationIds: organizationScope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      selectedOrganizationId: organizationId,
+      organizationIds: organizationScope?.filterIds ?? null,
       request: req,
     }
 
@@ -154,7 +177,10 @@ export async function POST(req: Request) {
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, {
+        status: err.status,
+        ...(err.headers ? { headers: err.headers } : {}),
+      })
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -203,6 +229,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Missing staff.timesheets.reports.unlock, or refused by a registered report approval policy' },
         { status: 404, description: 'Report not found or not accessible' },
         { status: 409, description: 'Report is not closed (report_not_closed)' },
+        { status: 422, description: 'Selected organization is no longer available (organization_selection_invalid)' },
       ],
     },
   },

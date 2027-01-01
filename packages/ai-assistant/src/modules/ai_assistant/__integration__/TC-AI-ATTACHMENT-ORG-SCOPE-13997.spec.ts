@@ -54,7 +54,7 @@ type Runtime = {
   agentRuntime: typeof import('../lib/agent-runtime')
   getAuthFromRequest: typeof import('@open-mercato/shared/lib/auth/server').getAuthFromRequest
   createRequestContainer: typeof import('@open-mercato/shared/lib/di/container').createRequestContainer
-  buildApiKeyRequest: (path: string, apiKeySecret: string, body: unknown) => NextRequest
+  buildApiKeyRequest: (path: string, key: { id: string; secret: string }, body: unknown) => Promise<NextRequest>
 }
 
 async function loadRuntime(): Promise<Runtime> {
@@ -87,15 +87,36 @@ async function loadRuntime(): Promise<Runtime> {
     agentRuntime,
     getAuthFromRequest: auth.getAuthFromRequest,
     createRequestContainer: di.createRequestContainer,
-    buildApiKeyRequest: (path, apiKeySecret, body) =>
-      new nextServer.NextRequest(new URL(path, origin), {
+    buildApiKeyRequest: async (path, key, body) => {
+      const request = new nextServer.NextRequest(new URL(path, origin), {
         method: 'POST',
         headers: {
-          Authorization: `ApiKey ${apiKeySecret}`,
+          Authorization: `ApiKey ${key.secret}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),
-      }),
+      })
+      const startedAt = Date.now()
+      for (let attempt = 0; ; attempt += 1) {
+        const resolution = await auth.resolveAuthFromRequestDetailed(request)
+        if (resolution.status === 'authenticated' && resolution.auth) {
+          expect(resolution.auth).toMatchObject({ isApiKey: true, keyId: key.id, orgId: null })
+          auth.shareDispatcherAuthResolution(request, resolution)
+          return request
+        }
+        const retryAfterMs = resolution.retryAfterMs
+        const canRetryCapacity = resolution.status === 'error'
+          && typeof retryAfterMs === 'number'
+          && Number.isFinite(retryAfterMs)
+          && retryAfterMs > 0
+          && attempt < 4
+          && Date.now() - startedAt + retryAfterMs <= 10_000
+        if (!canRetryCapacity) {
+          throw new Error(`[internal] Fixture API key did not authenticate (${resolution.status})`)
+        }
+        await new Promise((resolve) => setTimeout(resolve, retryAfterMs))
+      }
+    },
   }
 }
 
@@ -214,7 +235,7 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
     const objectPath = '/api/ai_assistant/ai/run-object'
     const container = await runtime.createRequestContainer()
     const keyContext = async (key: { id: string; secret: string }) => {
-      const auth = await runtime.getAuthFromRequest(runtime.buildApiKeyRequest(chatPath, key.secret, { messages }))
+      const auth = await runtime.getAuthFromRequest(await runtime.buildApiKeyRequest(chatPath, key, { messages }))
       if (!auth?.isApiKey || auth.keyId !== key.id || auth.tenantId !== tenantId || auth.orgId !== null) {
         throw new Error('Expected the authenticated org-less fixture key')
       }
@@ -235,9 +256,14 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
           { ...workflow, id: FILE_AGENT_ID, acceptedMediaTypes: ['file'] },
         ])).toEqual([FILE_AGENT_ID])
 
+        await expect(runtime.buildApiKeyRequest(chatPath, {
+          id: randomUUID(), secret: `invalid-fixture-key-${suffix}`,
+        }, { messages, attachmentIds })).rejects.toThrow('Fixture API key did not authenticate (missing)')
+        expect(llm.requests).toHaveLength(0)
+
         for (const key of [restrictedKey, unrestrictedKey]) {
-          const deniedChat = await runtime.chat(runtime.buildApiKeyRequest(chatPath, key.secret, { messages, attachmentIds }))
-          const deniedObject = await runtime.runObject(runtime.buildApiKeyRequest(objectPath, key.secret, {
+          const deniedChat = await runtime.chat(await runtime.buildApiKeyRequest(chatPath, key, { messages, attachmentIds }))
+          const deniedObject = await runtime.runObject(await runtime.buildApiKeyRequest(objectPath, key, {
             agent: FILE_AGENT_ID, messages, attachmentIds,
           }))
           for (const denied of [deniedChat, deniedObject]) {

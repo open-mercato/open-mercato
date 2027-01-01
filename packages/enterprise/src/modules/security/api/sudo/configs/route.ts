@@ -9,6 +9,7 @@ import {
   mapSudoError,
   parseSudoConfigBody,
   resolveSudoContext,
+  resolveSudoReadScope,
   sudoConfigItemSchema,
 } from '../_shared'
 
@@ -33,7 +34,8 @@ export async function GET(req: Request) {
   if (context instanceof NextResponse) return context
 
   try {
-    const { container, scope, sudoChallengeService } = context
+    const { container, sudoChallengeService } = context
+    const scope = await resolveSudoReadScope(context)
     const configs = await sudoChallengeService.listConfigs(scope)
     return NextResponse.json({ items: await attachSudoConfigScopeNames(container, configs) })
   } catch (error) {

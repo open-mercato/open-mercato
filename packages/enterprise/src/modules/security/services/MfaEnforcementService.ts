@@ -1,4 +1,4 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -110,6 +110,8 @@ export type MfaPrincipalComplianceScope = {
 export type EnforcementActorContext = {
   tenantId: string | null
   isSuperAdmin: boolean
+  allowedOrganizationIds?: readonly string[] | null
+  allowedOrganizationIdsByAudience?: Partial<Record<EnforcementAudience, readonly string[] | null>>
 }
 
 type UserCompliance = {
@@ -265,19 +267,132 @@ export class MfaEnforcementService {
     filters?: EnforcementPolicyListFilters,
     actor?: EnforcementActorContext,
   ): Promise<MfaEnforcementPolicy[]> {
-    const tenantConstraint = actor && !actor.isSuperAdmin ? { tenantId: actor.tenantId } : {}
+    const scopeFilter = filters?.scope ? { scope: filters.scope } : {}
+    if (!actor || actor.isSuperAdmin) {
+      return this.em.find(
+        MfaEnforcementPolicy,
+        {
+          deletedAt: null,
+          audience: filters?.audience ?? { $in: ALL_ENFORCEMENT_AUDIENCES },
+          ...scopeFilter,
+        },
+        {
+          orderBy: { updatedAt: 'desc' },
+        },
+      )
+    }
+    if (!actor.tenantId) {
+      return []
+    }
+
+    if (filters?.audience) {
+      const allowed = this.resolveAudienceAllowedOrganizationIds(actor, filters.audience)
+      return this.em.find(
+        MfaEnforcementPolicy,
+        {
+          deletedAt: null,
+          audience: filters.audience,
+          ...scopeFilter,
+          tenantId: actor.tenantId,
+          ...this.buildOrganizationFilter(allowed),
+        },
+        {
+          orderBy: { updatedAt: 'desc' },
+        },
+      )
+    }
+
+    if (!actor.allowedOrganizationIdsByAudience) {
+      return this.em.find(
+        MfaEnforcementPolicy,
+        {
+          deletedAt: null,
+          audience: { $in: ALL_ENFORCEMENT_AUDIENCES },
+          ...scopeFilter,
+          tenantId: actor.tenantId,
+          ...this.buildOrganizationFilter(actor.allowedOrganizationIds),
+        },
+        {
+          orderBy: { updatedAt: 'desc' },
+        },
+      )
+    }
+
+    const audienceFilters = ALL_ENFORCEMENT_AUDIENCES.map((audience) => ({
+      audience,
+      allowed: this.resolveAudienceAllowedOrganizationIds(actor, audience),
+    }))
+    if (audienceFilters.every(({ allowed }) => allowed === undefined || allowed === null)) {
+      return this.em.find(
+        MfaEnforcementPolicy,
+        {
+          deletedAt: null,
+          audience: { $in: ALL_ENFORCEMENT_AUDIENCES },
+          ...scopeFilter,
+          tenantId: actor.tenantId,
+        },
+        {
+          orderBy: { updatedAt: 'desc' },
+        },
+      )
+    }
+
+    const audienceOrBranches: Array<FilterQuery<MfaEnforcementPolicy>> = []
+    for (const { audience, allowed } of audienceFilters) {
+      if (allowed === undefined || allowed === null) {
+        audienceOrBranches.push({ audience })
+      } else if (allowed.length === 0) {
+        audienceOrBranches.push({ audience, organizationId: null })
+      } else {
+        audienceOrBranches.push(
+          { audience, organizationId: null },
+          { audience, organizationId: { $in: [...allowed] } },
+        )
+      }
+    }
+
     return this.em.find(
       MfaEnforcementPolicy,
       {
         deletedAt: null,
-        audience: filters?.audience ?? { $in: ALL_ENFORCEMENT_AUDIENCES },
-        ...(filters?.scope ? { scope: filters.scope } : {}),
-        ...tenantConstraint,
+        ...scopeFilter,
+        tenantId: actor.tenantId,
+        $or: audienceOrBranches,
       },
       {
         orderBy: { updatedAt: 'desc' },
       },
     )
+  }
+
+  private resolveAudienceAllowedOrganizationIds(
+    actor: EnforcementActorContext,
+    audience: EnforcementAudience,
+  ): readonly string[] | null | undefined {
+    if (actor.allowedOrganizationIdsByAudience) {
+      if (Object.prototype.hasOwnProperty.call(actor.allowedOrganizationIdsByAudience, audience)) {
+        return actor.allowedOrganizationIdsByAudience[audience]
+      }
+      return actor.allowedOrganizationIds ?? []
+    }
+    return actor.allowedOrganizationIds
+  }
+
+  private buildOrganizationFilter(
+    allowedOrganizationIds: readonly string[] | null | undefined,
+  ) {
+    if (allowedOrganizationIds === undefined || allowedOrganizationIds === null) {
+      return {}
+    }
+    if (allowedOrganizationIds.length === 0) {
+      return { organizationId: null }
+    }
+    return {
+      $or: [
+        { organizationId: null },
+        { organizationId: { $in: [...allowedOrganizationIds] } },
+      ],
+    }
   }
 
   async getComplianceReport(
