@@ -16,6 +16,7 @@ import {
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { dismissRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -193,8 +194,13 @@ export function AdjustmentKindSettings() {
   }, [labels.loadError])
 
   React.useEffect(() => {
+    dismissRecordConflict()
     loadItems().catch(() => {})
   }, [loadItems, scopeVersion])
+
+  React.useEffect(() => () => {
+    dismissRecordConflict()
+  }, [])
 
   const openDialog = React.useCallback((state: DialogState) => {
     if (state.mode === 'edit') {
@@ -219,7 +225,7 @@ export function AdjustmentKindSettings() {
   }, [])
 
   const handleSubmit = React.useCallback(async () => {
-    if (!dialog) return
+    if (!dialog || submitting) return
     const trimmedValue = form.value.trim()
     const trimmedLabel = form.label.trim()
     if (!trimmedValue) {
@@ -264,6 +270,7 @@ export function AdjustmentKindSettings() {
             ? { action: 'create', ...payload }
             : { action: 'update', id: dialog.entry.id, ...payload },
       })
+      dismissRecordConflict()
       flash(dialog.mode === 'create' ? labels.created : labels.updated, 'success')
       closeDialog()
       await loadItems()
@@ -274,7 +281,7 @@ export function AdjustmentKindSettings() {
     } finally {
       setSubmitting(false)
     }
-  }, [closeDialog, dialog, form.color, form.icon, form.label, form.value, labels, loadItems, mutationContext, runMutation])
+  }, [closeDialog, dialog, form.color, form.icon, form.label, form.value, labels, loadItems, mutationContext, runMutation, submitting])
 
   const handleDelete = React.useCallback(
     async (entry: AdjustmentKind) => {
@@ -304,6 +311,7 @@ export function AdjustmentKindSettings() {
           context: mutationContext,
           mutationPayload: { action: 'delete', id: entry.id },
         })
+        dismissRecordConflict()
         flash(labels.deleted, 'success')
         await loadItems()
       } catch (err) {
@@ -381,7 +389,10 @@ export function AdjustmentKindSettings() {
           )}
           refreshButton={{
             label: labels.refresh,
-            onRefresh: () => { void loadItems() },
+            onRefresh: () => {
+              dismissRecordConflict()
+              void loadItems()
+            },
             isRefreshing: loading,
           }}
           rowActions={(entry) => (
