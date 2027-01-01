@@ -13,7 +13,7 @@ import {
   runDeferredProvisioning,
 } from '@open-mercato/onboarding/modules/onboarding/lib/deferred-provisioning'
 import { isPreparationClaimActive } from '@open-mercato/onboarding/modules/onboarding/lib/preparation-claim'
-import { isProvisioningLeaseActive } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning-lease'
+import { resumeWorkspaceSetup } from '../../../lib/verify-provisioning'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { ONBOARDING_STATUS_COOKIE, resolveAuthorizedOnboardingRequestId } from '../../../lib/status-authorization'
 
@@ -91,17 +91,15 @@ async function handleGet(req: Request) {
   return runOnboardingTenant(request.tenantId!, async (container) => {
     const service = new OnboardingService(container.resolve('em') as EntityManager)
     const current = await service.findById(request.id)
-    if (!current || current.deletedAt || current.tokenHash !== request.tokenHash || current.tenantId !== request.tenantId || current.organizationId !== request.organizationId) {
+    if (!current || current.deletedAt || current.tokenHash !== request.tokenHash || current.tenantId !== request.tenantId || current.organizationId !== request.organizationId || current.userId !== request.userId) {
       return NextResponse.json({ ok: false, error: 'Onboarding request not found.' }, { status: 404 })
     }
-    return respond(current, service)
+    if (current.status === 'processing') await resumeWorkspaceSetup(container, current)
+    return respond(current)
   })
 
-  async function respond(request: NonNullable<Awaited<ReturnType<OnboardingService['findById']>>>, service: OnboardingService) {
+  async function respond(request: NonNullable<Awaited<ReturnType<OnboardingService['findById']>>>) {
     const provisioningIds = resolveProvisioningIds(request)
-    if (provisioningIds && request.status === 'processing' && !isProvisioningLeaseActive(request.processingStartedAt)) {
-      await service.markCompleted(request, provisioningIds)
-    }
     // Schedule deferred provisioning only while no runner holds a fresh claim —
     // otherwise every ~1s poll piles another full seed + reindex chain onto the
     // connection pool. The atomic claim inside runDeferredProvisioning remains

@@ -2,22 +2,22 @@
 import { GET, POST, PUT, DELETE } from '@open-mercato/core/modules/entities/api/records'
 import { UNKNOWN_CUSTOM_FIELD_ERROR } from '@open-mercato/shared/modules/entities/validation'
 import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CustomEntityStorage } from '../../data/entities'
 
 let mockRecordUpdatedAt: string | null = null
+let mockUseLegacyEngine = false
 
-function makeKyselyStub() {
-  const builder: any = {
-    select: () => builder,
-    where: () => builder,
-    executeTakeFirst: async () => (mockRecordUpdatedAt == null ? undefined : { updated_at: mockRecordUpdatedAt }),
-  }
-  return { selectFrom: () => builder }
+const mockWrite = jest.fn()
+async function mockVersionedWrite({ beforeWrite }: { beforeWrite: (version: Date | null) => Promise<void> }) {
+  await beforeWrite(mockRecordUpdatedAt ? new Date(mockRecordUpdatedAt) : null)
+  mockWrite()
 }
 
 const mockEm = {
   find: jest.fn(async () => [] as Array<Record<string, unknown>>),
-  findOne: jest.fn(async () => null),
-  getKysely: jest.fn(() => makeKyselyStub()),
+  findOne: jest.fn(async (entity: unknown, _where: unknown): Promise<Record<string, unknown> | null> =>
+    entity === CustomEntityStorage && mockRecordUpdatedAt ? { updatedAt: new Date(mockRecordUpdatedAt) } : null,
+  ),
 }
 
 function mockActiveCustomFieldDefs(keys: string[]) {
@@ -38,7 +38,13 @@ function mockCustomFieldDefsLookup(keys: string[]) {
 }
 
 const mockDataEngine = {
+  supportsCustomEntityVersionGuard: jest.fn(() => true),
   createCustomEntityRecord: jest.fn(async () => ({ id: 'rec-001' })),
+  updateCustomEntityRecord: jest.fn(mockVersionedWrite),
+  deleteCustomEntityRecord: jest.fn(mockVersionedWrite),
+}
+
+const mockLegacyEngine = {
   updateCustomEntityRecord: jest.fn(async () => undefined),
   deleteCustomEntityRecord: jest.fn(async () => undefined),
 }
@@ -62,7 +68,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (k === 'em') return mockEm
       if (k === 'rbacService') return mockRbac
       if (k === 'queryEngine') return mockQueryEngine
-      return mockDataEngine
+      return mockUseLegacyEngine ? mockLegacyEngine : mockDataEngine
     },
   }),
 }))
@@ -81,6 +87,44 @@ describe('Records API CRUD operations', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockRecordUpdatedAt = null
+    mockUseLegacyEngine = false
+  })
+
+  describe.each(['PUT', 'DELETE'])('%s version checks with a legacy data engine', (method) => {
+    const entityId = 'user:qa_entity'
+    const recordId = '123e4567-e89b-12d3-a456-426614174000'
+    const write = method === 'PUT' ? mockLegacyEngine.updateCustomEntityRecord : mockLegacyEngine.deleteCustomEntityRecord
+
+    function submit(version: string) {
+      mockUseLegacyEngine = true
+      if (method === 'PUT') mockCustomFieldDefsLookup(['title'])
+      const request = new Request('http://x/api/entities/records', {
+        method,
+        headers: { 'content-type': 'application/json', 'x-om-ext-optimistic-lock-expected-updated-at': version },
+        body: JSON.stringify({ entityId, recordId, values: { title: 'Updated' } }),
+      })
+      return method === 'PUT' ? PUT(request) : DELETE(request)
+    }
+
+    it('checks the live row in the selected tenant and organization before dispatch', async () => {
+      mockRecordUpdatedAt = '2026-05-01T00:00:00.000Z'
+      const response = await submit('2026-04-01T00:00:00.000Z')
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({ code: 'optimistic_lock_conflict', currentUpdatedAt: mockRecordUpdatedAt })
+      expect(mockEm.findOne).toHaveBeenCalledWith(CustomEntityStorage, {
+        entityType: entityId, entityId: recordId, tenantId: 't1', organizationId: 'org', deletedAt: null,
+      }, { fields: ['updatedAt'], refresh: true })
+      expect(write).not.toHaveBeenCalled()
+    })
+
+    it('passes the original write options when the expected version matches', async () => {
+      mockRecordUpdatedAt = '2026-05-01T00:00:00.000Z'
+      expect((await submit(mockRecordUpdatedAt)).status).toBe(200)
+      expect(write).toHaveBeenCalledWith({
+        entityId, recordId, tenantId: 't1', organizationId: 'org',
+        ...(method === 'PUT' ? { requireActive: true, values: { title: 'Updated' } } : { soft: true }),
+      })
+    })
   })
 
   describe('POST /api/entities/records', () => {
@@ -367,7 +411,9 @@ describe('Records API CRUD operations', () => {
       const json = await res.json()
       expect(json.code).toBe('optimistic_lock_conflict')
       expect(json.currentUpdatedAt).toBe('2026-05-01T00:00:00.000Z')
-      expect(mockDataEngine.deleteCustomEntityRecord).not.toHaveBeenCalled()
+      expect(mockDataEngine.supportsCustomEntityVersionGuard).toHaveBeenCalledWith('deleteCustomEntityRecord')
+      expect(mockEm.findOne).not.toHaveBeenCalledWith(CustomEntityStorage, expect.anything(), expect.anything())
+      expect(mockWrite).not.toHaveBeenCalled()
     })
 
     it('allows the delete when the expected version matches the current version (#3227)', async () => {

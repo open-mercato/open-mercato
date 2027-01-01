@@ -9,6 +9,7 @@ import {
   type CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
 import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { conflict, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
@@ -38,12 +39,12 @@ type DateLocaleSnapshot = {
 }
 
 type ReplayRbac = {
-  userHasAllFeaturesWithEntityManager(
+  resolveFeatureOrganizationAccessWithEntityManager(
     em: EntityManager,
     userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ): Promise<boolean>
+    required: readonly string[],
+    input: { tenantId: string | null },
+  ): Promise<{ unrestricted: boolean }>
 }
 
 function settingsEqual(left: unknown, right: unknown): boolean {
@@ -73,9 +74,21 @@ async function writeSettings(
   const em = ctx.transactionalEm
   if (!em) {
     const service = ctx.container.resolve('moduleConfigService') as ModuleConfigService
-    await runWithCacheTenant(tenantId, () =>
-      service.setValue(DATE_LOCALE_CONFIG_MODULE, DATE_LOCALE_CONFIG_NAME, settings, { tenantId }),
-    )
+    if (service.mutateScopedRecord) {
+      await service.mutateScopedRecord(DATE_LOCALE_CONFIG_MODULE, DATE_LOCALE_CONFIG_NAME, { tenantId }, async (current) => {
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: DATE_LOCALE_RESOURCE_KIND,
+          resourceId: tenantId,
+          current: current?.updatedAt,
+          request: ctx.request,
+        })
+        return { action: 'write', value: settings }
+      })
+    } else {
+      await runWithCacheTenant(tenantId, () =>
+        service.setValue(DATE_LOCALE_CONFIG_MODULE, DATE_LOCALE_CONFIG_NAME, settings, { tenantId }),
+      )
+    }
     return
   }
   const row = await findSettingsRow(em, tenantId, true)
@@ -116,15 +129,17 @@ async function authorizeDateLocaleReplay({ operation, ctx, logEntry }: CommandRe
     throw conflict(translate('configs.dateLocale.errors.replayStale', 'These settings changed after this action, so it cannot be replayed.'))
   }
   ensureTenantScope(ctx, tenantId)
-  if (ctx.systemActor !== true) {
+  if (!(ctx.systemActor === true && !ctx.auth)) {
     const actorId = ctx.auth?.sub
     if (!actorId) throw forbidden()
     const rbac = ctx.container.resolve('rbacService') as ReplayRbac
-    const allowed = await rbac.userHasAllFeaturesWithEntityManager(em, actorId, [DATE_LOCALE_MANAGE_FEATURE], {
-      tenantId,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-    })
-    if (!allowed) throw forbidden()
+    const access = await rbac.resolveFeatureOrganizationAccessWithEntityManager(
+      em,
+      actorId,
+      [DATE_LOCALE_MANAGE_FEATURE],
+      { tenantId },
+    )
+    if (!access.unrestricted) throw forbidden()
   }
   const row = await findSettingsRow(em, tenantId, true)
   if (!settingsEqual(row?.valueJson ?? null, expected.settings)) {
@@ -138,6 +153,7 @@ async function authorizeDateLocaleReplay({ operation, ctx, logEntry }: CommandRe
  */
 const updateDateLocaleSettingsCommand: CommandHandler<UpdateDateLocaleSettingsInput, { tenantId: string }> = {
   id: DATE_LOCALE_UPDATE_COMMAND_ID,
+  replayAuthorization: { features: ['configs.date_locale.manage'], tenantWide: true },
   atomicReplay: true,
   authorizeReplay: authorizeDateLocaleReplay,
   async prepare(input, ctx) {
@@ -152,7 +168,7 @@ const updateDateLocaleSettingsCommand: CommandHandler<UpdateDateLocaleSettingsIn
       userId: ctx.auth?.sub,
       tenantId: ctx.auth?.tenantId ?? input.tenantId,
       features: [DATE_LOCALE_MANAGE_FEATURE],
-      systemActor: ctx.systemActor === true,
+      systemActor: ctx.systemActor === true && !ctx.auth,
     })
     await writeSettings(ctx, input.tenantId, input.settings)
     return { tenantId: input.tenantId }

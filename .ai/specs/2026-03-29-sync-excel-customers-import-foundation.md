@@ -245,6 +245,14 @@ Data Sync passes the authenticated subject from the queue scope as the optional 
 
 New uploads use the configured private partition driver and fail before writing when it cannot be resolved. Excel uploads keep skipping attachment text extraction. Existing Excel uploads identified by the old local-path and metadata conventions remain readable from the original disk if the worker can reach it. Existing inline CSV metadata is available only after the same owner, partition, and scope checks. Re-upload a legacy file if its original disk is no longer reachable and its row has no inline copy.
 
+### Retained uploads and identity (#14513)
+
+Each import keeps its own column mapping and starting upload cursor. Reusing the same headers for another file cannot change a retry. If an older run has no verifiable mapping, select the columns again before importing. Cancelled or abandoned uploads become eligible for retention cleanup. Cleanup takes the same scoped lock as run admission. If retry admission wins, cleanup preserves the file. If cleanup wins, the retry checks for the upload under the lock and returns 422 before queueing.
+
+Rows need a usable email or external ID. Resolve both identities before writing, reject ambiguous or conflicting matches and respect the configured match strategy. With email matching, if a linked person is absent from the email index, read their current decrypted email in scope. A different email fails the row. Select source ID matching to change it. The old address must be available to another customer in a later batch. Each creation locks and rechecks its scoped identity inside the customer command transaction. The new person and identity mapping commit together. With no source ID, the identity is the upload and source row number. Cleanup removes these temporary mappings with the upload, leaving explicit source ID mappings intact. Concurrent deliveries and lost acknowledgements cannot create a second person for that row.
+
+When the importer finds no primary address, the address creation command takes a transaction lock scoped to the tenant, organization and person. If another delivery has already created a primary address, the losing delivery rolls back the creation and updates that address through the normal command, verifying its owner.
+
 ## Test Plan
 
 ### Unit / focused tests
@@ -307,6 +315,10 @@ New uploads use the configured private partition driver and fail before writing 
 - Operational logs/health updates are opt-in for this provider and do not add per-batch writes for existing `data_sync` providers unless they explicitly opt in later
 
 ## Changelog
+
+### 2026-12-27
+
+- Covered conflicting identities, mapping changes across uploads, restart from row one and retention during retries (#14513).
 
 ### 2026-03-29
 

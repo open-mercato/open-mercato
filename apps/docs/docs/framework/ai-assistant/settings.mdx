@@ -81,7 +81,7 @@ The same section includes **Chat override choices**. Use it to narrow which prov
 
 ```env
 OM_AI_AGENT_CATALOG_CATALOG_ASSISTANT_AVAILABLE_PROVIDERS=openai,lm-studio
-OM_AI_AGENT_CATALOG_CATALOG_ASSISTANT_AVAILABLE_MODELS_OPENAI=gpt-5-mini,gpt-4o
+OM_AI_AGENT_CATALOG_CATALOG_ASSISTANT_AVAILABLE_MODELS_OPENAI=gpt-5.4-mini,gpt-4o
 ```
 
 The chat footer shows the effective default model name beside **Default**, making it easy to verify whether a per-agent default override is active before choosing a runtime override.
@@ -268,6 +268,12 @@ Removing this feature from a role hides the page and returns 403 on the API. The
 5. Optionally tighten the mutation policy (for example, flip `catalog.merchandising_assistant` from `confirm-required` to `read-only`, or flip a `destructive-confirm-required` agent to `confirm-required`).
 
 New chats pick up all changes on the next agent dispatch — no server restart, no cache flush.
+
+## Azure OpenAI (Native Responses API Adapter)
+
+Azure (`azure`) is implemented as a **native** Responses-API adapter rather than an OpenAI-compatible Chat Completions preset. Using the Responses API allows Azure deployments to support provider-executed built-ins such as `web_search` (which the Chat Completions surface cannot express).
+
+Note that Azure's native search is **Grounding with Bing**, which is billed separately and falls outside Microsoft's Data Protection Addendum — queries leave the tenant's geo boundary. The `model-native` health check surfaces this boundary explicitly.
 
 ## MUST rules
 

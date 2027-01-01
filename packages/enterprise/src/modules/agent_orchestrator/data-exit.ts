@@ -9,11 +9,12 @@ import {
  * Data Exit GDPR tenant-return declaration for `agent_orchestrator`.
  *
  * Table & credential classification:
- * - All 20 non-credential entities are explicitly projected under `gdprReturn.entities`
+ * - All 28 non-credential entities are explicitly projected under `gdprReturn.entities`
  *   using narrow scalar allowlists and nested leaf allowlists (`agent_run.output.{kind,summary}`,
  *   `agent_proposal.payload.rationale`, `process_instance.triggered_by.{kind,ref}`).
- * - `agent_run_sessions` remains policy-exempt in Data Exit's `DENIED_TABLES`
- *   (`credential_table` in `manifest.policyExemptions`).
+ * - Eval-case `mocks` are excluded from `gdpr_return`, like `input` and `expected`,
+ *   because arbitrary fixture payloads may contain secrets or other subjects' data.
+ *   The scalar `mock_count` is returned; omitted payloads appear in `manifest.omittedColumns`.
  *
  * External object & S3 derived-store policy (lockstep with `privacy.ts` `derivedStores`):
  * - `agent-run-artifacts` (`AGENT_ARTIFACT_FILE_NAMESPACE`): **RETURNED** via
@@ -46,6 +47,39 @@ import {
 export const dataExit: DataExitModuleDeclaration = {
   gdprReturn: {
     entities: {
+      'agent_orchestrator:agent_definition': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'agent_id',
+          'slug',
+          'version',
+          'lifecycle',
+          'definition_hash',
+          'label',
+          'description',
+          'agent_type',
+          'result_kind',
+          'tools',
+          'skills',
+          'allowed_actions',
+          'facts',
+          'outcome_schema',
+          'default_provider',
+          'default_model',
+          'model_settings',
+          'max_steps',
+          'accepted_media_types',
+          'attachment_limits',
+          'required_features',
+          'created_by_user_id',
+          'published_by_user_id',
+          'published_at',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ],
+      },
       'agent_orchestrator:agent_run_review': {
         allowFields: ['id', 'organization_id', 'agent_run_id', 'disposition', 'reviewed_by', 'reviewed_at', 'created_at'],
       },
@@ -221,6 +255,7 @@ export const dataExit: DataExitModuleDeclaration = {
           'name',
           'process_type',
           'input_key',
+          'mock_count',
           'status',
           'approved_by_user_id',
           'created_at',
@@ -460,6 +495,7 @@ export const dataExit: DataExitModuleDeclaration = {
           'error_count',
           'eval_set_version',
           'pass_score',
+          'min_pass_score',
           'score_variance',
           'baseline_suite_run_id',
           'triggered_by',

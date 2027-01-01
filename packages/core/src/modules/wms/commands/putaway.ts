@@ -77,6 +77,9 @@ import {
   requireId,
   requireWarehouse as lockInventoryWarehouse,
   toNumericString,
+  translatePutawayTaskNotFound,
+  translateWarehouseLocationNotFound,
+  translateWarehouseNotFound,
   WMS_INVENTORY_BALANCE_RESOURCE,
   WMS_PUTAWAY_TASK_RESOURCE,
 } from './shared'
@@ -208,8 +211,9 @@ async function loadPutawayTask(
     undefined,
     resolveScope(ctx),
   )
-  if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
-  await assertRecordCommandFeatures(ctx, task, requiredFeatures)
+  const notFoundMsg = await translatePutawayTaskNotFound()
+  if (!task) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, task, requiredFeatures, notFoundMsg)
   return task
 }
 
@@ -237,8 +241,9 @@ async function withLockedPutawayTask<T>(
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       scope,
     )
-    if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
-    ensureTenantScope(ctx, task.tenantId)
+    const notFoundMsg = await translatePutawayTaskNotFound()
+    if (!task) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, task.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, task.organizationId)
     if (options?.beforeOptimisticLock) {
       await options.beforeOptimisticLock(task, trx)
@@ -267,8 +272,9 @@ async function requireWarehouse(
     undefined,
     scope,
   )
-  if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-  await assertRecordCommandFeatures(ctx, warehouse, requiredFeatures)
+  const notFoundMsg = await translateWarehouseNotFound()
+  if (!warehouse) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, warehouse, requiredFeatures, notFoundMsg)
   return warehouse
 }
 
@@ -287,8 +293,9 @@ async function requireActiveLocation(
     options?.lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
     scope,
   )
-  if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
-  await assertRecordCommandFeatures(ctx, location, options?.requiredFeatures ?? PUTAWAY_MANAGE_FEATURES)
+  const notFoundMsg = await translateWarehouseLocationNotFound()
+  if (!location) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, location, options?.requiredFeatures ?? PUTAWAY_MANAGE_FEATURES, notFoundMsg)
   const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (locationWarehouseId !== warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
@@ -1020,8 +1027,9 @@ const completePutawayTaskCommand: CommandHandler<
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
-      if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
-      ensureTenantScope(ctx, task.tenantId)
+      const notFoundMsg = await translatePutawayTaskNotFound()
+      if (!task) throw new CrudHttpError(404, { error: notFoundMsg })
+      ensureTenantScope(ctx, task.tenantId, notFoundMsg)
       ensureOrganizationScope(ctx, task.organizationId)
       await resolvePutawayExecutionAuthorization(
         ctx,

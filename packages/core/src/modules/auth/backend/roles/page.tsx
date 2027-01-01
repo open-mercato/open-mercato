@@ -131,12 +131,15 @@ export default function RolesListPage() {
     <Page>
       <PageBody>
         <DataTable
-        title={t('auth.roles.list.title', 'Roles')}
-        titleHeadingLevel={1}
+          title={t('auth.roles.list.title', 'Roles')}
+          titleHeadingLevel={1}
           actions={(
-            <Button asChild>
-              <Link href="/backend/roles/create">{t('auth.roles.list.actions.create', 'Create')}</Link>
-            </Button>
+            <>
+              {totalPages > 1 && <span className="text-xs text-muted-foreground">{t('auth.lists.pageSort')}</span>}
+              <Button asChild>
+                <Link href="/backend/roles/create">{t('auth.roles.list.actions.create', 'Create')}</Link>
+              </Button>
+            </>
           )}
           columns={columns}
           data={rows}

@@ -10,6 +10,9 @@ function createMockEm(existing: Array<Record<string, unknown>> = []) {
     create: jest.fn((_entity: unknown, data: Where) => ({ ...data, id: `id-${(data as any).roleId}` })),
     persist: jest.fn(),
     flush: jest.fn(async () => {}),
+    begin: jest.fn(async () => {}),
+    commit: jest.fn(async () => {}),
+    rollback: jest.fn(async () => {}),
     nativeUpdate: jest.fn(async () => 0),
   }
 }
@@ -115,7 +118,7 @@ describe('perspective mutation affected-row reporting', () => {
   })
 
   it('returns the affected count for role perspective clears', async () => {
-    const em = createMockEm()
+    const em = createMockEm([{ id: 'one', roleId: 'role-1' }, { id: 'two', roleId: 'role-2' }])
     em.nativeUpdate.mockResolvedValueOnce(2)
     const cache = { deleteByTags: jest.fn(async () => {}) }
 

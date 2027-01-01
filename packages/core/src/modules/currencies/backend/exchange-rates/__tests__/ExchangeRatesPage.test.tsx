@@ -2,14 +2,34 @@
  * @jest-environment jsdom
  */
 import type React from 'react'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import ExchangeRatesPage from '../page'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 
-const mockTranslate = (key: string, fallback?: string) => fallback ?? key
-const mockRunMutation = jest.fn(({ operation }: { operation: () => unknown }) => operation())
+let mockPolicyState: 'pending' | 'failed' | 'ready' = 'ready'
+let mockFeatures: string[] | undefined = ['currencies.rates.manage']
+
+const mockTranslate = (key: string, fallbackOrParams?: string | Record<string, unknown>, maybeParams?: Record<string, unknown>) => {
+  const fallback = typeof fallbackOrParams === 'string' ? fallbackOrParams : undefined
+  const params = typeof fallbackOrParams === 'object' ? fallbackOrParams : maybeParams
+  const base = fallback ?? key
+  if (!params) return base
+  return Object.entries(params).reduce(
+    (acc, [paramKey, value]) => acc.replaceAll(`{${paramKey}}`, String(value)),
+    base,
+  )
+}
+const mockRunMutation = jest.fn(({ operation }: { operation: () => unknown; isCurrent?: () => boolean }) => operation())
 const mockRetryLastMutation = jest.fn()
+const mockConfirm = jest.fn(() => new Promise<boolean>((resolve) => {
+  setTimeout(() => resolve(true), 0)
+}))
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChromePolicy: () => ({ state: mockPolicyState, features: mockFeatures }),
+}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
@@ -20,7 +40,6 @@ jest.mock('next/navigation', () => ({
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useLocale: () => 'en',
   useT: () => mockTranslate,
-  useLocale: () => 'en',
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
@@ -36,8 +55,10 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   DataTable: (props: any) => (
-    <div data-testid="data-table-mock">
+    <div data-testid="data-table-mock" data-has-row-actions={String(Boolean(props.rowActions))}>
       <div data-testid="data-table-title">{props.title}</div>
+      <div data-testid="data-table-actions">{props.actions}</div>
+      <div data-testid="data-table-empty-state">{props.emptyState}</div>
       {props.columns.map((column: any) => (
         <div key={column.accessorKey} data-testid={`column-${column.accessorKey}`}>
           {column.cell?.({
@@ -56,6 +77,14 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
           tenantId: 'ten-1',
         })}
       </div>
+    </div>
+  ),
+}))
+
+jest.mock('@open-mercato/ui/backend/filters/ListEmptyState', () => ({
+  ListEmptyState: ({ entityName, createHref, createLabel }: { entityName?: string; createHref?: string; createLabel?: string }) => (
+    <div data-testid="list-empty-state" data-entity={entityName}>
+      {createHref ? <a data-testid="empty-create-link" href={createHref}>{createLabel}</a> : null}
     </div>
   ),
 }))
@@ -96,9 +125,7 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({
-    confirm: jest.fn(() => new Promise<boolean>((resolve) => {
-      setTimeout(() => resolve(true), 0)
-    })),
+    confirm: (...args: unknown[]) => mockConfirm(...args),
     ConfirmDialogElement: null,
   }),
 }))
@@ -119,6 +146,11 @@ HTMLDialogElement.prototype.close = jest.fn(function (this: HTMLDialogElement) {
 describe('ExchangeRatesPage', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockPolicyState = 'ready'
+    mockFeatures = ['currencies.rates.manage']
+    mockConfirm.mockImplementation(() => new Promise<boolean>((resolve) => {
+      setTimeout(() => resolve(true), 0)
+    }))
     ;(apiCall as jest.Mock).mockResolvedValue({
       ok: true,
       result: {
@@ -173,5 +205,157 @@ describe('ExchangeRatesPage', () => {
     const ctx = mockRunMutation.mock.calls.at(-1)?.[0]?.context
     expect(ctx?.resourceKind).toBe('currencies.exchange_rate')
     expect(typeof ctx?.retryLastMutation).toBe('function')
+  })
+
+  it('hides add, edit, delete, and empty-state create actions for view-only users (#15025)', async () => {
+    mockFeatures = ['currencies.view', 'currencies.rates.view', 'currencies.fetch.view']
+    render(<ExchangeRatesPage />)
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+
+    expect(screen.getByTestId('data-table-mock')).toHaveAttribute('data-has-row-actions', 'false')
+    expect(screen.getByTestId('data-table-actions')).toBeEmptyDOMElement()
+    expect(screen.queryByTestId('row-action-edit')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('row-action-delete')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('empty-create-link')).not.toBeInTheDocument()
+  })
+
+  it.each(['pending', 'failed'] as const)('fails closed and hides manage actions when policy state is %s (#15025)', async (policyState) => {
+    mockPolicyState = policyState
+    mockFeatures = ['currencies.rates.manage']
+    render(<ExchangeRatesPage />)
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+
+    expect(screen.getByTestId('data-table-mock')).toHaveAttribute('data-has-row-actions', 'false')
+    expect(screen.getByTestId('data-table-actions')).toBeEmptyDOMElement()
+    expect(screen.queryByTestId('row-action-edit')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('row-action-delete')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('empty-create-link')).not.toBeInTheDocument()
+  })
+
+  it.each([['currencies.*'], ['*']])('shows manage actions for wildcard %s grants (#15025)', async (grant) => {
+    mockFeatures = [grant]
+    render(<ExchangeRatesPage />)
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+
+    expect(screen.getByTestId('data-table-mock')).toHaveAttribute('data-has-row-actions', 'true')
+    expect(screen.getByTestId('data-table-actions').querySelector('a[href="/backend/exchange-rates/create"]')).not.toBeNull()
+    expect(screen.getByTestId('row-action-edit')).toBeInTheDocument()
+    expect(screen.getByTestId('row-action-delete')).toBeInTheDocument()
+    expect(screen.getByTestId('empty-create-link')).toHaveAttribute('href', '/backend/exchange-rates/create')
+  })
+
+  it('does not overwrite apiFetch permission banner when delete rejects with ForbiddenError (#15025)', async () => {
+    render(<ExchangeRatesPage />)
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+
+    ;(apiCall as jest.Mock).mockImplementation((url: string, init?: Record<string, unknown>) => {
+      if (init?.method === 'DELETE') {
+        return Promise.reject(new ForbiddenError('Access denied', { requiredFeatures: ['currencies.rates.manage'] }))
+      }
+      return Promise.resolve({
+        ok: true,
+        result: { items: [], total: 0, page: 1, totalPages: 1 },
+      })
+    })
+
+    fireEvent.click(screen.getByTestId('row-action-delete'))
+
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalled())
+    await act(async () => {
+      await Promise.allSettled(mockRunMutation.mock.results.map((entry) => entry.value))
+      await Promise.resolve()
+    })
+    expect(flash).not.toHaveBeenCalled()
+  })
+
+  it('surfaces a missing-permission message when delete returns a plain 403 response (#15025)', async () => {
+    render(<ExchangeRatesPage />)
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+
+    ;(apiCall as jest.Mock).mockImplementation((url: string, init?: Record<string, unknown>) => {
+      if (init?.method === 'DELETE') {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          result: { error: 'Forbidden', requiredFeatures: ['currencies.rates.manage'] },
+        })
+      }
+      return Promise.resolve({
+        ok: true,
+        result: { items: [], total: 0, page: 1, totalPages: 1 },
+      })
+    })
+
+    fireEvent.click(screen.getByTestId('row-action-delete'))
+
+    await waitFor(() =>
+      expect(flash).toHaveBeenCalledWith(
+        'Access denied: you are missing the required permission "currencies.rates.manage". Contact your administrator.',
+        'error',
+      ),
+    )
+    expect(flash).not.toHaveBeenCalledWith('exchangeRates.flash.deleteError', 'error')
+  })
+
+  it('aborts delete before mutating if manage permission is revoked while confirmation is pending (#15025)', async () => {
+    let resolveConfirm!: (value: boolean) => void
+    mockConfirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => { resolveConfirm = resolve }))
+
+    const { rerender } = render(<ExchangeRatesPage />)
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByTestId('row-action-delete'))
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+
+    mockFeatures = ['currencies.view', 'currencies.rates.view']
+    rerender(<ExchangeRatesPage />)
+
+    await act(async () => {
+      resolveConfirm(true)
+      await Promise.resolve()
+    })
+
+    expect(mockRunMutation).not.toHaveBeenCalled()
+    expect(apiCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('invalidates isCurrent and suppresses stale flash when unmounted mid-delete (#15025)', async () => {
+    let resolveDelete!: (value: unknown) => void
+    ;(apiCall as jest.Mock).mockImplementation((url: string, init?: Record<string, unknown>) => {
+      if (init?.method === 'DELETE') {
+        return new Promise((resolve) => { resolveDelete = resolve })
+      }
+      return Promise.resolve({
+        ok: true,
+        result: {
+          items: [
+            { id: 'rate-1', fromCurrencyCode: 'EUR', toCurrencyCode: 'USD', rate: '1.10', date: '2024-01-01', source: 'nbp_average', type: 'average', externalReference: '163/A/NBP/2026', isActive: true, organizationId: 'org-1', tenantId: 'ten-1', createdAt: '2024-01-01', updatedAt: '2024-01-01' },
+          ],
+          total: 1,
+          page: 1,
+          totalPages: 1,
+        },
+      })
+    })
+
+    const { unmount } = render(<ExchangeRatesPage />)
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByTestId('row-action-delete'))
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+
+    const isCurrent = mockRunMutation.mock.calls[0]?.[0]?.isCurrent as (() => boolean) | undefined
+    expect(isCurrent?.()).toBe(true)
+
+    unmount()
+    expect(isCurrent?.()).toBe(false)
+
+    await act(async () => {
+      resolveDelete({ ok: false, status: 500, result: null })
+      await Promise.allSettled(mockRunMutation.mock.results.map((entry) => entry.value))
+      await Promise.resolve()
+    })
+
+    expect(flash).not.toHaveBeenCalled()
   })
 })

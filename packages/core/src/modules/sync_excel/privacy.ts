@@ -6,7 +6,7 @@ export const privacy: PrivacyModuleDeclaration = {
       key: 'sync_excel:retention-prune',
       name: 'Spreadsheet sync uploads retention prune',
       description:
-        'Prunes expired non-importing sync_excel uploads and releases their stored source files on an installation-wide daily schedule.',
+        'Prunes expired sync_excel uploads, including interrupted uploads linked to terminal runs, and releases their stored source files on an installation-wide daily schedule.',
       tables: ['sync_excel_uploads'],
       envVars: ['OM_SYNC_EXCEL_SYNC_EXCEL_UPLOADS_RETENTION_DAYS'],
     },

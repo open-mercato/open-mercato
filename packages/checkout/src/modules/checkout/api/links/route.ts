@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { FilterQuery } from '@mikro-orm/postgresql'
-import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findAndCountWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { CheckoutLink } from '../../data/entities'
+import { checkoutLinkCartTemplateLinesSchema, createLinkSchema } from '../../data/validators'
 import { serializeLinkRecord } from '../../commands/links'
+import {
+  splitCartTemplateLinesBody,
+} from '../../lib/cartTemplateLines'
 import {
   attachOperationMetadataHeader,
   buildCommandRuntimeContext,
@@ -73,9 +77,11 @@ export async function POST(req: Request) {
   try {
     const { auth, container, commandBus } = await requireAdminContext(req)
     const body = await req.json().catch(() => ({}))
+    const { linkBody, rawLines, present } = splitCartTemplateLinesBody(body)
+    const ctx = buildCommandRuntimeContext(req, container, auth)
     const { result, logEntry } = await commandBus.execute<Record<string, unknown>, { id: string; slug: string }>('checkout.link.create', {
-      input: body,
-      ctx: buildCommandRuntimeContext(req, container, auth),
+      input: { ...linkBody, ...(present ? { cartTemplateLines: rawLines } : {}) },
+      ctx,
     })
     return attachOperationMetadataHeader(
       NextResponse.json(result, { status: 201 }),
@@ -87,7 +93,7 @@ export async function POST(req: Request) {
   }
 }
 
-const linkResponseSchema = z.object({
+export const linkResponseSchema = z.object({
   id: z.string().uuid(),
   name: z.string(),
   title: z.string().nullable(),
@@ -144,6 +150,10 @@ const linkResponseSchema = z.object({
   maxCompletions: z.number().nullable(),
   status: z.enum(['draft', 'active', 'inactive']),
   checkoutType: z.enum(['pay_link', 'simple_checkout']),
+  salesChannelId: z.string().uuid().nullable(),
+  flatRateShipping: z.object({ amount: z.string(), currencyCode: z.string() }).nullable(),
+  flatRateShippingLabel: z.string().nullable(),
+  flatRateShippingTaxRate: z.string().nullable(),
   createdAt: z.string().datetime().nullable(),
   updatedAt: z.string().datetime().nullable(),
   slug: z.string(),
@@ -172,6 +182,10 @@ export const openApi = {
     },
     POST: {
       summary: 'Create a checkout link',
+      description: 'Optional `cartTemplateLines` (simple checkout links only) is validated and saved atomically with the link, with one undoable operation.',
+      requestBody: {
+        schema: createLinkSchema.safeExtend({ cartTemplateLines: checkoutLinkCartTemplateLinesSchema.optional() }),
+      },
       responses: [{
         status: 201,
         description: 'Created checkout link',

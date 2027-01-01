@@ -23,6 +23,7 @@ import {
 } from './rubrics'
 import { parseScorerConfig, resolveScorerKey } from './registry'
 import type { Json } from './types'
+import type { StoredCaseMocks } from './caseMocks'
 
 export const EVAL_SET_FORMAT = 'open-mercato.agent-eval-set' as const
 export const EVAL_SET_FORMAT_VERSION = 1 as const
@@ -217,7 +218,7 @@ function manifestAssertionFrom(
 }
 
 function manifestCaseFrom(evalCase: AgentEvalCase): EvalSetManifestCase {
-  return {
+  const manifestCase: EvalSetManifestCase = {
     id: evalCase.id,
     key: evalCase.id,
     name: evalCase.name ?? null,
@@ -232,6 +233,11 @@ function manifestCaseFrom(evalCase: AgentEvalCase): EvalSetManifestCase {
             disabled: ref.disabled === true,
           })),
   }
+  // The key is absent (never null) without mocks, so hashes of existing sets do not change.
+  if (evalCase.mocks) {
+    manifestCase.mocks = { tools: (evalCase.mocks as StoredCaseMocks).tools as EvalSetManifestToolMock[] }
+  }
+  return manifestCase
 }
 
 export async function freezeManifest(
@@ -250,7 +256,7 @@ export async function freezeManifest(
   const assertions = await findWithDecryption(
     em,
     AgentEvalAssertion,
-    { ...scope, appliesTo: { $in: [agentId, '*'] }, enabled: true, deletedAt: null },
+    { ...scope, appliesTo: { $in: [agentId, '*'] }, deletedAt: null },
     undefined,
     scope,
   )
@@ -374,6 +380,82 @@ export async function loadEvalSetSnapshotRef(
   snapshotId: string,
 ): Promise<EvalSetSnapshotRef | null> {
   return findSnapshotRef(em, { ...scope, id: snapshotId })
+}
+
+export type EvalSetSnapshotCaseLabel = { key: string; name: string | null }
+
+const SNAPSHOT_CASE_LABELS_CACHE_MAX_ENTRIES = 256
+const snapshotCaseLabelCache = new Map<string, ReadonlyMap<string, EvalSetSnapshotCaseLabel>>()
+
+function snapshotCaseLabelCacheKey(scope: ManifestScope, snapshotId: string): string {
+  return `${scope.tenantId}:${scope.organizationId}:${snapshotId}`
+}
+
+function extractManifestCaseLabels(manifest: unknown): Map<string, EvalSetSnapshotCaseLabel> {
+  const labelById = new Map<string, EvalSetSnapshotCaseLabel>()
+  const manifestCases =
+    manifest && typeof manifest === 'object' && !Array.isArray(manifest) && Array.isArray((manifest as { cases?: unknown }).cases)
+      ? (manifest as { cases: unknown[] }).cases
+      : []
+  for (const entry of manifestCases) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const record = entry as { id?: unknown; key?: unknown; name?: unknown }
+    const id = typeof record.id === 'string' && record.id ? record.id : null
+    const key = typeof record.key === 'string' && record.key ? record.key : id
+    if (!key) continue
+    const name = typeof record.name === 'string' && record.name.trim() ? record.name : null
+    labelById.set(key, { key, name })
+    if (id) labelById.set(id, { key, name })
+  }
+  return labelById
+}
+
+export function resetEvalSetSnapshotCaseLabelCache(): void {
+  snapshotCaseLabelCache.clear()
+}
+
+export function evictEvalSetSnapshotCaseLabels(
+  snapshots: ReadonlyArray<{ id: string; tenantId: string; organizationId: string }>,
+): void {
+  for (const snapshot of snapshots) {
+    snapshotCaseLabelCache.delete(snapshotCaseLabelCacheKey(snapshot, snapshot.id))
+  }
+}
+
+/**
+ * Loads the immutable `id/key -> { key, name }` lookup of a snapshot manifest,
+ * caching the compact label map (never the full manifest body) per `(tenant, org, snapshot)`
+ * so live-progress polling of `GET /eval-runs/[id]` does not re-query and re-decrypt
+ * the manifest on every request.
+ */
+export async function loadEvalSetSnapshotCaseLabels(
+  em: EntityManager,
+  scope: ManifestScope,
+  snapshotId: string,
+): Promise<ReadonlyMap<string, EvalSetSnapshotCaseLabel>> {
+  const key = snapshotCaseLabelCacheKey(scope, snapshotId)
+  const cached = snapshotCaseLabelCache.get(key)
+  if (cached) {
+    snapshotCaseLabelCache.delete(key)
+    snapshotCaseLabelCache.set(key, cached)
+    return cached
+  }
+  const snapshot = await findOneWithDecryption(
+    em,
+    AgentEvalSetSnapshot,
+    { id: snapshotId, ...scope },
+    { fields: ['id', 'manifest'] },
+    scope,
+  )
+  const labels = extractManifestCaseLabels(snapshot?.manifest)
+  if (snapshot) {
+    if (snapshotCaseLabelCache.size >= SNAPSHOT_CASE_LABELS_CACHE_MAX_ENTRIES) {
+      const oldest = snapshotCaseLabelCache.keys().next()
+      if (!oldest.done) snapshotCaseLabelCache.delete(oldest.value)
+    }
+    snapshotCaseLabelCache.set(key, labels)
+  }
+  return labels
 }
 
 async function verifiedSnapshotManifest(

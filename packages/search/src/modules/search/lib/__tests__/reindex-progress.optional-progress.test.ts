@@ -79,7 +79,7 @@ describe('reindex progress helpers with a progress service', () => {
     expect(service.startJob).toHaveBeenCalledWith('job-new', expect.objectContaining({ tenantId: 'tenant-123' }))
   })
 
-  test('completes and fails active jobs and requests vector cancellation', async () => {
+  test('completes and fails active jobs and settles vector cancellation', async () => {
     const em = makeEm({ id: 'job-1' })
     const service = makeProgressService()
 
@@ -89,8 +89,8 @@ describe('reindex progress helpers with a progress service', () => {
 
     expect(service.completeJob).toHaveBeenCalledWith('job-1', { resultSummary: { recordsIndexed: 3 } }, expect.anything())
     expect(service.failJob).toHaveBeenCalledWith('job-1', { errorMessage: 'boom' }, expect.anything())
-    expect(service.cancelJob).toHaveBeenCalledWith('job-1', expect.objectContaining({ userId: 'user-789' }))
-    expect(service.markCancelled).not.toHaveBeenCalled()
+    expect(service.cancelJob).not.toHaveBeenCalled()
+    expect(service.markCancelled).toHaveBeenCalledWith('job-1', expect.objectContaining({ userId: 'user-789' }))
   })
 
   test('settles only the captured fulltext job with the requester as actor', async () => {
