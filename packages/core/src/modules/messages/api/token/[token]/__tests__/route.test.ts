@@ -10,6 +10,7 @@ import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 const createRequestContainerMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
 const getGrantedFeaturesMock = jest.fn()
+const resolveOrganizationScopeForRequestMock = jest.fn()
 
 jest.mock('@open-mercato/core/modules/messages/lib/message-objects-registry', () => ({
   getMessageObjectType: () => ({ previewRequiredFeatures: ['sales.orders.view'] }),
@@ -21,6 +22,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeForRequestMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -37,12 +42,18 @@ describe('messages /api/messages/token/[token]', () => {
     jest.clearAllMocks()
     getAuthFromRequestMock.mockResolvedValue(null)
     getGrantedFeaturesMock.mockResolvedValue([])
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      selectedId: 'org-1',
+      filterIds: ['org-1'],
+      allowedIds: ['org-1'],
+      tenantId: 'tenant-1',
+    })
   })
 
   function setupContainer(findOneImpl: (entity: unknown, where: Record<string, unknown>) => Promise<unknown>) {
     const em = {
       findOne: jest.fn(findOneImpl),
-      find: jest.fn(async () => []),
+      find: jest.fn(async (): Promise<unknown[]> => []),
     }
     const commandBus = {
       execute: jest.fn(async () => ({
@@ -75,7 +86,19 @@ describe('messages /api/messages/token/[token]', () => {
     }
   }
 
-  function createMessage() {
+  function createMessage(): {
+    id: string
+    tenantId: string
+    organizationId: string | null
+    type: string
+    subject: string
+    body: string
+    bodyFormat: string
+    priority: string
+    senderUserId: string
+    sentAt: Date
+    deletedAt: null
+  } {
     return {
       id: 'message-1',
       tenantId: 'tenant-1',
@@ -371,6 +394,313 @@ describe('messages /api/messages/token/[token]', () => {
       actionData: {
         actions: [{ id: 'open', label: 'Open inbox', href: '/backend/messages' }],
       },
+    })
+  })
+
+  describe('authorized organization scope enforcement', () => {
+    function setupMessageWithProtectedObject(
+      overrides?: Partial<ReturnType<typeof createMessage>>,
+      objectOverrides?: Partial<MessageObject>,
+    ) {
+      const message = {
+        ...createMessage(),
+        ...overrides,
+      }
+      const { em, commandBus } = setupContainer(async (entity, where) => {
+        if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
+        if (entity === Message && where.id === 'message-1') return message
+        if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+        return null
+      })
+
+      em.find.mockResolvedValueOnce([
+        {
+          id: 'obj-1',
+          entityModule: 'sales',
+          entityType: 'order',
+          entityId: 'order-1',
+          actionRequired: false,
+          entitySnapshot: { secret: 'org-scoped snapshot' },
+          ...objectOverrides,
+        },
+      ] satisfies Partial<MessageObject>[])
+
+      return { em, commandBus, message }
+    }
+
+    it('withholds object snapshots for a cross-org caller whose home auth.orgId matches the message org but authorized scope is restricted to another org', async () => {
+      getGrantedFeaturesMock.mockResolvedValueOnce(['sales.orders.view'])
+      getAuthFromRequestMock.mockResolvedValueOnce({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: ['org-2'],
+        allowedIds: ['org-2'],
+        tenantId: 'tenant-1',
+      })
+      setupMessageWithProtectedObject({ organizationId: 'org-1' })
+
+      const request = new Request('http://localhost/api/messages/token/ok')
+      const response = await GET(request, { params: { token: 'ok' } })
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.objects[0].snapshot).toBeNull()
+      expect(resolveOrganizationScopeForRequestMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auth: expect.objectContaining({ sub: 'user-1', tenantId: 'tenant-1' }),
+          request,
+          tenantId: 'tenant-1',
+        }),
+      )
+      expect(getGrantedFeaturesMock).not.toHaveBeenCalled()
+    })
+
+    it('authorizes object snapshots when the message org is in the caller authorized org scope even if raw home auth.orgId differs', async () => {
+      getGrantedFeaturesMock.mockResolvedValueOnce(['sales.orders.view'])
+      getAuthFromRequestMock.mockResolvedValueOnce({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        selectedId: 'org-2',
+        filterIds: ['org-2'],
+        allowedIds: ['org-2'],
+        tenantId: 'tenant-1',
+      })
+      setupMessageWithProtectedObject({ organizationId: 'org-2' })
+
+      const response = await GET(new Request('http://localhost/api/messages/token/ok'), { params: { token: 'ok' } })
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.objects[0].snapshot).toEqual({ secret: 'org-scoped snapshot' })
+      expect(getGrantedFeaturesMock).toHaveBeenCalledWith('user-1', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-2',
+      })
+    })
+
+    it('authorizes object snapshots for descendant organizations included in filterIds and allowedIds', async () => {
+      getGrantedFeaturesMock.mockResolvedValueOnce(['sales.orders.view'])
+      getAuthFromRequestMock.mockResolvedValueOnce({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-parent',
+      })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        selectedId: 'org-parent',
+        filterIds: ['org-parent', 'org-child'],
+        allowedIds: ['org-parent', 'org-child'],
+        tenantId: 'tenant-1',
+      })
+      setupMessageWithProtectedObject({ organizationId: 'org-child' })
+
+      const response = await GET(new Request('http://localhost/api/messages/token/ok'), { params: { token: 'ok' } })
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.objects[0].snapshot).toEqual({ secret: 'org-scoped snapshot' })
+      expect(getGrantedFeaturesMock).toHaveBeenCalledWith('user-1', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-child',
+      })
+    })
+
+    it('withholds object snapshots when a multi-org caller has selected a different organization', async () => {
+      getGrantedFeaturesMock.mockResolvedValueOnce(['sales.orders.view'])
+      getAuthFromRequestMock.mockResolvedValueOnce({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        selectedId: 'org-2',
+        filterIds: ['org-2'],
+        allowedIds: ['org-1', 'org-2'],
+        tenantId: 'tenant-1',
+      })
+      setupMessageWithProtectedObject({ organizationId: 'org-1' })
+
+      const response = await GET(new Request('http://localhost/api/messages/token/ok'), { params: { token: 'ok' } })
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.objects[0].snapshot).toBeNull()
+      expect(getGrantedFeaturesMock).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { label: 'both empty', scope: { selectedId: null, filterIds: [], allowedIds: [], tenantId: 'tenant-1' } },
+      { label: 'empty filterIds', scope: { selectedId: null, filterIds: [], allowedIds: null, tenantId: 'tenant-1' } },
+      { label: 'empty allowedIds', scope: { selectedId: null, filterIds: null, allowedIds: [], tenantId: 'tenant-1' } },
+    ])('fails closed when organization scope is explicitly empty ($label)', async ({ scope }) => {
+      getGrantedFeaturesMock.mockResolvedValueOnce(['sales.orders.view'])
+      getAuthFromRequestMock.mockResolvedValueOnce({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce(scope)
+      setupMessageWithProtectedObject({ organizationId: 'org-1' })
+
+      const response = await GET(new Request('http://localhost/api/messages/token/ok'), { params: { token: 'ok' } })
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.objects[0].snapshot).toBeNull()
+      expect(getGrantedFeaturesMock).not.toHaveBeenCalled()
+    })
+
+    it('fails closed when organization selection is rejected even if home org matches', async () => {
+      getGrantedFeaturesMock.mockResolvedValueOnce(['sales.orders.view'])
+      getAuthFromRequestMock.mockResolvedValueOnce({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        selectedId: 'org-1',
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+        tenantId: 'tenant-1',
+        selectionRejected: true,
+      })
+      setupMessageWithProtectedObject({ organizationId: 'org-1' })
+
+      const response = await GET(new Request('http://localhost/api/messages/token/ok'), { params: { token: 'ok' } })
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.objects[0].snapshot).toBeNull()
+      expect(getGrantedFeaturesMock).not.toHaveBeenCalled()
+    })
+
+    it('authorizes superadmin all-orgs scope for both org-scoped and null-org messages', async () => {
+      for (const messageOrgId of ['org-2', null]) {
+        jest.clearAllMocks()
+        getGrantedFeaturesMock.mockResolvedValueOnce(['sales.orders.view'])
+        getAuthFromRequestMock.mockResolvedValueOnce({
+          sub: 'user-1',
+          tenantId: 'tenant-1',
+          orgId: null,
+          isSuperAdmin: true,
+        })
+        resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+          selectedId: null,
+          filterIds: null,
+          allowedIds: null,
+          tenantId: 'tenant-1',
+        })
+        setupMessageWithProtectedObject({ organizationId: messageOrgId })
+
+        const response = await GET(new Request('http://localhost/api/messages/token/ok'), { params: { token: 'ok' } })
+
+        expect(response.status).toBe(200)
+        const body = await response.json()
+        expect(body.objects[0].snapshot).toEqual({ secret: 'org-scoped snapshot' })
+        expect(getGrantedFeaturesMock).toHaveBeenCalledWith('user-1', {
+          tenantId: 'tenant-1',
+          organizationId: messageOrgId,
+        })
+      }
+    })
+
+    it.each([
+      {
+        label: 'org-restricted caller',
+        scope: { selectedId: null, filterIds: ['org-1'], allowedIds: ['org-1'], tenantId: 'tenant-1' },
+      },
+      {
+        label: 'caller scoped to a specific selected organization',
+        scope: { selectedId: 'org-1', filterIds: ['org-1'], allowedIds: null, tenantId: 'tenant-1' },
+      },
+    ])('withholds object snapshots for a null-org message when caller lacks tenant-wide all-orgs scope ($label)', async ({ scope }) => {
+      getGrantedFeaturesMock.mockResolvedValueOnce(['sales.orders.view'])
+      getAuthFromRequestMock.mockResolvedValueOnce({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: null,
+      })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce(scope)
+      setupMessageWithProtectedObject({ organizationId: null })
+
+      const response = await GET(new Request('http://localhost/api/messages/token/ok'), { params: { token: 'ok' } })
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.objects[0].snapshot).toBeNull()
+      expect(getGrantedFeaturesMock).not.toHaveBeenCalled()
+    })
+
+    it('withholds object snapshots when resolved orgScope tenantId does not match the message tenant', async () => {
+      getGrantedFeaturesMock.mockResolvedValueOnce(['sales.orders.view'])
+      getAuthFromRequestMock.mockResolvedValueOnce({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        selectedId: 'org-1',
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+        tenantId: 'tenant-other',
+      })
+      setupMessageWithProtectedObject({ organizationId: 'org-1' })
+
+      const response = await GET(new Request('http://localhost/api/messages/token/ok'), { params: { token: 'ok' } })
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.objects[0].snapshot).toBeNull()
+      expect(getGrantedFeaturesMock).not.toHaveBeenCalled()
+    })
+
+    it('skips scope resolution and withholds snapshots for unauthenticated non-action tokens', async () => {
+      getAuthFromRequestMock.mockResolvedValueOnce(null)
+      setupMessageWithProtectedObject({ organizationId: 'org-1' }, { actionRequired: false })
+
+      const response = await GET(new Request('http://localhost/api/messages/token/ok'), { params: { token: 'ok' } })
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.id).toBe('message-1')
+      expect(body.requiresAuth).toBe(false)
+      expect(body.objects[0].snapshot).toBeNull()
+      expect(resolveOrganizationScopeForRequestMock).not.toHaveBeenCalled()
+      expect(getGrantedFeaturesMock).not.toHaveBeenCalled()
+    })
+
+    it('enforces authorized organization scope for API-key authenticated recipients', async () => {
+      getGrantedFeaturesMock.mockResolvedValueOnce(['sales.orders.view'])
+      getAuthFromRequestMock.mockResolvedValueOnce({
+        sub: 'api_key:key-1',
+        userId: 'user-1',
+        isApiKey: true,
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        selectedId: 'org-2',
+        filterIds: ['org-2'],
+        allowedIds: ['org-2'],
+        tenantId: 'tenant-1',
+      })
+      setupMessageWithProtectedObject({ organizationId: 'org-2' }, { actionRequired: true })
+
+      const response = await GET(new Request('http://localhost/api/messages/token/ok'), { params: { token: 'ok' } })
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.objects[0].snapshot).toEqual({ secret: 'org-scoped snapshot' })
+      expect(getGrantedFeaturesMock).toHaveBeenCalledWith('api_key:key-1', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-2',
+      })
     })
   })
 })

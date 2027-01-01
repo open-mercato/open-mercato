@@ -1,9 +1,14 @@
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { Message, MessageAccessToken, MessageObject, MessageRecipient } from '../../../data/entities'
 import { MAX_TOKEN_USE_COUNT } from '../../../commands/tokens'
 import { resolveStoredMessageActionsForToken } from '../../../lib/actions'
@@ -60,7 +65,7 @@ async function resolveTokenAccess(em: EntityManager, token: string): Promise<Tok
     throw new Error('Message not found')
   }
 
-  const tenantScope = { tenantId: message.tenantId, organizationId: message.organizationId ?? null }
+  const tenantScope = { tenantId: message.tenantId, organizationId: normalizeOrganizationId(message.organizationId) }
 
   const recipient = await findOneWithDecryption(
     em,
@@ -83,10 +88,73 @@ async function resolveTokenAccess(em: EntityManager, token: string): Promise<Tok
   }
 }
 
+function normalizeOrganizationId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
 function resolveAuthenticatedUserId(auth: AuthContext): string | null {
   if (!auth) return null
   if (auth.isApiKey && typeof auth.userId === 'string') return auth.userId
   return auth.sub
+}
+
+function isOrganizationAuthorizedByScope(
+  orgScope: OrganizationScope,
+  tenantScope: { tenantId: string; organizationId: string | null },
+): boolean {
+  if (orgScope.tenantId !== tenantScope.tenantId) return false
+  if (orgScope.selectionRejected === true) return false
+  if (isExplicitlyEmptyOrganizationScope(orgScope)) return false
+
+  const selectedId = normalizeOrganizationId(orgScope.selectedId)
+  const targetOrganizationId = tenantScope.organizationId
+  if (targetOrganizationId === null) {
+    return selectedId === null
+      && orgScope.filterIds == null
+      && orgScope.allowedIds == null
+  }
+
+  if (Array.isArray(orgScope.allowedIds) && !orgScope.allowedIds.includes(targetOrganizationId)) {
+    return false
+  }
+  if (Array.isArray(orgScope.filterIds)) {
+    return orgScope.filterIds.includes(targetOrganizationId)
+  }
+  if (selectedId !== null) {
+    return selectedId === targetOrganizationId
+  }
+  return true
+}
+
+async function resolveAuthorizedViewerScope({
+  container,
+  auth,
+  req,
+  recipientUserId,
+  tenantScope,
+}: {
+  container: Awaited<ReturnType<typeof createRequestContainer>>
+  auth: AuthContext
+  req: Request
+  recipientUserId: string
+  tenantScope: { tenantId: string; organizationId: string | null }
+}): Promise<{ tenantId: string; organizationId: string | null; userId: string } | null> {
+  const viewerId = resolveAuthenticatedUserId(auth)
+  if (!auth || !auth.sub || !viewerId || viewerId !== recipientUserId || auth.tenantId !== tenantScope.tenantId) {
+    return null
+  }
+  const orgScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+    tenantId: tenantScope.tenantId,
+  })
+  if (!isOrganizationAuthorizedByScope(orgScope, tenantScope)) {
+    return null
+  }
+  return { ...tenantScope, userId: auth.sub }
 }
 
 export async function GET(req: Request, { params }: { params: { token: string } }) {
@@ -103,7 +171,7 @@ export async function GET(req: Request, { params }: { params: { token: string } 
     throw error
   }
 
-  const tenantScope = { tenantId: access.message.tenantId, organizationId: access.message.organizationId ?? null }
+  const tenantScope = { tenantId: access.message.tenantId, organizationId: normalizeOrganizationId(access.message.organizationId) }
   const objects = await findWithDecryption(
     em,
     MessageObject,
@@ -157,11 +225,17 @@ export async function GET(req: Request, { params }: { params: { token: string } 
     return Response.json({ error: 'Message not found' }, { status: 404 })
   }
 
-  const viewerId = resolveAuthenticatedUserId(auth)
-  const viewerScope = viewerId && viewerId === commandResult.recipientUserId
-    && auth?.tenantId === tenantScope.tenantId && auth.orgId === tenantScope.organizationId
-    ? { ...tenantScope, userId: auth.sub }
-    : null
+  const messageScope = {
+    tenantId: message.tenantId,
+    organizationId: normalizeOrganizationId(message.organizationId),
+  }
+  const viewerScope = await resolveAuthorizedViewerScope({
+    container,
+    auth,
+    req,
+    recipientUserId: commandResult.recipientUserId,
+    tenantScope: messageScope,
+  })
   const grantedFeatures = viewerScope ? await resolveMessageViewerFeatures(container, viewerScope) : undefined
   const objectSnapshots = await Promise.all(objects.map(async (item) => viewerScope
     ? (await resolveMessageObjectPresentation(item, viewerScope, container, grantedFeatures, {
