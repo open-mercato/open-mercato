@@ -15,6 +15,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 const config = jest.mocked(makeCrudRoute).mock.calls[0][0]
 const beforeList = config.hooks!.beforeList!
 const afterList = config.hooks!.afterList!
+const createMapInput = config.actions!.create!.mapInput!
+const updateMapInput = config.actions!.update!.mapInput!
+const deleteMapInput = config.actions!.delete!.mapInput!
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_HOME = '22222222-2222-4222-8222-222222222222'
@@ -198,5 +201,37 @@ describe('sales document-addresses authorized organization scope', () => {
       } as never,
     )
     expect(findWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('rejects create/update/delete mapInput with 403 when organization scope is empty or rejected', async () => {
+    const emptyCtx = {
+      auth: { sub: 'staff-1', tenantId: TENANT_ID, orgId: ORG_HOME },
+      selectedOrganizationId: null,
+      organizationIds: [],
+      organizationScope: { tenantId: TENANT_ID, selectedId: null, filterIds: [], allowedIds: [] },
+      container: { resolve: () => ({ userHasAllFeatures: jest.fn(async () => true) }) },
+    } as unknown as CrudCtx
+
+    await expect(
+      createMapInput({
+        raw: { documentId: DOC_ID, documentKind: 'order', addressLine1: '123 St' },
+        ctx: emptyCtx,
+      } as never),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      updateMapInput({
+        raw: { id: '66666666-6666-4666-8666-666666666666', documentId: DOC_ID, documentKind: 'order', addressLine1: '123 St' },
+        ctx: emptyCtx,
+      } as never),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      deleteMapInput({
+        parsed: { query: { id: '66666666-6666-4666-8666-666666666666', documentId: DOC_ID, documentKind: 'order' } },
+        ctx: emptyCtx,
+      } as never),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 })

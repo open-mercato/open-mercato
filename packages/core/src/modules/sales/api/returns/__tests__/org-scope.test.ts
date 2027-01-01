@@ -204,6 +204,30 @@ describe('sales returns list & detail authorized organization scope', () => {
           },
         },
       ],
+      [
+        'scope tenantId mismatch',
+        {
+          organizationScope: {
+            tenantId: '99999999-9999-4999-8999-999999999999',
+            selectedId: ORG_B,
+            filterIds: [ORG_B],
+            allowedIds: [ORG_B],
+          },
+        },
+      ],
+      [
+        'disjoint explicit organizationIds vs scope filterIds',
+        {
+          selectedOrganizationId: null,
+          organizationIds: [ORG_C],
+          organizationScope: {
+            tenantId: TENANT_ID,
+            selectedId: null,
+            filterIds: [ORG_B],
+            allowedIds: [ORG_B, ORG_C],
+          },
+        },
+      ],
       ['missing tenantId', { auth: { sub: 'staff-1', tenantId: null, orgId: ORG_HOME } }],
     ])('fails closed without querying SalesReturnLine on %s', async (_label, overrides) => {
       const payload: { items: Record<string, unknown>[] } = { items: [{ id: RETURN_ID }] }
@@ -305,6 +329,48 @@ describe('sales returns list & detail authorized organization scope', () => {
       expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
       expect(response.headers.get('set-cookie')).toContain('om_selected_org=')
       expect(findOneWithDecryption).not.toHaveBeenCalled()
+    })
+
+    it('returns 404 without querying when non-superadmin scope tenantId mismatches auth.tenantId', async () => {
+      jest.mocked(getAuthFromRequest).mockResolvedValue({
+        sub: 'staff-1',
+        tenantId: TENANT_ID,
+        orgId: ORG_HOME,
+      } as never)
+      jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+        selectedId: ORG_B,
+        filterIds: [ORG_B],
+        allowedIds: [ORG_B],
+        tenantId: '99999999-9999-4999-8999-999999999999',
+      })
+
+      const response = await getReturnDetail(req(), { params: { id: RETURN_ID } })
+
+      expect(response.status).toBe(404)
+      expect(findOneWithDecryption).not.toHaveBeenCalled()
+    })
+
+    it('uses scope.tenantId when superadmin targets another tenant', async () => {
+      const targetTenant = '99999999-9999-4999-8999-999999999999'
+      jest.mocked(getAuthFromRequest).mockResolvedValue({
+        sub: 'super-1',
+        tenantId: TENANT_ID,
+        orgId: null,
+        isSuperAdmin: true,
+      } as never)
+      jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: targetTenant,
+      })
+
+      const response = await getReturnDetail(req(), { params: { id: RETURN_ID } })
+
+      expect(response.status).toBe(200)
+      const [, , headerWhere, , headerDecrypt] = jest.mocked(findOneWithDecryption).mock.calls[0]
+      expect(headerWhere).toMatchObject({ id: RETURN_ID, tenantId: targetTenant })
+      expect(headerDecrypt).toEqual({ tenantId: targetTenant, organizationId: null })
     })
 
     it('returns 403 when selection is rejected by feature scope', async () => {

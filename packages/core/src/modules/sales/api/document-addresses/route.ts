@@ -73,11 +73,32 @@ function normalizeOrganizationIds(values: readonly string[] | null | undefined):
 }
 
 function hasDeniedOrEmptyOrganizationScope(ctx: CrudCtx): boolean {
+  const authTenantId = normalizeOrganizationId(ctx.auth?.tenantId)
+  const scopeTenantId = normalizeOrganizationId(ctx.organizationScope?.tenantId)
+  if (!ctx.auth?.isSuperAdmin && authTenantId && scopeTenantId && scopeTenantId !== authTenantId) {
+    return true
+  }
   return (
     ctx.organizationScope?.selectionRejected === true
     || isExplicitlyEmptyOrganizationScope(ctx.organizationScope)
     || (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0)
   )
+}
+
+function intersectScopedOrganizationIds(ctx: CrudCtx): string[] | null {
+  const explicitOrgIds = normalizeOrganizationIds(ctx.organizationIds)
+  const scopeFilterIds = normalizeOrganizationIds(ctx.organizationScope?.filterIds)
+  const scopeAllowedIds = normalizeOrganizationIds(ctx.organizationScope?.allowedIds)
+  const filterSet = scopeFilterIds !== null ? new Set(scopeFilterIds) : null
+  const allowedSet = scopeAllowedIds !== null ? new Set(scopeAllowedIds) : null
+
+  let effectiveIds: string[] | null = explicitOrgIds ?? scopeFilterIds
+  if (effectiveIds !== null) {
+    if (filterSet) effectiveIds = effectiveIds.filter((id) => filterSet.has(id))
+    if (allowedSet) effectiveIds = effectiveIds.filter((id) => allowedSet.has(id))
+    return effectiveIds
+  }
+  return null
 }
 
 function isAuthorizedAllOrganizationsRead(ctx: CrudCtx): boolean {
@@ -111,9 +132,8 @@ function resolveSingleAuthorizedReadOrganizationId(ctx: CrudCtx): string | null 
     return selectedId
   }
 
-  const candidateIds = explicitOrgIds ?? scopeFilterIds
-  if (candidateIds !== null) {
-    const effectiveIds = allowedSet ? candidateIds.filter((id) => allowedSet.has(id)) : candidateIds
+  const effectiveIds = intersectScopedOrganizationIds(ctx)
+  if (effectiveIds !== null) {
     return effectiveIds.length === 1 ? effectiveIds[0] : null
   }
 
@@ -150,9 +170,8 @@ function resolveAuthorizedAccessOrganizationId(
     return { allowed: true, organizationId: selectedId }
   }
 
-  const candidateIds = explicitOrgIds ?? scopeFilterIds
-  if (candidateIds !== null) {
-    const effectiveIds = allowedSet ? candidateIds.filter((id) => allowedSet.has(id)) : candidateIds
+  const effectiveIds = intersectScopedOrganizationIds(ctx)
+  if (effectiveIds !== null) {
     if (effectiveIds.length === 0) return { allowed: false }
     return { allowed: true, organizationId: effectiveIds.length === 1 ? effectiveIds[0] : null }
   }
@@ -190,9 +209,8 @@ function resolveAuthorizedEnrichmentOrgIds(ctx: CrudCtx): string[] | 'all' | nul
     return null
   }
 
-  const candidateIds = explicitOrgIds ?? scopeFilterIds
-  if (candidateIds !== null) {
-    const effectiveIds = allowedSet ? candidateIds.filter((id) => allowedSet.has(id)) : candidateIds
+  const effectiveIds = intersectScopedOrganizationIds(ctx)
+  if (effectiveIds !== null) {
     return effectiveIds.length > 0 ? effectiveIds : null
   }
 
@@ -239,15 +257,17 @@ async function ensureDocumentAddressReadAccess(query: { documentId?: string; doc
   await ensureDocumentAddressAccess(ctx, requiredFeatures)
   if (!normalizeOrganizationId(ctx.selectedOrganizationId)) {
     const auth = ctx.auth
+    const baseOrganizationIds = resolveAuthorizedEnrichmentOrgIds(ctx)
+    const candidateOrganizationIds = baseOrganizationIds === 'all' ? null : (baseOrganizationIds ?? [])
     ctx.organizationIds = auth?.sub && auth.tenantId
       ? await resolveFeatureScopedOrganizationIds({
           em: ctx.container.resolve<EntityManager>('em'),
           rbac: ctx.container.resolve<RbacService>('rbacService'),
           subject: auth.sub,
           tenantId: auth.tenantId,
-          organizationIds: ctx.organizationIds,
+          organizationIds: candidateOrganizationIds,
           requiredFeatures,
-        }) ?? ctx.organizationIds
+        }) ?? candidateOrganizationIds
       : []
   }
   return documentKind
@@ -460,6 +480,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
+        if (hasDeniedOrEmptyOrganizationScope(ctx)) {
+          throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+        }
         const input = documentAddressCreateSchema.parse(withScopedPayload(raw ?? {}, ctx, translate))
         await ensureDocumentAddressKindAccess(ctx, input.documentKind, 'manage', translate, {
           tenantId: input.tenantId,
@@ -475,6 +498,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
+        if (hasDeniedOrEmptyOrganizationScope(ctx)) {
+          throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+        }
         const input = documentAddressUpdateSchema.parse(withScopedPayload(raw ?? {}, ctx, translate))
         await ensureDocumentAddressMutationAccess(ctx, input, { includeTargetKind: true, translate })
         return input
@@ -486,6 +512,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
+        if (hasDeniedOrEmptyOrganizationScope(ctx)) {
+          throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+        }
         const id =
           parsed?.body?.id ??
           parsed?.id ??

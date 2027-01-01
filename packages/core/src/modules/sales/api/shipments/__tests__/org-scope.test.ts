@@ -161,6 +161,30 @@ describe('enrichShipmentListResponse authorized organization scope', () => {
         },
       },
     ],
+    [
+      'scope tenantId mismatch',
+      {
+        organizationScope: {
+          tenantId: '99999999-9999-4999-8999-999999999999',
+          selectedId: ORG_B,
+          filterIds: [ORG_B],
+          allowedIds: [ORG_B],
+        },
+      },
+    ],
+    [
+      'disjoint explicit organizationIds vs scope filterIds',
+      {
+        selectedOrganizationId: null,
+        organizationIds: [ORG_C],
+        organizationScope: {
+          tenantId: TENANT_ID,
+          selectedId: null,
+          filterIds: [ORG_B],
+          allowedIds: [ORG_B, ORG_C],
+        },
+      },
+    ],
     ['missing tenantId', { auth: { sub: 'staff-1', tenantId: null, orgId: ORG_HOME } }],
   ])('fails closed with zero DB queries on %s', async (_label, overrides) => {
     const payload: { items: Record<string, unknown>[] } = {

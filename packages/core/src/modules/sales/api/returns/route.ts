@@ -60,6 +60,8 @@ function normalizeOrganizationIds(values: readonly string[] | null | undefined):
 function resolveAuthorizedReturnListScope(ctx: CrudCtx): AuthorizedReturnListScope | null {
   const tenantId = normalizeOrganizationId(ctx.auth?.tenantId)
   if (!tenantId) return null
+  const scopeTenantId = normalizeOrganizationId(ctx.organizationScope?.tenantId)
+  if (scopeTenantId && scopeTenantId !== tenantId) return null
   if (ctx.organizationScope?.selectionRejected === true) return null
   if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) return null
   if (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0) return null
@@ -70,21 +72,23 @@ function resolveAuthorizedReturnListScope(ctx: CrudCtx): AuthorizedReturnListSco
   const explicitOrgIds = normalizeOrganizationIds(ctx.organizationIds)
   const scopeFilterIds = normalizeOrganizationIds(ctx.organizationScope?.filterIds)
   const scopeAllowedIds = normalizeOrganizationIds(ctx.organizationScope?.allowedIds)
+  const filterSet = scopeFilterIds !== null ? new Set(scopeFilterIds) : null
   const allowedSet = scopeAllowedIds !== null ? new Set(scopeAllowedIds) : null
 
   if (
     selectedId
     && (
       (allowedSet !== null && !allowedSet.has(selectedId))
-      || (scopeFilterIds !== null && !scopeFilterIds.includes(selectedId))
+      || (filterSet !== null && !filterSet.has(selectedId))
     )
   ) {
     return null
   }
 
-  const candidateIds = explicitOrgIds ?? scopeFilterIds
-  if (candidateIds !== null) {
-    const effectiveIds = allowedSet ? candidateIds.filter((id) => allowedSet.has(id)) : candidateIds
+  let effectiveIds: string[] | null = explicitOrgIds ?? scopeFilterIds
+  if (effectiveIds !== null) {
+    if (filterSet) effectiveIds = effectiveIds.filter((id) => filterSet.has(id))
+    if (allowedSet) effectiveIds = effectiveIds.filter((id) => allowedSet.has(id))
     if (effectiveIds.length === 0) return null
     const decryptOrganizationId =
       selectedId && effectiveIds.includes(selectedId)

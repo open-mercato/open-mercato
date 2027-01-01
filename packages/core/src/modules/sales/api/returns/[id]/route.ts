@@ -129,6 +129,13 @@ export async function GET(req: Request, ctx: { params: { id: string } }) {
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const scopeTenantId = normalizeOrganizationId(scope?.tenantId)
+    const effectiveTenantId = auth.isSuperAdmin
+      ? (scopeTenantId ?? normalizeOrganizationId(auth.tenantId))
+      : normalizeOrganizationId(auth.tenantId)
+    if (!effectiveTenantId || (!auth.isSuperAdmin && scopeTenantId && scopeTenantId !== effectiveTenantId)) {
+      throw notFound(translate('sales.returns.notFound', 'Return not found.'))
+    }
     const authorizedScope = resolveAuthorizedReturnDetailScope(scope, auth)
 
     if (authorizedScope.kind === 'selection_rejected') {
@@ -163,9 +170,9 @@ export async function GET(req: Request, ctx: { params: { id: string } }) {
     const header = await findOneWithDecryption(
       em,
       SalesReturn,
-      { id, deletedAt: null, tenantId: auth.tenantId, ...orgWhere },
+      { id, deletedAt: null, tenantId: effectiveTenantId, ...orgWhere },
       { populate: ['order'] },
-      { tenantId: auth.tenantId, organizationId: authorizedScope.decryptOrganizationId },
+      { tenantId: effectiveTenantId, organizationId: authorizedScope.decryptOrganizationId },
     )
     if (!header || !header.order) {
       throw notFound(translate('sales.returns.notFound', 'Return not found.'))
@@ -186,9 +193,9 @@ export async function GET(req: Request, ctx: { params: { id: string } }) {
     const lines = await findWithDecryption(
       em,
       SalesReturnLine,
-      { salesReturn: header.id, tenantId: auth.tenantId, ...lineOrgWhere, deletedAt: null },
+      { salesReturn: header.id, tenantId: effectiveTenantId, ...lineOrgWhere, deletedAt: null },
       { populate: ['orderLine'] },
-      { tenantId: auth.tenantId, organizationId: lineDecryptOrganizationId },
+      { tenantId: effectiveTenantId, organizationId: lineDecryptOrganizationId },
     )
 
     const totals = lines.reduce(
