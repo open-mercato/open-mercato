@@ -636,4 +636,49 @@ describe('POST /api/communication_channels/test-seed — authorized organization
     expect(res.status).toBe(403)
     expect(mockListCapturedMessages).not.toHaveBeenCalled()
   })
+
+  it('fails closed with 403 when organization selection is rejected solely by feature scope', async () => {
+    const { resolveFeatureCheckContext } = await import(
+      '@open-mercato/core/modules/directory/utils/organizationScope'
+    )
+    const featureScopedContainer = {
+      resolve: (token: string) => {
+        if (token === 'em') {
+          return {
+            find: async () => [
+              { id: CALLER_ORG, ancestorIds: [], descendantIds: [] },
+              { id: OTHER_ORG, ancestorIds: [], descendantIds: [] },
+            ],
+          }
+        }
+        if (token === 'rbacService') {
+          return {
+            loadAcl: async () => ({
+              isSuperAdmin: false,
+              features: ['communication_channels.connect_user_channel'],
+              organizations: [CALLER_ORG, OTHER_ORG],
+            }),
+            resolveFeatureOrganizationAccess: async () => ({
+              unrestricted: false,
+              filterOrganizationIds: (orgs: Array<{ id: string }>) =>
+                orgs.filter((org) => org.id === OTHER_ORG).map((org) => org.id),
+            }),
+          }
+        }
+        return undefined
+      },
+    }
+    const req = scopedRequest({ action: 'list-capture' }, `om_selected_org=${CALLER_ORG}`)
+    await resolveFeatureCheckContext({
+      container: featureScopedContainer as never,
+      auth: { sub: CALLER_USER, tenantId: CALLER_TENANT, orgId: CALLER_ORG },
+      request: req,
+      requiredFeatures: ['communication_channels.connect_user_channel'],
+    })
+
+    const res = await POST(req)
+
+    expect(res.status).toBe(403)
+    expect(mockListCapturedMessages).not.toHaveBeenCalled()
+  })
 })

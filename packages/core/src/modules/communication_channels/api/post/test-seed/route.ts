@@ -357,6 +357,14 @@ async function resolveTestSeedOrganizationScope(params: {
   }
 
   let organizationId: string | null
+  const soleFilterId =
+    Array.isArray(scope.filterIds) && scope.filterIds.length === 1 && typeof scope.filterIds[0] === 'string'
+      ? scope.filterIds[0].trim()
+      : ''
+  const soleAllowedId =
+    Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1 && typeof scope.allowedIds[0] === 'string'
+      ? scope.allowedIds[0].trim()
+      : ''
   if (typeof scope.selectedId === 'string' && scope.selectedId.trim().length > 0) {
     const selectedId = scope.selectedId.trim()
     if (!isAllowed(selectedId)) {
@@ -365,10 +373,10 @@ async function resolveTestSeedOrganizationScope(params: {
     organizationId = selectedId
   } else if (scope.allowedIds === null && scope.filterIds === null) {
     organizationId = null
-  } else if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1 && isAllowed(scope.filterIds[0])) {
-    organizationId = scope.filterIds[0]
-  } else if (scope.filterIds === null && Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) {
-    organizationId = scope.allowedIds[0]
+  } else if (soleFilterId.length > 0 && isAllowed(soleFilterId)) {
+    organizationId = soleFilterId
+  } else if (scope.filterIds === null && soleAllowedId.length > 0) {
+    organizationId = soleAllowedId
   } else {
     return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }

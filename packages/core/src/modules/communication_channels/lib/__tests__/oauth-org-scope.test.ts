@@ -139,4 +139,24 @@ describe('oauth-org-scope', () => {
     expect(validated.organizationId).toBeNull()
     expect(validated.isOrganizationPermitted(HOME_ORG_ID)).toBe(false)
   })
+
+  it('treats whitespace-only selectedId as no concrete selection and fails closed for restricted scopes', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: '   ',
+      filterIds: [HOME_ORG_ID],
+      allowedIds: [HOME_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+
+    const validated = await resolveValidatedOrganizationScopeForOAuth({
+      container,
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+      request: makeRequest(),
+    })
+
+    expect(validated.rejected).toBe(false)
+    expect(validated.isAllOrganizations).toBe(true)
+    expect(validated.isUnrestrictedAllOrganizations).toBe(false)
+    expect(validated.organizationId).toBeNull()
+  })
 })

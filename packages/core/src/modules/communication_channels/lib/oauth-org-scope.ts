@@ -106,9 +106,13 @@ export async function resolveValidatedOrganizationScopeForOAuth(params: {
     }
   }
 
-  const isAllOrganizations = scope.selectedId === null
-  if (scope.selectedId !== null) {
-    if (!isOrganizationPermitted(scope.selectedId)) {
+  const normalizedSelectedId =
+    typeof scope.selectedId === 'string' && scope.selectedId.trim().length > 0
+      ? scope.selectedId.trim()
+      : null
+  const isAllOrganizations = normalizedSelectedId === null
+  if (normalizedSelectedId !== null) {
+    if (!isOrganizationPermitted(normalizedSelectedId)) {
       return {
         organizationId: null,
         isAllOrganizations: false,
@@ -121,7 +125,7 @@ export async function resolveValidatedOrganizationScopeForOAuth(params: {
       }
     }
     return {
-      organizationId: scope.selectedId,
+      organizationId: normalizedSelectedId,
       isAllOrganizations: false,
       isUnrestrictedAllOrganizations: false,
       isOrganizationPermitted,
