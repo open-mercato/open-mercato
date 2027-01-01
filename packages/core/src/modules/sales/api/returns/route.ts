@@ -58,10 +58,13 @@ function normalizeOrganizationIds(values: readonly string[] | null | undefined):
 }
 
 function resolveAuthorizedReturnListScope(ctx: CrudCtx): AuthorizedReturnListScope | null {
-  const tenantId = normalizeOrganizationId(ctx.auth?.tenantId)
-  if (!tenantId) return null
   const scopeTenantId = normalizeOrganizationId(ctx.organizationScope?.tenantId)
-  if (scopeTenantId && scopeTenantId !== tenantId) return null
+  const authTenantId = normalizeOrganizationId(ctx.auth?.tenantId)
+  const isSuperAdmin = ctx.auth?.isSuperAdmin === true
+  const tenantId = isSuperAdmin ? (scopeTenantId ?? authTenantId) : authTenantId
+  if (!tenantId) return null
+  if (!isSuperAdmin && scopeTenantId && scopeTenantId !== tenantId) return null
+  if (!isSuperAdmin && ctx.organizationScope?.tenantId === null) return null
   if (ctx.organizationScope?.selectionRejected === true) return null
   if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) return null
   if (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0) return null

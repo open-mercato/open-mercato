@@ -228,6 +228,19 @@ describe('sales returns list & detail authorized organization scope', () => {
           },
         },
       ],
+      [
+        'unresolved tenantless organizationScope (tenantId: null) for non-superadmin',
+        {
+          selectedOrganizationId: null,
+          organizationIds: null,
+          organizationScope: {
+            tenantId: null,
+            selectedId: null,
+            filterIds: null,
+            allowedIds: null,
+          },
+        },
+      ],
       ['missing tenantId', { auth: { sub: 'staff-1', tenantId: null, orgId: ORG_HOME } }],
     ])('fails closed without querying SalesReturnLine on %s', async (_label, overrides) => {
       const payload: { items: Record<string, unknown>[] } = { items: [{ id: RETURN_ID }] }

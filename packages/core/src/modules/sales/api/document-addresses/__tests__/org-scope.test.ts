@@ -136,6 +136,14 @@ describe('sales document-addresses authorized organization scope', () => {
       },
     ],
     [
+      'unresolved tenantless organizationScope (tenantId: null) for non-superadmin',
+      {
+        selectedOrganizationId: null,
+        organizationIds: null,
+        organizationScope: { tenantId: null, selectedId: null, filterIds: null, allowedIds: null },
+      },
+    ],
+    [
       'missing org scope with raw home auth.orgId',
       {
         selectedOrganizationId: null,
@@ -187,6 +195,20 @@ describe('sales document-addresses authorized organization scope', () => {
     const [, , where, , scope] = jest.mocked(findWithDecryption).mock.calls[0]
     expect(where).toMatchObject({ id: { $in: ['addr-b'] }, tenantId: TENANT_ID, organizationId: ORG_B })
     expect(scope).toEqual({ tenantId: TENANT_ID, organizationId: ORG_B })
+
+    jest.mocked(findWithDecryption).mockClear()
+    await afterList(
+      payload,
+      {
+        query: { documentId: DOC_ID, page: 1, pageSize: 50 },
+        auth: { sub: 'staff-1', tenantId: TENANT_ID, orgId: ORG_HOME },
+        selectedOrganizationId: ORG_HOME,
+        organizationIds: [ORG_B],
+        organizationScope: null,
+        container: { resolve: () => ({}) },
+      } as never,
+    )
+    expect(findWithDecryption).not.toHaveBeenCalled()
 
     jest.mocked(findWithDecryption).mockClear()
     await afterList(

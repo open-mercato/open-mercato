@@ -72,9 +72,21 @@ function normalizeOrganizationIds(values: readonly string[] | null | undefined):
   )
 }
 
+function resolveEffectiveTenantId(ctx: CrudCtx): string | null {
+  const scopeTenantId = normalizeOrganizationId(ctx.organizationScope?.tenantId)
+  const authTenantId = normalizeOrganizationId(ctx.auth?.tenantId)
+  if (ctx.auth?.isSuperAdmin === true) {
+    return scopeTenantId ?? authTenantId
+  }
+  return authTenantId
+}
+
 function hasDeniedOrEmptyOrganizationScope(ctx: CrudCtx): boolean {
   const authTenantId = normalizeOrganizationId(ctx.auth?.tenantId)
   const scopeTenantId = normalizeOrganizationId(ctx.organizationScope?.tenantId)
+  if (!ctx.auth?.isSuperAdmin && ctx.organizationScope?.tenantId === null) {
+    return true
+  }
   if (!ctx.auth?.isSuperAdmin && authTenantId && scopeTenantId && scopeTenantId !== authTenantId) {
     return true
   }
@@ -104,6 +116,7 @@ function intersectScopedOrganizationIds(ctx: CrudCtx): string[] | null {
 function isAuthorizedAllOrganizationsRead(ctx: CrudCtx): boolean {
   return (
     ctx.organizationScope?.allowedIds === null
+    && ctx.organizationScope.tenantId !== null
     && (ctx.organizationScope.filterIds === null || ctx.organizationScope.filterIds === undefined)
     && !normalizeOrganizationId(ctx.selectedOrganizationId)
     && !normalizeOrganizationId(ctx.organizationScope.selectedId)
@@ -204,6 +217,7 @@ function resolveAuthorizedEnrichmentOrgIds(ctx: CrudCtx): string[] | 'all' | nul
     && (
       (allowedSet !== null && !allowedSet.has(selectedId))
       || (scopeFilterIds !== null && !scopeFilterIds.includes(selectedId))
+      || (explicitOrgIds !== null && !explicitOrgIds.includes(selectedId))
     )
   ) {
     return null
@@ -236,7 +250,7 @@ function toDocumentKind(value: unknown): DocumentKind | null {
 async function resolveDocumentKindForRead(query: { documentId?: string; documentKind?: DocumentKind }, ctx: CrudCtx): Promise<DocumentKind | null> {
   if (query.documentKind) return query.documentKind
 
-  const tenantId = normalizeOrganizationId(ctx.auth?.tenantId)
+  const tenantId = resolveEffectiveTenantId(ctx)
   const organizationId = resolveSingleAuthorizedReadOrganizationId(ctx)
   if (!query.documentId || !tenantId || !organizationId) return null
 
@@ -257,14 +271,15 @@ async function ensureDocumentAddressReadAccess(query: { documentId?: string; doc
   await ensureDocumentAddressAccess(ctx, requiredFeatures)
   if (!normalizeOrganizationId(ctx.selectedOrganizationId)) {
     const auth = ctx.auth
+    const tenantId = resolveEffectiveTenantId(ctx)
     const baseOrganizationIds = resolveAuthorizedEnrichmentOrgIds(ctx)
     const candidateOrganizationIds = baseOrganizationIds === 'all' ? null : (baseOrganizationIds ?? [])
-    ctx.organizationIds = auth?.sub && auth.tenantId
+    ctx.organizationIds = auth?.sub && tenantId
       ? await resolveFeatureScopedOrganizationIds({
           em: ctx.container.resolve<EntityManager>('em'),
           rbac: ctx.container.resolve<RbacService>('rbacService'),
           subject: auth.sub,
-          tenantId: auth.tenantId,
+          tenantId,
           organizationIds: candidateOrganizationIds,
           requiredFeatures,
         }) ?? candidateOrganizationIds
@@ -380,7 +395,7 @@ async function attachDocumentAddressCustomValues(
     delete item.custom_values
   }
   if (ctx.query.format) return
-  const tenantId = normalizeOrganizationId(ctx.auth?.tenantId)
+  const tenantId = resolveEffectiveTenantId(ctx)
   if (!tenantId || !payload.items?.length) return
   const authorizedOrgIds = resolveAuthorizedEnrichmentOrgIds(ctx)
   if (!authorizedOrgIds) return

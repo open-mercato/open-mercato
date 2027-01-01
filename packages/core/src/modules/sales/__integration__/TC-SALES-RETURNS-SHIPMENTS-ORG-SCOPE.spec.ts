@@ -54,6 +54,7 @@ async function createOrderWithLineInOrg(
           name: lineName,
           unitPriceNet: 25,
           unitPriceGross: 30,
+          taxRate: 20,
         },
       ],
     },
@@ -291,8 +292,8 @@ test.describe('TC-SALES-RETURNS-SHIPMENTS-ORG-SCOPE: sales returns, shipments & 
       const returnsBBody = await readJsonSafe<{ items?: ReturnListItem[] }>(returnsListB)
       const returnBItem = returnsBBody?.items?.find((item) => item.id === returnBId)
       expect(returnBItem, 'org B return must be listed').toBeTruthy()
-      expect(returnBItem?.total_net_amount).toBe(25)
-      expect(returnBItem?.total_gross_amount).toBe(30)
+      expect(returnBItem?.total_net_amount).toBe(-25)
+      expect(returnBItem?.total_gross_amount).toBe(-30)
 
       const returnDetailB = await apiRequestWithSelectedOrg(
         request,
@@ -301,9 +302,10 @@ test.describe('TC-SALES-RETURNS-SHIPMENTS-ORG-SCOPE: sales returns, shipments & 
         { token: orgBToken, selectedOrgId: orgB },
       )
       expect(returnDetailB.status(), 'org-B user reading org B return detail must succeed').toBe(200)
-      const returnDetailBBody = await readJsonSafe<{ return?: { id?: string; totalNetAmount?: number }; lines?: unknown[] }>(returnDetailB)
+      const returnDetailBBody = await readJsonSafe<{ return?: { id?: string; totalNetAmount?: number; totalGrossAmount?: number }; lines?: unknown[] }>(returnDetailB)
       expect(returnDetailBBody?.return?.id).toBe(returnBId)
-      expect(returnDetailBBody?.return?.totalNetAmount).toBe(25)
+      expect(returnDetailBBody?.return?.totalNetAmount).toBe(-25)
+      expect(returnDetailBBody?.return?.totalGrossAmount).toBe(-30)
       expect(returnDetailBBody?.lines).toHaveLength(1)
 
       const shipmentsListB = await apiRequestWithSelectedOrg(
@@ -412,28 +414,57 @@ test.describe('TC-SALES-RETURNS-SHIPMENTS-ORG-SCOPE: sales returns, shipments & 
         if (dualAddressesA.status() === 200) {
           expect((await readJsonSafe<{ items?: AddressListItem[] }>(dualAddressesA))?.items ?? []).toEqual([])
         }
-      }
 
-      const dualAllReturnsA = await apiRequestWithSelectedOrg(
-        request,
-        'GET',
-        `/api/sales/returns?orderId=${encodeURIComponent(orderAId)}`,
-        { token: dualToken, selectedOrgId: '__all__' },
-      )
-      expect([200, 403]).toContain(dualAllReturnsA.status())
-      if (dualAllReturnsA.status() === 200) {
-        expect((await readJsonSafe<{ items?: ReturnListItem[] }>(dualAllReturnsA))?.items ?? []).toEqual([])
-      }
+        const dualReturnsA = selectedOrgId
+          ? await apiRequestWithSelectedOrg(
+              request,
+              'GET',
+              `/api/sales/returns?orderId=${encodeURIComponent(orderAId)}`,
+              { token: dualToken, selectedOrgId },
+            )
+          : await apiRequest(
+              request,
+              'GET',
+              `/api/sales/returns?orderId=${encodeURIComponent(orderAId)}`,
+              { token: dualToken },
+            )
+        expect([200, 403]).toContain(dualReturnsA.status())
+        if (dualReturnsA.status() === 200) {
+          expect((await readJsonSafe<{ items?: ReturnListItem[] }>(dualReturnsA))?.items ?? []).toEqual([])
+        }
 
-      const dualAllShipmentsA = await apiRequestWithSelectedOrg(
-        request,
-        'GET',
-        `/api/sales/shipments?orderId=${encodeURIComponent(orderAId)}`,
-        { token: dualToken, selectedOrgId: '__all__' },
-      )
-      expect([200, 403]).toContain(dualAllShipmentsA.status())
-      if (dualAllShipmentsA.status() === 200) {
-        expect((await readJsonSafe<{ items?: ShipmentListItem[] }>(dualAllShipmentsA))?.items ?? []).toEqual([])
+        const dualReturnDetailA = selectedOrgId
+          ? await apiRequestWithSelectedOrg(
+              request,
+              'GET',
+              `/api/sales/returns/${encodeURIComponent(returnAId)}`,
+              { token: dualToken, selectedOrgId },
+            )
+          : await apiRequest(
+              request,
+              'GET',
+              `/api/sales/returns/${encodeURIComponent(returnAId)}`,
+              { token: dualToken },
+            )
+        expect([403, 404]).toContain(dualReturnDetailA.status())
+
+        const dualShipmentsA = selectedOrgId
+          ? await apiRequestWithSelectedOrg(
+              request,
+              'GET',
+              `/api/sales/shipments?orderId=${encodeURIComponent(orderAId)}`,
+              { token: dualToken, selectedOrgId },
+            )
+          : await apiRequest(
+              request,
+              'GET',
+              `/api/sales/shipments?orderId=${encodeURIComponent(orderAId)}`,
+              { token: dualToken },
+            )
+        expect([200, 403]).toContain(dualShipmentsA.status())
+        if (dualShipmentsA.status() === 200) {
+          expect((await readJsonSafe<{ items?: ShipmentListItem[] }>(dualShipmentsA))?.items ?? []).toEqual([])
+        }
       }
 
       // 5. Selecting unauthorized org C fails closed (403 or 422 organization_selection_invalid)
@@ -441,6 +472,7 @@ test.describe('TC-SALES-RETURNS-SHIPMENTS-ORG-SCOPE: sales returns, shipments & 
         `/api/sales/returns?orderId=${encodeURIComponent(orderBId)}`,
         `/api/sales/returns/${encodeURIComponent(returnBId)}`,
         `/api/sales/shipments?orderId=${encodeURIComponent(orderBId)}`,
+        `/api/sales/document-addresses?documentId=${encodeURIComponent(orderBId)}&documentKind=order`,
       ]) {
         const res = await apiRequestWithSelectedOrg(request, 'GET', path, {
           token: orgBToken,
@@ -480,6 +512,17 @@ test.describe('TC-SALES-RETURNS-SHIPMENTS-ORG-SCOPE: sales returns, shipments & 
         expect((await readJsonSafe<{ items?: ShipmentListItem[] }>(emptyShipments))?.items ?? []).toEqual([])
       }
 
+      const emptyAddresses = await apiRequest(
+        request,
+        'GET',
+        `/api/sales/document-addresses?documentId=${encodeURIComponent(orderAId)}&documentKind=order`,
+        { token: emptyToken },
+      )
+      expect([200, 403]).toContain(emptyAddresses.status())
+      if (emptyAddresses.status() === 200) {
+        expect((await readJsonSafe<{ items?: AddressListItem[] }>(emptyAddresses))?.items ?? []).toEqual([])
+      }
+
       // 7. Superadmin under All organizations can still view both org A and org B records
       const superAllReturns = await apiRequestWithSelectedOrg(
         request,
@@ -491,7 +534,20 @@ test.describe('TC-SALES-RETURNS-SHIPMENTS-ORG-SCOPE: sales returns, shipments & 
       const superReturnB = (await readJsonSafe<{ items?: ReturnListItem[] }>(superAllReturns))?.items?.find(
         (item) => item.id === returnBId,
       )
-      expect(superReturnB?.total_net_amount).toBe(25)
+      expect(superReturnB?.total_net_amount).toBe(-25)
+      expect(superReturnB?.total_gross_amount).toBe(-30)
+
+      const superAllReturnDetail = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/sales/returns/${encodeURIComponent(returnBId)}`,
+        { token: superadminToken, selectedOrgId: '__all__' },
+      )
+      expect(superAllReturnDetail.status(), 'superadmin All organizations return detail must succeed').toBe(200)
+      expect((await readJsonSafe<{ return?: { id?: string; totalNetAmount?: number } }>(superAllReturnDetail))?.return).toMatchObject({
+        id: returnBId,
+        totalNetAmount: -25,
+      })
 
       const superAllShipments = await apiRequestWithSelectedOrg(
         request,
@@ -504,6 +560,15 @@ test.describe('TC-SALES-RETURNS-SHIPMENTS-ORG-SCOPE: sales returns, shipments & 
         (item) => item.id === shipmentBId,
       )
       expect(superShipmentB?.items?.length).toBe(1)
+
+      const superAllAddresses = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/sales/document-addresses?documentId=${encodeURIComponent(orderBId)}&documentKind=order`,
+        { token: superadminToken, selectedOrgId: '__all__' },
+      )
+      expect(superAllAddresses.status(), 'superadmin All organizations document addresses list must succeed').toBe(200)
+      expect((await readJsonSafe<{ items?: AddressListItem[] }>(superAllAddresses))?.items?.some((item) => item.id === addressBId)).toBe(true)
     } finally {
       await deleteUserIfExists(request, superadminToken, orgBUserId)
       await deleteUserIfExists(request, superadminToken, dualRoleUserId)
