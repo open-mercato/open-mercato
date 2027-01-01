@@ -3,13 +3,15 @@ import { POST as issue } from '@open-mercato/core/modules/auth/api/login-tokens/
 import { GET as exchangeGet, POST as exchangePost } from '@open-mercato/core/modules/auth/api/login-tokens/exchange/route'
 import { getAuthFromRequest, resolveAuthFromRequestDetailed } from '@open-mercato/shared/lib/auth/server'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
-import { isUserEffectivelySuperAdmin } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import { assertActorCanAccessUserTarget, isUserEffectivelySuperAdmin } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { consumeLoginToken, issueLoginToken, peekLoginToken } from '@open-mercato/core/modules/auth/lib/loginTokens'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT_ID = '22222222-2222-4222-8222-222222222222'
 const ORG_ID = '33333333-3333-4333-8333-333333333333'
+const HOME_ORG_ID = '55555555-5555-4555-8555-555555555555'
 const USER_ID = '44444444-4444-4444-8444-444444444444'
 const RAW_TOKEN = 'b'.repeat(64)
 
@@ -18,7 +20,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOne(...args),
 }))
 
-const rbacMock = { loadAcl: jest.fn() }
+const rbacMock: { loadAcl: jest.Mock; getGrantedFeatures?: jest.Mock } = { loadAcl: jest.fn() }
 const authServiceMock = {
   createSession: jest.fn(),
   deleteSessionById: jest.fn(async () => undefined),
@@ -74,7 +76,9 @@ jest.mock('@open-mercato/core/modules/auth/lib/loginTokens', () => {
 
 const getAuthMock = getAuthFromRequest as jest.MockedFunction<typeof getAuthFromRequest>
 const resolveAuthDetailedMock = resolveAuthFromRequestDetailed as jest.MockedFunction<typeof resolveAuthFromRequestDetailed>
+const assertActorCanAccessMock = assertActorCanAccessUserTarget as jest.MockedFunction<typeof assertActorCanAccessUserTarget>
 const isSuperAdminTargetMock = isUserEffectivelySuperAdmin as jest.MockedFunction<typeof isUserEffectivelySuperAdmin>
+const resolveOrgScopeMock = resolveOrganizationScopeForRequest as jest.MockedFunction<typeof resolveOrganizationScopeForRequest>
 const tenantActiveMock = isStaffTenantActive as jest.MockedFunction<typeof isStaffTenantActive>
 const issueMock = issueLoginToken as jest.MockedFunction<typeof issueLoginToken>
 const consumeMock = consumeLoginToken as jest.MockedFunction<typeof consumeLoginToken>
@@ -98,6 +102,9 @@ describe('POST /api/auth/login-tokens', () => {
     process.env = { ...ORIGINAL_ENV, OM_LOGIN_TOKENS_ENABLED: 'true' }
     mockFindOne.mockResolvedValue(targetUser)
     rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['auth.login_tokens.issue'] })
+    delete rbacMock.getGrantedFeatures
+    resolveOrgScopeMock.mockResolvedValue({ selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT_ID })
+    assertActorCanAccessMock.mockResolvedValue(undefined)
     isSuperAdminTargetMock.mockResolvedValue(false)
     mfaAdmissionMock = null
     getAuthMock.mockResolvedValue({ sub: 'api_key:1', keyId: 'key-1', isApiKey: true, tenantId: TENANT_ID, orgId: null })
@@ -233,6 +240,213 @@ describe('POST /api/auth/login-tokens', () => {
   test('rejects unknown fields', async () => {
     const res = await issue(issueRequest({ userId: USER_ID, roles: ['superadmin'] }))
     expect(res.status).toBe(422)
+  })
+
+  test.each([
+    { label: 'empty filterIds and allowedIds', scope: { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID } },
+    { label: 'empty filterIds with null allowedIds', scope: { selectedId: null, filterIds: [], allowedIds: null, tenantId: TENANT_ID } },
+    { label: 'null filterIds with empty allowedIds', scope: { selectedId: null, filterIds: null, allowedIds: [], tenantId: TENANT_ID } },
+  ])('fails closed with 403 when organization scope is explicitly empty ($label)', async ({ scope }) => {
+    resolveOrgScopeMock.mockResolvedValueOnce(scope)
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(403)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(rbacMock.loadAcl).not.toHaveBeenCalled()
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(issueMock).not.toHaveBeenCalled()
+  })
+
+  test('fails closed with 422 organization_selection_invalid when selectionRejected is true', async () => {
+    resolveOrgScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+      selectionRejected: true,
+    })
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(422)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    await expect(res.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(rbacMock.loadAcl).not.toHaveBeenCalled()
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(issueMock).not.toHaveBeenCalled()
+  })
+
+  test('resolves interactive caller superadmin status against authorized org scope instead of raw home auth.orgId', async () => {
+    getAuthMock.mockResolvedValue({ sub: 'user-1', tenantId: TENANT_ID, orgId: HOME_ORG_ID })
+    resolveOrgScopeMock.mockResolvedValueOnce({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: [] })
+
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(403)
+    expect(rbacMock.loadAcl).toHaveBeenCalledWith('user-1', {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+    expect(rbacMock.loadAcl).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: HOME_ORG_ID }))
+  })
+
+  test('evaluates explicit API key grant, target guard, user lookup, and mutation guard features in authorized org scope rather than raw home auth.orgId', async () => {
+    const getGrantedFeaturesMock = jest.fn(async (_sub: string, scope: { tenantId: string | null; organizationId: string | null }) => {
+      if (scope.organizationId === ORG_ID) return ['auth.login_tokens.issue', 'guard.org_b']
+      return ['guard.home_org_a']
+    })
+    rbacMock.getGrantedFeatures = getGrantedFeaturesMock
+    getAuthMock.mockResolvedValue({
+      sub: 'api_key:cross-org',
+      keyId: 'key-cross-org',
+      isApiKey: true,
+      tenantId: TENANT_ID,
+      orgId: HOME_ORG_ID,
+    })
+    const authorizedScope = {
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    }
+    resolveOrgScopeMock.mockResolvedValueOnce(authorizedScope)
+    rbacMock.loadAcl.mockImplementation(async (_sub: string, scope: { organizationId?: string | null }) => {
+      if (scope.organizationId === ORG_ID) return { isSuperAdmin: false, features: ['auth.login_tokens.issue'] }
+      return { isSuperAdmin: false, features: ['auth.*'] }
+    })
+
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(201)
+    expect(rbacMock.loadAcl).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: HOME_ORG_ID }))
+    expect(mockFindOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        id: USER_ID,
+        tenantId: TENANT_ID,
+        deletedAt: null,
+        organizationId: { $in: [ORG_ID] },
+      }),
+      {},
+      expect.objectContaining({ tenantId: TENANT_ID }),
+    )
+    expect(assertActorCanAccessMock).toHaveBeenCalledWith(expect.objectContaining({
+      actorUserId: 'api_key:cross-org',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      targetUserId: USER_ID,
+      actorIsSuperAdmin: false,
+      organizationScope: authorizedScope,
+    }))
+    expect(getGrantedFeaturesMock).toHaveBeenCalledWith('api_key:cross-org', {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+    expect(runRouteMutationGuards).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        organizationScope: authorizedScope,
+        userId: 'api_key:cross-org',
+        userFeatures: ['auth.login_tokens.issue', 'guard.org_b'],
+      }),
+    }))
+  })
+
+  test('refuses API key whose selected org only holds wildcard auth.* even when raw home auth.orgId has explicit issue grant', async () => {
+    getAuthMock.mockResolvedValue({
+      sub: 'api_key:split',
+      keyId: 'key-split',
+      isApiKey: true,
+      tenantId: TENANT_ID,
+      orgId: HOME_ORG_ID,
+    })
+    resolveOrgScopeMock.mockResolvedValueOnce({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [HOME_ORG_ID, ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    mockFindOne.mockResolvedValue({ ...targetUser, organizationId: HOME_ORG_ID })
+    rbacMock.loadAcl.mockImplementation(async (_sub: string, scope: { organizationId?: string | null }) => {
+      if (scope.organizationId === HOME_ORG_ID) return { isSuperAdmin: false, features: ['auth.login_tokens.issue'] }
+      return { isSuperAdmin: false, features: ['auth.*'] }
+    })
+
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(403)
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(issueMock).not.toHaveBeenCalled()
+    expect(rbacMock.loadAcl).toHaveBeenCalledWith('api_key:split', {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+    expect(rbacMock.loadAcl).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: HOME_ORG_ID }))
+  })
+
+  test('allows multi-org API key without selectedId when explicit grant holds in target org and refuses org with only wildcard', async () => {
+    getAuthMock.mockResolvedValue({
+      sub: 'api_key:multi',
+      keyId: 'key-multi',
+      isApiKey: true,
+      tenantId: TENANT_ID,
+      orgId: null,
+    })
+    rbacMock.loadAcl.mockImplementation(async (_sub: string, scope: { organizationId?: string | null }) => {
+      if (scope.organizationId === ORG_ID) return { isSuperAdmin: false, features: ['auth.login_tokens.issue'] }
+      return { isSuperAdmin: false, features: ['auth.*'] }
+    })
+
+    resolveOrgScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [HOME_ORG_ID, ORG_ID],
+      allowedIds: [HOME_ORG_ID, ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    mockFindOne.mockResolvedValueOnce({ ...targetUser, organizationId: ORG_ID })
+    const allowedRes = await issue(issueRequest({ userId: USER_ID }))
+    expect(allowedRes.status).toBe(201)
+
+    resolveOrgScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [HOME_ORG_ID, ORG_ID],
+      allowedIds: [HOME_ORG_ID, ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    mockFindOne.mockResolvedValueOnce({ ...targetUser, organizationId: HOME_ORG_ID })
+    const refusedRes = await issue(issueRequest({ userId: USER_ID }))
+    expect(refusedRes.status).toBe(403)
+  })
+
+  test('loads mutation guard callerFeatures in effective org (not raw home auth.orgId) when target user has null organizationId', async () => {
+    getAuthMock.mockResolvedValue({
+      sub: 'api_key:tenant-wide',
+      keyId: 'key-tw',
+      isApiKey: true,
+      tenantId: TENANT_ID,
+      orgId: HOME_ORG_ID,
+    })
+    resolveOrgScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockFindOne.mockResolvedValueOnce({ ...targetUser, organizationId: null })
+    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['auth.login_tokens.issue'] })
+
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(201)
+    expect(rbacMock.loadAcl).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: HOME_ORG_ID }))
+    expect(runRouteMutationGuards).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({
+        tenantId: TENANT_ID,
+        organizationId: null,
+        userFeatures: ['auth.login_tokens.issue'],
+      }),
+    }))
   })
 })
 

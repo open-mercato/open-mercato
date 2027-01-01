@@ -28,7 +28,8 @@ import {
   resolveLoginTokenTtlSeconds,
 } from '@open-mercato/core/modules/auth/lib/loginTokens'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
@@ -52,6 +53,28 @@ function jsonError(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: noStoreHeaders })
 }
 
+function resolveScopedOrganizationId(scope: OrganizationScope): string | null {
+  if (scope.selectedId) return scope.selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length > 0) {
+    return scope.filterIds[0] ?? null
+  }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length > 0) {
+    return scope.allowedIds[0] ?? null
+  }
+  return null
+}
+
+function resolveScopedOrganizationIdsForGrantCheck(scope: OrganizationScope): Array<string | null> {
+  if (scope.selectedId) return [scope.selectedId]
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length > 0) {
+    return scope.filterIds
+  }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length > 0) {
+    return scope.allowedIds
+  }
+  return [null]
+}
+
 async function apiKeyHasExplicitIssueGrant(
   auth: NonNullable<AuthContext>,
   rbac: RbacService,
@@ -63,10 +86,29 @@ async function apiKeyHasExplicitIssueGrant(
   return authorizeFeatures([LOGIN_TOKEN_ISSUE_FEATURE], { grantedFeatures: explicitGrants })
 }
 
-async function resolveCallerIsSuperAdmin(auth: NonNullable<AuthContext>, rbac: RbacService): Promise<boolean> {
+async function apiKeyHasExplicitIssueGrantInScope(
+  auth: NonNullable<AuthContext>,
+  rbac: RbacService,
+  tenantId: string | null,
+  organizationScope: OrganizationScope,
+): Promise<boolean> {
+  const organizationIds = resolveScopedOrganizationIdsForGrantCheck(organizationScope)
+  for (const organizationId of organizationIds) {
+    if (await apiKeyHasExplicitIssueGrant(auth, rbac, { tenantId, organizationId })) {
+      return true
+    }
+  }
+  return false
+}
+
+async function resolveCallerIsSuperAdmin(
+  auth: NonNullable<AuthContext>,
+  rbac: RbacService,
+  scope: { tenantId: string | null; organizationId: string | null },
+): Promise<boolean> {
   if (isSuperAdminAuth(auth)) return true
   if (auth.isApiKey || !auth.sub) return false
-  const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
+  const acl = await rbac.loadAcl(auth.sub, scope)
   return acl?.isSuperAdmin === true
 }
 
@@ -100,7 +142,34 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const rbac = container.resolve('rbacService') as RbacService
-  const callerIsSuperAdmin = await resolveCallerIsSuperAdmin(auth, rbac)
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+    tenantId: auth.tenantId ?? null,
+  })
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    return jsonError(translate('api.errors.forbidden', 'Forbidden'), 403)
+  }
+  if (organizationScope.selectionRejected) {
+    return NextResponse.json(
+      {
+        error: translate(
+          'api.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      { status: 422, headers: noStoreHeaders },
+    )
+  }
+
+  const effectiveTenantId = organizationScope.tenantId ?? auth.tenantId ?? null
+  const effectiveOrganizationId = resolveScopedOrganizationId(organizationScope)
+  const callerIsSuperAdmin = await resolveCallerIsSuperAdmin(auth, rbac, {
+    tenantId: effectiveTenantId,
+    organizationId: effectiveOrganizationId,
+  })
 
   // Interactive (cookie/bearer) sessions of regular users are refused even when a
   // wildcard grant such as `auth.*` covers the feature: issuing sign-in links is a
@@ -115,7 +184,7 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   if (
     auth.isApiKey
     && !callerIsSuperAdmin
-    && !(await apiKeyHasExplicitIssueGrant(auth, rbac, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }))
+    && !(await apiKeyHasExplicitIssueGrantInScope(auth, rbac, effectiveTenantId, organizationScope))
   ) {
     return jsonError(translate('auth.loginTokens.errors.explicitGrantRequired', 'This API key needs an explicit auth.login_tokens.issue grant'), 403)
   }
@@ -124,7 +193,14 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   if (!callerIsSuperAdmin && !auth.tenantId) return notFound()
   const userWhere = callerIsSuperAdmin
     ? { id: input.userId, deletedAt: null }
-    : { id: input.userId, tenantId: auth.tenantId!, deletedAt: null }
+    : {
+        id: input.userId,
+        tenantId: auth.tenantId!,
+        deletedAt: null,
+        ...(Array.isArray(organizationScope.allowedIds)
+          ? { organizationId: { $in: organizationScope.allowedIds } }
+          : {}),
+      }
   const userDecryptionScope = callerIsSuperAdmin
     ? { tenantId: null, organizationId: null }
     : { tenantId: auth.tenantId!, organizationId: null }
@@ -154,10 +230,10 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
         rbacService: rbac,
         actorUserId: auth.sub,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId: effectiveOrganizationId,
         targetUserId: String(user.id),
         actorIsSuperAdmin: false,
-        organizationScope: await resolveOrganizationScopeForRequest({ container, auth, request: req, tenantId: auth.tenantId ?? null }),
+        organizationScope,
       })
     } catch (err) {
       if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: noStoreHeaders })
@@ -177,17 +253,18 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
     return jsonError(translate('auth.loginTokens.errors.superAdminTarget', 'Login tokens cannot be issued for super administrators'), 403)
   }
 
+  const guardOrganizationId = targetOrganizationId ?? effectiveOrganizationId
   const callerFeatures = callerIsSuperAdmin
     ? ['*']
     : auth.sub
       ? (typeof rbac.getGrantedFeatures === 'function'
         ? await rbac.getGrantedFeatures(auth.sub, {
-            tenantId: auth.tenantId ?? null,
-            organizationId: auth.orgId ?? null,
+            tenantId: targetTenantId,
+            organizationId: guardOrganizationId,
           })
         : (await rbac.loadAcl(auth.sub, {
-            tenantId: auth.tenantId ?? null,
-            organizationId: auth.orgId ?? null,
+            tenantId: targetTenantId,
+            organizationId: guardOrganizationId,
           }))?.features ?? [])
       : []
 
@@ -197,6 +274,7 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
     auth: {
       tenantId: targetTenantId,
       organizationId: targetOrganizationId,
+      organizationScope,
       userId: auth.sub ?? '',
       userFeatures: callerFeatures,
     },
@@ -275,7 +353,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthenticated', schema: errorSchema },
         { status: 403, description: 'Caller not allowed or super-administrator target', schema: errorSchema },
         { status: 404, description: 'Feature disabled or user not found in caller scope', schema: errorSchema },
-        { status: 422, description: 'Validation failed', schema: errorSchema },
+        { status: 422, description: 'Validation failed or selected organization is unavailable', schema: errorSchema },
         { status: 429, description: 'Rate limited', schema: rateLimitErrorSchema },
       ],
     },

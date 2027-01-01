@@ -81,13 +81,9 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(async () => []),
 }))
 
+const mockResolveOrganizationScopeForRequest = jest.fn()
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => ({
-    selectedId: 'e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0',
-    filterIds: ['e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0'],
-    allowedIds: ['e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0'],
-    tenantId: 'a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0',
-  })),
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScopeForRequest(...args),
 }))
 
 const tenantA = 'a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0'
@@ -95,6 +91,8 @@ const tenantB = 'b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0'
 const userId = 'c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0'
 const actorId = 'd0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0'
 const orgId = 'e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0'
+const orgB = 'f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0'
+const orgC = '12121212-1212-4121-8121-121212121212'
 const originalEnv = process.env
 
 function makeRequest(
@@ -134,6 +132,12 @@ describe('POST /api/auth/users/resend-invite', () => {
       sub: actorId,
       tenantId: tenantA,
       orgId,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: orgId,
+      filterIds: [orgId],
+      allowedIds: [orgId],
+      tenantId: tenantA,
     })
     mockLoadAcl.mockResolvedValue({ isSuperAdmin: false })
     mockCheckAuthRateLimit.mockResolvedValue({ error: null })
@@ -370,5 +374,170 @@ describe('POST /api/auth/users/resend-invite', () => {
     expect(mockNativeUpdate).toHaveBeenCalledTimes(1)
     expect(mockFlush).toHaveBeenCalledTimes(1)
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([
+    { label: 'empty filterIds and allowedIds', scope: { selectedId: null, filterIds: [], allowedIds: [], tenantId: tenantA } },
+    { label: 'empty filterIds with null allowedIds', scope: { selectedId: null, filterIds: [], allowedIds: null, tenantId: tenantA } },
+    { label: 'null filterIds with empty allowedIds', scope: { selectedId: null, filterIds: null, allowedIds: [], tenantId: tenantA } },
+  ])('fails closed with 403 when organization scope is explicitly empty ($label)', async ({ scope }) => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce(scope)
+
+    const res = await POST(makeRequest({ id: userId }))
+    expect(res.status).toBe(403)
+    expect(mockLoadAcl).not.toHaveBeenCalled()
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(mockSendEmail).not.toHaveBeenCalled()
+  })
+
+  test('fails closed with 422 organization_selection_invalid when selectionRejected is true', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [orgB],
+      allowedIds: [orgB],
+      tenantId: tenantA,
+      selectionRejected: true,
+    })
+
+    const res = await POST(makeRequest({ id: userId }))
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(mockLoadAcl).not.toHaveBeenCalled()
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(mockSendEmail).not.toHaveBeenCalled()
+  })
+
+  test('evaluates RBAC and scopes user lookup against authorized org B instead of raw home org A', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: actorId,
+      tenantId: tenantA,
+      orgId,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: orgB,
+      filterIds: [orgB],
+      allowedIds: [orgB],
+      tenantId: tenantA,
+    })
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeUser({ organizationId: orgB }))
+    mockFindOne.mockResolvedValue(makeUser({ organizationId: orgB }))
+
+    const res = await POST(makeRequest({ id: userId }))
+    expect(res.status).toBe(200)
+    expect(mockLoadAcl).toHaveBeenCalledWith(actorId, {
+      tenantId: tenantA,
+      organizationId: orgB,
+    })
+    expect(mockLoadAcl).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: orgId }))
+    const whereArg = mockFindOne.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(whereArg).toMatchObject({
+      id: userId,
+      deletedAt: null,
+      tenantId: tenantA,
+      organizationId: { $in: [orgB] },
+    })
+  })
+
+  test('rejects target user in raw home org A when caller is only authorized in org B', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: actorId,
+      tenantId: tenantA,
+      orgId,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: orgB,
+      filterIds: [orgB],
+      allowedIds: [orgB],
+      tenantId: tenantA,
+    })
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeUser({ organizationId: orgId }))
+
+    const res = await POST(makeRequest({ id: userId }))
+    expect(res.status).toBe(403)
+    expect(mockLoadAcl).toHaveBeenCalledWith(actorId, {
+      tenantId: tenantA,
+      organizationId: orgB,
+    })
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(mockSendEmail).not.toHaveBeenCalled()
+  })
+
+  test('scopes org-less actor with bounded allowedIds and null selectedId/filterIds to first allowed org', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: actorId,
+      tenantId: tenantA,
+      orgId: null,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: [orgB],
+      tenantId: tenantA,
+    })
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeUser({ organizationId: orgB }))
+    mockFindOne.mockResolvedValue(makeUser({ organizationId: orgB }))
+
+    const res = await POST(makeRequest({ id: userId }))
+    expect(res.status).toBe(200)
+    expect(mockLoadAcl).toHaveBeenCalledWith(actorId, {
+      tenantId: tenantA,
+      organizationId: orgB,
+    })
+    const whereArg = mockFindOne.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(whereArg.organizationId).toEqual({ $in: [orgB] })
+  })
+
+  test('preserves multi-org admin access across allowed organizations while rejecting out-of-scope org C', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: orgB,
+      filterIds: [orgB],
+      allowedIds: [orgId, orgB],
+      tenantId: tenantA,
+    })
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeUser({ organizationId: orgId }))
+    mockFindOne.mockResolvedValue(makeUser({ organizationId: orgId }))
+
+    const inScopeRes = await POST(makeRequest({ id: userId }))
+    expect(inScopeRes.status).toBe(200)
+    expect(mockLoadAcl).toHaveBeenCalledWith(actorId, {
+      tenantId: tenantA,
+      organizationId: orgB,
+    })
+
+    jest.clearAllMocks()
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: orgB,
+      filterIds: [orgB],
+      allowedIds: [orgId, orgB],
+      tenantId: tenantA,
+    })
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeUser({ organizationId: orgC }))
+
+    const outOfScopeRes = await POST(makeRequest({ id: userId }))
+    expect(outOfScopeRes.status).toBe(403)
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(mockSendEmail).not.toHaveBeenCalled()
+  })
+
+  test('preserves unrestricted tenant-wide admin access without falling back to raw home org A', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: tenantA,
+    })
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeUser({ organizationId: orgC }))
+    mockFindOne.mockResolvedValue(makeUser({ organizationId: orgC }))
+
+    const res = await POST(makeRequest({ id: userId }))
+    expect(res.status).toBe(200)
+    expect(mockLoadAcl).toHaveBeenCalledWith(actorId, {
+      tenantId: tenantA,
+      organizationId: null,
+    })
+    const whereArg = mockFindOne.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(whereArg).not.toHaveProperty('organizationId')
   })
 })
