@@ -484,6 +484,89 @@ describe('roles route — authorized organization scope enforcement (GHSA-gc7f-6
       organizationId: null,
       tenantId: requestedTenantId,
     }))
+
+    // 3. Superadmin switched to foreign tenant + foreign org querying ?tenantId=<homeTenant>
+    //    must NOT stamp the foreign org alongside the home tenant
+    const foreignOrgId = '223e4567-e89b-12d3-a456-426614174099'
+    mockLogCrudAccess.mockClear()
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'sa-1',
+      tenantId: requestedTenantId,
+      actorTenantId,
+      orgId: foreignOrgId,
+      actorOrgId: homeOrganizationId,
+      isSuperAdmin: true,
+      roles: ['superadmin'],
+    })
+    mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: foreignOrgId,
+      filterIds: [foreignOrgId],
+      allowedIds: null,
+      tenantId: requestedTenantId,
+    })
+
+    const crossFilterRes = await GET(makeRequest(`/api/auth/roles?tenantId=${actorTenantId}`))
+    expect(crossFilterRes.status).toBe(200)
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ orgId: null }),
+      organizationId: null,
+      tenantId: actorTenantId,
+    }))
+
+    // 4. Superadmin on home tenant querying ?tenantId=<foreignTenant> with selected home org
+    //    must NOT stamp the home org alongside the foreign tenant
+    mockLogCrudAccess.mockClear()
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'sa-1',
+      tenantId: actorTenantId,
+      orgId: homeOrganizationId,
+      isSuperAdmin: true,
+      roles: ['superadmin'],
+    })
+    mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: homeOrganizationId,
+      filterIds: [homeOrganizationId],
+      allowedIds: null,
+      tenantId: actorTenantId,
+    })
+
+    const foreignFilterRes = await GET(makeRequest(`/api/auth/roles?tenantId=${requestedTenantId}`))
+    expect(foreignFilterRes.status).toBe(200)
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ orgId: null }),
+      organizationId: null,
+      tenantId: requestedTenantId,
+    }))
+
+    // 5. Superadmin on home tenant with om_selected_org=__all__ stamps organizationId: null
+    mockLogCrudAccess.mockClear()
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'sa-1',
+      tenantId: actorTenantId,
+      orgId: homeOrganizationId,
+      isSuperAdmin: true,
+      roles: ['superadmin'],
+    })
+    mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: actorTenantId,
+    })
+
+    const allOrgsRes = await GET(new Request('http://localhost/api/auth/roles', {
+      method: 'GET',
+      headers: { cookie: 'om_selected_org=__all__' },
+    }))
+    expect(allOrgsRes.status).toBe(200)
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ orgId: null }),
+      organizationId: null,
+      tenantId: actorTenantId,
+    }))
   })
 
   test('GET fails closed with 403 on explicitly empty organization scope', async () => {

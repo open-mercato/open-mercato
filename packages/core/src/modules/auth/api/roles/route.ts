@@ -8,6 +8,10 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  isAllOrganizationsSelection,
+  parseSelectedOrganizationCookie,
+} from '@open-mercato/shared/lib/scope/cookies'
 import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
 import {
   isSelectionRejectedByFeatureScope,
@@ -445,9 +449,16 @@ export async function GET(req: Request, routeCtx?: { auth?: AuthContext }) {
         : null)
     : actorTenantId
   const accessLogTenantId = tenantFilter ?? effectiveScopeTenantId ?? auth.tenantId ?? null
-  const scopeMatchesAccessLogTenant = !accessLogTenantId || !effectiveScopeTenantId || effectiveScopeTenantId === accessLogTenantId
+  const scopeMatchesAccessLogTenant = Boolean(
+    accessLogTenantId && effectiveScopeTenantId && effectiveScopeTenantId === accessLogTenantId,
+  )
+  const selectedOrgCookie = parseSelectedOrganizationCookie(req.headers.get('cookie'))
   const superAdminOnHomeTenant = isSuperAdmin
-    && (!accessLogTenantId || accessLogTenantId === actorHomeTenantId)
+    && scopeMatchesAccessLogTenant
+    && actorHomeTenantId !== null
+    && accessLogTenantId === actorHomeTenantId
+    && actorTenantId === actorHomeTenantId
+    && !isAllOrganizationsSelection(selectedOrgCookie)
   const accessLogOrganizationId = isSuperAdmin
     ? ((scopeMatchesAccessLogTenant ? effectiveScopeOrganizationId : null)
         ?? (superAdminOnHomeTenant && auth.orgId ? String(auth.orgId) : null))
