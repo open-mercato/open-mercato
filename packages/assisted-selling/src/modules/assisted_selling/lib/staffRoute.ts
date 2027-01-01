@@ -77,7 +77,10 @@ function findMessageTooLongMax(issues: z.ZodError['issues']): number | null {
 export async function respondWithStaffRouteError(err: unknown, fallbackKey: string, code: string) {
   const { translate } = await resolveTranslations()
   if (isCrudHttpError(err)) {
-    return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    return NextResponse.json(
+      translateCrudErrorBody(err.body, translate),
+      { status: err.status, ...(err.headers ? { headers: err.headers } : {}) },
+    )
   }
   if (err instanceof z.ZodError) {
     const maxLength = findMessageTooLongMax(err.issues)

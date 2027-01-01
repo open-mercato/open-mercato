@@ -164,7 +164,6 @@ describe(`POST ${PATH_PREFIX}:id${PATH_SUFFIX}`, () => {
     ['an unknown record', () => { seededRecords = [] }],
     ['an erased record', () => { seededRecords = [recordRow({ deletedAt: new Date() })] }],
     ['a record of another organization', () => { seededRecords = [recordRow({ organizationId: '99999999-9999-4999-8999-999999999999' })] }],
-    ['a caller without organizations', () => { resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [] } as never) }],
   ])('answers 404 before the guards for %s', async (_label, arrange) => {
     arrange()
     const guardValidate = jest.fn(async () => ({ ok: true as const }))
@@ -174,6 +173,24 @@ describe(`POST ${PATH_PREFIX}:id${PATH_SUFFIX}`, () => {
 
     expect(response.status).toBe(404)
     expect(await response.json()).toMatchObject({ code: NOT_FOUND_CODE })
+    expect(guardValidate).not.toHaveBeenCalled()
+    expect(mockCommandBusExecute).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 for an empty organization scope and 422 for a rejected selection before the guards', async () => {
+    const guardValidate = jest.fn(async () => ({ ok: true as const }))
+    guards = [{ id: 'test.spy', targetEntity: '*', operations: ['create', 'update'], validate: guardValidate }]
+
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [] } as never)
+    const emptyResponse = await callPost()
+    expect(emptyResponse.status).toBe(403)
+    expect(await emptyResponse.json()).toMatchObject({ code: 'forbidden' })
+
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [RECORD_ORG_ID], allowedIds: [RECORD_ORG_ID], selectionRejected: true } as never)
+    const rejectedResponse = await callPost()
+    expect(rejectedResponse.status).toBe(422)
+    expect(await rejectedResponse.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(rejectedResponse.headers.get('set-cookie')).toBeNull()
     expect(guardValidate).not.toHaveBeenCalled()
     expect(mockCommandBusExecute).not.toHaveBeenCalled()
   })

@@ -2,6 +2,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import {
+  isSelectionRejectedByFeatureScope,
   resolveOrganizationScope,
   resolveOrganizationScopeForRequest,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -12,6 +13,7 @@ import { GET, PUT, metadata } from '../route'
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
   resolveOrganizationScope: jest.fn(),
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
@@ -35,6 +37,7 @@ const getAuthMock = getAuthFromRequest as jest.Mock
 const createContainerMock = createRequestContainer as jest.Mock
 const baseScopeMock = resolveOrganizationScope as jest.Mock
 const scopeMock = resolveOrganizationScopeForRequest as jest.Mock
+const featureRejectedMock = isSelectionRejectedByFeatureScope as jest.Mock
 const loadMock = loadAssistedSellingStoreSettings as jest.Mock
 
 type Services = Record<string, unknown>
@@ -94,6 +97,7 @@ const getRequest = () => new Request(`http://localhost/api/assisted_selling/sett
 
 beforeEach(() => {
   jest.clearAllMocks()
+  featureRejectedMock.mockReturnValue(false)
   currentAuth = { sub: 'user-1', tenantId: TENANT_ID, orgId: SELECTED_ORG_ID }
   scopeMock.mockResolvedValue({
     tenantId: TENANT_ID,
@@ -272,14 +276,128 @@ describe('PUT /api/assisted_selling/settings/:storeId', () => {
     expect(execute).toHaveBeenCalledTimes(1)
   })
 
-  it('writes under the store\'s organization, not the caller\'s selected one', async () => {
+  it('writes under the store\'s organization, binding command ctx strictly to the authorized store organization', async () => {
     const { execute } = setup()
+    scopeMock.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: [STORE_ORG_ID],
+    })
     const res = await PUT(putRequest({ mode: 'rep' }), routeCtx())
     expect(res.status).toBe(200)
     expect(execute).toHaveBeenCalledWith('assisted_selling.settings.save', expect.objectContaining({
       input: { mode: 'rep', tenantId: TENANT_ID, organizationId: STORE_ORG_ID, storeId: STORE_ID },
+      ctx: expect.objectContaining({
+        selectedOrganizationId: STORE_ORG_ID,
+        organizationIds: [STORE_ORG_ID],
+        organizationScope: expect.objectContaining({
+          tenantId: TENANT_ID,
+          selectedId: STORE_ORG_ID,
+          allowedIds: [STORE_ORG_ID],
+          filterIds: [STORE_ORG_ID],
+        }),
+      }),
     }))
     expect((await res.json()).result.mode).toBe('rep')
+  })
+
+  it.each(['GET', 'PUT'] as const)(
+    'fails closed with 403 on null, unresolved, cross-tenant, or explicitly empty scope during %s without falling back to auth.orgId',
+    async (method) => {
+      const { findStoreForOrganizations, execute } = setup()
+      for (const badScope of [
+        null,
+        { tenantId: null, selectedId: null, filterIds: null, allowedIds: null },
+        { tenantId: '99999999-9999-4999-8999-999999999999', selectedId: STORE_ORG_ID, filterIds: [STORE_ORG_ID], allowedIds: [STORE_ORG_ID] },
+        { tenantId: TENANT_ID, selectedId: null, filterIds: [], allowedIds: [] },
+        { tenantId: TENANT_ID, selectedId: null, filterIds: [], allowedIds: [STORE_ORG_ID] },
+      ]) {
+        scopeMock.mockResolvedValueOnce(badScope as never)
+        const res = method === 'GET'
+          ? await GET(getRequest(), routeCtx())
+          : await PUT(putRequest({ mode: 'rep' }), routeCtx())
+        expect(res.status).toBe(403)
+      }
+      expect(findStoreForOrganizations).not.toHaveBeenCalled()
+      expect(loadMock).not.toHaveBeenCalled()
+      expect(execute).not.toHaveBeenCalled()
+    },
+  )
+
+  it('fails closed with 422 organization_selection_invalid on rejected selection and expires om_selected_org only on GET', async () => {
+    const { findStoreForOrganizations, execute } = setup()
+    scopeMock.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: [STORE_ORG_ID],
+      allowedIds: [STORE_ORG_ID],
+      selectionRejected: true,
+    })
+    const getRes = await GET(getRequest(), routeCtx())
+    expect(getRes.status).toBe(422)
+    expect(await getRes.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(getRes.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(getRes.headers.get('set-cookie')).toContain('Max-Age=0')
+
+    scopeMock.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: [STORE_ORG_ID],
+      allowedIds: [STORE_ORG_ID],
+      selectionRejected: true,
+    })
+    const putRes = await PUT(putRequest({ mode: 'rep' }), routeCtx())
+    expect(putRes.status).toBe(422)
+    expect(await putRes.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(putRes.headers.get('set-cookie')).toBeNull()
+    expect(findStoreForOrganizations).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it.each(['GET', 'PUT'] as const)(
+    'fails closed with 403 on feature-rejected selection during %s',
+    async (method) => {
+      const { findStoreForOrganizations, execute } = setup()
+      featureRejectedMock.mockReturnValueOnce(true)
+      scopeMock.mockResolvedValueOnce({
+        tenantId: TENANT_ID,
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [STORE_ORG_ID],
+        selectionRejected: true,
+      })
+      const res = method === 'GET'
+        ? await GET(getRequest(), routeCtx())
+        : await PUT(putRequest({ mode: 'rep' }), routeCtx())
+      expect(res.status).toBe(403)
+      expect(findStoreForOrganizations).not.toHaveBeenCalled()
+      expect(execute).not.toHaveBeenCalled()
+    },
+  )
+
+  it('answers 503 organization_scope_unavailable when scope resolution throws', async () => {
+    const { findStoreForOrganizations } = setup()
+    scopeMock.mockRejectedValueOnce(new Error('directory down'))
+    const res = await GET(getRequest(), routeCtx())
+    expect(res.status).toBe(503)
+    expect(await res.json()).toMatchObject({ code: 'organization_scope_unavailable' })
+    expect(findStoreForOrganizations).not.toHaveBeenCalled()
+  })
+
+  it('rejects a store returned outside allowedOrganizationIds as 403 defense-in-depth', async () => {
+    const { execute } = setup({
+      storeContextService: {
+        findStoreForOrganizations: jest.fn(async () => ({
+          id: STORE_ID,
+          tenantId: TENANT_ID,
+          organizationId: '99999999-9999-4999-8999-999999999999',
+        })),
+      },
+    })
+    const res = await PUT(putRequest({ mode: 'rep' }), routeCtx())
+    expect(res.status).toBe(403)
+    expect(execute).not.toHaveBeenCalled()
   })
 
   it.each([

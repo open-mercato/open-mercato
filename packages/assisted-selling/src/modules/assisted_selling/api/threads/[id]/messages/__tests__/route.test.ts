@@ -152,7 +152,6 @@ describe('POST /api/assisted_selling/threads/:id/messages', () => {
     ['an unknown thread', () => { seededThreads = [] }],
     ['an erased thread', () => { seededThreads = [threadRow({ deletedAt: new Date() })] }],
     ['a thread of another organization', () => { seededThreads = [threadRow({ organizationId: '99999999-9999-4999-8999-999999999999' })] }],
-    ['a caller without organizations', () => { resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [] } as never) }],
   ])('answers 404 thread_not_found before the guards for %s', async (_label, arrange) => {
     arrange()
     const guardValidate = jest.fn(async () => ({ ok: true as const }))
@@ -162,6 +161,24 @@ describe('POST /api/assisted_selling/threads/:id/messages', () => {
 
     expect(response.status).toBe(404)
     expect(await response.json()).toMatchObject({ code: 'thread_not_found', error: 'Selling conversation not found.' })
+    expect(guardValidate).not.toHaveBeenCalled()
+    expect(mockCommandBusExecute).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 for an empty organization scope and 422 for a rejected selection before the guards', async () => {
+    const guardValidate = jest.fn(async () => ({ ok: true as const }))
+    guards = [{ id: 'test.spy', targetEntity: '*', operations: ['create', 'update'], validate: guardValidate }]
+
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [] } as never)
+    const emptyResponse = await callPost()
+    expect(emptyResponse.status).toBe(403)
+    expect(await emptyResponse.json()).toMatchObject({ code: 'forbidden' })
+
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [THREAD_ORG_ID], allowedIds: [THREAD_ORG_ID], selectionRejected: true } as never)
+    const rejectedResponse = await callPost()
+    expect(rejectedResponse.status).toBe(422)
+    expect(await rejectedResponse.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(rejectedResponse.headers.get('set-cookie')).toBeNull()
     expect(guardValidate).not.toHaveBeenCalled()
     expect(mockCommandBusExecute).not.toHaveBeenCalled()
   })
