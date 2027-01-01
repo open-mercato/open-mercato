@@ -538,6 +538,7 @@ export function VariantMediaSection({ values, setValue, showLabel = true }: Vari
         defaultMediaId={values.defaultMediaId}
         onItemsChange={(next) => setValue('mediaItems', next)}
         onDefaultChange={(next) => setValue('defaultMediaId', next)}
+        showLabel={false}
       />
     </div>
   )

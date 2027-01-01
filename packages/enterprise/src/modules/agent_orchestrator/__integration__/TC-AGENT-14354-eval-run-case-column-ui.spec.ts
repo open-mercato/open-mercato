@@ -14,9 +14,14 @@ import { deleteEvalSuiteRunsByIds, firstRegisteredAgentId } from './helpers/eval
  *   full `title`, and the `Unnamed case` fallback for unnamed cases;
  * - expanding a case run renders the detail cell spanning all 9 columns
  *   (`colspan="9"`);
- * - file-backed eval runs render `—` in the Case column alongside the
- *   `File case` badge instead of `Unnamed case`.
+ * - file-backed eval runs render the readable case key in the Case column
+ *   alongside the `File case` badge;
+ * - names stay as frozen when the run started, even after a rename;
+ * - cases whose record is gone read `Deleted case`;
+ * - the case page is titled with the case name.
  */
+
+const shortId = (id: string): string => id.slice(0, 8).toUpperCase()
 
 async function insertEvalCaseRow(params: {
   tenantId: string
@@ -42,6 +47,7 @@ async function insertSuiteRunWithCases(params: {
   agentDefinitionId: string
   source: 'db' | 'file'
   caseIds: string[]
+  manifestCases?: Array<{ id: string; key: string; name: string | null }>
 }): Promise<string> {
   const snapshotId = randomUUID()
   const suiteRunId = randomUUID()
@@ -61,7 +67,7 @@ async function insertSuiteRunWithCases(params: {
         params.source,
         params.caseIds.length,
         params.caseIds,
-        JSON.stringify({ version: 1, source: params.source, cases: [] }),
+        JSON.stringify({ version: 1, source: params.source, cases: params.manifestCases ?? [] }),
       ],
     )
     await client.query(
@@ -130,14 +136,26 @@ test.describe('TC-AGENT-14354: eval-runs detail Case column UI', () => {
         source: 'db',
         caseIds: [namedCaseId, longCaseId, unnamedCaseId],
       })
+      const fileCaseId = randomUUID()
+      const deletedCaseId = randomUUID()
+      const frozenLabel = `Name when the run started ${stamp}`
+      const frozenSuiteRunId = await insertSuiteRunWithCases({
+        tenantId: actor.tenantId,
+        organizationId: actor.homeOrgId,
+        agentDefinitionId: agentId,
+        source: 'db',
+        caseIds: [namedCaseId, deletedCaseId],
+        manifestCases: [{ id: namedCaseId, key: namedCaseId, name: frozenLabel }],
+      })
       const fileSuiteRunId = await insertSuiteRunWithCases({
         tenantId: actor.tenantId,
         organizationId: actor.homeOrgId,
         agentDefinitionId: agentId,
         source: 'file',
-        caseIds: [randomUUID()],
+        caseIds: [fileCaseId],
+        manifestCases: [{ id: fileCaseId, key: 'refund_window', name: null }],
       })
-      suiteRunIds.push(dbSuiteRunId, fileSuiteRunId)
+      suiteRunIds.push(dbSuiteRunId, frozenSuiteRunId, fileSuiteRunId)
 
       await actor.openSession(page, { locale: 'en' })
 
@@ -151,17 +169,29 @@ test.describe('TC-AGENT-14354: eval-runs detail Case column UI', () => {
       await expect(longSpan).toHaveText(longCaseLabel)
       await expect(table.getByText('Unnamed case', { exact: true })).toBeVisible()
 
+      await expect(table.getByText(shortId(unnamedCaseId), { exact: true })).toBeVisible()
+
       const expandButton = table.getByRole('button', { name: 'Show assertion results' }).first()
       await expandButton.click()
       await expect(table.locator('td[colspan="9"]')).toBeVisible({ timeout: 10_000 })
 
-      // 2. File-backed suite run: renders `—` alongside `File case` badge, never `Unnamed case`.
+      // 2. File-backed suite run: renders the case key alongside the `File case` badge.
       await page.goto(`/backend/eval-runs/${encodeURIComponent(fileSuiteRunId)}`, { waitUntil: 'domcontentloaded' })
       await expect(table.getByRole('columnheader', { name: 'Case', exact: true })).toBeVisible({ timeout: 15_000 })
       await expect(table.getByText('File case', { exact: true })).toBeVisible()
       const firstBodyRow = table.locator('tbody tr').first()
-      await expect(firstBodyRow.locator('td').nth(1)).toHaveText('—')
-      await expect(table.getByText('Unnamed case', { exact: true })).toHaveCount(0)
+      await expect(firstBodyRow.locator('td').nth(1).getByText('refund_window', { exact: true })).toBeVisible()
+
+      // 3. Frozen name wins over the current one; a case without any record reads `Deleted case`.
+      await page.goto(`/backend/eval-runs/${encodeURIComponent(frozenSuiteRunId)}`, { waitUntil: 'domcontentloaded' })
+      await expect(table.getByText(frozenLabel, { exact: true })).toBeVisible({ timeout: 15_000 })
+      await expect(table.getByText(namedCaseLabel, { exact: true })).toHaveCount(0)
+      await expect(table.getByText('Deleted case', { exact: true })).toBeVisible()
+      await expect(table.getByText(shortId(deletedCaseId), { exact: true })).toBeVisible()
+
+      // 4. The case page is titled with the case name.
+      await page.goto(`/backend/eval-cases/${encodeURIComponent(namedCaseId)}`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByRole('heading', { level: 1, name: namedCaseLabel })).toBeVisible({ timeout: 15_000 })
     } finally {
       await deleteEvalSuiteRunsByIds(suiteRunIds).catch(() => {})
       await deleteAgentEvalCasesByIds(evalCaseIds).catch(() => {})

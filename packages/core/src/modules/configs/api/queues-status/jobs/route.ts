@@ -9,7 +9,7 @@ import { listRegisteredQueues } from '../../../lib/queue-status-registry'
 import { isQueueReadTimeoutError } from '../../../lib/queue-status'
 import { QUEUE_STATUS_ERROR_CODES, reportQueueStatusError } from '../../../lib/queue-status-telemetry'
 import type { AccessLogService } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
-import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   configsTag,
   jobInspectorResponseDocSchema,
@@ -48,26 +48,26 @@ export async function GET(req: Request) {
     )
   }
 
-  // The requested queue must be a REGISTERED queue — never an arbitrary caller-supplied
-  // name handed straight to a queue strategy, which would let a caller probe or create
-  // queues outside the known registry.
-  const isRegistered = listRegisteredQueues().some((entry) => entry.queue === parsedQuery.data.queue)
-  if (!isRegistered) {
-    return NextResponse.json({ jobs: [], crossTenant: false })
-  }
-
   try {
     const container = await createRequestContainer()
-    const accessLogService = container.resolve('accessLogService') as AccessLogService
     // The access-log viewer filters by the organization the user has SELECTED, so the audit row
-    // must carry that same organization or it disappears from the log while an org is selected.
-    let auditOrganizationId: string | null = auth.orgId ?? null
-    try {
-      const featureContext = await resolveFeatureCheckContext({ container, auth, request: req })
-      auditOrganizationId = featureContext.organizationId ?? null
-    } catch {
-      // Fall back to the token's organization; the audit row is still written.
+    // must carry that same authorized organization without ever falling back to raw home auth.orgId.
+    const auditOrganizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+
+    // The requested queue must be a REGISTERED queue — never an arbitrary caller-supplied
+    // name handed straight to a queue strategy, which would let a caller probe or create
+    // queues outside the known registry.
+    const isRegistered = listRegisteredQueues().some((entry) => entry.queue === parsedQuery.data.queue)
+    if (!isRegistered) {
+      return NextResponse.json({ jobs: [], crossTenant: false })
     }
+
+    const accessLogService = container.resolve('accessLogService') as AccessLogService
 
     const response = await inspectRecentJobs({
       queue: parsedQuery.data.queue,
@@ -123,6 +123,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid query parameters', schema: configErrorSchema },
         { status: 401, description: 'Unauthorized', schema: configErrorSchema },
         { status: 403, description: 'Missing configs.queues_status.inspect_payloads', schema: configErrorSchema },
+        { status: 422, description: 'Invalid organization selection', schema: configErrorSchema },
         { status: 500, description: 'Failed to load job', schema: configErrorSchema },
         { status: 503, description: 'Queue inspection is unavailable or the backend did not answer in time', schema: configErrorSchema },
       ],

@@ -5,8 +5,10 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveNotificationPreferenceService, type NotificationPreferenceScope } from '../../lib/notificationPreferenceService'
 import {
+  notificationCrudErrorResponse,
   runGuardedNotificationWrite,
   notificationValidationErrorResponse,
   NOTIFICATION_PREFERENCE_RESOURCE_KIND,
@@ -31,6 +33,12 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
     const service = resolveNotificationPreferenceService(container)
     const scope: NotificationPreferenceScope = { tenantId: auth.tenantId, userId: auth.sub }
     const rows = await service.listForUser(scope)
@@ -40,6 +48,10 @@ export async function GET(req: Request) {
       enabled: row.enabled,
     }))
     return NextResponse.json({ items })
+  } catch (error) {
+    const crudResponse = notificationCrudErrorResponse(error)
+    if (crudResponse) return crudResponse
+    throw error
   } finally {
     const disposable = container as unknown as { dispose?: () => Promise<void> }
     if (typeof disposable.dispose === 'function') await disposable.dispose()
@@ -55,11 +67,17 @@ export async function PUT(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
     const service = resolveNotificationPreferenceService(container)
     const scope: NotificationPreferenceScope = { tenantId: auth.tenantId, userId: auth.sub }
     const guarded = await runGuardedNotificationWrite(
       container,
-      { tenantId: auth.tenantId, organizationId: auth.orgId ?? null, userId: auth.sub },
+      { tenantId: auth.tenantId, organizationId, userId: auth.sub },
       req,
       {
         resourceKind: NOTIFICATION_PREFERENCE_RESOURCE_KIND,
@@ -83,12 +101,16 @@ export async function PUT(req: Request) {
     if (guarded.result > 0) {
       await emitNotificationEvent(PREFERENCE_UPDATED_EVENT, {
         tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         userId: auth.sub,
-      }, organizationEventScope({ tenantId: auth.tenantId, organizationId: auth.orgId ?? null }))
+      }, organizationEventScope({ tenantId: auth.tenantId, organizationId }))
     }
 
     return NextResponse.json({ ok: true })
+  } catch (error) {
+    const crudResponse = notificationCrudErrorResponse(error)
+    if (crudResponse) return crudResponse
+    throw error
   } finally {
     const disposable = container as unknown as { dispose?: () => Promise<void> }
     if (typeof disposable.dispose === 'function') await disposable.dispose()
@@ -110,6 +132,8 @@ export const openApi = {
         },
       },
       401: { description: 'Unauthorized', content: { 'application/json': { schema: errorResponseSchema } } },
+      403: { description: 'Forbidden — empty or unauthorized organization scope', content: { 'application/json': { schema: errorResponseSchema } } },
+      422: { description: 'Selected organization is unavailable', content: { 'application/json': { schema: errorResponseSchema } } },
     },
   },
   PUT: {
@@ -127,6 +151,8 @@ export const openApi = {
       },
       400: { description: 'Invalid request body', content: { 'application/json': { schema: errorResponseSchema } } },
       401: { description: 'Unauthorized', content: { 'application/json': { schema: errorResponseSchema } } },
+      403: { description: 'Forbidden — empty or unauthorized organization scope', content: { 'application/json': { schema: errorResponseSchema } } },
+      422: { description: 'Selected organization is unavailable', content: { 'application/json': { schema: errorResponseSchema } } },
     },
   },
 }

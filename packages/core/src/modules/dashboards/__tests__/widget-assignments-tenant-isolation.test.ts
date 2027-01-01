@@ -1,11 +1,13 @@
 /**
  * @jest-environment node
  */
+import * as moduleOverrides from '@open-mercato/shared/modules/overrides'
 import {
   roleWidgetSettingsSchema,
   userWidgetSettingsSchema,
 } from '@open-mercato/core/modules/dashboards/data/validators'
 import {
+  canAssignWidgetsInScope,
   resolveWidgetAssignmentReadScope,
   resolveWidgetAssignmentRecordScope,
   resolveWidgetAssignmentTargetAccess,
@@ -112,6 +114,156 @@ describe('resolveWidgetAssignmentReadScope — GET scope hardening', () => {
       queryOrganizationId: '',
     })
     expect(scope).toEqual({ tenantId: callerTenant, organizationId: callerOrg })
+  })
+
+  test('non-superadmin uses authorizedOrganizationId over raw home auth.orgId and still ignores query overrides', () => {
+    const selectedOrg = '99999999-9999-4999-8999-999999999999'
+    const scope = resolveWidgetAssignmentReadScope({
+      auth: { tenantId: callerTenant, orgId: callerOrg },
+      isSuperAdmin: false,
+      queryTenantId: foreignTenant,
+      queryOrganizationId: foreignOrg,
+      authorizedOrganizationId: selectedOrg,
+    })
+    expect(scope).toEqual({ tenantId: callerTenant, organizationId: selectedOrg })
+  })
+
+  test('non-superadmin respects an explicit null authorizedOrganizationId instead of falling back to auth.orgId', () => {
+    const scope = resolveWidgetAssignmentReadScope({
+      auth: { tenantId: callerTenant, orgId: callerOrg },
+      isSuperAdmin: false,
+      authorizedOrganizationId: null,
+    })
+    expect(scope).toEqual({ tenantId: callerTenant, organizationId: null })
+  })
+
+  test('superadmin without query override falls back to authorizedOrganizationId', () => {
+    const selectedOrg = '99999999-9999-4999-8999-999999999999'
+    const scope = resolveWidgetAssignmentReadScope({
+      auth: { tenantId: callerTenant, orgId: callerOrg },
+      isSuperAdmin: true,
+      authorizedOrganizationId: selectedOrg,
+    })
+    expect(scope).toEqual({ tenantId: callerTenant, organizationId: selectedOrg })
+  })
+})
+
+describe('canAssignWidgetsInScope — org-scoped and tenant-wide write guard', () => {
+  const tenantId = '55555555-5555-4555-8555-555555555555'
+  const orgB = '66666666-6666-4666-8666-666666666666'
+  const feature = 'dashboards.admin.assign-widgets'
+
+  test('allows superadmin on tenant-wide and null-tenant scopes', async () => {
+    const rbac = { resolveFeatureOrganizationAccess: jest.fn() }
+    await expect(canAssignWidgetsInScope({
+      rbac,
+      userId: 'user-1',
+      feature,
+      scope: { tenantId: null, organizationId: null },
+      isSuperAdmin: true,
+    })).resolves.toBe(true)
+    expect(rbac.resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+  })
+
+  test('denies even a superadmin when the feature is removed via ACL overrides', async () => {
+    const spy = jest.spyOn(moduleOverrides, 'composeAclFeatureOverrides').mockReturnValue({
+      [feature]: null,
+    })
+    try {
+      await expect(canAssignWidgetsInScope({
+        rbac: {},
+        userId: 'user-1',
+        feature,
+        scope: { tenantId, organizationId: null },
+        isSuperAdmin: true,
+      })).resolves.toBe(false)
+
+      await expect(canAssignWidgetsInScope({
+        rbac: { loadAcl: jest.fn(async () => ({ isSuperAdmin: true, features: ['*'], organizations: null })) },
+        userId: 'user-1',
+        feature,
+        scope: { tenantId, organizationId: orgB },
+      })).resolves.toBe(false)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  test('denies org-restricted non-superadmin on tenant-wide (organizationId: null) scope', async () => {
+    const rbac = {
+      resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: false })),
+      userHasAllFeatures: jest.fn(async () => true),
+    }
+    await expect(canAssignWidgetsInScope({
+      rbac,
+      userId: 'user-1',
+      feature,
+      scope: { tenantId, organizationId: null },
+      isSuperAdmin: false,
+    })).resolves.toBe(false)
+    expect(rbac.resolveFeatureOrganizationAccess).toHaveBeenCalledWith('user-1', [feature], { tenantId })
+    expect(rbac.userHasAllFeatures).not.toHaveBeenCalled()
+  })
+
+  test('allows tenant-wide non-superadmin on organizationId: null when feature access is unrestricted', async () => {
+    const rbac = {
+      resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: true })),
+    }
+    await expect(canAssignWidgetsInScope({
+      rbac,
+      userId: 'user-1',
+      feature,
+      scope: { tenantId, organizationId: null },
+      isSuperAdmin: false,
+    })).resolves.toBe(true)
+  })
+
+  test('fails closed on organizationId: null when resolveFeatureOrganizationAccess is unavailable or tenantId is null', async () => {
+    await expect(canAssignWidgetsInScope({
+      rbac: { loadAcl: jest.fn(async () => ({ isSuperAdmin: false, features: [feature] })) },
+      userId: 'user-1',
+      feature,
+      scope: { tenantId, organizationId: null },
+    })).resolves.toBe(false)
+
+    await expect(canAssignWidgetsInScope({
+      rbac: { resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: true })) },
+      userId: 'user-1',
+      feature,
+      scope: { tenantId: null, organizationId: null },
+    })).resolves.toBe(false)
+  })
+
+  test('delegates concrete organization checks to userHasAllFeatures when available', async () => {
+    const rbac = {
+      userHasAllFeatures: jest.fn(async () => true),
+    }
+    await expect(canAssignWidgetsInScope({
+      rbac,
+      userId: 'user-1',
+      feature,
+      scope: { tenantId, organizationId: orgB },
+    })).resolves.toBe(true)
+    expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', [feature], { tenantId, organizationId: orgB })
+  })
+
+  test('falls back to acl organization allowlist when userHasAllFeatures is absent', async () => {
+    const otherOrg = '88888888-8888-4888-8888-888888888888'
+    await expect(canAssignWidgetsInScope({
+      rbac: {},
+      userId: 'user-1',
+      feature,
+      scope: { tenantId, organizationId: orgB },
+      acl: { isSuperAdmin: false, features: [feature], organizations: [otherOrg] },
+    })).resolves.toBe(false)
+
+    await expect(canAssignWidgetsInScope({
+      rbac: {},
+      userId: 'user-1',
+      feature,
+      scope: { tenantId, organizationId: orgB },
+      acl: { isSuperAdmin: false, features: [feature], organizations: [orgB] },
+    })).resolves.toBe(true)
   })
 })
 

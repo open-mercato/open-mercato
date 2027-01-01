@@ -11,8 +11,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
-import { CHECKOUT_PASSWORD_COOKIE } from '../lib/constants'
-import { verifyCheckoutAccessToken } from '../lib/utils'
+import { readCheckoutAccessCookie, verifyCheckoutAccessToken } from '../lib/utils'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('checkout')
@@ -87,16 +86,7 @@ export async function userHasCheckoutFeature(
   })
 }
 
-export function readCheckoutAccessCookie(req: Request): string | null {
-  const cookieHeader = req.headers.get('cookie') ?? ''
-  const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${CHECKOUT_PASSWORD_COOKIE}=([^;]+)`))
-  if (!match?.[1]) return null
-  try {
-    return decodeURIComponent(match[1])
-  } catch {
-    return match[1]
-  }
-}
+export { readCheckoutAccessCookie }
 
 export function requireCheckoutPasswordSession(
   req: Request,

@@ -606,9 +606,12 @@ function resolveScopeFromUpdate<T extends { organizationId: string; tenantId: st
   ctx: Parameters<typeof ensureTenantScope>[0],
   notFoundMessage?: string,
 ): { organizationId: string; tenantId: string } {
+  ensureTenantScope(ctx, entity.tenantId, notFoundMessage)
   const organizationId = patch.organizationId ?? entity.organizationId
   const tenantId = patch.tenantId ?? entity.tenantId
-  ensureTenantScope(ctx, tenantId, notFoundMessage)
+  if (tenantId !== entity.tenantId) {
+    ensureTenantScope(ctx, tenantId, notFoundMessage)
+  }
   ensureOrganizationScope(ctx, organizationId)
   ensureSameScope(entity, organizationId, tenantId)
   return { organizationId, tenantId }

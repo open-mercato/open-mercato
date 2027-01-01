@@ -25,6 +25,7 @@ const mockFindWithDecryption = jest.fn()
 const mockWriteAgentSettingAtomically = jest.fn()
 
 jest.mock('../lib/sdk/defineAgent', () => ({
+  resolveAgentEffectiveTools: (entry: { tools?: string[] }) => entry.tools ?? [],
   ensureAgentsLoaded: () => mockEnsureAgentsLoaded(),
   getAgentEntry: (id: string) => mockGetAgentEntry(id),
   listAgentEntries: () => mockListAgentEntries(),
