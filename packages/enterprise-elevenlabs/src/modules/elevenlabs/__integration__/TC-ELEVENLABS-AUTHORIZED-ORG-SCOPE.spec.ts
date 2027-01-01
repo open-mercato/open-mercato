@@ -19,7 +19,7 @@ import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/help
 import { buildFakeAgent, startFakeElevenLabs, type FakeElevenLabs } from './helpers/fakeElevenLabs'
 
 export const integrationMeta = {
-  dependsOnModules: ['auth', 'directory', 'integrations', 'elevenlabs'],
+  dependsOnModules: ['auth', 'directory', 'integrations', 'ai_assistant', 'agent_orchestrator', 'phone_calls', 'elevenlabs'],
 }
 
 const ALL_ORGS = '__all__'
@@ -31,6 +31,7 @@ const BINDINGS_PATH = '/api/elevenlabs/bindings'
 const CONVERSATIONS_PATH = '/api/elevenlabs/conversations'
 const CONVERSATIONS_START_PATH = '/api/elevenlabs/conversations/start'
 const TOOL_SECRET_PATH = '/api/elevenlabs/credentials/tool-secret'
+const POST_CALL_WEBHOOK_PATH = '/api/elevenlabs/credentials/post-call-webhook'
 
 type CleanupState = {
   superadminToken: string | null
@@ -279,6 +280,9 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
 
       // userOrgBOnly has home orgA (without elevenlabs features) and elevenlabs features ONLY in orgB.
       const userOrgBOnly = await createScopedUser('orgb-only', orgA, [roleHomeNonElevenLabs, roleOrgBElevenLabs])
+      // userOnlyOrgB has home orgA (not accessible at all) and ONLY roleOrgBElevenLabs ([orgB]), so a
+      // no-cookie request passes dispatcher ACL via allowedIds[0] (orgB) and hits the route's fail-closed 400.
+      const userOnlyOrgB = await createScopedUser('only-orgb', orgA, [roleOrgBElevenLabs])
       const userEmptyScope = await createScopedUser('empty-scope', orgA, [roleEmptyScope])
 
       // 1. Valid Org B requests succeed and stay strictly isolated from Org A.
@@ -299,6 +303,14 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
         selectedOrgId: orgB,
       })
       expect(remoteAgentsOrgB.status(), 'GET /remote/agents in authorized orgB must succeed').toBe(200)
+
+      const remoteAgentDetailOrgB = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `${REMOTE_AGENTS_PATH}/${encodeURIComponent(remoteAgentId)}`,
+        { token: userOrgBOnly.token, selectedOrgId: orgB },
+      )
+      expect(remoteAgentDetailOrgB.status(), 'GET /remote/agents/{id} in authorized orgB must succeed').toBe(200)
 
       const bindingsListOrgB = await apiRequestWithSelectedOrg(request, 'GET', BINDINGS_PATH, {
         token: userOrgBOnly.token,
@@ -377,6 +389,14 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
       )
       expect(provisionOrgAFromOrgB.status(), 'POST /bindings/{orgA}/provision-tools from orgB must return 404').toBe(404)
 
+      const deprovisionOrgAFromOrgB = await apiRequestWithSelectedOrg(
+        request,
+        'POST',
+        `${BINDINGS_PATH}/${bindingA}/deprovision-tools`,
+        { token: userOrgBOnly.token, selectedOrgId: orgB, data: {} },
+      )
+      expect(deprovisionOrgAFromOrgB.status(), 'POST /bindings/{orgA}/deprovision-tools from orgB must return 404').toBe(404)
+
       const deleteOrgAFromOrgB = await apiRequestWithSelectedOrg(
         request,
         'DELETE',
@@ -409,10 +429,12 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
       expect((await readJsonSafe<{ toolSecretConfigured?: boolean }>(statusOrgA))?.toolSecretConfigured).toBe(false)
 
       // 2. Selecting unauthorized home orgA is denied (403) across staff routes.
+      const dummyConversationId = randomUUID()
       for (const attempt of [
         { method: 'GET', path: STATUS_PATH },
         { method: 'GET', path: TOOL_CANDIDATES_PATH },
         { method: 'GET', path: REMOTE_AGENTS_PATH },
+        { method: 'GET', path: `${REMOTE_AGENTS_PATH}/${encodeURIComponent(remoteAgentId)}` },
         { method: 'GET', path: BINDINGS_PATH },
         { method: 'POST', path: BINDINGS_PATH, data: { key: `denied-${stamp}`, name: 'Denied', remoteAgentId } },
         { method: 'PUT', path: BINDINGS_PATH, data: { id: bindingA, name: 'Denied' } },
@@ -420,9 +442,13 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
         { method: 'GET', path: `${BINDINGS_PATH}/${bindingA}/drift` },
         { method: 'POST', path: `${BINDINGS_PATH}/${bindingA}/refresh`, data: {} },
         { method: 'POST', path: `${BINDINGS_PATH}/${bindingA}/provision-tools`, data: { dryRun: true } },
+        { method: 'POST', path: `${BINDINGS_PATH}/${bindingA}/deprovision-tools`, data: {} },
         { method: 'GET', path: CONVERSATIONS_PATH },
+        { method: 'GET', path: `${CONVERSATIONS_PATH}/${dummyConversationId}` },
         { method: 'POST', path: CONVERSATIONS_START_PATH, data: { bindingId: bindingA } },
+        { method: 'POST', path: `${CONVERSATIONS_PATH}/${dummyConversationId}/link`, data: {} },
         { method: 'POST', path: TOOL_SECRET_PATH, data: {} },
+        { method: 'POST', path: POST_CALL_WEBHOOK_PATH, data: {} },
       ]) {
         const res = await apiRequestWithSelectedOrg(request, attempt.method, attempt.path, {
           token: userOrgBOnly.token,
@@ -432,7 +458,8 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
         expect(res.status(), `${attempt.method} ${attempt.path} in unauthorized home orgA must be 403`).toBe(403)
       }
 
-      // 3. Explicit body organizationId mismatch (orgA while selectedOrgId is orgB) is rejected with 403.
+      // 3. Explicit body/query organizationId or tenantId mismatch (while selectedOrgId is orgB) is rejected with 403.
+      const otherTenantId = randomUUID()
       for (const attempt of [
         {
           method: 'POST',
@@ -440,9 +467,19 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
           data: { key: `mismatch-${stamp}`, name: 'Mismatch', remoteAgentId, organizationId: orgA },
         },
         {
+          method: 'POST',
+          path: BINDINGS_PATH,
+          data: { key: `mismatch-tenant-${stamp}`, name: 'MismatchTenant', remoteAgentId, tenantId: otherTenantId },
+        },
+        {
           method: 'PUT',
           path: BINDINGS_PATH,
           data: { id: bindingB, name: 'Mismatch', organizationId: orgA },
+        },
+        {
+          method: 'DELETE',
+          path: `${BINDINGS_PATH}?id=${encodeURIComponent(bindingB)}&organizationId=${encodeURIComponent(orgA)}`,
+          data: undefined,
         },
         {
           method: 'POST',
@@ -458,9 +495,9 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
         const res = await apiRequestWithSelectedOrg(request, attempt.method, attempt.path, {
           token: userOrgBOnly.token,
           selectedOrgId: orgB,
-          data: attempt.data,
+          ...(attempt.data !== undefined ? { data: attempt.data } : {}),
         })
-        expect(res.status(), `${attempt.method} ${attempt.path} body organizationId mismatch must be 403`).toBe(403)
+        expect(res.status(), `${attempt.method} ${attempt.path} explicit scope mismatch must be 403`).toBe(403)
       }
 
       // 4. Explicit om_selected_org=__all__ returns 400 organization_scope_required (even for superadmin).
@@ -482,7 +519,9 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
         expect((await readJsonSafe<{ code?: string }>(res))?.code).toBe('organization_scope_required')
       }
 
-      // 5. No om_selected_org cookie for userOrgBOnly (home orgA unauthorized) must NEVER fall back to raw auth.orgId.
+      // 5. No om_selected_org cookie for restricted users (home orgA unauthorized) must NEVER fall back to raw auth.orgId.
+      //    userOnlyOrgB has NO access to orgA at all, so the dispatcher passes through via allowedIds[0] (orgB)
+      //    and the route handler itself must fail closed with 400 organization_scope_required.
       await withCredentialIsolatedRequest(async (isolated) => {
         const noCookieBindings = await apiRequest(isolated, 'GET', BINDINGS_PATH, { token: userOrgBOnly.token })
         expect([400, 403]).toContain(noCookieBindings.status())
@@ -492,7 +531,53 @@ test.describe('TC-ELEVENLABS-AUTHORIZED-ORG-SCOPE: Authorized organization scope
           data: { key: `no-cookie-${stamp}`, name: 'NoCookie', remoteAgentId },
         })
         expect([400, 403]).toContain(noCookiePost.status())
+
+        const onlyOrgBGetBindings = await apiRequest(isolated, 'GET', BINDINGS_PATH, { token: userOnlyOrgB.token })
+        expect(onlyOrgBGetBindings.status(), 'no-cookie GET /bindings for userOnlyOrgB must fail closed with 400').toBe(400)
+        expect((await readJsonSafe<{ code?: string }>(onlyOrgBGetBindings))?.code).toBe('organization_scope_required')
+
+        const onlyOrgBGetStatus = await apiRequest(isolated, 'GET', STATUS_PATH, { token: userOnlyOrgB.token })
+        expect(onlyOrgBGetStatus.status(), 'no-cookie GET /status for userOnlyOrgB must fail closed with 400').toBe(400)
+        expect((await readJsonSafe<{ code?: string }>(onlyOrgBGetStatus))?.code).toBe('organization_scope_required')
+
+        const onlyOrgBPostBindings = await apiRequest(isolated, 'POST', BINDINGS_PATH, {
+          token: userOnlyOrgB.token,
+          data: { key: `only-orgb-nocookie-${stamp}`, name: 'NoCookieOnlyOrgB', remoteAgentId },
+        })
+        expect(onlyOrgBPostBindings.status(), 'no-cookie POST /bindings for userOnlyOrgB must fail closed with 400').toBe(400)
+        expect((await readJsonSafe<{ code?: string }>(onlyOrgBPostBindings))?.code).toBe('organization_scope_required')
       })
+
+      // 5b. Superadmin without om_selected_org cookie continues to work against its validated home org on CRUD writes.
+      const { orgId: superadminHomeOrgId } = getTokenContext(superadminToken)
+      if (superadminHomeOrgId) {
+        await configureElevenLabsInOrg(request, superadminToken, superadminHomeOrgId, {
+          apiKey,
+          region: 'default',
+          testApiBaseUrl: fake.baseUrl,
+        })
+        cleanup.configuredOrgIds.push(superadminHomeOrgId)
+        await withCredentialIsolatedRequest(async (isolated) => {
+          const saCreate = await apiRequest(isolated, 'POST', BINDINGS_PATH, {
+            token: superadminToken,
+            data: { key: `sa-home-${stamp}`, name: `SA Home ${stamp}`, remoteAgentId },
+          })
+          expect(saCreate.status(), 'superadmin no-cookie POST /bindings should return 201').toBe(201)
+          const saBindingId = expectId((await readJsonSafe<{ id?: string }>(saCreate))?.id, 'superadmin binding id')
+          cleanup.bindings.push({ id: saBindingId, organizationId: superadminHomeOrgId })
+
+          const saUpdate = await apiRequest(isolated, 'PUT', BINDINGS_PATH, {
+            token: superadminToken,
+            data: { id: saBindingId, name: `SA Home Renamed ${stamp}` },
+          })
+          expect(saUpdate.status(), 'superadmin no-cookie PUT /bindings should return 200').toBe(200)
+
+          const saDelete = await apiRequest(isolated, 'DELETE', `${BINDINGS_PATH}?id=${encodeURIComponent(saBindingId)}`, {
+            token: superadminToken,
+          })
+          expect(saDelete.status(), 'superadmin no-cookie DELETE /bindings should return 200').toBe(200)
+        })
+      }
 
       // 6. Empty organization scope user is denied with 403.
       await withCredentialIsolatedRequest(async (isolated) => {

@@ -271,4 +271,31 @@ describe('ElevenLabs staff routes — authorized org scope enforcement', () => {
     expect(res.headers.get('set-cookie')).toContain('om_selected_org=;')
     expect(res.headers.get('set-cookie')).toContain('Max-Age=0')
   })
+
+  it('POST/PUT/DELETE /api/elevenlabs/bindings forward resolved superadmin default org cookie when request has no om_selected_org cookie', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ sub: 'sa-1', tenantId: TENANT, orgId: ORG_A, isSuperAdmin: true })
+    mockResolveOrganizationScopeForRequest
+      .mockResolvedValueOnce({ selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT })
+      .mockResolvedValueOnce({ selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null, tenantId: TENANT })
+
+    const putReq = makeReq('PUT', 'https://om.example.com/api/elevenlabs/bindings', {
+      body: { id: BINDING_ID, name: 'Renamed' },
+    })
+    const putRes = await putBindings(putReq)
+    expect(putRes.status).toBe(200)
+    expect(mockCrudPut).toHaveBeenCalledTimes(1)
+    const forwardedPut = (mockCrudPut.mock.calls[0] as unknown as [Request])[0]
+    expect(forwardedPut.headers.get('cookie')).toContain(`om_selected_org=${ORG_A}`)
+    await expect(forwardedPut.json()).resolves.toEqual({ id: BINDING_ID, name: 'Renamed' })
+
+    mockResolveOrganizationScopeForRequest
+      .mockResolvedValueOnce({ selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT })
+      .mockResolvedValueOnce({ selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null, tenantId: TENANT })
+
+    const delRes = await deleteBindings(makeReq('DELETE', `https://om.example.com/api/elevenlabs/bindings?id=${BINDING_ID}`))
+    expect(delRes.status).toBe(200)
+    expect(mockCrudDelete).toHaveBeenCalledTimes(1)
+    const forwardedDel = (mockCrudDelete.mock.calls[0] as unknown as [Request])[0]
+    expect(forwardedDel.headers.get('cookie')).toContain(`om_selected_org=${ORG_A}`)
+  })
 })

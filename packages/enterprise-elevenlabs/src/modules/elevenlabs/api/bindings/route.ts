@@ -5,10 +5,16 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
+import { TRUSTED_AUTH_CONTEXT_SYMBOL } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { ElevenLabsAgentBinding } from '../../data/entities'
 import { bindingCreateSchema, bindingListQuerySchema, bindingUpdateSchema } from '../../data/validators'
-import { assertExplicitBodyScopeMatches, resolveCrudWriteOrganizationScope } from '../../lib/authorizedOrgScope'
+import {
+  assertExplicitBodyScopeMatches,
+  hasSelectedOrganizationCookie,
+  resolveCrudWriteOrganizationScope,
+} from '../../lib/authorizedOrgScope'
 import { readSnapshotMirror } from '../../lib/mirror'
 import { jsonError, resolveElevenLabsRouteContext } from '../../lib/route-context'
 import {
@@ -184,10 +190,33 @@ export async function GET(req: Request) {
   })
 }
 
+const TRUSTED_AUTH_KEY = TRUSTED_AUTH_CONTEXT_SYMBOL ?? Symbol.for('open-mercato.auth.trustedContext')
+
+async function forwardWithSelectedOrganization(req: Request, organizationId: string): Promise<Request> {
+  if (hasSelectedOrganizationCookie(req)) return req
+  const headers = new Headers(req.headers)
+  const existingCookie = headers.get('cookie')
+  const selectedCookie = `${SELECTED_ORGANIZATION_COOKIE}=${encodeURIComponent(organizationId)}`
+  headers.set('cookie', existingCookie ? `${existingCookie}; ${selectedCookie}` : selectedCookie)
+  const method = req.method.toUpperCase()
+  const body = method !== 'GET' && method !== 'HEAD' ? await req.arrayBuffer() : undefined
+  const forwarded = new Request(req.url, {
+    method: req.method,
+    headers,
+    ...(body && body.byteLength > 0 ? { body } : {}),
+  })
+  const trustedCarrier = req as unknown as Record<symbol, unknown>
+  if (trustedCarrier[TRUSTED_AUTH_KEY] !== undefined) {
+    ;(forwarded as unknown as Record<symbol, unknown>)[TRUSTED_AUTH_KEY] = trustedCarrier[TRUSTED_AUTH_KEY]
+  }
+  return forwarded
+}
+
 async function gated(req: Request, handler: (request: Request) => Promise<Response>): Promise<Response> {
   const gate = await resolveElevenLabsRouteContext(req)
   if (!gate.ok) return gate.response
-  return handler(req)
+  const forwarded = await forwardWithSelectedOrganization(req, gate.ctx.scope.organizationId)
+  return handler(forwarded)
 }
 
 export const POST = (req: Request) => gated(req, crud.POST)

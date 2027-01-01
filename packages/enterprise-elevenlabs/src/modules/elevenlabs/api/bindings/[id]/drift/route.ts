@@ -42,7 +42,7 @@ export async function GET(req: Request, routeCtx: RouteParams) {
   if (!binding) return jsonError(404, 'not_found', ctx.translate('elevenlabs.errors.bindingNotFound', 'Binding not found'))
 
   const cache = ctx.container.resolve('cache') as CacheStrategy
-  const cacheKey = `${ctx.scope.tenantId}:elevenlabs:drift:${binding.id}:${binding.updatedAt.getTime()}`
+  const cacheKey = `${ctx.scope.tenantId}:${ctx.scope.organizationId}:elevenlabs:drift:${binding.id}:${binding.updatedAt.getTime()}`
   const cached = (await cache.get(cacheKey).catch(() => null)) as DriftReport | null
   if (cached) return NextResponse.json({ ok: true, drift: cached, cached: true })
 

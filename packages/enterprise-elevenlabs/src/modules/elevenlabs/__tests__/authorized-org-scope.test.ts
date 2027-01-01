@@ -440,4 +440,42 @@ describe('commands/scope — buildBindingCommandWhere & ensureBindingCommandScop
       }),
     ).rejects.toMatchObject({ status: 403 })
   })
+
+  it('fails closed in commands/scope when non-superadmin organizationScope.tenantId mismatches auth.tenantId, tenantId is missing, or selectedOrganizationId diverges from organizationScope.selectedId', () => {
+    const mismatchedTenantCtx = {
+      container: makeContainer(),
+      auth: { sub: 'user-1', tenantId: TENANT_A, orgId: ORG_B },
+      organizationScope: { selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B], tenantId: TENANT_B },
+      selectedOrganizationId: ORG_B,
+      organizationIds: [ORG_B],
+    } as unknown as CommandRuntimeContext
+    expect(buildBindingCommandWhere(mismatchedTenantCtx, { id: 'b1' })).toMatchObject({ organizationId: { $in: [] } })
+    expect(() => ensureBindingCommandScope(mismatchedTenantCtx, { tenantId: TENANT_A, organizationId: ORG_B })).toThrow(
+      expect.objectContaining({ status: 403 }),
+    )
+
+    const missingTenantCtx = {
+      container: makeContainer(),
+      auth: null,
+      organizationScope: null,
+      selectedOrganizationId: ORG_B,
+      organizationIds: [ORG_B],
+    } as unknown as CommandRuntimeContext
+    expect(buildBindingCommandWhere(missingTenantCtx, { id: 'b1' })).toMatchObject({ organizationId: { $in: [] } })
+    expect(() => ensureBindingCommandScope(missingTenantCtx, { tenantId: TENANT_A, organizationId: ORG_B })).toThrow(
+      expect.objectContaining({ status: 403 }),
+    )
+
+    const divergentSelectedCtx = {
+      container: makeContainer(),
+      auth: { sub: 'sa-1', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: true },
+      organizationScope: { selectedId: ORG_B, filterIds: null, allowedIds: null, tenantId: TENANT_A },
+      selectedOrganizationId: ORG_A,
+      organizationIds: null,
+    } as unknown as CommandRuntimeContext
+    expect(buildBindingCommandWhere(divergentSelectedCtx, { id: 'b1' })).toMatchObject({ organizationId: { $in: [] } })
+    expect(() => ensureBindingCommandScope(divergentSelectedCtx, { tenantId: TENANT_A, organizationId: ORG_A })).toThrow(
+      expect.objectContaining({ status: 403 }),
+    )
+  })
 })

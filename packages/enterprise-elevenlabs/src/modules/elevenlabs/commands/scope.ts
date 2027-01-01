@@ -15,21 +15,28 @@ import {
   isOrganizationAllowedByScope,
   isUnrestrictedAllOrganizationsScope,
   normalizeScopeId,
-  resolveCommandOrganizationId,
 } from '../lib/authorizedOrgScope'
 
-function resolveAuthorizedCommandTenantId(ctx: CommandRuntimeContext): string | undefined {
-  return normalizeScopeId(ctx.organizationScope?.tenantId)
-    ?? normalizeScopeId(ctx.auth?.tenantId)
-    ?? undefined
+export function resolveAuthorizedCommandTenantId(ctx: CommandRuntimeContext): string | undefined {
+  const authTenantId = normalizeScopeId(ctx.auth?.tenantId)
+  const scopeTenantId = normalizeScopeId(ctx.organizationScope?.tenantId)
+  if (ctx.auth && !isSuperAdminAuth(ctx.auth)) {
+    if (!authTenantId) return undefined
+    if (scopeTenantId && scopeTenantId !== authTenantId) return undefined
+    return authTenantId
+  }
+  return scopeTenantId ?? authTenantId ?? undefined
 }
 
 /**
  * Resolves the single authorized organization id for binding commands without ever falling back to
- * raw `ctx.auth?.orgId` for non-superadmin callers. Returns `null` (fail-closed) when scope is
- * explicitly empty, rejected, all-orgs, or missing a validated organization selection.
+ * raw `ctx.auth?.orgId` for non-superadmin callers. Returns `null` (fail-closed) when tenant or
+ * organization scope is missing, mismatched, explicitly empty, rejected, or all-orgs.
  */
 export function resolveBindingCommandOrganizationId(ctx: CommandRuntimeContext): string | null {
+  const tenantId = resolveAuthorizedCommandTenantId(ctx)
+  if (!tenantId) return null
+
   const scope = ctx.organizationScope
   if (
     scope?.selectionRejected === true
@@ -39,7 +46,12 @@ export function resolveBindingCommandOrganizationId(ctx: CommandRuntimeContext):
   ) {
     return null
   }
-  const selectedOrgId = resolveCommandOrganizationId(ctx)
+  const ctxSelectedId = normalizeScopeId(ctx.selectedOrganizationId)
+  const scopeSelectedId = normalizeScopeId(scope?.selectedId)
+  if (ctxSelectedId && scopeSelectedId && ctxSelectedId !== scopeSelectedId) {
+    return null
+  }
+  const selectedOrgId = ctxSelectedId ?? scopeSelectedId
   if (selectedOrgId) {
     if (scope && !isOrganizationAllowedByScope(scope, selectedOrgId)) {
       return null
@@ -54,11 +66,10 @@ export function resolveBindingCommandOrganizationId(ctx: CommandRuntimeContext):
     && isUnrestrictedAllOrganizationsScope(scope)
     && !hasSelectedOrganizationCookie(ctx.request)
   ) {
-    const tenantId = resolveAuthorizedCommandTenantId(ctx)
     const actorTenantId = ctx.auth?.actorTenantId === undefined
       ? normalizeScopeId(ctx.auth?.tenantId)
       : normalizeScopeId(ctx.auth?.actorTenantId)
-    if (tenantId && actorTenantId && actorTenantId === tenantId) {
+    if (actorTenantId && actorTenantId === tenantId) {
       return resolveActiveOrganizationId(ctx.auth)
     }
   }
@@ -68,10 +79,10 @@ export function resolveBindingCommandOrganizationId(ctx: CommandRuntimeContext):
 export function buildBindingCommandWhere<T extends object>(ctx: CommandRuntimeContext, base: FilterQuery<T>): FilterQuery<T> {
   const tenantId = resolveAuthorizedCommandTenantId(ctx)
   const organizationId = resolveBindingCommandOrganizationId(ctx)
-  if (!organizationId) {
+  if (!tenantId || !organizationId) {
     return buildScopedWhere(base as Record<string, unknown>, {
       organizationIds: [],
-      tenantId,
+      ...(tenantId ? { tenantId } : {}),
     }) as FilterQuery<T>
   }
   return buildScopedWhere(base as Record<string, unknown>, {
@@ -84,8 +95,9 @@ export function buildBindingCommandWhere<T extends object>(ctx: CommandRuntimeCo
 export function ensureBindingCommandScope(ctx: CommandRuntimeContext, record: { tenantId: string; organizationId: string }): void {
   ensureTenantScope(ctx, record.tenantId)
   ensureOrganizationScope(ctx, record.organizationId)
+  const authorizedTenantId = resolveAuthorizedCommandTenantId(ctx)
   const authorizedOrgId = resolveBindingCommandOrganizationId(ctx)
-  if (!authorizedOrgId || authorizedOrgId !== record.organizationId) {
+  if (!authorizedTenantId || authorizedTenantId !== record.tenantId || !authorizedOrgId || authorizedOrgId !== record.organizationId) {
     throw forbidden()
   }
 }
