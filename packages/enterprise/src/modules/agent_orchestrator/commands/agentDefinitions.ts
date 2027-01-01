@@ -36,7 +36,8 @@ import {
   resolveAgentRegistry,
   scheduleAgentRegistryInvalidation,
 } from '../lib/sdk/agentRegistry'
-import type { AgentFact } from '../lib/sdk/defineAgent'
+import type { AiAgentAcceptedMediaType } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
+import type { AgentAttachmentLimits, AgentFact } from '../lib/sdk/defineAgent'
 
 export const CREATE_AGENT_DEFINITION_COMMAND_ID = 'agent_orchestrator.agent_definition.create' as const
 export const UPDATE_AGENT_DEFINITION_COMMAND_ID = 'agent_orchestrator.agent_definition.update' as const
@@ -103,6 +104,8 @@ export interface AgentDefinitionRowSnapshot {
   maxSteps: number | null
   sampleInput: unknown | null
   requiredFeatures: string[]
+  acceptedMediaTypes: AiAgentAcceptedMediaType[] | null
+  attachmentLimits: AgentAttachmentLimits | null
   createdByUserId: string | null
   publishedByUserId: string | null
   publishedAt: string | Date | null
@@ -236,6 +239,14 @@ function snapshotRow(row: AgentDefinition): AgentDefinitionRowSnapshot {
     maxSteps: row.maxSteps ?? null,
     sampleInput: normalizeStoredSampleInput(row.sampleInput),
     requiredFeatures: Array.isArray(row.requiredFeatures) ? [...row.requiredFeatures] : [],
+    acceptedMediaTypes:
+      Array.isArray(row.acceptedMediaTypes) && row.acceptedMediaTypes.length > 0
+        ? ([...row.acceptedMediaTypes] as AiAgentAcceptedMediaType[])
+        : null,
+    attachmentLimits:
+      row.attachmentLimits && typeof row.attachmentLimits === 'object' && Object.keys(row.attachmentLimits).length > 0
+        ? ({ ...row.attachmentLimits } as AgentAttachmentLimits)
+        : null,
     createdByUserId: row.createdByUserId ?? null,
     publishedByUserId: row.publishedByUserId ?? null,
     publishedAt: toIsoOrNull(row.publishedAt),
@@ -264,6 +275,8 @@ function applySnapshotFields(row: AgentDefinition, snap: AgentDefinitionRowSnaps
   row.maxSteps = snap.maxSteps ?? null
   row.sampleInput = snap.sampleInput ?? null
   row.requiredFeatures = [...snap.requiredFeatures]
+  row.acceptedMediaTypes = snap.acceptedMediaTypes ? [...snap.acceptedMediaTypes] : null
+  row.attachmentLimits = snap.attachmentLimits ? { ...snap.attachmentLimits } : null
   row.publishedByUserId = snap.publishedByUserId ?? null
   row.publishedAt = toDateOrNull(snap.publishedAt)
   row.deletedAt = toDateOrNull(snap.deletedAt)
@@ -418,6 +431,8 @@ async function assertSnapshotAntiEscalation(
       maxSteps: snap.maxSteps,
       sampleInput: snap.sampleInput,
       requiredFeatures: snap.requiredFeatures,
+      acceptedMediaTypes: snap.acceptedMediaTypes,
+      attachmentLimits: snap.attachmentLimits,
     },
   })
 }
@@ -469,6 +484,9 @@ export const createAgentDefinitionCommand: CommandHandler<
 > = {
   id: CREATE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.author'],
+  },
   atomicReplay: true,
   atomicWrite: true,
 
@@ -506,6 +524,8 @@ export const createAgentDefinitionCommand: CommandHandler<
           maxSteps: input.maxSteps ?? null,
           sampleInput: input.sampleInput ?? null,
           requiredFeatures: input.requiredFeatures,
+          acceptedMediaTypes: input.acceptedMediaTypes ?? null,
+          attachmentLimits: input.attachmentLimits ?? null,
         },
       })
 
@@ -549,6 +569,8 @@ export const createAgentDefinitionCommand: CommandHandler<
         maxSteps: compiled.entry.loop?.maxSteps ?? null,
         sampleInput: input.sampleInput ?? null,
         requiredFeatures: [...(compiled.entry.requiredFeatures ?? ['agent_orchestrator.agents.run'])],
+        acceptedMediaTypes: compiled.entry.acceptedMediaTypes ? [...compiled.entry.acceptedMediaTypes] : null,
+        attachmentLimits: compiled.entry.attachmentLimits ? { ...compiled.entry.attachmentLimits } : null,
         createdByUserId: authorUserId,
         publishedByUserId: null,
         publishedAt: null,
@@ -710,6 +732,9 @@ export const updateAgentDefinitionCommand: CommandHandler<
 > = {
   id: UPDATE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.author'],
+  },
   atomicReplay: true,
   atomicWrite: true,
 
@@ -770,6 +795,8 @@ export const updateAgentDefinitionCommand: CommandHandler<
           maxSteps: input.maxSteps ?? null,
           sampleInput: input.sampleInput ?? null,
           requiredFeatures: input.requiredFeatures,
+          acceptedMediaTypes: input.acceptedMediaTypes ?? null,
+          attachmentLimits: input.attachmentLimits ?? null,
         },
       })
 
@@ -798,6 +825,8 @@ export const updateAgentDefinitionCommand: CommandHandler<
         existingDraft.maxSteps = compiled.entry.loop?.maxSteps ?? null
         existingDraft.sampleInput = input.sampleInput ?? null
         existingDraft.requiredFeatures = [...(compiled.entry.requiredFeatures ?? ['agent_orchestrator.agents.run'])]
+        existingDraft.acceptedMediaTypes = compiled.entry.acceptedMediaTypes ? [...compiled.entry.acceptedMediaTypes] : null
+        existingDraft.attachmentLimits = compiled.entry.attachmentLimits ? { ...compiled.entry.attachmentLimits } : null
         await tx.flush()
         targetRow = existingDraft
       } else {
@@ -830,6 +859,8 @@ export const updateAgentDefinitionCommand: CommandHandler<
           maxSteps: compiled.entry.loop?.maxSteps ?? null,
           sampleInput: input.sampleInput ?? null,
           requiredFeatures: [...(compiled.entry.requiredFeatures ?? ['agent_orchestrator.agents.run'])],
+          acceptedMediaTypes: compiled.entry.acceptedMediaTypes ? [...compiled.entry.acceptedMediaTypes] : null,
+          attachmentLimits: compiled.entry.attachmentLimits ? { ...compiled.entry.attachmentLimits } : null,
           createdByUserId: authorUserId,
           publishedByUserId: null,
           publishedAt: null,
@@ -1029,6 +1060,9 @@ export const publishAgentDefinitionCommand: CommandHandler<
 > = {
   id: PUBLISH_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.author'],
+  },
   atomicReplay: true,
   atomicWrite: true,
 
@@ -1089,6 +1123,8 @@ export const publishAgentDefinitionCommand: CommandHandler<
           maxSteps: draftRow.maxSteps ?? null,
           sampleInput: normalizeStoredSampleInput(draftRow.sampleInput),
           requiredFeatures: Array.isArray(draftRow.requiredFeatures) ? draftRow.requiredFeatures : [],
+          acceptedMediaTypes: Array.isArray(draftRow.acceptedMediaTypes) ? draftRow.acceptedMediaTypes : null,
+          attachmentLimits: draftRow.attachmentLimits ?? null,
         },
       })
 
@@ -1296,6 +1332,9 @@ export const archiveAgentDefinitionCommand: CommandHandler<
 > = {
   id: ARCHIVE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.author'],
+  },
   atomicReplay: true,
   atomicWrite: true,
 
@@ -1524,6 +1563,9 @@ export const deleteAgentDefinitionCommand: CommandHandler<
 > = {
   id: DELETE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.author'],
+  },
   atomicReplay: true,
   atomicWrite: true,
 

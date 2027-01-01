@@ -52,6 +52,7 @@ registerDictionaryEntryCommands({
   commandPrefix: 'dictionaries.entries',
   resourceKind: 'dictionaries.entry',
   translationKeyPrefix: 'dictionaries.entries',
+  requiredFeatures: ['dictionaries.manage'],
   createSchema: dictionaryEntryCommandCreateSchema,
   updateSchema: dictionaryEntryCommandUpdateSchema,
   ensureScope: ensureDictionaryEntryScope,

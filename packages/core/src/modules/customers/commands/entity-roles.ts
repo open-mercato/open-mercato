@@ -222,6 +222,7 @@ async function assertAssignableUserExists(
 
 const createEntityRoleCommand: CommandHandler<EntityRoleCreateInput, { roleId: string; wasUndelete: boolean; previousUserId: string | null; previousDeletedAt: string | null }> = {
   id: 'customers.entityRoles.create',
+  replayAuthorization: { features: ['customers.roles.manage'] },
   async execute(rawInput, ctx) {
     const parsed = entityRoleCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -466,6 +467,7 @@ async function ensureRoleUpdatedAtAdvanced(
 
 const updateEntityRoleCommand: CommandHandler<EntityRoleUpdateInput, { roleId: string }> = {
   id: 'customers.entityRoles.update',
+  replayAuthorization: { features: ['customers.roles.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = entityRoleUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -686,6 +688,7 @@ const updateEntityRoleCommand: CommandHandler<EntityRoleUpdateInput, { roleId: s
 
 const deleteEntityRoleCommand: CommandHandler<EntityRoleDeleteInput, { roleId: string }> = {
   id: 'customers.entityRoles.delete',
+  replayAuthorization: { features: ['customers.roles.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = entityRoleDeleteSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()

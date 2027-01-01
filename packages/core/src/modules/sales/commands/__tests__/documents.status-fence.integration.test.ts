@@ -158,6 +158,18 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
   function buildCtx(scope: Scope, beforeTransactionalWrite?: CommandRuntimeContext['beforeTransactionalWrite']): CommandRuntimeContext {
     const em = orm.em.fork()
     const calculation = new DefaultSalesCalculationService(null)
+    const actorUserId = randomUUID()
+    const grantedFeatures = new Set(['sales.orders.manage', 'sales.payments.manage'])
+    const allowsReplay = async (
+      userId: string,
+      required: readonly string[],
+      checkScope?: { tenantId?: string | null; organizationId?: string | null },
+    ) => (
+      userId === actorUserId
+      && checkScope?.tenantId === scope.tenantId
+      && checkScope?.organizationId === scope.organizationId
+      && required.every((feature) => grantedFeatures.has(feature))
+    )
     const container = createContainer()
     container.register({
       em: asValue(em),
@@ -171,6 +183,15 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
         emitEvent: async () => undefined,
       }),
       actionLogService: asValue(new ActionLogService(em)),
+      rbacService: asValue({
+        userHasAllFeatures: allowsReplay,
+        userHasAllFeaturesWithEntityManager: async (
+          _em: unknown,
+          userId: string,
+          required: readonly string[],
+          checkScope?: { tenantId?: string | null; organizationId?: string | null },
+        ) => allowsReplay(userId, required, checkScope),
+      }),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
       salesCalculationService: asValue(calculation),
       salesDocumentNumberGenerator: asValue({
@@ -179,7 +200,7 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
     })
     return {
       container,
-      auth: { sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId },
+      auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
       organizationIds: [scope.organizationId],

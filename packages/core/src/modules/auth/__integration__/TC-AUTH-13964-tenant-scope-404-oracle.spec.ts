@@ -32,21 +32,24 @@ export const integrationMeta = {
 const TENANT_B_FEATURES = [
   'sales.orders.view',
   'sales.orders.manage',
+  'sales.settings.manage',
   'catalog.products.view',
   'catalog.products.manage',
   'wms.view',
   'wms.manage_warehouses',
   'auth.acl.manage',
   'auth.users.edit',
+  'auth.users.delete',
   'directory.organizations.view',
 ];
 
 /**
- * TC-AUTH-13964: Cross-tenant write routes and PUT /api/auth/users/acl return 404
- * with identical error envelopes for foreign-tenant and unknown UUIDs (issue #13964).
+ * TC-AUTH-13964: Cross-tenant write routes, PUT /api/sales/tax-rates, PUT /api/auth/users/acl,
+ * and PUT/DELETE /api/auth/users (including superadmin targets) return 404 with identical
+ * error envelopes for foreign-tenant and unknown UUIDs (issues #13964, #14964).
  */
-test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write routes (#13964)', () => {
-  test('returns identical 404 status and body for foreign-tenant and unknown UUIDs across orders, warehouses, user ACL, and catalog products while preserving same-tenant writes', async ({
+test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write routes (#13964, #14964)', () => {
+  test('returns identical 404 status and body for foreign-tenant and unknown UUIDs across orders, tax rates, warehouses, user ACL, users (including superadmin targets), and catalog products while preserving same-tenant writes', async ({
     request,
   }) => {
     const stamp = `${Date.now()}-${randomUUID().slice(0, 8)}`;
@@ -56,9 +59,11 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
     const { tenantId: tenantAId, organizationId: orgAId } = getTokenContext(adminToken);
 
     let orderAId: string | null = null;
+    let taxRateAId: string | null = null;
     let warehouseAId: string | null = null;
     let productAId: string | null = null;
     let userAId: string | null = null;
+    let superadminUserAId: string | null = null;
 
     let tenantBId: string | null = null;
     let orgBId: string | null = null;
@@ -66,12 +71,24 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
     let userBAdminId: string | null = null;
     let userBTargetId: string | null = null;
     let orderBId: string | null = null;
+    let taxRateBId: string | null = null;
     let warehouseBId: string | null = null;
     let userBToken: string | null = null;
 
     try {
       // 1. Seed Tenant A records
       orderAId = await createSalesOrderFixture(request, adminToken);
+      const taxRateAName = `QA 14964 Tax Rate A ${stamp}`;
+      const taxRateARes = await apiRequest(request, 'POST', '/api/sales/tax-rates', {
+        token: adminToken,
+        data: {
+          name: taxRateAName,
+          code: `qa-14964-a-${randomUUID().slice(0, 8)}`,
+          rate: 23,
+        },
+      });
+      expect(taxRateARes.status(), 'POST /api/sales/tax-rates (Tenant A) should return 201').toBe(201);
+      taxRateAId = expectId((await readJsonSafe<{ id?: string }>(taxRateARes))?.id, 'Tax Rate A id');
       const warehouseARes = await apiRequest(request, 'POST', '/api/wms/warehouses', {
         token: adminToken,
         data: {
@@ -96,6 +113,23 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
         roles: [],
         name: 'QA 13964 Tenant A User',
       });
+      superadminUserAId = await createUserFixture(request, superadminToken, {
+        email: `qa-14964-a-superadmin-${stamp}@example.test`,
+        password,
+        organizationId: orgAId,
+        roles: [],
+        name: 'QA 14964 Tenant A Superadmin',
+      });
+      const grantSuperadminARes = await apiRequest(request, 'PUT', '/api/auth/users/acl', {
+        token: superadminToken,
+        data: {
+          userId: superadminUserAId,
+          tenantId: tenantAId,
+          isSuperAdmin: true,
+          features: [],
+        },
+      });
+      expect(grantSuperadminARes.status(), 'PUT /api/auth/users/acl granting superadmin to Tenant A fixture should return 200').toBe(200);
 
       // 2. Provision Tenant B + Org B + Tenant B admin & target user + Tenant B order & warehouse
       const tenantBRes = await apiRequest(request, 'POST', '/api/directory/tenants', {
@@ -137,6 +171,16 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
       });
       userBToken = await getAuthToken(request, userBAdminEmail, password);
       orderBId = await createSalesOrderFixture(request, userBToken);
+      const taxRateBRes = await apiRequest(request, 'POST', '/api/sales/tax-rates', {
+        token: userBToken,
+        data: {
+          name: `QA 14964 Tax Rate B ${stamp}`,
+          code: `qa-14964-b-${randomUUID().slice(0, 8)}`,
+          rate: 8,
+        },
+      });
+      expect(taxRateBRes.status(), 'POST /api/sales/tax-rates (Tenant B) should return 201').toBe(201);
+      taxRateBId = expectId((await readJsonSafe<{ id?: string }>(taxRateBRes))?.id, 'Tax Rate B id');
       const warehouseBRes = await apiRequest(request, 'POST', '/api/wms/warehouses', {
         token: userBToken,
         data: {
@@ -359,7 +403,271 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
       expect(verifyProductA.status(), 'Tenant A product must still be readable by Tenant A').toBe(200);
       const verifyProductABody = await readJsonSafe<{ items?: Array<{ id?: string }> }>(verifyProductA);
       expect((verifyProductABody?.items ?? []).some((item) => item.id === productAId)).toBe(true);
+
+      // 7. Pair 5 (#14964): PUT /api/sales/tax-rates (foreign-tenant vs unknown -> identical 404 envelope)
+      const unknownTaxRateId = randomUUID();
+      const putForeignTaxRate = await apiRequest(request, 'PUT', '/api/sales/tax-rates', {
+        token: userBToken,
+        data: { id: taxRateAId, name: 'Cross-Tenant Tamper' },
+      });
+      const putUnknownTaxRate = await apiRequest(request, 'PUT', '/api/sales/tax-rates', {
+        token: userBToken,
+        data: { id: unknownTaxRateId, name: 'Cross-Tenant Tamper' },
+      });
+      expect(putForeignTaxRate.status(), 'PUT foreign-tenant tax rate must return 404').toBe(404);
+      expect(putUnknownTaxRate.status(), 'PUT unknown tax rate must return 404').toBe(404);
+      const foreignTaxRateBody = await readJsonSafe<Record<string, unknown>>(putForeignTaxRate);
+      const unknownTaxRateBody = await readJsonSafe<Record<string, unknown>>(putUnknownTaxRate);
+      expect(
+        foreignTaxRateBody,
+        'PUT foreign-tenant and unknown tax rate must return identical error envelopes',
+      ).toEqual(unknownTaxRateBody);
+
+      // Non-English (Polish) parity check for PUT /api/sales/tax-rates
+      const putForeignTaxRatePl = await apiRequest(request, 'PUT', '/api/sales/tax-rates', {
+        token: userBToken,
+        headers: { Cookie: 'locale=pl' },
+        data: { id: taxRateAId, name: 'Cross-Tenant Tamper' },
+      });
+      const putUnknownTaxRatePl = await apiRequest(request, 'PUT', '/api/sales/tax-rates', {
+        token: userBToken,
+        headers: { Cookie: 'locale=pl' },
+        data: { id: unknownTaxRateId, name: 'Cross-Tenant Tamper' },
+      });
+      expect(putForeignTaxRatePl.status(), 'PUT foreign-tenant tax rate (pl) must return 404').toBe(404);
+      expect(putUnknownTaxRatePl.status(), 'PUT unknown tax rate (pl) must return 404').toBe(404);
+      const foreignTaxRatePlBody = await readJsonSafe<Record<string, unknown>>(putForeignTaxRatePl);
+      const unknownTaxRatePlBody = await readJsonSafe<Record<string, unknown>>(putUnknownTaxRatePl);
+      expect(
+        foreignTaxRatePlBody,
+        'PUT foreign-tenant and unknown tax rate (pl) must return identical localized error envelopes',
+      ).toEqual(unknownTaxRatePlBody);
+      expect(foreignTaxRatePlBody?.error).not.toBe(foreignTaxRateBody?.error);
+      expect(String(foreignTaxRatePlBody?.error ?? '')).not.toContain('sales.errors.');
+
+      // Control: DELETE /api/sales/tax-rates returns identical 404 for foreign-tenant and unknown UUID
+      const deleteForeignTaxRate = await apiRequest(
+        request,
+        'DELETE',
+        `/api/sales/tax-rates?id=${encodeURIComponent(taxRateAId)}`,
+        { token: userBToken },
+      );
+      const deleteUnknownTaxRate = await apiRequest(
+        request,
+        'DELETE',
+        `/api/sales/tax-rates?id=${encodeURIComponent(unknownTaxRateId)}`,
+        { token: userBToken },
+      );
+      expect(deleteForeignTaxRate.status(), 'DELETE foreign-tenant tax rate must return 404').toBe(404);
+      expect(deleteUnknownTaxRate.status(), 'DELETE unknown tax rate must return 404').toBe(404);
+      expect(await readJsonSafe<Record<string, unknown>>(deleteForeignTaxRate)).toEqual(
+        await readJsonSafe<Record<string, unknown>>(deleteUnknownTaxRate),
+      );
+
+      // Tenant A's tax rate must remain untouched
+      const verifyTaxRateA = await apiRequest(
+        request,
+        'GET',
+        `/api/sales/tax-rates?id=${encodeURIComponent(taxRateAId)}`,
+        { token: adminToken },
+      );
+      expect(verifyTaxRateA.status(), 'Tenant A tax rate must still be readable by Tenant A').toBe(200);
+      const verifyTaxRateABody = await readJsonSafe<{ items?: Array<{ id?: string; name?: string }> }>(verifyTaxRateA);
+      expect(verifyTaxRateABody?.items?.find((item) => item.id === taxRateAId)?.name).toBe(taxRateAName);
+
+      // Control: own-tenant PUT /api/sales/tax-rates succeeds (200)
+      const putOwnTaxRate = await apiRequest(request, 'PUT', '/api/sales/tax-rates', {
+        token: userBToken,
+        data: { id: taxRateBId, name: `QA 14964 Tax Rate B Updated ${stamp}` },
+      });
+      expect(putOwnTaxRate.status(), 'PUT own-tenant tax rate must succeed (200)').toBe(200);
+
+      // 8. Pair 6 (#14964): PUT /api/auth/users targeting a foreign-tenant superadmin vs unknown ID
+      const putForeignSuperadmin = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: superadminUserAId, name: 'Cross-Tenant Tamper' },
+      });
+      const putForeignOrdinaryUser = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: userAId, name: 'Cross-Tenant Tamper' },
+      });
+      const putUnknownUser = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: unknownUserId, name: 'Cross-Tenant Tamper' },
+      });
+      expect(putForeignSuperadmin.status(), 'PUT foreign-tenant superadmin must return 404').toBe(404);
+      expect(putForeignOrdinaryUser.status(), 'PUT foreign-tenant ordinary user must return 404').toBe(404);
+      expect(putUnknownUser.status(), 'PUT unknown user must return 404').toBe(404);
+      const foreignSuperadminPutBody = await readJsonSafe<Record<string, unknown>>(putForeignSuperadmin);
+      const foreignOrdinaryPutBody = await readJsonSafe<Record<string, unknown>>(putForeignOrdinaryUser);
+      const unknownUserPutBody = await readJsonSafe<Record<string, unknown>>(putUnknownUser);
+      expect(
+        foreignSuperadminPutBody,
+        'PUT foreign-tenant superadmin and unknown user must return identical error envelopes',
+      ).toEqual(unknownUserPutBody);
+      expect(
+        foreignOrdinaryPutBody,
+        'PUT foreign-tenant ordinary user and unknown user must return identical error envelopes',
+      ).toEqual(unknownUserPutBody);
+
+      // Non-English (Polish) parity check for PUT /api/auth/users
+      const putForeignSuperadminPl = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        headers: { Cookie: 'locale=pl' },
+        data: { id: superadminUserAId, name: 'Cross-Tenant Tamper' },
+      });
+      const putUnknownUserPl = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        headers: { Cookie: 'locale=pl' },
+        data: { id: unknownUserId, name: 'Cross-Tenant Tamper' },
+      });
+      expect(putForeignSuperadminPl.status(), 'PUT foreign-tenant superadmin (pl) must return 404').toBe(404);
+      expect(putUnknownUserPl.status(), 'PUT unknown user (pl) must return 404').toBe(404);
+      const foreignSuperadminPutPlBody = await readJsonSafe<Record<string, unknown>>(putForeignSuperadminPl);
+      const unknownUserPutPlBody = await readJsonSafe<Record<string, unknown>>(putUnknownUserPl);
+      expect(
+        foreignSuperadminPutPlBody,
+        'PUT foreign-tenant superadmin and unknown user (pl) must return identical localized error envelopes',
+      ).toEqual(unknownUserPutPlBody);
+      expect(foreignSuperadminPutPlBody?.error).not.toBe(foreignSuperadminPutBody?.error);
+      expect(String(foreignSuperadminPutPlBody?.error ?? '')).not.toContain('auth.users.errors.');
+
+      // Probe parity with roles & invalid email payloads on PUT /api/auth/users (no oracle via mapInput ordering)
+      const putForeignWithRoles = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: superadminUserAId, roles: ['__nonexistent_role_14964__'] },
+      });
+      const putUnknownWithRoles = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: unknownUserId, roles: ['__nonexistent_role_14964__'] },
+      });
+      expect(putForeignWithRoles.status(), 'PUT foreign-tenant user with roles must return 404').toBe(404);
+      expect(putUnknownWithRoles.status(), 'PUT unknown user with roles must return 404').toBe(404);
+      expect(await readJsonSafe<Record<string, unknown>>(putForeignWithRoles)).toEqual(
+        await readJsonSafe<Record<string, unknown>>(putUnknownWithRoles),
+      );
+
+      const putForeignBadEmail = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: superadminUserAId, email: 'not-an-email' },
+      });
+      const putUnknownBadEmail = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: unknownUserId, email: 'not-an-email' },
+      });
+      expect(putForeignBadEmail.status(), 'PUT foreign-tenant user with invalid email must return 400').toBe(400);
+      expect(putUnknownBadEmail.status(), 'PUT unknown user with invalid email must return 400').toBe(400);
+
+      // Control: same-tenant non-superadmin (Tenant A admin) still receives 403 on superadmin target
+      const putSameTenantSuperadmin = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: adminToken,
+        data: { id: superadminUserAId, name: 'Same-Tenant Non-Superadmin Attempt' },
+      });
+      expect(
+        putSameTenantSuperadmin.status(),
+        'PUT same-tenant superadmin by Tenant A admin must still return 403 (proves superadmin target protection is active)',
+      ).toBe(403);
+
+      // Control: own-tenant PUT /api/auth/users succeeds (200)
+      const putOwnUser = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: userBTargetId, name: `QA 14964 Tenant B Target Updated ${stamp}` },
+      });
+      expect(putOwnUser.status(), 'PUT own-tenant user must succeed (200)').toBe(200);
+
+      // 9. Pair 7 (#14964): DELETE /api/auth/users targeting a foreign-tenant superadmin vs unknown ID
+      const deleteForeignSuperadmin = await apiRequest(
+        request,
+        'DELETE',
+        `/api/auth/users?id=${encodeURIComponent(superadminUserAId)}`,
+        { token: userBToken },
+      );
+      const deleteForeignOrdinaryUser = await apiRequest(
+        request,
+        'DELETE',
+        `/api/auth/users?id=${encodeURIComponent(userAId)}`,
+        { token: userBToken },
+      );
+      const deleteUnknownUser = await apiRequest(
+        request,
+        'DELETE',
+        `/api/auth/users?id=${encodeURIComponent(unknownUserId)}`,
+        { token: userBToken },
+      );
+      expect(deleteForeignSuperadmin.status(), 'DELETE foreign-tenant superadmin must return 404').toBe(404);
+      expect(deleteForeignOrdinaryUser.status(), 'DELETE foreign-tenant ordinary user must return 404').toBe(404);
+      expect(deleteUnknownUser.status(), 'DELETE unknown user must return 404').toBe(404);
+      const foreignSuperadminDeleteBody = await readJsonSafe<Record<string, unknown>>(deleteForeignSuperadmin);
+      const foreignOrdinaryDeleteBody = await readJsonSafe<Record<string, unknown>>(deleteForeignOrdinaryUser);
+      const unknownUserDeleteBody = await readJsonSafe<Record<string, unknown>>(deleteUnknownUser);
+      expect(
+        foreignSuperadminDeleteBody,
+        'DELETE foreign-tenant superadmin and unknown user must return identical error envelopes',
+      ).toEqual(unknownUserDeleteBody);
+      expect(
+        foreignOrdinaryDeleteBody,
+        'DELETE foreign-tenant ordinary user and unknown user must return identical error envelopes',
+      ).toEqual(unknownUserDeleteBody);
+
+      // Non-English (Polish) parity check for DELETE /api/auth/users
+      const deleteForeignSuperadminPl = await apiRequest(
+        request,
+        'DELETE',
+        `/api/auth/users?id=${encodeURIComponent(superadminUserAId)}`,
+        { token: userBToken, headers: { Cookie: 'locale=pl' } },
+      );
+      const deleteUnknownUserPl = await apiRequest(
+        request,
+        'DELETE',
+        `/api/auth/users?id=${encodeURIComponent(unknownUserId)}`,
+        { token: userBToken, headers: { Cookie: 'locale=pl' } },
+      );
+      expect(deleteForeignSuperadminPl.status(), 'DELETE foreign-tenant superadmin (pl) must return 404').toBe(404);
+      expect(deleteUnknownUserPl.status(), 'DELETE unknown user (pl) must return 404').toBe(404);
+      const foreignSuperadminDeletePlBody = await readJsonSafe<Record<string, unknown>>(deleteForeignSuperadminPl);
+      const unknownUserDeletePlBody = await readJsonSafe<Record<string, unknown>>(deleteUnknownUserPl);
+      expect(
+        foreignSuperadminDeletePlBody,
+        'DELETE foreign-tenant superadmin and unknown user (pl) must return identical localized error envelopes',
+      ).toEqual(unknownUserDeletePlBody);
+      expect(foreignSuperadminDeletePlBody?.error).not.toBe(foreignSuperadminDeleteBody?.error);
+      expect(String(foreignSuperadminDeletePlBody?.error ?? '')).not.toContain('auth.users.errors.');
+
+      // Control: same-tenant non-superadmin (Tenant A admin) still receives 403 on DELETE superadmin target
+      const deleteSameTenantSuperadmin = await apiRequest(
+        request,
+        'DELETE',
+        `/api/auth/users?id=${encodeURIComponent(superadminUserAId)}`,
+        { token: adminToken },
+      );
+      expect(
+        deleteSameTenantSuperadmin.status(),
+        'DELETE same-tenant superadmin by Tenant A admin must still return 403',
+      ).toBe(403);
+
+      // Tenant A's superadmin must remain untouched
+      const verifySuperadminA = await apiRequest(
+        request,
+        'GET',
+        `/api/auth/users?id=${encodeURIComponent(superadminUserAId)}`,
+        { token: superadminToken },
+      );
+      expect(verifySuperadminA.status(), 'Tenant A superadmin must still be readable by superadmin').toBe(200);
+      const verifySuperadminABody = await readJsonSafe<{ items?: Array<{ id?: string }> }>(verifySuperadminA);
+      expect((verifySuperadminABody?.items ?? []).some((item) => item.id === superadminUserAId)).toBe(true);
+
+      // Control: own-tenant DELETE /api/auth/users succeeds (200)
+      const deleteOwnUser = await apiRequest(
+        request,
+        'DELETE',
+        `/api/auth/users?id=${encodeURIComponent(userBTargetId)}`,
+        { token: userBToken },
+      );
+      expect(deleteOwnUser.status(), 'DELETE own-tenant user must succeed (200)').toBe(200);
+      userBTargetId = null;
     } finally {
+      await deleteSalesEntityIfExists(request, userBToken, '/api/sales/tax-rates', taxRateBId);
+      await deleteSalesEntityIfExists(request, adminToken, '/api/sales/tax-rates', taxRateAId);
       await deleteGeneralEntityIfExists(request, userBToken, '/api/wms/warehouses', warehouseBId);
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseAId);
       await deleteSalesEntityIfExists(request, userBToken, '/api/sales/orders', orderBId);
@@ -367,6 +675,7 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
       await deleteCatalogProductIfExists(request, adminToken, productAId);
       await deleteUserIfExists(request, superadminToken, userBTargetId);
       await deleteUserIfExists(request, superadminToken, userBAdminId);
+      await deleteUserIfExists(request, superadminToken, superadminUserAId);
       await deleteUserIfExists(request, superadminToken, userAId);
       await deleteRoleIfExists(request, superadminToken, roleBId);
       await deleteOrganizationIfExists(request, superadminToken, orgBId);

@@ -24,6 +24,7 @@ import {
   guardrailBlockedErrorSchema,
   runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
+  providerModelUnavailableErrorSchema,
   parseAgentRunRequest,
   unclassifiedErrorSchema,
   outcomeSchemaRejectedErrorSchema,
@@ -79,6 +80,7 @@ export async function POST(req: Request, ctx: RouteContext) {
         input: parsed.input,
         ...(parsed.callSettings ? { callSettings: parsed.callSettings } : {}),
         ...(parsed.lifecycle ? { lifecycle: parsed.lifecycle } : {}),
+        ...(parsed.clientRunId ? { clientRunId: parsed.clientRunId } : {}),
       },
     },
     legacyOperation: 'custom',
@@ -119,6 +121,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     abortSignal: req.signal,
     ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
     ...(guarded.lifecycle ? { lifecycle: guarded.lifecycle } : {}),
+    ...(guarded.clientRunId ? { progressClientRunId: guarded.clientRunId } : {}),
   }
 
   let result: unknown
@@ -151,7 +154,7 @@ export const openApi: OpenApiRouteDoc = {
         contentType: 'application/json',
         schema: agentRunRequestSchema,
         description:
-          'Agent input payload (shape is agent-specific) plus optional `callSettings` (temperature 0–2, topP 0–1, topK 1–1000, maxOutputTokens 1–32768, seed, at most 4 stopSequences of up to 64 characters, penalties -2–2), merged over the agent\'s `modelSettings`. Unknown keys, `providerOptions` and out-of-range values are rejected with 422.',
+          'Agent input payload (shape is agent-specific) plus optional `callSettings` (temperature 0–2, topP 0–1, topK 1–1000, maxOutputTokens 1–32768, seed, at most 4 stopSequences of up to 64 characters, penalties -2–2), merged over the agent\'s `modelSettings`. An optional `clientRunId` (UUID) asks a native run to emit `agent_orchestrator.run.progress` events, delivered only to the calling user and echoing the id. Unknown keys, `providerOptions` and out-of-range values are rejected with 422.',
       },
       responses: [
         {
@@ -195,15 +198,16 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 500,
           description:
-            'The run failed for a reason this route does not classify (`code: "agent_run_failed"`), or the LLM provider rejected the agent output schema (`code: "outcome_schema_rejected"`); both carry a truncated `reason`',
+            'The run failed for a reason this route does not classify (`code: "agent_run_failed"`), or the LLM provider rejected the agent output schema (`code: "outcome_schema_rejected"`); `reason` is present on the latter, and on the former only when the LLM provider wrote the message',
           schema: z.union([unclassifiedErrorSchema, outcomeSchemaRejectedErrorSchema]),
         },
         {
           status: 503,
           description:
-            'The deployment has no usable LLM provider, a UI-defined agent references a removed/forbidden tool or skill (`code: "agent_definition_stale_reference"`), attachment storage configuration is rejected (`ATTACHMENT_STORAGE_CONFIGURATION_INVALID`), or attachment bounded streaming / service is unavailable',
+            'The deployment has no usable LLM provider, the provider no longer serves the configured model (`code: "provider_model_unavailable"`), a UI-defined agent references a removed/forbidden tool or skill (`code: "agent_definition_stale_reference"`), attachment storage configuration is rejected (`ATTACHMENT_STORAGE_CONFIGURATION_INVALID`), or attachment bounded streaming / service is unavailable',
           schema: z.union([
             modelUnavailableErrorSchema,
+            providerModelUnavailableErrorSchema,
             agentDefinitionStaleErrorSchema,
             attachmentStorageErrorSchema,
             agentAttachmentErrorSchema,

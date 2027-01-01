@@ -53,6 +53,8 @@ export type CaseComparison = {
   caseId: string
   key: string
   name: string | null
+  /** Neither a frozen manifest nor a case record describes this case any more. */
+  deleted: boolean
   change: CaseChange
   baseStatus: CaseRunStatusSummary
   headStatus: CaseRunStatusSummary
@@ -258,6 +260,7 @@ export function diffSuiteRuns(
       caseId,
       key: label?.key ?? caseId,
       name: label?.name ?? null,
+      deleted: !label,
       change,
       baseStatus,
       headStatus,

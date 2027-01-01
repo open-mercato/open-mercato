@@ -57,6 +57,9 @@ export type EvalCaseRunRow = {
   id: string
   evalCaseId: string
   evalCaseName: string | null
+  /** Case key of an eval-set file run; null for database cases. */
+  evalCaseKey: string | null
+  evalCaseDeleted: boolean
   agentRunId: string | null
   trialIndex: number
   status: EvalCaseRunStatusState
@@ -201,6 +204,8 @@ export function mapEvalCaseRun(item: Record<string, unknown>): EvalCaseRunRow | 
     id,
     evalCaseId: readString(item, 'eval_case_id') ?? '',
     evalCaseName: readString(item, 'eval_case_name'),
+    evalCaseKey: readString(item, 'eval_case_key'),
+    evalCaseDeleted: readBoolean(item, 'eval_case_deleted'),
     agentRunId: readString(item, 'agent_run_id'),
     trialIndex: readNumber(item, 'trial_index') ?? 0,
     status: readUnion(item, 'status', CASE_RUN_STATUSES, 'pending'),

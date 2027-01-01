@@ -272,11 +272,11 @@ describe('POST /api/agent_orchestrator/eval-sets/import', () => {
     expect(response.status).toBe(200)
     const body = await response.json()
     expect(body.created).toEqual({ cases: 1, assertions: 0 })
-    expect(body.omitted).toEqual({ fixtures: [], mocks: [] })
+    expect(body.omitted).toEqual({ fixtures: [] })
     expect(body.warnings).toEqual([])
   })
 
-  it('returns additive omitted and warnings fields when cases declare file-only fixtures or mocks', async () => {
+  it('returns omitted and warnings fields only for file-only fixtures', async () => {
     const file = sampleFile({
       cases: [
         {
@@ -290,10 +290,9 @@ describe('POST /api/agent_orchestrator/eval-sets/import', () => {
     const response = await POST(importRequest({ file }))
     expect(response.status).toBe(200)
     const body = await response.json()
-    expect(body.omitted).toEqual({ fixtures: ['with-both'], mocks: ['with-both'] })
+    expect(body.omitted).toEqual({ fixtures: ['with-both'] })
     expect(body.warnings).toEqual([
       expect.objectContaining({ code: 'fixtures_omitted', caseKeys: ['with-both'] }),
-      expect.objectContaining({ code: 'mocks_omitted', caseKeys: ['with-both'] }),
     ])
   })
 

@@ -12,10 +12,12 @@ import { roleWidgetSettingsSchema } from '@open-mercato/core/modules/dashboards/
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
 import {
   type AuthScopeInput,
+  type WidgetAssignmentRbacService,
+  canAssignWidgetsInScope,
   resolveWidgetAssignmentReadScope,
   resolveWidgetAssignmentTargetAccess,
 } from '@open-mercato/core/modules/dashboards/lib/widgetAssignmentScope'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { resolveDashboardOrganization } from '@open-mercato/core/modules/dashboards/lib/layoutScope'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
@@ -53,6 +55,7 @@ async function resolveRoleWidgetScope(
   isSuperAdmin: boolean,
   requestedTenantId?: string | null,
   requestedOrganizationId?: string | null,
+  authorizedOrganizationId?: string | null,
 ) {
   const roleTenantId = role?.tenantId ?? null
   const scope = resolveWidgetAssignmentReadScope({
@@ -60,6 +63,7 @@ async function resolveRoleWidgetScope(
     isSuperAdmin,
     queryTenantId: requestedTenantId || roleTenantId,
     queryOrganizationId: requestedOrganizationId,
+    authorizedOrganizationId,
   })
   const access = resolveWidgetAssignmentTargetAccess({ isSuperAdmin, scopeTenantId: scope.tenantId, target: role })
   if (access === 'forbidden') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -103,12 +107,22 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const em = container.resolve('em') as any
-  const rbac = container.resolve('rbacService') as any
-  const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
-  if (!authorizeFeatures([FEATURE], {
-    grantedFeatures: acl.features ?? [],
-    unrestricted: !!acl.isSuperAdmin,
-  })) {
+  const rbac = container.resolve('rbacService') as WidgetAssignmentRbacService
+  const authorizedOrganizationId = await resolveDashboardOrganization(req, container, auth)
+  if (authorizedOrganizationId instanceof Response) return authorizedOrganizationId
+
+  const requestScope = { tenantId: auth.tenantId ?? null, organizationId: authorizedOrganizationId }
+  const acl = typeof rbac.loadAcl === 'function'
+    ? await rbac.loadAcl(auth.sub, requestScope)
+    : { isSuperAdmin: false, features: [] }
+  const canAssign = await canAssignWidgetsInScope({
+    rbac,
+    userId: String(auth.sub),
+    feature: FEATURE,
+    scope: requestScope,
+    acl,
+  })
+  if (!canAssign) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -116,6 +130,7 @@ export async function GET(req: Request) {
   const scope = await resolveRoleWidgetScope(
     em, role, auth, !!acl.isSuperAdmin,
     url.searchParams.get('tenantId'), url.searchParams.get('organizationId'),
+    authorizedOrganizationId,
   )
   if (scope instanceof NextResponse) return scope
   const { tenantId, organizationId } = scope
@@ -155,12 +170,22 @@ export async function PUT(req: Request) {
   const container = await createRequestContainer()
   const { resolve } = container
   const em = resolve('em') as any
-  const rbac = resolve('rbacService') as any
-  const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
-  if (!authorizeFeatures([FEATURE], {
-    grantedFeatures: acl.features ?? [],
-    unrestricted: !!acl.isSuperAdmin,
-  })) {
+  const rbac = resolve('rbacService') as WidgetAssignmentRbacService
+  const authorizedOrganizationId = await resolveDashboardOrganization(req, container, auth)
+  if (authorizedOrganizationId instanceof Response) return authorizedOrganizationId
+
+  const requestScope = { tenantId: auth.tenantId ?? null, organizationId: authorizedOrganizationId }
+  const acl = typeof rbac.loadAcl === 'function'
+    ? await rbac.loadAcl(auth.sub, requestScope)
+    : { isSuperAdmin: false, features: [] }
+  const canAssign = await canAssignWidgetsInScope({
+    rbac,
+    userId: String(auth.sub),
+    feature: FEATURE,
+    scope: requestScope,
+    acl,
+  })
+  if (!canAssign) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -169,7 +194,11 @@ export async function PUT(req: Request) {
   const allowedWidgetIds = parsed.data.widgetIds.filter((id) => validWidgetIds.has(id))
 
   const role = await findOneWithDecryption(em, Role, { id: parsed.data.roleId, deletedAt: null })
-  const scope = await resolveRoleWidgetScope(em, role, auth, !!acl.isSuperAdmin)
+  const scope = await resolveRoleWidgetScope(
+    em, role, auth, !!acl.isSuperAdmin,
+    undefined, undefined,
+    authorizedOrganizationId,
+  )
   if (scope instanceof NextResponse) return scope
   const { tenantId, organizationId } = scope
 
@@ -247,6 +276,8 @@ const roleWidgetsGetDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Missing role identifier', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Insufficient permissions to manage role widgets', schema: dashboardsErrorSchema },
+    { status: 404, description: 'Role or organization not found', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
   ],
 }
 
@@ -257,7 +288,7 @@ const roleWidgetsPutDoc: OpenApiMethodDoc = {
   requestBody: {
     contentType: 'application/json',
     schema: roleWidgetSettingsSchema,
-    description: 'Role identifier and the widget ids that should remain assigned. Superadmin writes use the role tenant and a verified organization selection when it belongs to that tenant. Other callers use their authenticated scope.',
+    description: 'Role identifier and the widget ids that should remain assigned. Superadmin writes use the role tenant and a verified organization selection when it belongs to that tenant. Other callers use their authorized selected organization scope.',
   },
   responses: [
     { status: 200, description: 'Widgets updated successfully.', schema: dashboardRoleWidgetsUpdateResponseSchema },
@@ -266,6 +297,8 @@ const roleWidgetsPutDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid payload or unknown widgets', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Insufficient permissions to manage role widgets', schema: dashboardsErrorSchema },
+    { status: 404, description: 'Role or organization not found', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
   ],
 }
 

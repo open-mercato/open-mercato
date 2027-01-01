@@ -8,7 +8,7 @@ import { isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/li
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { legalDocumentPublishSchema } from '../../../../data/validators'
-import { resolveContentActorScope } from '../../../../lib/scope'
+import { requireTenantWideLegalDocumentWriteAccess, resolveContentActorScope } from '../../../../lib/scope'
 import { createLegalDocumentService, type LegalDocumentService } from '../../../../lib/service'
 import { tryResolve } from '../../../../lib/tryResolve'
 import { contentErrorSchema } from '../../../openapi'
@@ -63,6 +63,7 @@ export async function POST(
     scope = await resolveContentActorScope(container, auth, {
       requestedScope: parsed.data.scope ?? null,
     })
+    await requireTenantWideLegalDocumentWriteAccess(container, auth, scope)
   } catch (err) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(translateCrudErrorBody(err.body, await resolveContentTranslation()), { status: err.status })
@@ -76,7 +77,7 @@ export async function POST(
     auth: {
       userId: auth.sub,
       tenantId: scope.tenantId ?? '__instance__',
-      organizationId: auth.orgId ?? null,
+      organizationId: null,
     },
     input: {
       resourceKind: 'content.legal_document',
@@ -163,6 +164,7 @@ export const openApi: OpenApiRouteDoc = {
             updatedAt: z.string(),
           }),
         },
+        { status: 403, description: 'Forbidden (requires tenant-wide manage access or operator instance scope)', schema: contentErrorSchema },
         { status: 404, description: 'Document not found', schema: contentErrorSchema },
         { status: 409, description: 'Already published or optimistic lock conflict', schema: contentErrorSchema },
         { status: 422, description: 'No locale content', schema: contentErrorSchema },

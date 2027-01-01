@@ -781,6 +781,7 @@ async function assertApprovedDealStage(
 
 const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
   id: 'customers.deals.create',
+  replayAuthorization: { features: ['customers.deals.manage'] },
   outputSchema: dealCommandOutputSchema,
   async execute(rawInput, ctx) {
     const { parsed: parsedInput, custom } = parseWithCustomFields(dealCreateSchema, rawInput)
@@ -1063,6 +1064,7 @@ async function ensureReopenAccess(
 
 const updateDealCommand = {
   id: 'customers.deals.update',
+  replayAuthorization: { features: ['customers.deals.manage'] },
   outputSchema: dealCommandOutputSchema,
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(dealUpdateSchema, rawInput)
@@ -1529,6 +1531,7 @@ const updateDealCommand = {
 const reopenDealCommand: CommandHandler<DealReopenInput, { dealId: string }> = {
   ...updateDealCommand,
   id: 'customers.deals.reopen',
+  replayAuthorization: { features: ['customers.deals.manage', 'sales.reopen'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
@@ -1544,6 +1547,7 @@ const reopenDealCommand: CommandHandler<DealReopenInput, { dealId: string }> = {
 const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { dealId: string }> =
   {
     id: 'customers.deals.delete',
+    replayAuthorization: { features: ['customers.deals.manage'] },
     prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Deal id required')
