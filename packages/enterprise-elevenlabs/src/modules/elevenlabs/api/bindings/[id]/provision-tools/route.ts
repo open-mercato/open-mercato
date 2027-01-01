@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { jsonError, readRouteParam, resolveElevenLabsRouteContext, runGuardedBindingCommand, type RouteParams } from '../../../../lib/route-context'
+import { assertExplicitBodyScopeMatches } from '../../../../lib/authorizedOrgScope'
+import { handleElevenLabsRouteError, jsonError, readRouteParam, resolveElevenLabsRouteContext, runGuardedBindingCommand, type RouteParams } from '../../../../lib/route-context'
 import type { ProvisionResult } from '../../../../commands/provisioning'
 import { ELEVENLABS_OPENAPI_TAG, elevenLabsErrors, provisioningDiffSchema } from '../../../openapi'
 
@@ -19,7 +20,13 @@ export async function POST(req: Request, routeCtx: RouteParams) {
   if (!id || !z.uuid().safeParse(id).success) {
     return jsonError(400, 'invalid_id', gate.ctx.translate('elevenlabs.errors.invalidId', 'Invalid binding id.'))
   }
-  const body = bodySchema.safeParse((await readJsonSafe(req, {})) ?? {})
+  const rawBody = (await readJsonSafe(req, {})) ?? {}
+  try {
+    assertExplicitBodyScopeMatches(rawBody, gate.ctx.scope, gate.ctx.translate)
+  } catch (error) {
+    return handleElevenLabsRouteError(error, gate.ctx.translate, 'provision')
+  }
+  const body = bodySchema.safeParse(rawBody)
   if (!body.success) {
     return jsonError(400, 'invalid_payload', gate.ctx.translate('elevenlabs.errors.invalidPayload', 'Invalid request payload.'))
   }

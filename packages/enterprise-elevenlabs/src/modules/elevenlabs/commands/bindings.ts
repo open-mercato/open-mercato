@@ -315,6 +315,7 @@ const createBindingCommand: CommandHandler<ScopedCreateInput, { bindingId: strin
     const payload = extractUndoPayload<BindingUndoPayload>(logEntry)
     const after = payload?.after ?? null
     if (!after) return
+    ensureBindingCommandScope(ctx, after)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const outcome = await em.transactional(async (tx) => {
       const record = await findOneWithDecryption(
@@ -453,6 +454,7 @@ const updateBindingCommand: CommandHandler<BindingUpdateInput, { bindingId: stri
     const after = payload?.after ?? null
     if (!before) return
     if (!after) return throwUndoConflict()
+    ensureBindingCommandScope(ctx, after)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const outcome = await em.transactional(async (tx) => {
       const record = await findOneWithDecryption(
@@ -555,6 +557,7 @@ const deleteBindingCommand: CommandHandler<{ id: string }, { bindingId: string }
     const payload = extractUndoPayload<BindingUndoPayload>(logEntry)
     const before = payload?.before ?? null
     if (!before) return
+    ensureBindingCommandScope(ctx, before)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(
       em,

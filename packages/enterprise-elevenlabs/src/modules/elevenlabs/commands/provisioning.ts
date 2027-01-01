@@ -40,7 +40,13 @@ import { loadToolCandidates } from '../lib/tool-candidates'
 import { resolvePublicBaseUrl } from '../lib/preset'
 import { isElevenLabsApiError, type RemoteAgent } from '../lib/client'
 import { bindingCrudEvents } from './bindings'
-import { buildBindingCommandWhere, ensureBindingCommandScope, integrationScopeOf } from './scope'
+import {
+  buildBindingCommandWhere,
+  ensureBindingCommandScope,
+  integrationScopeOf,
+  resolveAuthorizedCommandTenantId,
+  resolveBindingCommandOrganizationId,
+} from './scope'
 
 const logger = createLogger('elevenlabs').child({ component: 'provisioning-commands' })
 
@@ -73,11 +79,19 @@ async function enforceBindingVersion(ctx: CommandRuntimeContext, record: ElevenL
 type ProvisioningClaim = { record: ElevenLabsAgentBinding; claimedAt: Date }
 
 /** Clears the lease only while this run still holds it. */
-async function releaseProvisioning(em: EntityManager, claim: { id: string; claimedAt: Date }): Promise<void> {
+async function releaseProvisioning(
+  em: EntityManager,
+  claim: { id: string; tenantId?: string; organizationId?: string; claimedAt: Date },
+): Promise<void> {
   try {
     const released = await em.nativeUpdate(
       ElevenLabsAgentBinding,
-      { id: claim.id, provisioningStartedAt: claim.claimedAt },
+      {
+        id: claim.id,
+        ...(claim.tenantId ? { tenantId: claim.tenantId } : {}),
+        ...(claim.organizationId ? { organizationId: claim.organizationId } : {}),
+        provisioningStartedAt: claim.claimedAt,
+      },
       { provisioningStartedAt: null },
     )
     if (released === 0) logger.warn('provisioning lease was taken over before release', { bindingId: claim.id })
@@ -120,7 +134,12 @@ async function claimProvisioning(ctx: CommandRuntimeContext, em: EntityManager, 
     await enforceBindingVersion(ctx, record)
     return { record, claimedAt }
   } catch (error) {
-    await releaseProvisioning(em, { id, claimedAt })
+    await releaseProvisioning(em, {
+      id,
+      tenantId: resolveAuthorizedCommandTenantId(ctx),
+      organizationId: resolveBindingCommandOrganizationId(ctx) ?? undefined,
+      claimedAt,
+    })
     throw error
   }
 }
@@ -135,7 +154,12 @@ async function withProvisioningClaim<T>(
   try {
     return await run(em, claim.record)
   } finally {
-    await releaseProvisioning(em, { id: claim.record.id, claimedAt: claim.claimedAt })
+    await releaseProvisioning(em, {
+      id: claim.record.id,
+      tenantId: claim.record.tenantId,
+      organizationId: claim.record.organizationId,
+      claimedAt: claim.claimedAt,
+    })
   }
 }
 
@@ -189,8 +213,8 @@ const refreshSnapshotCommand: CommandHandler<{ id: string }, RefreshResult> = {
       actionLabel: translate('elevenlabs.audit.refresh', 'Refresh ElevenLabs agent mirror'),
       resourceKind: ELEVENLABS_BINDING_RESOURCE_KIND,
       resourceId: result.bindingId,
-      tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? null,
+      tenantId: resolveAuthorizedCommandTenantId(ctx) ?? null,
+      organizationId: resolveBindingCommandOrganizationId(ctx),
     }
   },
 }
@@ -330,8 +354,8 @@ const provisionToolsCommand: CommandHandler<ProvisionToolsInput, ProvisionResult
       actionLabel: translate('elevenlabs.audit.provision', 'Provision tools on ElevenLabs agent'),
       resourceKind: ELEVENLABS_BINDING_RESOURCE_KIND,
       resourceId: result.bindingId,
-      tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? null,
+      tenantId: resolveAuthorizedCommandTenantId(ctx) ?? null,
+      organizationId: resolveBindingCommandOrganizationId(ctx),
       snapshotAfter: { provisionedTools: result.provisionedTools, diff: result.diff, failedRemovals: result.failedRemovals },
     }
   },
@@ -397,8 +421,8 @@ const deprovisionToolsCommand: CommandHandler<{ id: string }, DeprovisionResult>
       actionLabel: translate('elevenlabs.audit.deprovision', 'Remove tools from ElevenLabs agent'),
       resourceKind: ELEVENLABS_BINDING_RESOURCE_KIND,
       resourceId: result.bindingId,
-      tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? null,
+      tenantId: resolveAuthorizedCommandTenantId(ctx) ?? null,
+      organizationId: resolveBindingCommandOrganizationId(ctx),
       snapshotAfter: { removedToolIds: result.removedToolIds, failedRemovals: result.failedRemovals },
     }
   },

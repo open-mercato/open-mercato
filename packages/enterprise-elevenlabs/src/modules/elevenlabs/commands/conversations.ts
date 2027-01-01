@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -142,6 +143,8 @@ export const createConversationCommand: CommandHandler<CreateConversationInput, 
   isUndoable: false,
   async execute(rawInput, ctx) {
     const input = createConversationInputSchema.parse(rawInput)
+    ensureTenantScope(ctx, input.tenantId)
+    ensureOrganizationScope(ctx, input.organizationId)
     const limit = resolveMaxConcurrentConversations()
     const em = forkEm(ctx)
     const created = await em.transactional(async (tx) => {
@@ -230,6 +233,8 @@ export const transitionConversationCommand: CommandHandler<TransitionConversatio
   isUndoable: false,
   async execute(rawInput, ctx) {
     const input = transitionConversationInputSchema.parse(rawInput)
+    ensureTenantScope(ctx, input.tenantId)
+    ensureOrganizationScope(ctx, input.organizationId)
     const em = forkEm(ctx)
     const outcome = await em.transactional(async (tx) => {
       const record = await findOneWithDecryption(
@@ -306,6 +311,8 @@ export const reissueLinkCommand: CommandHandler<ReissueLinkInput, { conversation
   isUndoable: false,
   async execute(rawInput, ctx) {
     const input = reissueLinkInputSchema.parse(rawInput)
+    ensureTenantScope(ctx, input.tenantId)
+    ensureOrganizationScope(ctx, input.organizationId)
     const em = forkEm(ctx)
     await em.transactional(async (tx) => {
       const record = await findOneWithDecryption(
