@@ -25,6 +25,7 @@ import {
   buildPriceHistoryWhere,
   decodePriceHistoryCursor,
   encodePriceHistoryCursor,
+  resolveCatalogDecryptionOrganizationId,
   resolvePriceHistoryOrganizationIds,
   serializePriceHistoryEntry,
 } from '../../../lib/priceHistoryQuery'
@@ -114,7 +115,7 @@ export async function GET(req: Request) {
     const em = (container.resolve('em') as EntityManager).fork()
     const decryptionScope = {
       tenantId,
-      organizationId: scope.selectedId ?? (organizationIds?.length === 1 ? organizationIds[0] : null),
+      organizationId: resolveCatalogDecryptionOrganizationId(scope.selectedId, organizationIds),
     }
     const recordAccess = resolveRouteRecordReadGuard(
       container,
@@ -223,7 +224,7 @@ const priceHistoryResponseSchema = z.object({
   total: z.number().int().optional(),
 })
 
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Catalog',

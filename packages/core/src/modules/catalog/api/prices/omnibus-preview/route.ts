@@ -26,7 +26,10 @@ import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/rou
 import { E } from '#generated/entities.ids.generated'
 import { omnibusBlockSchema } from '../../../lib/omnibusTypes'
 import { resolveOmnibusPresentedEntries } from '../../../lib/omnibusPresentedEntry'
-import { resolvePriceHistoryOrganizationIds } from '../../../lib/priceHistoryQuery'
+import {
+  resolveCatalogDecryptionOrganizationId,
+  resolvePriceHistoryOrganizationIds,
+} from '../../../lib/priceHistoryQuery'
 import { filterRowsForVariant, selectBestPrice, type PriceRow } from '../../../lib/pricing'
 import { serializeCatalogOmnibusBlock, type CatalogOmnibusService } from '../../../services/catalogOmnibusService'
 
@@ -89,7 +92,7 @@ export async function GET(req: Request) {
     const organizationFilter = organizationIds === null ? {} : { organizationId: { $in: organizationIds } }
     const decryptionScope = {
       tenantId,
-      organizationId: scope.selectedId ?? (organizationIds?.length === 1 ? organizationIds[0] : null),
+      organizationId: resolveCatalogDecryptionOrganizationId(scope.selectedId, organizationIds),
     }
     const em = (container.resolve('em') as EntityManager).fork()
 
@@ -221,7 +224,7 @@ export async function GET(req: Request) {
   }
 }
 
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Catalog',

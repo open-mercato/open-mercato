@@ -285,6 +285,47 @@ describe('catalog direct reads — record access', () => {
       expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
     })
 
+    it('product media intersects filterIds against narrower allowedIds and validates selectedId in decryptionScope', async () => {
+      mockAuth = { sub: 'user-1', userId: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID }
+      mockOrgScope = {
+        selectedId: ORG_ID,
+        filterIds: [ORG_ID, SECOND_ORG_ID],
+        allowedIds: [SECOND_ORG_ID],
+        tenantId: TENANT_ID,
+      }
+      mockFindOneWithDecryption.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: SECOND_ORG_ID, tenantId: TENANT_ID })
+      mockFindWithDecryption.mockResolvedValueOnce([])
+
+      const response = await getProductMedia(
+        new Request(`http://localhost/api/catalog/product-media?productId=${PRODUCT_ID}`),
+      )
+
+      expect(response.status).toBe(200)
+      expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+        mockEm,
+        CatalogProduct,
+        { id: PRODUCT_ID, organizationId: SECOND_ORG_ID, tenantId: TENANT_ID },
+        { fields: ['id', 'organizationId', 'tenantId'] },
+        { tenantId: TENANT_ID, organizationId: SECOND_ORG_ID },
+      )
+    })
+
+    it('product media fails closed with 404 when filterIds/selectedId are disjoint from allowedIds or blank', async () => {
+      for (const deniedScope of [
+        { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [SECOND_ORG_ID], tenantId: TENANT_ID },
+        { selectedId: ORG_ID, filterIds: null, allowedIds: [SECOND_ORG_ID], tenantId: TENANT_ID },
+        { selectedId: '   ', filterIds: ['  '], allowedIds: null, tenantId: TENANT_ID },
+      ]) {
+        mockOrgScope = deniedScope
+        mockFindOneWithDecryption.mockReset()
+
+        await expect(
+          getProductMedia(new Request(`http://localhost/api/catalog/product-media?productId=${PRODUCT_ID}`)),
+        ).rejects.toMatchObject({ status: 404 })
+        expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      }
+    })
+
     it('product media includes descendant organizations from filterIds when a parent organization is selected', async () => {
       mockOrgScope = { selectedId: ORG_ID, filterIds: [ORG_ID, SECOND_ORG_ID], allowedIds: [ORG_ID, SECOND_ORG_ID], tenantId: TENANT_ID }
       mockFindOneWithDecryption.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: SECOND_ORG_ID, tenantId: TENANT_ID })

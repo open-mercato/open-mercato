@@ -15,6 +15,10 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '@open-mercato/core/modules/attachments/lib/imageUrls'
 import { CatalogProduct } from '../../data/entities'
+import {
+  resolveCatalogDecryptionOrganizationId,
+  resolveCatalogOrganizationIds,
+} from '../../lib/organizationScope'
 import { E } from '#generated/entities.ids.generated'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
@@ -62,13 +66,7 @@ export async function GET(request: Request) {
       { headers: { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` } },
     )
   }
-  const allowedOrganizationIds = Array.isArray(scope.filterIds)
-    ? Array.from(new Set(scope.filterIds))
-    : scope.selectedId
-      ? [scope.selectedId]
-      : Array.isArray(scope.allowedIds)
-        ? Array.from(new Set(scope.allowedIds))
-        : null
+  const allowedOrganizationIds = resolveCatalogOrganizationIds(scope)
   const tenantId = scope.tenantId ?? auth.tenantId ?? null
   if (!tenantId || isExplicitlyEmptyOrganizationScope(scope) || (allowedOrganizationIds !== null && allowedOrganizationIds.length === 0)) {
     throw new CrudHttpError(404, { error: 'Product not found' })
@@ -81,7 +79,7 @@ export async function GET(request: Request) {
   const em = (container.resolve('em') as EntityManager).fork()
   const decryptionScope = {
     tenantId,
-    organizationId: scope.selectedId ?? (allowedOrganizationIds?.length === 1 ? allowedOrganizationIds[0] : null),
+    organizationId: resolveCatalogDecryptionOrganizationId(scope.selectedId, allowedOrganizationIds),
   }
 
   const product = await findOneWithDecryption(
@@ -146,6 +144,8 @@ const mediaListResponseSchema = z.object({
   items: z.array(mediaItemSchema),
 })
 
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
+
 export const openApi: OpenApiRouteDoc = {
   tag: 'Catalog',
   summary: 'Product Media management',
@@ -160,6 +160,13 @@ export const openApi: OpenApiRouteDoc = {
           description: 'List of product media',
           schema: mediaListResponseSchema,
         },
+      ],
+      errors: [
+        { status: 400, description: 'Invalid query', schema: errorSchema },
+        { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Missing catalog.products.view or organization outside feature scope', schema: errorSchema },
+        { status: 404, description: 'Product not found in scope', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },

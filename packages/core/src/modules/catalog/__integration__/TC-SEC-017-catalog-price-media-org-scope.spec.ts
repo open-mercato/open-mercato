@@ -368,11 +368,14 @@ test.describe('TC-SEC-017: catalog price history, omnibus preview & product-medi
       }
 
       // 2. Multi-role caller (directory view on home OrgA, catalog view ONLY on OrgB)
+      // Must never leak OrgA data and must never misclassify feature-scope rejection as 422 or expire om_selected_org.
       for (const [label, selectedOrg] of [
         ['unset cookie', undefined],
         ['OrgA cookie', orgA],
       ] as const) {
         const splitHistA = await getWithOptionalOrg(request, splitRoleToken, historyUrl(productA), selectedOrg);
+        expect(splitHistA.headers()['set-cookie'] ?? '', `split-role OrgA history must not expire cookie (${label})`)
+          .not.toContain('om_selected_org=;');
         if (splitHistA.status() === 200) {
           expect(await readJsonSafe(splitHistA), `split-role must never leak OrgA history (${label})`).toEqual({
             items: [],
@@ -380,14 +383,18 @@ test.describe('TC-SEC-017: catalog price history, omnibus preview & product-medi
             total: 0,
           });
         } else {
-          expect([403, 422], `split-role OrgA history (${label})`).toContain(splitHistA.status());
+          expect(splitHistA.status(), `split-role OrgA history (${label})`).toBe(403);
         }
 
         const splitPrevA = await getWithOptionalOrg(request, splitRoleToken, previewUrl(productA), selectedOrg);
-        expect([403, 404, 422], `split-role must never leak OrgA omnibus-preview (${label})`).toContain(splitPrevA.status());
+        expect(splitPrevA.headers()['set-cookie'] ?? '', `split-role OrgA preview must not expire cookie (${label})`)
+          .not.toContain('om_selected_org=;');
+        expect([403, 404], `split-role must never leak OrgA omnibus-preview (${label})`).toContain(splitPrevA.status());
 
         const splitMediaA = await getWithOptionalOrg(request, splitRoleToken, mediaUrl(productA), selectedOrg);
-        expect([403, 404, 422], `split-role must never leak OrgA product-media (${label})`).toContain(splitMediaA.status());
+        expect(splitMediaA.headers()['set-cookie'] ?? '', `split-role OrgA media must not expire cookie (${label})`)
+          .not.toContain('om_selected_org=;');
+        expect([403, 404], `split-role must never leak OrgA product-media (${label})`).toContain(splitMediaA.status());
       }
 
       // Multi-role caller with OrgB selected succeeds for OrgB and hides OrgA

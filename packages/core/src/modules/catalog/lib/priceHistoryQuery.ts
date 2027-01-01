@@ -1,9 +1,13 @@
 import { z } from 'zod'
 import type { FilterQuery } from '@mikro-orm/postgresql'
-import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { CatalogPriceHistoryEntry } from '../data/entities'
 import type { PriceHistoryQuery } from '../data/validators'
 import type { PriceHistoryChangeType, PriceHistorySource } from './omnibusTypes'
+import {
+  resolveCatalogDecryptionOrganizationId,
+  resolveCatalogOrganizationIds,
+  type CatalogOrganizationScopeInput,
+} from './organizationScope'
 
 export type PriceHistoryCursor = {
   recordedAt: string
@@ -36,51 +40,15 @@ export type PriceHistoryScope = {
   organizationIds: string[] | null
 }
 
-export type PriceHistoryOrganizationScopeInput = {
-  selectedId: string | null
-  filterIds: string[] | null
-  allowedIds: string[] | null
-  selectionRejected?: boolean
-}
+export type PriceHistoryOrganizationScopeInput = CatalogOrganizationScopeInput
 
-function normalizeOrganizationId(value: string | null | undefined): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : null
-}
-
-function normalizeOrganizationIds(ids: readonly string[]): string[] {
-  return Array.from(
-    new Set(
-      ids
-        .map((id) => normalizeOrganizationId(id))
-        .filter((id): id is string => id !== null),
-    ),
-  )
-}
+export { resolveCatalogDecryptionOrganizationId }
 
 export function resolvePriceHistoryOrganizationIds(
   scope: PriceHistoryOrganizationScopeInput,
   _authOrganizationId?: string | null,
 ): string[] | null {
-  if (scope.selectionRejected || isExplicitlyEmptyOrganizationScope(scope)) return []
-  const allowedIds = Array.isArray(scope.allowedIds) ? normalizeOrganizationIds(scope.allowedIds) : null
-  if (allowedIds !== null && allowedIds.length === 0) return []
-  if (Array.isArray(scope.filterIds)) {
-    const filterIds = normalizeOrganizationIds(scope.filterIds)
-    if (allowedIds !== null) {
-      const allowedSet = new Set(allowedIds)
-      return filterIds.filter((id) => allowedSet.has(id))
-    }
-    return filterIds
-  }
-  const selectedId = normalizeOrganizationId(scope.selectedId)
-  if (selectedId) {
-    if (allowedIds !== null && !allowedIds.includes(selectedId)) return []
-    return [selectedId]
-  }
-  if (allowedIds !== null) return allowedIds
-  return null
+  return resolveCatalogOrganizationIds(scope, _authOrganizationId)
 }
 
 export function buildPriceHistoryWhere(

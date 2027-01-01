@@ -1,4 +1,7 @@
-import { resolvePriceHistoryOrganizationIds } from '../priceHistoryQuery'
+import {
+  resolveCatalogDecryptionOrganizationId,
+  resolvePriceHistoryOrganizationIds,
+} from '../priceHistoryQuery'
 
 const ORG_A = '11111111-1111-4111-8111-111111111111'
 const ORG_B = '22222222-2222-4222-8222-222222222222'
@@ -141,5 +144,21 @@ describe('resolvePriceHistoryOrganizationIds', () => {
     expect(
       resolvePriceHistoryOrganizationIds({ selectedId: null, filterIds: [ORG_B], allowedIds: [ORG_B] }),
     ).toEqual([ORG_B])
+  })
+})
+
+describe('resolveCatalogDecryptionOrganizationId', () => {
+  it('returns trimmed selectedId when it is authorized within organizationIds or scope is unrestricted', () => {
+    expect(resolveCatalogDecryptionOrganizationId(` ${ORG_B} `, [ORG_B, ORG_C])).toBe(ORG_B)
+    expect(resolveCatalogDecryptionOrganizationId(ORG_B, null)).toBe(ORG_B)
+  })
+
+  it('ignores an unauthorized or blank selectedId and falls back only to a single authorized organizationId or null', () => {
+    expect(resolveCatalogDecryptionOrganizationId(ORG_A, [ORG_B])).toBe(ORG_B)
+    expect(resolveCatalogDecryptionOrganizationId(ORG_A, [ORG_B, ORG_C])).toBeNull()
+    expect(resolveCatalogDecryptionOrganizationId('   ', [ORG_B])).toBe(ORG_B)
+    expect(resolveCatalogDecryptionOrganizationId(null, [ORG_B, ORG_C])).toBeNull()
+    expect(resolveCatalogDecryptionOrganizationId(null, null)).toBeNull()
+    expect(resolveCatalogDecryptionOrganizationId(ORG_A, [])).toBeNull()
   })
 })
