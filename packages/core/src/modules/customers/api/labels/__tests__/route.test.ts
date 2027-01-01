@@ -128,17 +128,16 @@ describe('customer labels route', () => {
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
-  it('keeps using the resolved fallback for label reads', async () => {
+  it('rejects label reads with 422 and clears the selected org cookie when the selection was rejected', async () => {
     resolveScope.mockResolvedValueOnce(rejectedSelectionScope)
 
     const response = await GET(new Request('http://localhost/api/customers/labels'))
 
-    expect(response.status).toBe(200)
-    expect(em.find).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ tenantId, organizationId: selectedOrganizationId }),
-      expect.anything(),
-    )
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=0')
+    expect(em.find).not.toHaveBeenCalled()
   })
 
   it('applies create guards before issuing the label creation command', async () => {

@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -16,6 +16,14 @@ import { withScopedPayload } from '../../utils'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  buildScopedCommandContext,
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+  type AuthorizedSingleOrgScope,
+} from '../../../lib/authorizedOrgScope'
 
 const logger = createLogger('customers')
 
@@ -28,6 +36,7 @@ export const metadata = {
 
 type SettingsRouteContext = {
   ctx: CommandRuntimeContext
+  resolved: AuthorizedSingleOrgScope
   tenantId: string
   organizationId: string
   translate: (key: string, fallback?: string) => string
@@ -38,30 +47,26 @@ async function resolveSettingsContext(req: Request): Promise<SettingsRouteContex
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
-  if (!auth || !auth.tenantId) {
+  if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
     throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, { error: translate('customers.errors.organization_required', 'Organization context is required') })
-  }
-
-  const ctx: CommandRuntimeContext = {
+  const resolved = await resolveAuthorizedSingleOrgScope({
     container,
+    scope,
     auth,
-    organizationScope: scope,
-    selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
     request: req,
-  }
+    translate,
+  })
+  const ctx = buildScopedCommandContext({ container, resolved, request: req })
 
   const em = (container.resolve('em') as EntityManager)
   return {
     ctx,
-    tenantId: auth.tenantId,
-    organizationId,
+    resolved,
+    tenantId: resolved.tenantId,
+    organizationId: resolved.organizationId,
     translate,
     em,
   }
@@ -76,7 +81,7 @@ export async function GET(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const { translate } = await resolveTranslations()
     logger.error('customers.settings.address-format.get failed', { err })
@@ -86,15 +91,16 @@ export async function GET(req: Request) {
 
 export async function PUT(req: Request) {
   try {
-    const { ctx, tenantId, organizationId, translate } = await resolveSettingsContext(req)
-    const payload = await req.json().catch(() => ({}))
+    const { ctx, resolved, tenantId, organizationId, translate } = await resolveSettingsContext(req)
+    const rawPayload = await req.json().catch(() => ({}))
+    const payload = assertExplicitBodyScopeMatches(rawPayload, resolved, translate) as Record<string, unknown>
     const scoped = withScopedPayload(payload, ctx, translate)
     let input = customerSettingsUpsertSchema.parse(scoped)
 
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
       req,
-      auth: { tenantId, organizationId, userId: ctx.auth!.sub },
+      auth: { tenantId, organizationId, userId: resolved.scopedAuth.sub },
       input: {
         resourceKind: SETTINGS_RESOURCE_KIND,
         resourceId: organizationId,
@@ -126,7 +132,7 @@ export async function PUT(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

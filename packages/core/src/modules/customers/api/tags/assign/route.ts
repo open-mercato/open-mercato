@@ -3,7 +3,6 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
 import { tagAssignmentSchema, type TagAssignmentInput } from '../../../data/validators'
@@ -14,6 +13,14 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  buildScopedCommandContext,
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+  type AuthorizedSingleOrgScope,
+} from '../../../lib/authorizedOrgScope'
 
 const logger = createLogger('customers')
 
@@ -25,39 +32,38 @@ export const metadata = {
 
 async function buildContext(
   req: Request
-): Promise<{ ctx: CommandRuntimeContext; auth: Awaited<ReturnType<typeof getAuthFromRequest>>; translate: (key: string, fallback?: string) => string }> {
+): Promise<{ ctx: CommandRuntimeContext; resolved: AuthorizedSingleOrgScope; translate: (key: string, fallback?: string) => string }> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
-  if (!auth) throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const ctx: CommandRuntimeContext = {
-    container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
-    request: req,
+  if (!auth || !normalizeScopeId(auth.sub)) {
+    throw new CrudHttpError(401, { error: translate('customers.errors.unauthorized', 'Unauthorized') })
   }
-  return { ctx, auth, translate }
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
+  const ctx = buildScopedCommandContext({ container, resolved, request: req })
+  return { ctx, resolved, translate }
 }
 
 export async function POST(req: Request) {
   try {
-    const { ctx, auth, translate } = await buildContext(req)
-    const tenantId = auth!.tenantId
-    const organizationId = ctx.selectedOrganizationId
-    if (!tenantId || !organizationId) {
-      return NextResponse.json({ error: translate('customers.errors.context_required', 'Organization and tenant context required') }, { status: 400 })
-    }
-    const body = await req.json().catch(() => ({}))
+    const { ctx, resolved, translate } = await buildContext(req)
+    const { tenantId, organizationId } = resolved
+    const rawBody = await req.json().catch(() => ({}))
+    const body = assertExplicitBodyScopeMatches(rawBody, resolved, translate) as Record<string, unknown>
     const scoped = withScopedPayload(body, ctx, translate)
     let input = tagAssignmentSchema.parse(scoped)
 
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
       req,
-      auth: { tenantId, organizationId, userId: auth!.sub },
+      auth: { tenantId, organizationId, userId: resolved.scopedAuth.sub },
       input: {
         resourceKind: TAG_ASSIGNMENT_RESOURCE_KIND,
         resourceId: input.entityId,
@@ -102,7 +108,7 @@ export async function POST(req: Request) {
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

@@ -3,9 +3,16 @@ import { CustomerEntity } from '../../../data/entities'
 import { labelUnassignCommandSchema, labelAssignmentSchema, type LabelUnassignCommandInput } from '../../../data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { getSelectedOrganizationFromRequest, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveWriteOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  buildScopedCommandContext,
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../lib/authorizedOrgScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -49,24 +56,28 @@ export async function POST(req: Request) {
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(req)
     const actorUserId = resolveLabelActorUserId(auth)
-    if (!auth || !auth.tenantId || !actorUserId) {
+    if (!auth || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId)) || !actorUserId) {
       return NextResponse.json({ error: translate('customers.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
 
-    let body = labelAssignmentRequestSchema.parse(await readJsonSafe(req, {}))
+    const rawBody = await readJsonSafe(req, {})
+    let body = labelAssignmentRequestSchema.parse(rawBody)
     const scope = await resolveOrganizationScopeForRequest({
       container,
       auth,
       request: req,
       selectedId: body.organizationId ?? undefined,
     })
-    const organizationId = resolveWriteOrganizationIdOrDeny(scope, auth, {
-      requestedOrganizationId: body.organizationId ?? getSelectedOrganizationFromRequest(req),
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      requestedOrganizationId: body.organizationId,
       translate,
     })
-    if (!organizationId) {
-      throw new CrudHttpError(400, { error: translate('customers.errors.organization_required', 'Organization context is required') })
-    }
+    assertExplicitBodyScopeMatches(rawBody, resolved, translate)
+    const { tenantId, organizationId } = resolved
 
     const em = (container.resolve('em') as EntityManager).fork()
     const targetEntity = await findOneWithDecryption(
@@ -74,12 +85,12 @@ export async function POST(req: Request) {
       CustomerEntity,
       {
         id: body.entityId,
-        tenantId: auth.tenantId,
+        tenantId,
         organizationId,
         deletedAt: null,
       },
       undefined,
-      { tenantId: auth.tenantId, organizationId },
+      { tenantId, organizationId },
     )
     if (!targetEntity) {
       throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
@@ -92,8 +103,8 @@ export async function POST(req: Request) {
       throw new CrudHttpError(500, { error: translate('customers.errors.internal', 'Internal error') })
     }
     const requiredFeature = resolveRequiredFeature(entityKind)
-    const hasFeature = await rbac.userHasAllFeatures(auth.sub, [requiredFeature], {
-      tenantId: auth.tenantId,
+    const hasFeature = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, [requiredFeature], {
+      tenantId,
       organizationId,
     })
     if (!hasFeature) {
@@ -103,7 +114,7 @@ export async function POST(req: Request) {
     const guardResult = await runRouteMutationGuards({
       container,
       req,
-      auth: { tenantId: auth.tenantId, organizationId, userId: actorUserId, featurePrincipalId: auth.sub },
+      auth: { tenantId, organizationId, userId: actorUserId, featurePrincipalId: resolved.scopedAuth.sub },
       input: {
         resourceKind,
         resourceId: body.entityId,
@@ -122,7 +133,7 @@ export async function POST(req: Request) {
     const commandInput = labelUnassignCommandSchema.parse({
       labelId: body.labelId,
       entityId: body.entityId,
-      tenantId: auth.tenantId,
+      tenantId,
       organizationId,
     } satisfies LabelUnassignCommandInput)
 
@@ -131,14 +142,7 @@ export async function POST(req: Request) {
       'customers.labels.unassign',
       {
         input: commandInput,
-        ctx: {
-          container,
-          auth,
-          organizationScope: scope,
-          selectedOrganizationId: organizationId,
-          organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
-          request: req,
-        },
+        ctx: buildScopedCommandContext({ container, resolved, request: req }),
       },
     )
 
@@ -166,7 +170,11 @@ export async function POST(req: Request) {
       return NextResponse.json(migrationError.body, { status: migrationError.status })
     }
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
+    }
+    if (err instanceof z.ZodError) {
+      const { translate: fallbackTranslate } = await resolveTranslations()
+      return NextResponse.json({ error: fallbackTranslate('customers.errors.validationFailed', 'Validation failed'), details: err.issues }, { status: 400 })
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
