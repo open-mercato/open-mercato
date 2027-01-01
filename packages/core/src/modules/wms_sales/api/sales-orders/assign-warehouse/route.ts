@@ -34,8 +34,12 @@ export async function POST(request: Request) {
     })
     const parsedBodyOrgId = parseOptionalBodyOrganizationId(body)
     if (!parsedBodyOrgId.success) {
+      const { translate } = await resolveTranslations()
       return NextResponse.json(
-        { error: 'Validation failed', details: parsedBodyOrgId.error.issues.map((issue) => ({ ...issue, path: ['organizationId'] })) },
+        {
+          error: translate('wms.errors.validationFailed', 'Validation failed'),
+          details: parsedBodyOrgId.error.issues.map((issue) => ({ ...issue, path: ['organizationId'] })),
+        },
         { status: 400 },
       )
     }

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
-import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
   apiRequestWithSelectedOrg,
   createOrganizationFixture,
@@ -529,6 +529,50 @@ test.describe('TC-WMS-046: wms_sales API routes enforce authorized organization 
       )
       expect(unassignPostOrgB.status, 'Authorized POST unassign-warehouse in Org B should succeed').toBe(200)
       expect(unassignPostOrgB.body).toEqual({ ok: true })
+
+      // 6. Localized validation error (Polish locale) for malformed organizationId across POST custom routes.
+      const plHeaders = {
+        Cookie: `om_selected_org=${orgB!}; locale=pl`,
+        'Accept-Language': 'pl',
+      }
+      const malformedAssign = await isolatedApiCall<{ error?: string; details?: Array<{ path?: unknown[] }> }>((isolated) =>
+        apiRequest(isolated, 'POST', '/api/wms/sales-orders/assign-warehouse', {
+          token: scopedToken,
+          headers: plHeaders,
+          data: { salesOrderId: orderBId, warehouseId: warehouseBId, organizationId: 'not-a-uuid' },
+        }),
+      )
+      expect(malformedAssign.status, 'POST assign-warehouse with malformed organizationId must return 400').toBe(400)
+      expect(malformedAssign.body).toMatchObject({
+        error: 'Walidacja nie powiodła się',
+        details: expect.arrayContaining([expect.objectContaining({ path: ['organizationId'] })]),
+      })
+
+      const malformedUnassign = await isolatedApiCall<{ error?: string; details?: Array<{ path?: unknown[] }> }>((isolated) =>
+        apiRequest(isolated, 'POST', '/api/wms/sales-orders/unassign-warehouse', {
+          token: scopedToken,
+          headers: plHeaders,
+          data: { salesOrderId: orderBId, organizationId: 'not-a-uuid' },
+        }),
+      )
+      expect(malformedUnassign.status, 'POST unassign-warehouse with malformed organizationId must return 400').toBe(400)
+      expect(malformedUnassign.body).toMatchObject({
+        error: 'Walidacja nie powiodła się',
+        details: expect.arrayContaining([expect.objectContaining({ path: ['organizationId'] })]),
+      })
+
+      const malformedRerun = await isolatedApiCall<{ error?: string; details?: Array<{ path?: unknown[] }> }>((isolated) =>
+        apiRequest(isolated, 'POST', rerunPathB, {
+          token: scopedToken,
+          headers: plHeaders,
+          data: { organizationId: 'not-a-uuid' },
+        }),
+      )
+      expect(malformedRerun.status, 'POST re-run-reservation with malformed organizationId must return 400').toBe(400)
+      expect(malformedRerun.body).toMatchObject({
+        error: 'Walidacja nie powiodła się',
+        details: expect.arrayContaining([expect.objectContaining({ path: ['organizationId'] })]),
+      })
     } finally {
       if (orderAId && orgA) {
         await withCredentialIsolatedRequest(async (isolated) => {

@@ -18,6 +18,7 @@ const commandBusExecuteMock = jest.fn()
 const userHasAllFeaturesMock = jest.fn()
 const loadAssignmentMock = jest.fn()
 const runCustomRouteAfterInterceptorsMock = jest.fn()
+const resolveTranslationsMock = jest.fn()
 const mutationGuard = {
   validateMutation: jest.fn(),
   afterMutationSuccess: jest.fn(),
@@ -55,15 +56,11 @@ jest.mock('@open-mercato/core/modules/wms/lib/salesOrderWarehouseAssignment', ()
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({
-    locale: 'en',
-    dict: {},
-    t: (key: string) => key,
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
-  })),
+  resolveTranslations: (...args: unknown[]) => resolveTranslationsMock(...args),
 }))
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { resolveAuthorizedWmsSalesScope } from '../lib/authorizedOrgScope'
 import { DELETE, GET, PATCH, PUT } from '../api/sales-orders/[salesOrderId]/warehouse-assignment/route'
 import { POST as assignWarehousePost } from '../api/sales-orders/assign-warehouse/route'
 import { POST as unassignWarehousePost } from '../api/sales-orders/unassign-warehouse/route'
@@ -92,6 +89,12 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  resolveTranslationsMock.mockResolvedValue({
+    locale: 'en',
+    dict: {},
+    t: (key: string) => key,
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })
   getAuthFromRequestMock.mockResolvedValue({
     sub: userId,
     tenantId,
@@ -132,11 +135,38 @@ describe('wms_sales warehouse-assignment GET authorized organization scope', () 
     getAuthFromRequestMock.mockResolvedValueOnce(null)
     const unauthRes = await GET(makeRequest('GET', basePath), routeContext)
     expect(unauthRes.status).toBe(401)
+    await expect(unauthRes.json()).resolves.toEqual({ error: 'Unauthorized' })
 
     getAuthFromRequestMock.mockResolvedValueOnce({ sub: userId, tenantId: null, orgId: homeOrgId })
     const noTenantRes = await GET(makeRequest('GET', basePath), routeContext)
     expect(noTenantRes.status).toBe(401)
+    await expect(noTenantRes.json()).resolves.toEqual({ error: 'Unauthorized' })
     expect(loadAssignmentMock).not.toHaveBeenCalled()
+  })
+
+  it('localizes 401 unauthorized responses for non-English locales in context and scope helpers', async () => {
+    const plTranslations = {
+      locale: 'pl',
+      dict: { 'wms.errors.unauthorized': 'Brak autoryzacji' },
+      t: (key: string) => (key === 'wms.errors.unauthorized' ? 'Brak autoryzacji' : key),
+      translate: (key: string, fallback?: string) =>
+        key === 'wms.errors.unauthorized' ? 'Brak autoryzacji' : (fallback ?? key),
+    }
+    resolveTranslationsMock.mockResolvedValue(plTranslations)
+
+    getAuthFromRequestMock.mockResolvedValueOnce(null)
+    const unauthRes = await GET(makeRequest('GET', basePath), routeContext)
+    expect(unauthRes.status).toBe(401)
+    await expect(unauthRes.json()).resolves.toEqual({ error: 'Brak autoryzacji' })
+
+    await expect(
+      resolveAuthorizedWmsSalesScope({
+        container: container as never,
+        auth: null,
+        organizationScope: null,
+        request: makeRequest('GET', basePath),
+      }),
+    ).rejects.toMatchObject({ status: 401, body: { error: 'Brak autoryzacji' } })
   })
 
   it('returns 403 when organization scope is missing, unresolved, or empty', async () => {
@@ -524,13 +554,25 @@ describe('wms_sales write routes authorized organization scope', () => {
     })
   })
 
-  it('rejects invalid non-UUID organizationId with 400 on POST custom routes', async () => {
+  it('rejects invalid non-UUID organizationId with localized 400 and organizationId issue path on POST custom routes', async () => {
+    resolveTranslationsMock.mockResolvedValue({
+      locale: 'pl',
+      dict: { 'wms.errors.validationFailed': 'Walidacja nie powiodła się' },
+      t: (key: string) => (key === 'wms.errors.validationFailed' ? 'Walidacja nie powiodła się' : key),
+      translate: (key: string, fallback?: string) =>
+        key === 'wms.errors.validationFailed' ? 'Walidacja nie powiodła się' : (fallback ?? key),
+    })
+
     const res1 = await assignWarehousePost(
       makeRequest('POST', '/api/wms/sales-orders/assign-warehouse', {
         body: { salesOrderId, tenantId, warehouseId, organizationId: 'not-a-uuid' },
       }),
     )
     expect(res1.status).toBe(400)
+    await expect(res1.json()).resolves.toMatchObject({
+      error: 'Walidacja nie powiodła się',
+      details: expect.arrayContaining([expect.objectContaining({ path: ['organizationId'] })]),
+    })
 
     const res2 = await unassignWarehousePost(
       makeRequest('POST', '/api/wms/sales-orders/unassign-warehouse', {
@@ -538,6 +580,10 @@ describe('wms_sales write routes authorized organization scope', () => {
       }),
     )
     expect(res2.status).toBe(400)
+    await expect(res2.json()).resolves.toMatchObject({
+      error: 'Walidacja nie powiodła się',
+      details: expect.arrayContaining([expect.objectContaining({ path: ['organizationId'] })]),
+    })
 
     const res3 = await rerunReservationPost(
       makeRequest('POST', `/api/wms/sales-orders/${salesOrderId}/re-run-reservation`, {
@@ -546,6 +592,10 @@ describe('wms_sales write routes authorized organization scope', () => {
       routeContext,
     )
     expect(res3.status).toBe(400)
+    await expect(res3.json()).resolves.toMatchObject({
+      error: 'Walidacja nie powiodła się',
+      details: expect.arrayContaining([expect.objectContaining({ path: ['organizationId'] })]),
+    })
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 })

@@ -182,7 +182,8 @@ export async function resolveAuthorizedWmsSalesScope(options: {
   const { container, auth, organizationScope, request, requestedOrganizationId } = options
   const authTenantId = normalizeScopeId(auth?.tenantId)
   if (!auth || !normalizeScopeId(auth.sub) || !authTenantId) {
-    throw new CrudHttpError(401, { error: 'Unauthorized' })
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(401, { error: translate('wms.errors.unauthorized', 'Unauthorized') })
   }
 
   if (!organizationScope || isUnresolvedScopeSentinel(organizationScope)) {
