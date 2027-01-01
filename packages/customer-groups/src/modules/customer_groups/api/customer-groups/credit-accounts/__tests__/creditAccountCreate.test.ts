@@ -53,6 +53,13 @@ function createCtx(options: {
     { code: 'BHD', decimalPlaces: 3, symbol: null },
   ]
   const getCurrency = jest.fn(async (lookup: { code: string }) => currencies.find((row) => row.code === lookup.code) ?? null)
+  const defaultOrgId = options.selectedOrganizationId ?? ORG_ID
+  const defaultScope = {
+    selectedId: defaultOrgId,
+    filterIds: [defaultOrgId],
+    allowedIds: [defaultOrgId],
+    tenantId: TENANT_ID,
+  }
   const ctx = {
     container: {
       resolve: (name: string) => {
@@ -64,8 +71,8 @@ function createCtx(options: {
       },
     },
     auth: { tenantId: TENANT_ID, sub: USER_ID, orgId: ORG_ID },
-    organizationScope: options.organizationScope ?? null,
-    selectedOrganizationId: options.selectedOrganizationId ?? null,
+    organizationScope: options.organizationScope === undefined ? defaultScope : options.organizationScope,
+    selectedOrganizationId: options.selectedOrganizationId === undefined ? defaultOrgId : options.selectedOrganizationId,
     organizationIds: null,
     request: options.request,
   } as unknown as CrudCtx
@@ -142,7 +149,7 @@ describe('credit-account create', () => {
       expect(body.error).toBe('The selected customer does not exist in this organization.')
     })
 
-    it('denies home org A with 403 when organizationScope is limited to org B and nothing is selected (#13898)', async () => {
+    it('refuses home org A fallback with 400 organization_scope_required when organizationScope is limited to org B and nothing is selected (#13898)', async () => {
       const { ctx } = createCtx({
         organizationScope: {
           tenantId: TENANT_ID,
@@ -151,6 +158,25 @@ describe('credit-account create', () => {
           allowedIds: [SELECTED_ORG_ID],
         },
         selectedOrganizationId: null,
+      })
+
+      await expectHttpError(
+        beforeCreate({ customerId: CUSTOMER_ID, creditLimit: { amount: '10.00', currencyCode: 'EUR' } }, ctx),
+        400,
+        'organization_scope_required',
+      )
+      expect(findCustomerInScopeMock).not.toHaveBeenCalled()
+    })
+
+    it('denies home org A with 403 when selectedOrganizationId is outside allowedIds', async () => {
+      const { ctx } = createCtx({
+        organizationScope: {
+          tenantId: TENANT_ID,
+          selectedId: null,
+          filterIds: [SELECTED_ORG_ID],
+          allowedIds: [SELECTED_ORG_ID],
+        },
+        selectedOrganizationId: ORG_ID,
       })
 
       await expectHttpError(

@@ -16,9 +16,12 @@ import { CustomerCreditLedgerEntry } from '../../../../../data/entities'
 import { customerCreditLedgerListQuerySchema } from '../../../../../data/validators'
 import {
   creditAccountNotFound,
-  creditAccountScopeFromContext,
   findCreditAccountInScope,
 } from '../../../../../lib/creditAccountScope'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedMultiOrgScope,
+} from '../../../../../lib/authorizedOrgScope'
 
 const logger = createLogger('customer_groups')
 
@@ -112,14 +115,20 @@ export async function GET(req: Request, context: RouteContext) {
     const auth = await getAuthFromRequest(req)
     if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
     const container = await createRequestContainer()
-    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const scope = creditAccountScopeFromContext({
+    const rawOrganizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const authorized = await resolveAuthorizedMultiOrgScope({
+      container,
+      scope: rawOrganizationScope,
       auth,
-      organizationScope,
-      selectedOrganizationId: organizationScope?.selectedId ?? null,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'empty',
     })
     const em = (container.resolve('em') as EntityManager).fork()
-    const account = await findCreditAccountInScope(em, params.data.id, scope)
+    const account = await findCreditAccountInScope(em, params.data.id, {
+      tenantId: authorized.tenantId,
+      organizationIds: authorized.organizationIds,
+    })
     if (!account) throw creditAccountNotFound(translate)
 
     const { page, pageSize } = query.data
@@ -139,7 +148,7 @@ export async function GET(req: Request, context: RouteContext) {
       totalPages: Math.ceil(total / pageSize),
     })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('customer_groups.credit.ledger.get failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customer_groups', code: 'customer_groups.credit_ledger_load_failed' })
     return NextResponse.json(

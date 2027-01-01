@@ -10,6 +10,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { CustomerPurchaseApproval } from '../data/entities'
 import type { CustomerPurchaseApprovalService } from '../services/customerPurchaseApprovalService'
 import { organizationIdsFromScope } from './customerScope'
+import { resolveAuthorizedMultiOrgScope } from './authorizedOrgScope'
 
 type Translate = (key: string, fallback?: string) => string
 
@@ -31,25 +32,34 @@ export function approvalOrganizationIdsFromScope(
   organizationScope: OrganizationScope | null,
   fallbackOrganizationId: string | null,
 ): string[] | null {
-  if (organizationScope?.selectionRejected || isExplicitlyEmptyOrganizationScope(organizationScope)) return []
+  if (!organizationScope) return fallbackOrganizationId ? [fallbackOrganizationId] : []
+  if (organizationScope.selectionRejected || isExplicitlyEmptyOrganizationScope(organizationScope)) return []
   return organizationIdsFromScope(organizationScope, fallbackOrganizationId)
 }
 
 export async function resolveStaffApprovalContext(req: Request, translate: Translate, container: AppContainer): Promise<StaffApprovalContext> {
   const auth = await getAuthFromRequest(req)
   if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
-  const tenantId = auth.tenantId ?? null
-  if (!tenantId) {
-    throw new CrudHttpError(400, { error: translate('customer_groups.errors.tenant_required', 'Tenant context is required') })
-  }
-  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationIds = approvalOrganizationIdsFromScope(
-    organizationScope,
-    organizationScope ? (organizationScope.selectedId ?? null) : (auth.orgId ?? null),
-  )
+  const rawOrganizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const authorized = await resolveAuthorizedMultiOrgScope({
+    container,
+    scope: rawOrganizationScope,
+    auth,
+    request: req,
+    translate,
+    emptyScopeBehavior: req.method?.toUpperCase() === 'GET' ? 'empty' : 'forbidden',
+  })
   const em = container.resolve('em') as EntityManager
   const approvalService = container.resolve('customerPurchaseApprovalService') as CustomerPurchaseApprovalService
-  return { auth, tenantId, organizationIds, organizationScope, em, approvalService, container }
+  return {
+    auth: authorized.scopedAuth,
+    tenantId: authorized.tenantId,
+    organizationIds: authorized.organizationIds,
+    organizationScope: authorized.scope,
+    em,
+    approvalService,
+    container,
+  }
 }
 
 export function staffApprovalScopeWhere(context: Pick<StaffApprovalContext, 'tenantId' | 'organizationIds'>): Record<string, unknown> | null {

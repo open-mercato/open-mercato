@@ -8,6 +8,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { approvalNotFoundError } from '../../../../lib/approvalErrors'
 import { findStaffApproval, resolveStaffApprovalContext } from '../../../../lib/approvalStaffContext'
+import { buildCrudErrorResponse } from '../../../../lib/authorizedOrgScope'
 import {
   approvalErrorResponseSchema,
   approvalItemResponseSchema,
@@ -38,7 +39,7 @@ export async function GET(req: Request, routeContext: RouteContext) {
     const databaseNow = await readDatabaseNow(context.em)
     return NextResponse.json({ item: serializeApprovalView(toApprovalView(approval, databaseNow)) })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('customer_groups.approvals.get failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customer_groups', code: 'customer_groups.approvals_get_failed' })
     return NextResponse.json(

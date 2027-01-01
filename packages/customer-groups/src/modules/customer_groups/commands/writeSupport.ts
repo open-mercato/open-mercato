@@ -6,6 +6,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { buildOptimisticLockConflictBody } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 
 export function writeManager(ctx: CommandRuntimeContext): EntityManager {
   return ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
@@ -46,7 +47,7 @@ export async function assertCustomerGroupReplayFeature(
     } else {
       const organizationId = options?.organizationId !== undefined
         ? options.organizationId
-        : (ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null)
+        : resolveCommandOrganizationId(ctx)
       if (await rbac.userHasAllFeaturesWithEntityManager(writeManager(ctx), ctx.auth.sub, [feature], {
         tenantId,
         organizationId,

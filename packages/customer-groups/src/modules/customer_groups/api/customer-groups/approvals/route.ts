@@ -8,6 +8,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { customerPurchaseApprovalListQuerySchema } from '../../../data/validators'
 import { resolveStaffApprovalContext, staffApprovalScopeWhere } from '../../../lib/approvalStaffContext'
+import { buildCrudErrorResponse } from '../../../lib/authorizedOrgScope'
 import { andWhere, approvalStatusWhere, loadApprovalIdPage, loadApprovalPageRows } from '../../../lib/approvalListing'
 import {
   approvalErrorResponseSchema,
@@ -54,7 +55,7 @@ export async function GET(req: Request) {
       totalPages: Math.ceil(idPage.total / pageSize),
     })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('customer_groups.approvals.list failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customer_groups', code: 'customer_groups.approvals_list_failed' })
     return NextResponse.json(

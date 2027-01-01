@@ -18,6 +18,7 @@ import {
   resolvePermittedOrganizationIdsForFeature,
 } from '../lib/customerScope'
 import { lockCustomerGroups } from '../lib/groupLock'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 import { publishMembershipChange } from './groupMemberships'
 import { afterCustomerGroupCommit, assertCustomerGroupReplayFeature, assertReplayVersion, indexCustomerGroupChange, writeManager } from './writeSupport'
 
@@ -26,7 +27,7 @@ function scopeFromContext(ctx: CommandRuntimeContext): { tenantId: string; organ
   if (!tenantId) {
     throw new CrudHttpError(400, { error: '[internal] customer group scope is missing a tenant id' })
   }
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const organizationId = resolveCommandOrganizationId(ctx)
   return { tenantId, organizationId }
 }
 

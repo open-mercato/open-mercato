@@ -2,7 +2,6 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, badRequest } from '@open-mercato/shared/lib/crud/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { moneyFromColumns, moneyToColumns } from '@open-mercato/shared/lib/db/moneyColumns'
@@ -28,6 +27,7 @@ import {
   type CustomerCreditAccountListQuery,
 } from '../../../data/validators'
 import { findCustomerInScope } from '../../../lib/customerScope'
+import { resolveCrudWriteOrganizationScope } from '../../../lib/authorizedOrgScope'
 import { clearCreateConflictRecheck, registerCreateConflictRecheck } from '../../../lib/createConflictRecheck'
 import { CREDIT_ACCOUNT_UPDATE_COMMAND_ID, invalidAmountError } from '../../../commands/creditAccounts'
 import type { CustomerCreditService } from '../../../services/customerCreditService'
@@ -101,22 +101,6 @@ function isCurrencyNotResolvedError(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'CurrencyNotResolvedError'
 }
 
-// The organization `makeCrudRoute` writes onto the new row (`orm.orgField`): the
-// caller's selected organization, falling back to their home organization only when
-// allowed by the resolved organization scope.
-function createTargetOrganizationId(ctx: CrudCtx): string | null {
-  if (ctx.organizationScope) {
-    return resolveSingleOrganizationIdOrDeny(
-      {
-        ...ctx.organizationScope,
-        selectedId: ctx.organizationScope.selectedId ?? ctx.selectedOrganizationId ?? null,
-      },
-      ctx.auth,
-    )
-  }
-  return ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-}
-
 // §5.4: the account's organization is the customer's organization. The factory writes the
 // caller's target organization, so the customer must live in exactly that organization;
 // one outside it reads as "does not exist", so nothing leaks across organizations.
@@ -126,12 +110,9 @@ async function assertCreditAccountCustomerInTargetOrganization(
   customerId: string,
   translate: Translate,
 ): Promise<{ tenantId: string; organizationId: string }> {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = createTargetOrganizationId(ctx)
-  const customer = tenantId && organizationId
-    ? await findCustomerInScope(em, customerId, { tenantId, organizationIds: [organizationId] })
-    : null
-  if (customer && tenantId && organizationId) return { tenantId, organizationId }
+  const { tenantId, organizationId } = resolveCrudWriteOrganizationScope(ctx, translate)
+  const customer = await findCustomerInScope(em, customerId, { tenantId, organizationIds: [organizationId] })
+  if (customer) return { tenantId, organizationId }
   throw badRequest(
     translate(
       'customer_groups.errors.creditAccountCustomerNotFound',

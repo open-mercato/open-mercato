@@ -28,9 +28,13 @@ import {
 } from '../../../../../data/validators'
 import {
   creditAccountNotFound,
-  creditAccountScopeFromContext,
   findCreditAccountInScope,
 } from '../../../../../lib/creditAccountScope'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  resolveAuthorizedMultiOrgScope,
+} from '../../../../../lib/authorizedOrgScope'
 
 const logger = createLogger('customer_groups')
 
@@ -63,29 +67,45 @@ export async function POST(req: Request, context: RouteContext) {
 
     const auth = await getAuthFromRequest(req)
     if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
-    const tenantId = auth.tenantId ?? null
-    if (!tenantId) {
-      throw new CrudHttpError(400, { error: translate('customer_groups.errors.tenant_required', 'Tenant context is required') })
-    }
 
     const container = await createRequestContainer()
-    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const selectedOrganizationId = organizationScope ? (organizationScope.selectedId ?? null) : (auth.orgId ?? null)
-    const scope = creditAccountScopeFromContext({ auth, organizationScope, selectedOrganizationId })
+    const rawOrganizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const authorized = await resolveAuthorizedMultiOrgScope({
+      container,
+      scope: rawOrganizationScope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'forbidden',
+      rejectAllOrganizationsSelection: true,
+    })
+    const {
+      tenantId,
+      scope: organizationScope,
+      selectedOrganizationId,
+      organizationIds,
+      scopedAuth,
+    } = authorized
+    const rawBody = await readJsonSafe<unknown>(req, {})
+    assertExplicitBodyScopeMatches(rawBody, {
+      tenantId,
+      organizationId: selectedOrganizationId,
+      scope: organizationScope,
+    })
     const ctx: CommandRuntimeContext = {
       container,
-      auth,
+      auth: scopedAuth,
       organizationScope,
       selectedOrganizationId,
-      organizationIds: scope.organizationIds,
+      organizationIds,
       request: req,
     }
 
     const em = (container.resolve('em') as EntityManager).fork()
-    const account = await findCreditAccountInScope(em, params.data.id, scope)
+    const account = await findCreditAccountInScope(em, params.data.id, { tenantId, organizationIds })
     if (!account) throw creditAccountNotFound(translate)
 
-    const body = parseAdjustBody(await readJsonSafe<unknown>(req, {}), translate)
+    const body = parseAdjustBody(rawBody, translate)
     const guarded = await runRouteMutationGuards({
       container,
       req,
@@ -133,7 +153,7 @@ export async function POST(req: Request, context: RouteContext) {
     }
     return response
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     const serviceError = creditAdjustServiceErrorToHttp(err, translate)

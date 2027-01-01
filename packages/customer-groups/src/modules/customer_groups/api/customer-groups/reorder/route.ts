@@ -14,7 +14,11 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { organizationIdsFromScope } from '../../../lib/customerScope'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  resolveAuthorizedMultiOrgScope,
+} from '../../../lib/authorizedOrgScope'
 
 const logger = createLogger('customer_groups')
 
@@ -44,26 +48,38 @@ export async function POST(req: Request) {
     const auth = await getAuthFromRequest(req)
     if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
 
-    const tenantId = auth.tenantId ?? null
-    if (!tenantId) {
-      return NextResponse.json(
-        { error: translate('customer_groups.errors.tenant_required', 'Tenant context is required') },
-        { status: 400 },
-      )
-    }
-    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = organizationScope ? (organizationScope.selectedId ?? null) : (auth.orgId ?? null)
+    const rawOrganizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const authorized = await resolveAuthorizedMultiOrgScope({
+      container,
+      scope: rawOrganizationScope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'forbidden',
+    })
+    const {
+      tenantId,
+      scope: organizationScope,
+      selectedOrganizationId: organizationId,
+      organizationIds,
+      scopedAuth,
+    } = authorized
 
     const ctx: CommandRuntimeContext = {
       container,
-      auth,
+      auth: scopedAuth,
       organizationScope,
       selectedOrganizationId: organizationId,
-      organizationIds: organizationIdsFromScope(organizationScope, organizationId),
+      organizationIds,
       request: req,
     }
 
     const body = (await readJsonSafe<Record<string, unknown>>(req, {})) ?? {}
+    assertExplicitBodyScopeMatches(body, {
+      tenantId,
+      organizationId,
+      scope: organizationScope,
+    })
     const parsedInput = reorderRequestSchema.safeParse({ ...body, tenantId })
     function invalidPayloadResponse() {
       return NextResponse.json(
@@ -106,7 +122,7 @@ export async function POST(req: Request) {
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
