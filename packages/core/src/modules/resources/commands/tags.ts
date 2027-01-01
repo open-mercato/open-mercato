@@ -99,22 +99,11 @@ const updateTagCommand: CommandHandler<ResourcesResourceTagUpdateInput, { tagId:
   },
 }
 
-const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
+const deleteTagCommand: CommandHandler<
+  { id?: string },
+  { tagId: string; tenantId?: string; organizationId?: string }
+> = {
   id: 'resources.resourceTags.delete',
-  async prepare(input, ctx) {
-    const id = typeof input?.id === 'string' ? input.id : null
-    if (!id) return {}
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tag = await em.findOne(ResourcesResourceTag, { id })
-    if (!tag) return {}
-    return {
-      before: {
-        id: tag.id,
-        tenantId: tag.tenantId,
-        organizationId: tag.organizationId,
-      },
-    }
-  },
   async execute(input, ctx) {
     const id = typeof input?.id === 'string' ? input.id : null
     if (!id) throw new CrudHttpError(400, { error: 'Tag id is required' })
@@ -125,23 +114,27 @@ const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
     if (!tag) throw new CrudHttpError(404, { error: notFoundMsg })
     ensureTenantScope(ctx, tag.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, tag.organizationId)
+    const { tenantId, organizationId } = tag
     await withAtomicFlush(em, [
       async () => {
-        await em.nativeDelete(ResourcesResourceTagAssignment, { tag: tag.id })
+        await em.nativeDelete(ResourcesResourceTagAssignment, {
+          tag: tag.id,
+          tenantId,
+          organizationId,
+        })
         em.remove(tag)
       },
     ], { transaction: true })
-    return { tagId: id }
+    return { tagId: id, tenantId, organizationId }
   },
-  buildLog: async ({ input, result, snapshots, ctx }) => {
+  buildLog: async ({ input, result, ctx }) => {
     const { translate } = await resolveTranslations()
-    const before = snapshots?.before as { tenantId?: string | null; organizationId?: string | null } | undefined
     return {
       actionLabel: translate('resources.audit.resourceTags.delete', 'Delete resource tag'),
       resourceKind: 'resources.resourceTag',
       resourceId: result?.tagId ?? input?.id ?? null,
-      tenantId: before?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: before?.organizationId ?? resolveCommandOrganizationId(ctx),
+      tenantId: result?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: result?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }

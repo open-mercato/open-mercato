@@ -516,7 +516,7 @@ const updateResourceCommand: CommandHandler<ResourcesResourceUpdateInput, { reso
       ResourcesResource,
       { id: parsed.id, deletedAt: null },
       undefined,
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: resolveCommandOrganizationId(ctx) },
+      { tenantId: ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null, organizationId: resolveCommandOrganizationId(ctx) },
     )
     const { translate } = await resolveTranslations()
     const notFoundMsg = translate('resources.resources.form.errors.notFound', 'Resource not found.')
@@ -732,7 +732,7 @@ const deleteResourceCommand: CommandHandler<{ id?: string }, { resourceId: strin
       ResourcesResource,
       { id, deletedAt: null },
       undefined,
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: resolveCommandOrganizationId(ctx) },
+      { tenantId: ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null, organizationId: resolveCommandOrganizationId(ctx) },
     )
     const { translate } = await resolveTranslations()
     const notFoundMsg = translate('resources.resources.form.errors.notFound', 'Resource not found.')

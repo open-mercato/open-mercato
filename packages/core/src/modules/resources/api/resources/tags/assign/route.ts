@@ -6,7 +6,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import {
   assertExplicitBodyScopeMatches,
   resolveAuthorizedSingleOrgScope,
-} from '../../../../lib/authorizedOrgScope'
+} from '@open-mercato/core/modules/resources/lib/authorizedOrgScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -72,8 +72,8 @@ function resolveActorId(ctx: CommandRuntimeContext): string {
 export async function POST(req: Request) {
   try {
     const { ctx, translate, resolvedScope } = await buildContext(req)
-    const body = await req.json().catch(() => ({}))
-    assertExplicitBodyScopeMatches(body, resolvedScope, translate)
+    const rawBody = await req.json().catch(() => ({}))
+    const body = assertExplicitBodyScopeMatches(rawBody, resolvedScope, translate)
     let input = parseScopedCommandInput(resourcesResourceTagAssignmentSchema, body, ctx, translate)
     const actorId = resolveActorId(ctx)
     const guardResult = await runRouteMutationGuards({

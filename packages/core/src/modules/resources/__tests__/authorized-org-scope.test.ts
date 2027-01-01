@@ -20,6 +20,7 @@ import {
 } from '../lib/authorizedOrgScope'
 import { attachResourceTypeCounts } from '../api/resourceTypeCounts'
 import '../commands/tag-assignments'
+import '../commands/tags'
 import '../commands/comments'
 import '../commands/activities'
 
@@ -49,6 +50,61 @@ describe('resources authorized organization scope helpers', () => {
           translate,
         }),
       ).rejects.toMatchObject({ status: 401 })
+    })
+
+    it('returns 400 organization_scope_required for tenant-less superadmin without scope.tenantId and succeeds when scope.tenantId is resolved', async () => {
+      await expect(
+        resolveAuthorizedSingleOrgScope({
+          scope: { tenantId: null, selectedId: null, filterIds: null, allowedIds: null },
+          auth: { sub: USER_ID, tenantId: null, orgId: null, isSuperAdmin: true },
+          translate,
+        }),
+      ).rejects.toMatchObject({
+        status: 400,
+        body: expect.objectContaining({ code: 'organization_scope_required' }),
+      })
+
+      const resolved = await resolveAuthorizedSingleOrgScope({
+        scope: { tenantId: TENANT_B, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: null },
+        auth: { sub: USER_ID, tenantId: null, orgId: null, isSuperAdmin: true },
+        translate,
+      })
+      expect(resolved.tenantId).toBe(TENANT_B)
+      expect(resolved.organizationId).toBe(ORG_B)
+      expect(resolved.scopedAuth.tenantId).toBe(TENANT_B)
+      expect(resolved.scopedAuth.orgId).toBe(ORG_B)
+    })
+
+    it('denies tenant-less non-superadmin with 403 even when scope.tenantId is populated', async () => {
+      await expect(
+        resolveAuthorizedSingleOrgScope({
+          scope: { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A] },
+          auth: { sub: USER_ID, tenantId: null, orgId: null, isSuperAdmin: false },
+          translate,
+        }),
+      ).rejects.toMatchObject({ status: 403 })
+    })
+
+    it('respects request.cookies.get for superadmin __all__ selection', async () => {
+      const reqWithCookies = Object.assign(new Request('http://localhost/test', { method: 'POST' }), {
+        cookies: {
+          get: (name: string) => (name === 'om_selected_org' ? { value: '__all__' } : undefined),
+        },
+      })
+
+      await expect(
+        resolveAuthorizedSingleOrgScope({
+          container: {} as never,
+          scope: { tenantId: TENANT_A, selectedId: null, filterIds: null, allowedIds: null },
+          auth: { sub: USER_ID, tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: true },
+          request: reqWithCookies,
+          translate,
+        }),
+      ).rejects.toMatchObject({
+        status: 400,
+        body: expect.objectContaining({ code: 'organization_scope_required' }),
+      })
+      expect(resolveOrganizationScopeForRequestMock).not.toHaveBeenCalled()
     })
 
     it('throws 400 organization_scope_required for null or unresolved scope sentinel', async () => {
@@ -193,11 +249,18 @@ describe('resources authorized organization scope helpers', () => {
   describe('assertExplicitBodyScopeMatches', () => {
     const resolved = { tenantId: TENANT_A, organizationId: ORG_B }
 
-    it('allows omitted or matching organizationId and tenantId', () => {
+    it('allows omitted or matching organizationId and tenantId and trims padded matching values', () => {
       expect(() => assertExplicitBodyScopeMatches({}, resolved, translate)).not.toThrow()
       expect(() =>
         assertExplicitBodyScopeMatches({ organizationId: ORG_B, tenantId: TENANT_A }, resolved, translate),
       ).not.toThrow()
+      const normalized = assertExplicitBodyScopeMatches(
+        { organizationId: `  ${ORG_B}  `, tenantId: ` ${TENANT_A} ` },
+        resolved,
+        translate,
+      ) as Record<string, unknown>
+      expect(normalized.organizationId).toBe(ORG_B)
+      expect(normalized.tenantId).toBe(TENANT_A)
     })
 
     it('throws 403 for mismatched organizationId, organization_id, tenantId, or tenant_id', () => {
@@ -215,11 +278,17 @@ describe('resources authorized organization scope helpers', () => {
       )
     })
 
-    it('throws 400 for non-string organizationId or tenantId', () => {
+    it('throws 400 for non-string or empty/whitespace organizationId or tenantId', () => {
       expect(() => assertExplicitBodyScopeMatches({ organizationId: 123 }, resolved, translate)).toThrow(
         expect.objectContaining({ status: 400 }),
       )
+      expect(() => assertExplicitBodyScopeMatches({ organizationId: '   ' }, resolved, translate)).toThrow(
+        expect.objectContaining({ status: 400 }),
+      )
       expect(() => assertExplicitBodyScopeMatches({ tenantId: ['x'] }, resolved, translate)).toThrow(
+        expect.objectContaining({ status: 400 }),
+      )
+      expect(() => assertExplicitBodyScopeMatches({ tenant_id: '' }, resolved, translate)).toThrow(
         expect.objectContaining({ status: 400 }),
       )
     })
@@ -310,6 +379,26 @@ describe('resources authorized organization scope helpers', () => {
         tenantId: TENANT_A,
         organizationIds: null,
       })
+    })
+
+    it('fails closed in resolveAuthorizedCrudReadScope for tenant-less non-superadmin and conflicting null-scope selectedOrganizationId', () => {
+      expect(
+        resolveAuthorizedCrudReadScope({
+          auth: { sub: USER_ID, tenantId: null, orgId: null, isSuperAdmin: false },
+          organizationScope: { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A] },
+          organizationIds: [ORG_A],
+          selectedOrganizationId: ORG_A,
+        } as never),
+      ).toBeNull()
+
+      expect(
+        resolveAuthorizedCrudReadScope({
+          auth: { sub: USER_ID, tenantId: TENANT_A, orgId: ORG_A },
+          organizationScope: null,
+          organizationIds: [ORG_B],
+          selectedOrganizationId: ORG_A,
+        } as never),
+      ).toBeNull()
     })
 
     it('never falls back to auth.orgId in resolveCommandOrganizationId', () => {
@@ -459,6 +548,98 @@ describe('resources authorized organization scope helpers', () => {
       await expect(unassignCmd!.undo!({ input: {}, logEntry, ctx })).rejects.toMatchObject({ status: 403 })
       expect(em.nativeDelete).not.toHaveBeenCalled()
       expect(em.findOne).not.toHaveBeenCalled()
+    })
+
+    it('rejects reparenting a resource comment or activity onto a resource in another organization', async () => {
+      const COMMENT_ID = '66666666-6666-4666-8666-111111111111'
+      const ACTIVITY_ID = '66666666-6666-4666-8666-222222222222'
+      const em = {
+        fork: jest.fn(),
+        findOne: jest.fn(async (_entity: unknown, where: { id?: string }) => {
+          if (where.id === COMMENT_ID) {
+            return { id: COMMENT_ID, tenantId: TENANT_A, organizationId: ORG_A, deletedAt: null }
+          }
+          if (where.id === ACTIVITY_ID) {
+            return { id: ACTIVITY_ID, tenantId: TENANT_A, organizationId: ORG_A, deletedAt: null }
+          }
+          if (where.id === RESOURCE_ID) {
+            return { id: RESOURCE_ID, tenantId: TENANT_A, organizationId: ORG_B }
+          }
+          return null
+        }),
+        flush: jest.fn(),
+      }
+      em.fork.mockReturnValue(em)
+
+      const ctx: CommandRuntimeContext = {
+        container: { resolve: jest.fn((name: string) => (name === 'em' ? em : {})) } as never,
+        auth: { sub: USER_ID, tenantId: TENANT_A, orgId: ORG_A },
+        organizationScope: {
+          tenantId: TENANT_A,
+          selectedId: ORG_A,
+          filterIds: [ORG_A],
+          allowedIds: [ORG_A, ORG_B],
+        },
+        selectedOrganizationId: ORG_A,
+        organizationIds: [ORG_A],
+      }
+
+      const updateComment = commandRegistry.get('resources.resource-comments.update')
+      const updateActivity = commandRegistry.get('resources.resource-activities.update')
+
+      await expect(
+        updateComment!.execute({ id: COMMENT_ID, entityId: RESOURCE_ID }, ctx),
+      ).rejects.toMatchObject({ status: 403 })
+      await expect(
+        updateActivity!.execute({ id: ACTIVITY_ID, entityId: RESOURCE_ID }, ctx),
+      ).rejects.toMatchObject({ status: 403 })
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('attributes deleted tag audit logs to the deleted tag scope and scopes assignment cleanup', async () => {
+      const tagEntity = { id: TAG_ID, tenantId: TENANT_A, organizationId: ORG_B }
+      const nativeDelete = jest.fn(async () => 1)
+      const remove = jest.fn()
+      const flush = jest.fn(async () => undefined)
+      const begin = jest.fn(async () => undefined)
+      const commit = jest.fn(async () => undefined)
+      const rollback = jest.fn(async () => undefined)
+      const em = {
+        fork: jest.fn(),
+        findOne: jest.fn(async () => tagEntity),
+        nativeDelete,
+        remove,
+        flush,
+        begin,
+        commit,
+        rollback,
+      }
+      em.fork.mockReturnValue(em)
+
+      const ctx: CommandRuntimeContext = {
+        container: { resolve: jest.fn((name: string) => (name === 'em' ? em : {})) } as never,
+        auth: { sub: USER_ID, tenantId: TENANT_A, orgId: ORG_A },
+        organizationScope: {
+          tenantId: TENANT_A,
+          selectedId: null,
+          filterIds: [ORG_A, ORG_B],
+          allowedIds: [ORG_A, ORG_B],
+        },
+        selectedOrganizationId: null,
+        organizationIds: [ORG_A, ORG_B],
+      }
+
+      const deleteTag = commandRegistry.get('resources.resourceTags.delete')
+      const result = await deleteTag!.execute({ id: TAG_ID }, ctx)
+      expect(nativeDelete).toHaveBeenCalledWith(expect.anything(), {
+        tag: TAG_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_B,
+      })
+
+      const log = await deleteTag!.buildLog!({ input: { id: TAG_ID }, result, ctx, snapshots: {} })
+      expect(log?.tenantId).toBe(TENANT_A)
+      expect(log?.organizationId).toBe(ORG_B)
     })
   })
 })

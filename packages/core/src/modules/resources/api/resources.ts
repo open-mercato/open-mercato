@@ -129,6 +129,7 @@ const crud = makeCrudRoute({
             filters[F.id] = { $in: [] }
             return filters
           }
+          // Isolate read-only tag filter lookup from the request EntityManager identity map
           const em = (ctx.container.resolve('em') as EntityManager).fork()
           const assignmentFilters: Record<string, unknown> = {
             tag: { $in: tagIds },
@@ -162,6 +163,7 @@ const crud = makeCrudRoute({
         })
         return
       }
+      // Isolate read-only tag hydration from the request EntityManager identity map
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const assignmentWhere: Record<string, unknown> = {
         resource: { $in: resourceIds },

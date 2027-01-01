@@ -44,6 +44,10 @@ type CrudReadScopeContext = Pick<
   'auth' | 'organizationScope' | 'organizationIds' | 'selectedOrganizationId'
 >
 
+type CookieCapableRequest = Request & {
+  cookies?: { get: (name: string) => { value: string } | undefined }
+}
+
 export function normalizeScopeId(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -129,13 +133,23 @@ function assertAuthorizedTenantId(
 ): string {
   const authTenantId = normalizeScopeId(auth?.tenantId)
   const scopeTenantId = normalizeScopeId(scope?.tenantId)
-  if (scopeTenantId && authTenantId && scopeTenantId !== authTenantId && !isSuperAdminAuth(auth)) {
-    throw forbidden()
+  const superAdmin = isSuperAdminAuth(auth)
+  if (auth && !superAdmin) {
+    if (!authTenantId) {
+      throw forbidden()
+    }
+    if (scopeTenantId && scopeTenantId !== authTenantId) {
+      throw forbidden()
+    }
+    return authTenantId
   }
   const tenantId = scopeTenantId ?? authTenantId
   if (!tenantId) {
-    throw new CrudHttpError(401, {
-      error: translate ? translate('resources.errors.unauthorized', 'Unauthorized') : 'Unauthorized',
+    throw new CrudHttpError(400, {
+      error: translate
+        ? translate('resources.availability.errors.organizationRequired', 'Organization context is required.')
+        : 'Organization context is required.',
+      code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
     })
   }
   return tenantId
@@ -153,6 +167,11 @@ function isUnrestrictedAllOrganizationsScope(
 
 function hasSelectedOrganizationCookie(request?: Request): boolean {
   if (!request) return false
+  const cookieCapable = request as CookieCapableRequest
+  if (cookieCapable.cookies && typeof cookieCapable.cookies.get === 'function') {
+    const cookieVal = normalizeScopeId(cookieCapable.cookies.get(SELECTED_ORGANIZATION_COOKIE)?.value)
+    if (cookieVal) return true
+  }
   const cookieHeader = typeof request.headers?.get === 'function' ? request.headers.get('cookie') : null
   return Boolean(parseSelectedOrganizationCookie(cookieHeader))
 }
@@ -191,13 +210,33 @@ async function resolveSuperAdminDefaultScope(
   return { organizationId: homeOrgId, organizationScope: homeScope }
 }
 
+function resolveAuthorizedOrganizationIdsForSelected(
+  scope: OrganizationScope,
+  selectedId: string,
+): string[] {
+  const filterIds = normalizeScopeIds(scope.filterIds)
+  const allowedIds = normalizeScopeIds(scope.allowedIds)
+  const effectiveIds = filterIds !== null
+    ? (intersectOrganizationIds(filterIds, allowedIds) ?? [])
+    : [selectedId]
+  if (effectiveIds.length === 0 || !effectiveIds.includes(selectedId)) {
+    throw forbidden()
+  }
+  return effectiveIds
+}
+
 export function assertExplicitBodyScopeMatches(
   rawInput: unknown,
   resolved: { organizationId: string; tenantId: string },
   translate?: ScopeTranslateFn,
-): void {
-  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return
+): unknown {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return rawInput
   const record = rawInput as Record<string, unknown>
+  let normalized: Record<string, unknown> | null = null
+  const ensureCopy = () => {
+    if (!normalized) normalized = { ...record }
+    return normalized
+  }
   for (const key of ['organizationId', 'organization_id'] as const) {
     if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined && record[key] !== null) {
       if (typeof record[key] !== 'string') {
@@ -206,8 +245,16 @@ export function assertExplicitBodyScopeMatches(
         })
       }
       const requested = normalizeScopeId(record[key])
-      if (!requested || requested !== resolved.organizationId) {
+      if (!requested) {
+        throw new CrudHttpError(400, {
+          error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
+        })
+      }
+      if (requested !== resolved.organizationId) {
         throw forbidden()
+      }
+      if (record[key] !== requested) {
+        ensureCopy()[key] = requested
       }
     }
   }
@@ -219,11 +266,20 @@ export function assertExplicitBodyScopeMatches(
         })
       }
       const requested = normalizeScopeId(record[key])
-      if (!requested || requested !== resolved.tenantId) {
+      if (!requested) {
+        throw new CrudHttpError(400, {
+          error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
+        })
+      }
+      if (requested !== resolved.tenantId) {
         throw forbidden()
+      }
+      if (record[key] !== requested) {
+        ensureCopy()[key] = requested
       }
     }
   }
+  return normalized ?? rawInput
 }
 
 export async function resolveAuthorizedSingleOrgScope(input: {
@@ -234,10 +290,13 @@ export async function resolveAuthorizedSingleOrgScope(input: {
   translate: ScopeTranslateFn
 }): Promise<AuthorizedSingleOrgScope> {
   const { container, scope, auth, request, translate } = input
-  if (!auth || !normalizeScopeId(auth.sub) || !normalizeScopeId(auth.tenantId)) {
+  if (!auth || !normalizeScopeId(auth.sub)) {
     throw new CrudHttpError(401, {
       error: translate('resources.errors.unauthorized', 'Unauthorized'),
     })
+  }
+  if (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId)) {
+    throw forbidden()
   }
   if (!scope || isUnresolvedScopeSentinel(scope)) {
     throw new CrudHttpError(400, {
@@ -255,20 +314,13 @@ export async function resolveAuthorizedSingleOrgScope(input: {
     if (!isOrganizationAllowedByScope(scope, selectedId)) {
       throw forbidden()
     }
-    const filterIds = normalizeScopeIds(scope.filterIds)
-    const allowedIds = normalizeScopeIds(scope.allowedIds)
-    const effectiveIds = filterIds !== null
-      ? (intersectOrganizationIds(filterIds, allowedIds) ?? [])
-      : [selectedId]
-    if (effectiveIds.length === 0 || !effectiveIds.includes(selectedId)) {
-      throw forbidden()
-    }
+    const organizationIds = resolveAuthorizedOrganizationIdsForSelected(scope, selectedId)
     return {
       tenantId,
       organizationId: selectedId,
       scopedAuth: { ...auth, tenantId, orgId: selectedId },
       organizationScope: scope,
-      organizationIds: effectiveIds,
+      organizationIds,
     }
   }
   const superAdminDefault = await resolveSuperAdminDefaultScope(
@@ -279,8 +331,10 @@ export async function resolveAuthorizedSingleOrgScope(input: {
     request,
   )
   if (superAdminDefault) {
-    const filterIds = normalizeScopeIds(superAdminDefault.organizationScope.filterIds)
-    const organizationIds = filterIds && filterIds.length > 0 ? filterIds : [superAdminDefault.organizationId]
+    const organizationIds = resolveAuthorizedOrganizationIdsForSelected(
+      superAdminDefault.organizationScope,
+      superAdminDefault.organizationId,
+    )
     return {
       tenantId,
       organizationId: superAdminDefault.organizationId,
@@ -297,6 +351,9 @@ export async function resolveAuthorizedSingleOrgScope(input: {
 
 export function resolveAuthorizedCrudReadScope(ctx: CrudReadScopeContext): AuthorizedCrudReadScope | null {
   const scope = ctx.organizationScope
+  const superAdmin = isSuperAdminAuth(ctx.auth)
+  const authTenantId = normalizeScopeId(ctx.auth?.tenantId)
+
   if (scope) {
     if (isUnresolvedScopeSentinel(scope)) return null
     if (scope.selectionRejected === true) return null
@@ -306,12 +363,12 @@ export function resolveAuthorizedCrudReadScope(ctx: CrudReadScopeContext): Autho
     ) {
       return null
     }
-    const authTenantId = normalizeScopeId(ctx.auth?.tenantId)
     const scopeTenantId = normalizeScopeId(scope.tenantId)
-    if (scopeTenantId && authTenantId && scopeTenantId !== authTenantId && !isSuperAdminAuth(ctx.auth)) {
-      return null
+    if (ctx.auth && !superAdmin) {
+      if (!authTenantId) return null
+      if (scopeTenantId && scopeTenantId !== authTenantId) return null
     }
-    const tenantId = scopeTenantId ?? authTenantId
+    const tenantId = superAdmin ? (scopeTenantId ?? authTenantId) : (authTenantId ?? scopeTenantId)
     if (!tenantId) return null
 
     const ctxSelectedId = normalizeScopeId(ctx.selectedOrganizationId)
@@ -356,19 +413,19 @@ export function resolveAuthorizedCrudReadScope(ctx: CrudReadScopeContext): Autho
     return null
   }
 
-  const tenantId = normalizeScopeId(ctx.auth?.tenantId)
-  if (!tenantId) return null
+  if (!authTenantId) return null
+  const selectedId = normalizeScopeId(ctx.selectedOrganizationId)
   if (Array.isArray(ctx.organizationIds)) {
     const normalized = normalizeScopeIds(ctx.organizationIds)
     if (!normalized || normalized.length === 0) return null
-    return { tenantId, organizationIds: normalized }
+    if (selectedId && !normalized.includes(selectedId)) return null
+    return { tenantId: authTenantId, organizationIds: normalized }
   }
-  const selectedId = normalizeScopeId(ctx.selectedOrganizationId)
   if (selectedId) {
-    return { tenantId, organizationIds: [selectedId] }
+    return { tenantId: authTenantId, organizationIds: [selectedId] }
   }
-  if (isSuperAdminAuth(ctx.auth)) {
-    return { tenantId, organizationIds: null }
+  if (superAdmin) {
+    return { tenantId: authTenantId, organizationIds: null }
   }
   return null
 }

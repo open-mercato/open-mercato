@@ -26,6 +26,7 @@ const ALL_ORGS = '__all__'
 type CleanupState = {
   superadminToken: string | null
   resources: Array<{ id: string; organizationId: string }>
+  resourceTypes: Array<{ id: string; organizationId: string }>
   tags: Array<{ id: string; organizationId: string }>
   userIds: string[]
   roleIds: string[]
@@ -50,15 +51,33 @@ async function createResourceInOrg(
   token: string,
   organizationId: string,
   name: string,
+  resourceTypeId?: string,
 ): Promise<string> {
   const res = await apiRequestWithSelectedOrg(request, 'POST', '/api/resources/resources', {
     token,
     selectedOrgId: organizationId,
-    data: { name },
+    data: { name, ...(resourceTypeId ? { resourceTypeId } : {}) },
   })
   expect(res.status(), `create resource in ${organizationId} should return 201`).toBe(201)
   const body = await readJsonSafe<{ id?: string }>(res)
   expectId(body?.id, 'created resource id')
+  return body!.id!
+}
+
+async function createResourceTypeInOrg(
+  request: APIRequestContext,
+  token: string,
+  organizationId: string,
+  name: string,
+): Promise<string> {
+  const res = await apiRequestWithSelectedOrg(request, 'POST', '/api/resources/resource-types', {
+    token,
+    selectedOrgId: organizationId,
+    data: { name },
+  })
+  expect(res.status(), `create resource type in ${organizationId} should return 201`).toBe(201)
+  const body = await readJsonSafe<{ id?: string }>(res)
+  expectId(body?.id, 'created resource type id')
   return body!.id!
 }
 
@@ -119,6 +138,14 @@ async function runCleanup(request: APIRequestContext, cleanup: CleanupState): Pr
         { token: cleanup.superadminToken, selectedOrgId: resource.organizationId },
       ).catch(() => undefined)
     }
+    for (const resourceType of [...cleanup.resourceTypes].reverse()) {
+      await apiRequestWithSelectedOrg(
+        request,
+        'DELETE',
+        `/api/resources/resource-types?id=${encodeURIComponent(resourceType.id)}`,
+        { token: cleanup.superadminToken, selectedOrgId: resourceType.organizationId },
+      ).catch(() => undefined)
+    }
   }
   for (const userId of [...cleanup.userIds].reverse()) {
     await deleteUserIfExists(request, cleanup.superadminToken, userId)
@@ -153,6 +180,7 @@ test.describe('TC-RESO-AUTHORIZED-ORG-SCOPE: resources authorized organization s
     const cleanup: CleanupState = {
       superadminToken: null,
       resources: [],
+      resourceTypes: [],
       tags: [],
       userIds: [],
       roleIds: [],
@@ -182,13 +210,17 @@ test.describe('TC-RESO-AUTHORIZED-ORG-SCOPE: resources authorized organization s
       })
       cleanup.organizationIds.push(orgC)
 
-      // Seed resources and tags in orgA and orgB.
-      const resourceA = await createResourceInOrg(request, superadminToken, orgA, `QA ResA ${stamp}`)
+      // Seed resource types, resources, and tags in orgA and orgB.
+      const typeA = await createResourceTypeInOrg(request, superadminToken, orgA, `QA TypeA ${stamp}`)
+      cleanup.resourceTypes.push({ id: typeA, organizationId: orgA })
+      const resourceA = await createResourceInOrg(request, superadminToken, orgA, `QA ResA ${stamp}`, typeA)
       cleanup.resources.push({ id: resourceA, organizationId: orgA })
       const tagA = await createTagInOrg(request, superadminToken, orgA, `QA TagA ${stamp}`)
       cleanup.tags.push({ id: tagA, organizationId: orgA })
 
-      const resourceB = await createResourceInOrg(request, superadminToken, orgB, `QA ResB ${stamp}`)
+      const typeB = await createResourceTypeInOrg(request, superadminToken, orgB, `QA TypeB ${stamp}`)
+      cleanup.resourceTypes.push({ id: typeB, organizationId: orgB })
+      const resourceB = await createResourceInOrg(request, superadminToken, orgB, `QA ResB ${stamp}`, typeB)
       cleanup.resources.push({ id: resourceB, organizationId: orgB })
       const tagB = await createTagInOrg(request, superadminToken, orgB, `QA TagB ${stamp}`)
       cleanup.tags.push({ id: tagB, organizationId: orgB })
@@ -253,7 +285,7 @@ test.describe('TC-RESO-AUTHORIZED-ORG-SCOPE: resources authorized organization s
       expect(assignOrgB.status(), 'assign in authorized orgB should succeed').toBe(201)
       expect(await readResourceTagIds(request, superadminToken, orgB, resourceB)).toEqual([tagB])
 
-      // 2. Selecting home orgA where userOrgBOnly lacks resources.manage_resources is denied (403).
+      // 2. Selecting home orgA where userOrgBOnly lacks resources.manage_resources is denied (403) on assign and unassign.
       const assignHomeOrgA = await apiRequestWithSelectedOrg(
         request,
         'POST',
@@ -267,7 +299,19 @@ test.describe('TC-RESO-AUTHORIZED-ORG-SCOPE: resources authorized organization s
       expect(assignHomeOrgA.status(), 'assign in unauthorized home orgA must be denied').toBe(403)
       expect(await readResourceTagIds(request, superadminToken, orgA, resourceA)).toEqual([])
 
-      // 3. Cross-org body override (selecting orgB while passing organizationId: orgA) is rejected (403).
+      const unassignHomeOrgA = await apiRequestWithSelectedOrg(
+        request,
+        'POST',
+        '/api/resources/resources/tags/unassign',
+        {
+          token: userOrgBOnly.token,
+          selectedOrgId: orgA,
+          data: { resourceId: resourceA, tagId: tagA },
+        },
+      )
+      expect(unassignHomeOrgA.status(), 'unassign in unauthorized home orgA must be denied').toBe(403)
+
+      // 3. Cross-org body override (selecting orgB while passing organizationId: orgA) is rejected (403) on assign and unassign.
       const crossOrgBodyOverride = await apiRequestWithSelectedOrg(
         request,
         'POST',
@@ -278,8 +322,67 @@ test.describe('TC-RESO-AUTHORIZED-ORG-SCOPE: resources authorized organization s
           data: { resourceId: resourceA, tagId: tagA, organizationId: orgA },
         },
       )
-      expect(crossOrgBodyOverride.status(), 'cross-org body organizationId override must return 403').toBe(403)
+      expect(crossOrgBodyOverride.status(), 'cross-org body organizationId override on assign must return 403').toBe(403)
       expect(await readResourceTagIds(request, superadminToken, orgA, resourceA)).toEqual([])
+
+      const crossOrgUnassignBodyOverride = await apiRequestWithSelectedOrg(
+        request,
+        'POST',
+        '/api/resources/resources/tags/unassign',
+        {
+          token: userBothOrgs.token,
+          selectedOrgId: orgB,
+          data: { resourceId: resourceA, tagId: tagA, organizationId: orgA },
+        },
+      )
+      expect(crossOrgUnassignBodyOverride.status(), 'cross-org body organizationId override on unassign must return 403').toBe(403)
+
+      // 3b. Cross-org read isolation on tagIds filter and resource-type counts.
+      const seedAssignOrgA = await apiRequestWithSelectedOrg(
+        request,
+        'POST',
+        '/api/resources/resources/tags/assign',
+        {
+          token: superadminToken,
+          selectedOrgId: orgA,
+          data: { resourceId: resourceA, tagId: tagA },
+        },
+      )
+      expect(seedAssignOrgA.status(), 'superadmin seed assign in orgA should return 201').toBe(201)
+
+      const listTagAFromOrgB = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/resources/resources?tagIds=${encodeURIComponent(tagA)}`,
+        { token: userOrgBOnly.token, selectedOrgId: orgB },
+      )
+      expect(listTagAFromOrgB.status()).toBe(200)
+      const listTagABody = await readJsonSafe<{ items?: Array<{ id?: string }> }>(listTagAFromOrgB)
+      expect((listTagABody?.items ?? []).map((item) => item.id)).toEqual([])
+
+      const listTypesOrgB = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/resources/resource-types?withResourceCounts=true&ids=${encodeURIComponent(`${typeA},${typeB}`)}`,
+        { token: userOrgBOnly.token, selectedOrgId: orgB },
+      )
+      expect(listTypesOrgB.status()).toBe(200)
+      const listTypesBody = await readJsonSafe<{ items?: Array<{ id?: string; resourceCount?: number }> }>(listTypesOrgB)
+      const typeItems = listTypesBody?.items ?? []
+      expect(typeItems.map((item) => item.id)).toEqual([typeB])
+      expect(typeItems[0]?.resourceCount).toBe(1)
+
+      const cleanupAssignOrgA = await apiRequestWithSelectedOrg(
+        request,
+        'POST',
+        '/api/resources/resources/tags/unassign',
+        {
+          token: superadminToken,
+          selectedOrgId: orgA,
+          data: { resourceId: resourceA, tagId: tagA },
+        },
+      )
+      expect(cleanupAssignOrgA.status()).toBe(200)
 
       // 4. Unassign in authorized orgB succeeds.
       const unassignOrgB = await apiRequestWithSelectedOrg(
