@@ -12,7 +12,7 @@ import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/tran
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { JournalEntryLine, LedgerAccount, LedgerAccountGroup, LedgerAccountType } from '../data/entities'
 import { accountNumberFitsType, checkTypeNumber, isPolishGroup, planAccountRenumber } from '../lib/accountNumbering'
-import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
+import { normalizeScopeId, resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 import {
   LEDGER_ACCOUNT_TYPE_ENTITY_ID,
   ledgerAccountCrudEvents,
@@ -231,8 +231,10 @@ const updateLedgerAccountTypeCommand: CommandHandler<LedgerAccountTypeUpdateInpu
   id: 'ledger.updateLedgerAccountType',
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(ledgerAccountTypeUpdateSchema, rawInput)
-    if (parsed.tenantId) ensureTenantScope(ctx, parsed.tenantId)
-    if (parsed.organizationId) ensureOrganizationScope(ctx, parsed.organizationId)
+    const targetTenantId = parsed.tenantId ?? normalizeScopeId(ctx.organizationScope?.tenantId) ?? normalizeScopeId(ctx.auth?.tenantId) ?? undefined
+    const targetOrganizationId = parsed.organizationId ?? resolveCommandOrganizationId(ctx) ?? undefined
+    if (targetTenantId) ensureTenantScope(ctx, targetTenantId)
+    if (targetOrganizationId) ensureOrganizationScope(ctx, targetOrganizationId)
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
 
@@ -241,8 +243,8 @@ const updateLedgerAccountTypeCommand: CommandHandler<LedgerAccountTypeUpdateInpu
         LedgerAccountType,
         {
           id: parsed.id,
-          ...(parsed.organizationId ? { organizationId: parsed.organizationId } : {}),
-          ...(parsed.tenantId ? { tenantId: parsed.tenantId } : {}),
+          ...(targetOrganizationId ? { organizationId: targetOrganizationId } : {}),
+          ...(targetTenantId ? { tenantId: targetTenantId } : {}),
           deletedAt: null,
         },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
@@ -250,10 +252,10 @@ const updateLedgerAccountTypeCommand: CommandHandler<LedgerAccountTypeUpdateInpu
       if (!record) throw notFound(translate('ledger.errors.accountTypeNotFound', 'Ledger account type not found.'))
       ensureTenantScope(ctx, record.tenantId)
       ensureOrganizationScope(ctx, record.organizationId)
-      if (parsed.tenantId && record.tenantId !== parsed.tenantId) {
+      if (targetTenantId && record.tenantId !== targetTenantId) {
         throw notFound(translate('ledger.errors.accountTypeNotFound', 'Ledger account type not found.'))
       }
-      if (parsed.organizationId && record.organizationId !== parsed.organizationId) {
+      if (targetOrganizationId && record.organizationId !== targetOrganizationId) {
         throw notFound(translate('ledger.errors.accountTypeNotFound', 'Ledger account type not found.'))
       }
       const scope: Scope = { organizationId: record.organizationId, tenantId: record.tenantId }
@@ -457,8 +459,10 @@ const deleteLedgerAccountTypeCommand: CommandHandler<LedgerAccountTypeDeleteInpu
   id: 'ledger.deleteLedgerAccountType',
   async execute(rawInput, ctx) {
     const parsed = ledgerAccountTypeDeleteSchema.parse(rawInput ?? {})
-    if (parsed.tenantId) ensureTenantScope(ctx, parsed.tenantId)
-    if (parsed.organizationId) ensureOrganizationScope(ctx, parsed.organizationId)
+    const targetTenantId = parsed.tenantId ?? normalizeScopeId(ctx.organizationScope?.tenantId) ?? normalizeScopeId(ctx.auth?.tenantId) ?? undefined
+    const targetOrganizationId = parsed.organizationId ?? resolveCommandOrganizationId(ctx) ?? undefined
+    if (targetTenantId) ensureTenantScope(ctx, targetTenantId)
+    if (targetOrganizationId) ensureOrganizationScope(ctx, targetOrganizationId)
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
 
@@ -467,8 +471,8 @@ const deleteLedgerAccountTypeCommand: CommandHandler<LedgerAccountTypeDeleteInpu
         LedgerAccountType,
         {
           id: parsed.id,
-          ...(parsed.organizationId ? { organizationId: parsed.organizationId } : {}),
-          ...(parsed.tenantId ? { tenantId: parsed.tenantId } : {}),
+          ...(targetOrganizationId ? { organizationId: targetOrganizationId } : {}),
+          ...(targetTenantId ? { tenantId: targetTenantId } : {}),
           deletedAt: null,
         },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
@@ -476,10 +480,10 @@ const deleteLedgerAccountTypeCommand: CommandHandler<LedgerAccountTypeDeleteInpu
       if (!record) throw notFound(translate('ledger.errors.accountTypeNotFound', 'Ledger account type not found.'))
       ensureTenantScope(ctx, record.tenantId)
       ensureOrganizationScope(ctx, record.organizationId)
-      if (parsed.tenantId && record.tenantId !== parsed.tenantId) {
+      if (targetTenantId && record.tenantId !== targetTenantId) {
         throw notFound(translate('ledger.errors.accountTypeNotFound', 'Ledger account type not found.'))
       }
-      if (parsed.organizationId && record.organizationId !== parsed.organizationId) {
+      if (targetOrganizationId && record.organizationId !== targetOrganizationId) {
         throw notFound(translate('ledger.errors.accountTypeNotFound', 'Ledger account type not found.'))
       }
       const scope: Scope = { organizationId: record.organizationId, tenantId: record.tenantId }

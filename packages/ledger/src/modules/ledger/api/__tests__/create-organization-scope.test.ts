@@ -194,5 +194,17 @@ it.each([
         raw: { query: { id: recordId }, body: { organizationId: homeOrganizationId } },
       }),
     ).rejects.toMatchObject({ status: 403 })
+
+    // HPP regression: query organizationId matching selected org must not shadow a tampered body organizationId
+    await expect(
+      action?.mapInput?.({
+        ctx: validCtx,
+        parsed: {},
+        raw: {
+          query: { id: recordId, organizationId: selectedOrganizationId },
+          body: { organizationId: homeOrganizationId },
+        },
+      }),
+    ).rejects.toMatchObject({ status: 403 })
   },
 )

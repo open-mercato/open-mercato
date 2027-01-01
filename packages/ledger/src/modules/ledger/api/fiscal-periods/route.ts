@@ -57,7 +57,7 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
-        const { organizationId, tenantId } = resolveCrudWriteOrganizationScope(ctx, translate, parsed)
+        const { organizationId, tenantId } = await resolveCrudWriteOrganizationScope(ctx, translate, parsed)
         return { ...parsed, organizationId, tenantId }
       },
       response: ({ result }) => ({ id: String((result as { fiscalPeriodId: string }).fiscalPeriodId) }),

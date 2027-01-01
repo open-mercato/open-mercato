@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import type { AwilixContainer } from 'awilix'
-import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import {
   ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
@@ -77,9 +77,7 @@ function intersectOrganizationIds(
 }
 
 export function isUnresolvedScopeSentinel(scope: OrganizationScope | null | undefined): boolean {
-  if (!scope) return true
-  if (scope.tenantId === null) return true
-  return typeof scope.tenantId === 'string' && scope.tenantId.trim().length === 0
+  return !scope || normalizeScopeId(scope.tenantId) === null
 }
 
 export function isOrganizationAllowedByScope(
@@ -314,10 +312,10 @@ export async function resolveAuthorizedSingleOrgScope(input: {
       error: translate('ledger.errors.unauthorized', 'Unauthorized'),
     })
   }
+  throwIfSelectionRejected(scope, request, translate)
   if (!scope || isUnresolvedScopeSentinel(scope)) {
     throw organizationScopeRequiredError(translate)
   }
-  throwIfSelectionRejected(scope, request, translate)
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
@@ -383,6 +381,7 @@ export async function resolveAuthorizedMultiOrgScope(input: {
       error: translate('ledger.errors.unauthorized', 'Unauthorized'),
     })
   }
+  throwIfSelectionRejected(scope, request, translate)
   if (!scope || isUnresolvedScopeSentinel(scope)) {
     if (emptyScopeBehavior === 'empty') {
       const fallbackTenantId = normalizeScopeId(auth.tenantId)
@@ -397,7 +396,6 @@ export async function resolveAuthorizedMultiOrgScope(input: {
     }
     throw organizationScopeRequiredError(translate)
   }
-  throwIfSelectionRejected(scope, request, translate)
   const tenantId = assertAuthorizedTenantId(scope, auth, translate)
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     if (emptyScopeBehavior === 'empty') {
@@ -488,21 +486,21 @@ export async function resolveAuthorizedMultiOrgScope(input: {
   }
 }
 
-export function resolveCrudWriteOrganizationScope(
+export async function resolveCrudWriteOrganizationScope(
   ctx: CrudCtx,
   translate?: ScopeTranslateFn,
   rawInput?: unknown,
-): { organizationId: string; tenantId: string } {
+): Promise<{ organizationId: string; tenantId: string }> {
   if (!ctx.auth || !normalizeScopeId(ctx.auth.sub)) {
     throw new CrudHttpError(401, {
       error: translate ? translate('ledger.errors.unauthorized', 'Unauthorized') : 'Unauthorized',
     })
   }
   const scope = ctx.organizationScope
+  throwIfSelectionRejected(scope, ctx.request, translate)
   if (!scope || isUnresolvedScopeSentinel(scope)) {
     throw organizationScopeRequiredError(translate)
   }
-  throwIfSelectionRejected(scope, ctx.request, translate)
   if (
     isExplicitlyEmptyOrganizationScope(scope)
     || (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0)
@@ -518,18 +516,39 @@ export function resolveCrudWriteOrganizationScope(
   if (ctxSelectedId && scopeSelectedId && ctxSelectedId !== scopeSelectedId) {
     throw forbidden()
   }
-  const organizationId = ctxSelectedId ?? scopeSelectedId
+  let organizationId = ctxSelectedId ?? scopeSelectedId
+  let effectiveScope = scope
+  if (
+    !organizationId
+    && isSuperAdminAuth(ctx.auth)
+    && isUnrestrictedAllOrganizationsScope(scope)
+    && !hasSelectedOrganizationCookie(ctx.request)
+    && ctx.container
+  ) {
+    const rawAuth = ctx.request ? ((await getAuthFromRequest(ctx.request).catch(() => null)) ?? ctx.auth) : ctx.auth
+    const superAdminDefault = await resolveSuperAdminDefaultOrganizationScope(
+      scope,
+      rawAuth,
+      tenantId,
+      ctx.container,
+      ctx.request,
+    )
+    if (superAdminDefault) {
+      organizationId = superAdminDefault.organizationId
+      effectiveScope = superAdminDefault.scope
+    }
+  }
   if (!organizationId) {
     throw organizationScopeRequiredError(translate)
   }
-  if (!isOrganizationAllowedByScope(scope, organizationId)) {
+  if (!isOrganizationAllowedByScope(effectiveScope, organizationId)) {
     throw forbidden()
   }
   if (Array.isArray(ctx.organizationIds) && !ctx.organizationIds.includes(organizationId)) {
     throw forbidden()
   }
   const resolved = { organizationId, tenantId }
-  assertExplicitBodyScopeMatches(rawInput, { ...resolved, scope })
+  assertExplicitBodyScopeMatches(rawInput, { ...resolved, scope: effectiveScope })
   return resolved
 }
 

@@ -90,6 +90,21 @@ describe('ledger account & account-type commands — strict target organization 
         ctx,
       ),
     ).rejects.toMatchObject({ status: 404 })
+
+    // Also when organizationId/tenantId are omitted from direct command input
+    await expect(
+      commands.get('ledger.updateLedgerAccount')!.execute(
+        { id: ACCOUNT_A_ID, description: 'Tampered omitted scope' },
+        ctx,
+      ),
+    ).rejects.toMatchObject({ status: 404 })
+
+    await expect(
+      commands.get('ledger.deleteLedgerAccount')!.execute(
+        { id: ACCOUNT_A_ID },
+        ctx,
+      ),
+    ).rejects.toMatchObject({ status: 404 })
   })
 
   it('refuses updating or deleting an Org A account type when scoped to Org B even if both orgs are allowed', async () => {

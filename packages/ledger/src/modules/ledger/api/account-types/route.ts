@@ -16,6 +16,7 @@ import { createLedgerCrudOpenApi, createPagedListResponseSchema, defaultOkRespon
 import { isIdsParamProvided, mergeIdFilter, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
 import {
+  assertExplicitBodyScopeMatches,
   buildCrudErrorResponse,
   normalizeScopeId,
   resolveAuthorizedMultiOrgScope,
@@ -57,7 +58,7 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
-        const { organizationId, tenantId } = resolveCrudWriteOrganizationScope(ctx, translate, parsed)
+        const { organizationId, tenantId } = await resolveCrudWriteOrganizationScope(ctx, translate, parsed)
         return { ...parsed, organizationId, tenantId }
       },
       response: ({ result }) => ({ id: String((result as { ledgerAccountTypeId: string }).ledgerAccountTypeId) }),
@@ -68,7 +69,7 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
-        const { organizationId, tenantId } = resolveCrudWriteOrganizationScope(ctx, translate, parsed)
+        const { organizationId, tenantId } = await resolveCrudWriteOrganizationScope(ctx, translate, parsed)
         return { ...parsed, organizationId, tenantId }
       },
       response: () => ({ ok: true }),
@@ -81,10 +82,8 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
         const rawRecord = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
         const rawBody = (rawRecord.body && typeof rawRecord.body === 'object' ? rawRecord.body : {}) as Record<string, unknown>
         const rawQuery = (rawRecord.query && typeof rawRecord.query === 'object' ? rawRecord.query : {}) as Record<string, unknown>
-        const { organizationId, tenantId } = resolveCrudWriteOrganizationScope(ctx, translate, {
-          ...rawBody,
-          ...rawQuery,
-        })
+        const { organizationId, tenantId } = await resolveCrudWriteOrganizationScope(ctx, translate, rawBody)
+        assertExplicitBodyScopeMatches(rawQuery, { tenantId, organizationId, scope: ctx.organizationScope })
         return {
           // `id` may arrive as `?id=` (the UI's own delete call) or in the JSON
           // body (the documented OpenAPI contract — `del.schema` describes a

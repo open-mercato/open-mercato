@@ -77,6 +77,14 @@ async function isolatedCall<T = Record<string, unknown>>(
   })
 }
 
+async function createTenant(request: APIRequestContext, token: string, name: string): Promise<string> {
+  const response = await apiRequest(request, 'POST', '/api/directory/tenants', { token, data: { name } })
+  const body = await readJsonSafe<{ id?: string }>(response)
+  expect(response.status(), 'POST /api/directory/tenants should return 201').toBe(201)
+  expect(typeof body?.id === 'string' && body.id.length > 0).toBeTruthy()
+  return body!.id as string
+}
+
 function scopedHeaders(tenantId: string, organizationId: string): Record<string, string> {
   return {
     Cookie: `om_selected_tenant=${encodeURIComponent(tenantId)}; om_selected_org=${encodeURIComponent(organizationId)}`,
@@ -91,8 +99,8 @@ test('TC-GL-019: ledger API routes enforce fail-closed authorized organization s
 
   await withCredentialIsolatedRequest(async (provisioning) => {
     const superadmin = await getAuthToken(provisioning, 'superadmin')
-    const { tenantId } = getTokenContext(superadmin)
 
+    let tenantId: string | null = null
     let orgA: string | null = null
     let orgB: string | null = null
     let roleA: string | null = null
@@ -119,6 +127,7 @@ test('TC-GL-019: ledger API routes enforce fail-closed authorized organization s
     let headersB: Record<string, string> | undefined
 
     try {
+      tenantId = await createTenant(provisioning, superadmin, `QA GL-019 Tenant ${stamp}`)
       orgA = await createOrganizationFixture(provisioning, superadmin, {
         name: `QA GL-019 Org A ${stamp}`,
         tenantId,
@@ -673,6 +682,7 @@ test('TC-GL-019: ledger API routes enforce fail-closed authorized organization s
       await deleteCurrenciesEntityIfExists(provisioning, superadmin, '/api/currencies/currencies', currencyBId, { headers: headersB }).catch(() => undefined)
       await deleteOrganizationIfExists(provisioning, superadmin, orgA).catch(() => undefined)
       await deleteOrganizationIfExists(provisioning, superadmin, orgB).catch(() => undefined)
+      await deleteGeneralEntityIfExists(provisioning, superadmin, '/api/directory/tenants', tenantId).catch(() => undefined)
     }
   })
 })

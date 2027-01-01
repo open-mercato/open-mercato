@@ -4,6 +4,8 @@
 
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import {
   ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
@@ -16,10 +18,13 @@ import type { BalanceScope } from './accountBalances'
 import {
   assertAuthorizedTenantId,
   buildCrudErrorResponse,
+  hasSelectedOrganizationCookie,
   isAllOrganizationsCookieSelected,
   isOrganizationAllowedByScope,
   isUnresolvedScopeSentinel,
+  isUnrestrictedAllOrganizationsScope,
   normalizeScopeId,
+  resolveSuperAdminDefaultOrganizationScope,
   throwIfSelectionRejected,
 } from './authorizedOrgScope'
 import { readScopeState } from './scopeState'
@@ -79,17 +84,20 @@ export async function withIdempotencyKey(
   const { translate } = await resolveTranslations()
   const rawKey = req.headers.get(IDEMPOTENCY_HEADER)
   const { auth, container, organizationScope: scope } = options.ctx
-  if (!auth?.sub || !scope || isUnresolvedScopeSentinel(scope)) {
-    return errorJson(
-      400,
-      'organization_required',
-      translate('ledger.errors.organizationRequired', 'Organization context is required'),
-      { code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
-    )
+  if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
+    return errorJson(401, 'unauthorized', translate('ledger.errors.unauthorized', 'Unauthorized'))
   }
   let tenantId: string
   try {
     throwIfSelectionRejected(scope, req, translate, { bodyMode: 'report' })
+    if (!scope || isUnresolvedScopeSentinel(scope)) {
+      return errorJson(
+        400,
+        'organization_required',
+        translate('ledger.errors.organizationRequired', 'Organization context is required'),
+        { code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
+      )
+    }
     if (isExplicitlyEmptyOrganizationScope(scope)) {
       return errorJson(403, 'forbidden', translate('api.errors.forbidden', 'Forbidden'))
     }
@@ -106,8 +114,36 @@ export async function withIdempotencyKey(
       { code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
     )
   }
-  const organizationId = normalizeScopeId(scope.selectedId)
-  if (organizationId && !isOrganizationAllowedByScope(scope, organizationId)) {
+  let effectiveScope = scope
+  let organizationId = normalizeScopeId(scope.selectedId)
+  if (
+    !organizationId
+    && isSuperAdminAuth(auth)
+    && isUnrestrictedAllOrganizationsScope(scope)
+    && !hasSelectedOrganizationCookie(req)
+  ) {
+    const rawAuth = (await getAuthFromRequest(req).catch(() => null)) ?? auth
+    const superAdminDefault = await resolveSuperAdminDefaultOrganizationScope(
+      scope,
+      rawAuth,
+      tenantId,
+      container,
+      req,
+    )
+    if (superAdminDefault) {
+      organizationId = superAdminDefault.organizationId
+      effectiveScope = superAdminDefault.scope
+    }
+  }
+  if (!organizationId) {
+    return errorJson(
+      400,
+      'organization_required',
+      translate('ledger.errors.organizationRequired', 'Organization context is required'),
+      { code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
+    )
+  }
+  if (!isOrganizationAllowedByScope(effectiveScope, organizationId)) {
     return errorJson(403, 'forbidden', translate('api.errors.forbidden', 'Forbidden'))
   }
   const em = container.resolve('em') as EntityManager
@@ -120,25 +156,14 @@ export async function withIdempotencyKey(
     })
 
   if (rawKey === null) {
-    if (organizationId) {
-      const state = await readScopeState(em, { tenantId, organizationId })
-      if (state.idempotencyKeyRequired) {
-        return errorJson(428, 'idempotency_key_required', translate(
-          'ledger.idempotency.errors.keyRequired',
-          'This organization requires an Idempotency-Key header for this request.',
-        ))
-      }
+    const state = await readScopeState(em, { tenantId, organizationId })
+    if (state.idempotencyKeyRequired) {
+      return errorJson(428, 'idempotency_key_required', translate(
+        'ledger.idempotency.errors.keyRequired',
+        'This organization requires an Idempotency-Key header for this request.',
+      ))
     }
     return options.handle()
-  }
-
-  if (!organizationId) {
-    return errorJson(
-      400,
-      'organization_required',
-      translate('ledger.errors.organizationRequired', 'Organization context is required'),
-      { code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
-    )
   }
   const key = parseIdempotencyKey(rawKey.trim())
   if (!key) {

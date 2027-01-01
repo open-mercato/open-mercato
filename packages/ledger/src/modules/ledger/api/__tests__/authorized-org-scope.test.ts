@@ -49,7 +49,7 @@ const translate = (_key: string, fallback?: string) => fallback ?? _key
 
 describe('GET /api/ledger/idempotency authorized organization scope', () => {
   beforeEach(() => {
-    jest.clearAllMocks()
+    jest.resetAllMocks()
     mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
@@ -134,11 +134,11 @@ describe('GET /api/ledger/idempotency authorized organization scope', () => {
 
 describe('withIdempotencyKey fail-closed organization scope', () => {
   beforeEach(() => {
-    jest.clearAllMocks()
+    jest.resetAllMocks()
     mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
   })
 
-  it('rejects selectionRejected (422, no cookie clear), empty scope (403), and __all__ (400)', async () => {
+  it('returns 401 when unauthenticated, and rejects selectionRejected (422, no cookie clear), empty scope (403), missing selectedId (400), and __all__ (400)', async () => {
     const handle = jest.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 201 }))
     const baseCtx = {
       container: { resolve: () => mockEm } as never,
@@ -147,6 +147,20 @@ describe('withIdempotencyKey fail-closed organization scope', () => {
       organizationIds: null,
     }
 
+    const unauthRes = await withIdempotencyKey(
+      new Request('http://localhost/api/ledger/accounts', { method: 'POST' }),
+      {
+        operation: 'ledger.accounts.create',
+        ctx: {
+          ...baseCtx,
+          auth: null,
+          organizationScope: null,
+        },
+        handle,
+      },
+    )
+    expect(unauthRes.status).toBe(401)
+
     const rejectedRes = await withIdempotencyKey(
       new Request('http://localhost/api/ledger/accounts', { method: 'POST' }),
       {
@@ -154,10 +168,10 @@ describe('withIdempotencyKey fail-closed organization scope', () => {
         ctx: {
           ...baseCtx,
           organizationScope: {
-            tenantId: TENANT_ID,
+            tenantId: null,
             selectedId: null,
-            filterIds: [ORG_B_ID],
-            allowedIds: [ORG_B_ID],
+            filterIds: [],
+            allowedIds: [],
             selectionRejected: true,
           },
         },
@@ -185,6 +199,25 @@ describe('withIdempotencyKey fail-closed organization scope', () => {
     )
     expect(emptyRes.status).toBe(403)
 
+    const missingSelectedRes = await withIdempotencyKey(
+      new Request('http://localhost/api/ledger/accounts', { method: 'POST' }),
+      {
+        operation: 'ledger.accounts.create',
+        ctx: {
+          ...baseCtx,
+          organizationScope: {
+            tenantId: TENANT_ID,
+            selectedId: null,
+            filterIds: [ORG_B_ID],
+            allowedIds: [ORG_B_ID],
+          },
+        },
+        handle,
+      },
+    )
+    expect(missingSelectedRes.status).toBe(400)
+    await expect(missingSelectedRes.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+
     const allRes = await withIdempotencyKey(
       new Request('http://localhost/api/ledger/accounts', {
         method: 'POST',
@@ -206,6 +239,47 @@ describe('withIdempotencyKey fail-closed organization scope', () => {
     )
     expect(allRes.status).toBe(400)
     await expect(allRes.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+    expect(handle).not.toHaveBeenCalled()
+  })
+
+  it('enforces 428 idempotency_key_required for superadmin without om_selected_org cookie instead of bypassing', async () => {
+    const handle = jest.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 201 }))
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'super-1',
+      tenantId: TENANT_ID,
+      orgId: HOME_ORG_ID,
+      isSuperAdmin: true,
+    })
+    mockResolveOrganizationScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: HOME_ORG_ID,
+      filterIds: [HOME_ORG_ID],
+      allowedIds: null,
+    })
+    mockExecute.mockResolvedValueOnce([{ idempotency_epoch: '1', report_revision: '0', idempotency_key_required: true }])
+
+    const res = await withIdempotencyKey(
+      new Request('http://localhost/api/ledger/accounts', { method: 'POST' }),
+      {
+        operation: 'ledger.accounts.create',
+        ctx: {
+          container: { resolve: () => mockEm } as never,
+          auth: { sub: 'super-1', tenantId: TENANT_ID, orgId: null, isSuperAdmin: true, roles: [] },
+          selectedOrganizationId: null,
+          organizationIds: null,
+          organizationScope: {
+            tenantId: TENANT_ID,
+            selectedId: null,
+            filterIds: null,
+            allowedIds: null,
+          },
+        },
+        handle,
+      },
+    )
+
+    expect(res.status).toBe(428)
+    await expect(res.json()).resolves.toMatchObject({ error: 'idempotency_key_required' })
     expect(handle).not.toHaveBeenCalled()
   })
 })
