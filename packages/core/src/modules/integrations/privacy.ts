@@ -11,11 +11,26 @@ export const privacy: PrivacyModuleDeclaration = {
       tables: ['integration_logs'],
       envVars: ['OM_INTEGRATIONS_INTEGRATION_LOGS_RETENTION_DAYS'],
     },
+    {
+      key: 'integrations:credentials-pruner',
+      queue: 'integration-credentials-pruner',
+      name: 'Integration credentials retention prune',
+      description:
+        'Purges soft-deleted and orphaned per-user integration credentials after the disconnect undo window.',
+      targetPayload: {},
+      tables: ['integration_credentials'],
+      envVars: ['OM_INTEGRATIONS_ORPHANED_CREDENTIALS_RETENTION_HOURS'],
+    },
   ],
   dataClasses: [
     {
       id: 'integrations.user_credentials',
-      retentionPolicy: { mode: 'controller_managed', reason: 'Credential records follow integration account lifecycle and controller actions.' },
+      retentionPolicy: {
+        mode: 'operational',
+        scheduleKeys: ['integrations:credentials-pruner'],
+        reason:
+          'Active credential records follow integration account lifecycle; soft-deleted and orphaned per-user credentials are purged after the disconnect undo window.',
+      },
       subjectKinds: ['auth:user'],
       identifierKinds: ['user_id'],
       tables: ['integration_credentials'],

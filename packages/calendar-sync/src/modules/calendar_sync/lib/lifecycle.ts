@@ -389,9 +389,10 @@ export async function runFencedConnectionCleanup(
       return 'more'
     }
 
-    await trx.nativeUpdate(CalendarExternalEvent, {
-      connectionId: conn.id, tenantId: conn.tenantId, deletedAt: null,
-    }, { deletedAt: now })
+    await trx.nativeDelete(CalendarExternalEvent, {
+      connectionId: conn.id,
+      tenantId: conn.tenantId,
+    })
 
     await trx.nativeDelete(CalendarSeriesIdentity, {
       connectionId: conn.id,

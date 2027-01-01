@@ -352,13 +352,13 @@ describe('connection revocation and cleanup', () => {
     expect(primary).toMatchObject({ state: 'unlinked', unlinkReason: 'disconnect', isPrimary: false })
     expect(sibling).toMatchObject({ isPrimary: true, syncedInteractionUpdatedAt: now })
     expect(deleting.state).toBe('deleting')
-    expect(manager.nativeUpdate).toHaveBeenCalledWith(
-      CalendarExternalEvent, expect.objectContaining({ ...target, deletedAt: null }), { deletedAt: now },
+    expect(manager.nativeDelete).toHaveBeenCalledWith(
+      CalendarExternalEvent, expect.objectContaining(target),
     )
     expect(manager.nativeDelete).toHaveBeenCalledWith(CalendarSeriesIdentity, expect.objectContaining(target))
     await reconcileCalendarChannelLifecycle(deps, input)
-    expect(manager.nativeUpdate).toHaveBeenCalledTimes(1)
-    expect(manager.nativeDelete).toHaveBeenCalledTimes(1)
+    expect(manager.nativeUpdate).not.toHaveBeenCalled()
+    expect(manager.nativeDelete).toHaveBeenCalledTimes(2)
     expect(connection.cleanupAttempts).toBe(1)
     channel.status = 'connected'
     channel.lifecycleGeneration = '3'

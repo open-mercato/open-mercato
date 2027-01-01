@@ -104,6 +104,12 @@ const EXPECTED_SCHEDULES = [
     targetPayload: {},
   },
   {
+    key: 'integrations:credentials-pruner',
+    sourceModule: 'integrations',
+    targetQueue: 'integration-credentials-pruner',
+    targetPayload: {},
+  },
+  {
     key: 'query_index:retention-prune',
     sourceModule: 'query_index',
     targetQueue: 'retention-prune',
@@ -327,12 +333,13 @@ describe('configs.register-retention-schedules upgrade action', () => {
     expect(summary.registered.map((item) => item.key)).toEqual([
       'auth:retention-prune',
       'integrations:log-pruner',
+      'integrations:credentials-pruner',
       'query_index:retention-prune',
       'notifications:retention-prune',
       'forms:retention-purge',
       'ai_assistant:retention-prune',
     ])
-    expect(register).toHaveBeenCalledTimes(enabledSubset.length)
+    expect(register).toHaveBeenCalledTimes(summary.registered.length)
     for (const expected of EXPECTED_SCHEDULES) {
       const shouldExist = (enabledSubset as readonly string[]).includes(expected.sourceModule)
       expect(rows.has(stableScheduleUuid(expected.key))).toBe(shouldExist)

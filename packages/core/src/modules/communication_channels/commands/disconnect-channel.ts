@@ -22,6 +22,11 @@ import { emitCommunicationChannelsEvent } from '../events'
 import { pushUnregister } from './push-unregister'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ChannelCredentialsService } from '../lib/channel-credentials'
+import {
+  resolveCommittedLifecycleGeneration,
+  scheduleDisconnectedChannelCredentialCleanup,
+} from '../lib/credential-cleanup'
+import { withChannelConnectionLockFenced } from '../lib/credential-revocation-fence'
 import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 
 const logger = createLogger('communication_channels').child({ component: 'disconnect-channel' })
@@ -91,7 +96,10 @@ async function createDisconnectReplayForbiddenError() {
  * channel up by accident. `isPrimary` is cleared too — keeping it set would
  * leave the user without a working primary and any future `send-as-user` call
  * would 404 the lookup. The `credentials_ref` row in `integration_credentials`
- * is left orphaned; the integrations module's retention policy sweeps it.
+ * is kept only for the disconnect undo window so undo can restore the
+ * connection; a delayed cleanup worker (with the `integrations:credentials-pruner`
+ * retention job as backstop) attempts provider token revocation and
+ * hard-deletes the row once the window elapses.
  *
  * The command is undoable: the `before` snapshot captures the four-tuple
  * (status, is_active, is_primary, credentials_ref) so undo can restore the
@@ -364,10 +372,11 @@ const disconnectChannelCommand: CommandHandler<
       }
     }
 
+    const previousLifecycleGeneration = channel.lifecycleGeneration
     channel.isPrimary = false
     channel.lastError = 'user-disconnected'
     channel.lastPolledAt = new Date()
-    bumpChannelLifecycleGeneration(channel, {
+    const lifecycleBumped = bumpChannelLifecycleGeneration(channel, {
       status: 'disconnected',
       isActive: false,
       credentialsRef: null,
@@ -388,6 +397,25 @@ const disconnectChannelCommand: CommandHandler<
       },
       { persistent: true },
     )
+
+    // Schedule delayed revocation + hard-delete of the disconnected credential
+    // row once the undo window expires (best-effort; retention sweep backstops).
+    if (undo.previousCredentialsRef && channel.userId && channel.providerKey) {
+      const committedGeneration = resolveCommittedLifecycleGeneration(
+        previousLifecycleGeneration,
+        channel.lifecycleGeneration,
+        lifecycleBumped,
+      )
+      await scheduleDisconnectedChannelCredentialCleanup({
+        channelId: channel.id,
+        credentialsRef: undo.previousCredentialsRef,
+        providerKey: channel.providerKey,
+        tenantId: input.scope.tenantId,
+        organizationId: channel.organizationId ?? input.scope.organizationId ?? null,
+        userId: channel.userId,
+        ...(committedGeneration !== undefined ? { lifecycleGeneration: committedGeneration } : {}),
+      })
+    }
 
     return { status: 'disconnected', channelId: channel.id, undo }
   },
@@ -412,39 +440,62 @@ const disconnectChannelCommand: CommandHandler<
     // Never resolve by bare id (cross-tenant). New snapshots always carry
     // tenantId; refuse the undo if a legacy snapshot lacks it.
     if (!snapshot.tenantId) return
-    const channel = await findOneWithDecryption(
+    const located = await findOneWithDecryption(
       em,
       CommunicationChannel,
       { id: snapshot.channelId, tenantId: snapshot.tenantId },
       undefined,
       { tenantId: snapshot.tenantId, organizationId: null },
     )
-    if (!channel) return
+    if (!located) return
 
     const credentialsRef = snapshot.previousCredentialsRef
     const credentialsService = ctx.container.resolve<Pick<ChannelCredentialsService, 'hasInstance'> | undefined>(
       'integrationCredentialsService',
       { allowUnregistered: true },
     )
-    const requiresReconnect = Boolean(channel.userId && credentialsRef && !await credentialsService?.hasInstance?.(
-      credentialsRef,
-      `channel_${channel.providerKey}`,
-      channel.id,
+
+    const updated = await withChannelConnectionLockFenced(
+      em,
       {
-        tenantId: channel.tenantId,
-        organizationId: channel.organizationId ?? channel.tenantId,
-        userId: channel.userId,
+        tenantId: snapshot.tenantId,
+        userId: located.userId ?? null,
+        providerKey: located.providerKey,
+        externalIdentifier: located.externalIdentifier ?? null,
       },
-    ))
-    const nextStatus = requiresReconnect ? 'requires_reauth' : snapshot.previousStatus as CommunicationChannel['status']
-    channel.isPrimary = !requiresReconnect && snapshot.previousIsPrimary
-    channel.lastError = requiresReconnect ? 'credentials_shared_reconnect_required' : snapshot.previousLastError
-    bumpChannelLifecycleGeneration(channel, {
-      status: nextStatus,
-      isActive: !requiresReconnect && snapshot.previousIsActive,
-      credentialsRef: requiresReconnect ? null : credentialsRef,
-    })
-    await em.flush()
+      async (txEm) => {
+        const channel = await findOneWithDecryption(
+          txEm,
+          CommunicationChannel,
+          { id: snapshot.channelId, tenantId: snapshot.tenantId },
+          undefined,
+          { tenantId: snapshot.tenantId, organizationId: null },
+        )
+        if (!channel) return null
+        const requiresReconnect = Boolean(channel.userId && credentialsRef && !await credentialsService?.hasInstance?.(
+          credentialsRef,
+          `channel_${channel.providerKey}`,
+          channel.id,
+          {
+            tenantId: channel.tenantId,
+            organizationId: channel.organizationId ?? channel.tenantId,
+            userId: channel.userId,
+          },
+        ))
+        const nextStatus = requiresReconnect ? 'requires_reauth' : snapshot.previousStatus as CommunicationChannel['status']
+        channel.isPrimary = !requiresReconnect && snapshot.previousIsPrimary
+        channel.lastError = requiresReconnect ? 'credentials_shared_reconnect_required' : snapshot.previousLastError
+        bumpChannelLifecycleGeneration(channel, {
+          status: nextStatus,
+          isActive: !requiresReconnect && snapshot.previousIsActive,
+          credentialsRef: requiresReconnect ? null : credentialsRef,
+        })
+        await txEm.flush()
+        return { channel, nextStatus }
+      },
+    )
+    if (!updated) return
+    const { channel, nextStatus } = updated
 
     if (nextStatus === 'connected') {
       await emitCommunicationChannelsEvent(

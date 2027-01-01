@@ -11,6 +11,7 @@ export type GoogleCalendarConfig = {
   apiBaseUrl: string
   requestTimeoutMs: number
   oauthTokenUrl?: string
+  oauthRevokeUrl?: string
   oauthUserinfoUrl?: string
   oauthAuthorizeUrl?: string
 }
@@ -32,6 +33,7 @@ export function readGoogleCalendarConfig(env: NodeJS.ProcessEnv = process.env): 
     apiBaseUrl,
     requestTimeoutMs,
     oauthTokenUrl: env.OM_GOOGLE_CALENDAR_OAUTH_TOKEN_URL?.trim() || undefined,
+    oauthRevokeUrl: env.OM_GOOGLE_CALENDAR_OAUTH_REVOKE_URL?.trim() || undefined,
     oauthUserinfoUrl: env.OM_GOOGLE_CALENDAR_OAUTH_USERINFO_URL?.trim() || undefined,
     oauthAuthorizeUrl: env.OM_GOOGLE_CALENDAR_OAUTH_AUTHORIZE_URL?.trim() || undefined,
   }

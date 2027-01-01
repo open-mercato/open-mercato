@@ -1,5 +1,6 @@
 import {
   GOOGLE_OAUTH_AUTHORIZE_URL,
+  GOOGLE_OAUTH_REVOKE_URL,
   GOOGLE_OAUTH_TOKEN_URL,
   GOOGLE_OAUTH_USERINFO_URL,
   RealGoogleOAuthClient,
@@ -9,6 +10,7 @@ import {
   type FetchUserInfoOptions,
   type GoogleOAuthClient,
   type RefreshTokenInput,
+  type RevokeTokenInput,
   type TokenResponse,
   type UserInfoResponse,
 } from '@open-mercato/google-auth'
@@ -21,11 +23,13 @@ export {
   type FetchUserInfoOptions,
   type GoogleOAuthClient,
   type RefreshTokenInput,
+  type RevokeTokenInput,
   type TokenResponse,
   type UserInfoResponse,
 }
 
 export const GMAIL_OAUTH_AUTHORIZE_URL = GOOGLE_OAUTH_AUTHORIZE_URL
+export const GMAIL_OAUTH_REVOKE_URL = GOOGLE_OAUTH_REVOKE_URL
 export const GMAIL_OAUTH_TOKEN_URL = GOOGLE_OAUTH_TOKEN_URL
 export const GMAIL_OAUTH_USERINFO_URL = GOOGLE_OAUTH_USERINFO_URL
 
@@ -48,6 +52,13 @@ class GmailGoogleOAuthClient extends RealGoogleOAuthClient {
     return super.refreshToken({
       ...input,
       errorLabel: input.errorLabel ?? 'Gmail OAuth refresh failed',
+    })
+  }
+
+  override async revokeToken(input: RevokeTokenInput): Promise<void> {
+    return super.revokeToken({
+      ...input,
+      errorLabel: input.errorLabel ?? 'Gmail OAuth token revocation failed',
     })
   }
 }

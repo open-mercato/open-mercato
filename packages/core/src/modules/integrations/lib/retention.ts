@@ -21,20 +21,30 @@ import {
 import privacy from '../privacy'
 import {
   computeRetentionCutoff,
+  computeRetentionCutoffHours,
   DAY_MS,
   readRetentionDays,
+  readRetentionHours,
   type ReadRetentionWindowOptions,
 } from '@open-mercato/shared/lib/retention/windows'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 import { z } from 'zod'
+import type { CredentialsService } from './credentials-service'
 
 export const INTEGRATIONS_MODULE_ID = 'integrations'
 export const INTEGRATION_LOGS_TABLE = 'integration_logs'
+export const INTEGRATION_CREDENTIALS_TABLE = 'integration_credentials'
 export const INTEGRATION_LOG_PRUNER_QUEUE = 'integration-log-pruner'
 export const INTEGRATION_LOG_PRUNER_WORKER_ID = 'integrations:log-pruner'
 export const INTEGRATION_LOG_PRUNER_SCHEDULE_KEY = 'integrations:log-pruner'
 export const INTEGRATION_LOGS_RETENTION_ENV_VAR = 'OM_INTEGRATIONS_INTEGRATION_LOGS_RETENTION_DAYS'
 export const DEFAULT_INTEGRATION_LOGS_RETENTION_DAYS = 30
+
+export const INTEGRATION_CREDENTIALS_PRUNER_QUEUE = 'integration-credentials-pruner'
+export const INTEGRATION_CREDENTIALS_PRUNER_WORKER_ID = 'integrations:credentials-pruner'
+export const INTEGRATION_CREDENTIALS_PRUNER_SCHEDULE_KEY = 'integrations:credentials-pruner'
+export const INTEGRATION_CREDENTIALS_RETENTION_ENV_VAR = 'OM_INTEGRATIONS_ORPHANED_CREDENTIALS_RETENTION_HOURS'
+export const DEFAULT_INTEGRATION_CREDENTIALS_RETENTION_HOURS = 1
 
 const MAX_RETENTION_OFFSET_MS = 8.6e15
 const logger = createLogger(INTEGRATIONS_MODULE_ID).child({ component: 'retention' })
@@ -151,6 +161,202 @@ export function getIntegrationLogPrunerContinuationQueue(): IntegrationLogPruner
 
 export function resetIntegrationLogPrunerContinuationQueueForTests(): void {
   continuationQueue = null
+}
+
+export type IntegrationCredentialsPrunerPayload = IntegrationLogPrunerSystemPayload
+
+export function readIntegrationCredentialsRetentionHours(
+  options?: ReadRetentionWindowOptions,
+): number | null {
+  return readRetentionHours(
+    INTEGRATION_CREDENTIALS_RETENTION_ENV_VAR,
+    DEFAULT_INTEGRATION_CREDENTIALS_RETENTION_HOURS,
+    {
+      logger,
+      ...options,
+    },
+  )
+}
+
+export function integrationCredentialsPrunerCoalesceKey(
+  payload: IntegrationCredentialsPrunerPayload | null | undefined,
+): string | null {
+  if (!payload || typeof payload !== 'object') return null
+  const parsed = integrationLogPrunerSystemPayloadSchema.safeParse(payload)
+  if (!parsed.success) return null
+  return retentionContinuationCoalesceKey(INTEGRATION_CREDENTIALS_PRUNER_QUEUE)
+}
+
+type IntegrationCredentialsPrunerContinuationProducer = Pick<
+  Queue<IntegrationCredentialsPrunerPayload>,
+  'name' | 'enqueue'
+>
+
+let credentialsContinuationQueue: IntegrationCredentialsPrunerContinuationProducer | null = null
+
+export function getIntegrationCredentialsPrunerContinuationQueue(): IntegrationCredentialsPrunerContinuationProducer {
+  credentialsContinuationQueue ??= createRoutedQueueProducer<IntegrationCredentialsPrunerPayload>(
+    INTEGRATION_CREDENTIALS_PRUNER_QUEUE,
+    {
+      concurrency: 1,
+      coalesceBy: integrationCredentialsPrunerCoalesceKey,
+    },
+  )
+  return credentialsContinuationQueue
+}
+
+export function resetIntegrationCredentialsPrunerContinuationQueueForTests(): void {
+  credentialsContinuationQueue = null
+}
+
+export interface OrphanedChannelCredentialsCursor {
+  updatedAt: string
+  id: string
+}
+
+export type OrphanedChannelCredentialsPurgeResult =
+  | number
+  | {
+      affected: number
+      scanned: number
+      hasMore: boolean
+      nextCursor?: OrphanedChannelCredentialsCursor | null
+    }
+
+export type OrphanedChannelCredentialsPurger = (options: {
+  em: EntityManager
+  cutoff: Date
+  batchSize: number
+  now: Date
+  cursor?: OrphanedChannelCredentialsCursor | null
+  remainingBudgetMs?: number
+  clock?: () => number
+  credentialsService?: CredentialsService | null
+}) => Promise<OrphanedChannelCredentialsPurgeResult>
+
+export async function deleteSoftDeletedIntegrationCredentialsBatch(
+  em: EntityManager,
+  options: {
+    cutoff: Date
+    batchSize: number
+  },
+): Promise<number> {
+  const { cutoff, batchSize } = options
+  const result = await em.execute(
+    `delete from integration_credentials
+     where id in (
+       select id from integration_credentials
+       where deleted_at is not null
+         and deleted_at < ?
+       limit ?
+     )
+       and deleted_at is not null
+       and deleted_at < ?`,
+    [cutoff, batchSize, cutoff],
+    'run',
+  )
+  return extractAffectedRowCount(result as RetentionMutationResult)
+}
+
+export interface PruneOrphanedIntegrationCredentialsOptions {
+  em: EntityManager
+  credentialsService?: CredentialsService | null
+  purgeOrphanedChannelCredentials?: OrphanedChannelCredentialsPurger | null
+  retentionHours?: number
+  now?: Date
+  batchSize?: number
+  budgetMs?: number
+  maxBatches?: number
+  clock?: () => number
+  env?: ReadRetentionWindowOptions['env']
+  continuationQueue?: RetentionContinuationQueue<IntegrationCredentialsPrunerPayload> | null
+  logger?: RetentionPruneLogger
+  logReport?: boolean
+}
+
+export async function pruneOrphanedIntegrationCredentials(
+  options: PruneOrphanedIntegrationCredentialsOptions,
+): Promise<PruneInBatchesResult> {
+  const now = options.now ?? new Date()
+  const activeLogger = options.logger ?? logger
+  const windowHours = options.retentionHours !== undefined
+    ? options.retentionHours
+    : readIntegrationCredentialsRetentionHours({
+        env: options.env,
+        logger: activeLogger,
+      })
+
+  const cutoff = windowHours !== null ? computeRetentionCutoffHours(windowHours, now) : null
+  const continuation = options.continuationQueue
+    ? {
+        queue: options.continuationQueue,
+        payload: {} as IntegrationCredentialsPrunerPayload,
+        coalesceKey: retentionContinuationCoalesceKey(INTEGRATION_CREDENTIALS_PRUNER_QUEUE),
+      }
+    : undefined
+
+  let orphanCursor: OrphanedChannelCredentialsCursor | null = null
+
+  return pruneInBatches({
+    moduleId: INTEGRATIONS_MODULE_ID,
+    table: INTEGRATION_CREDENTIALS_TABLE,
+    action: 'delete',
+    em: options.em,
+    transactional: false,
+    windowDays: windowHours === null ? null : undefined,
+    ...(cutoff ? { cutoff } : {}),
+    now,
+    batchSize: options.batchSize ?? DEFAULT_RETENTION_BATCH_SIZE,
+    budgetMs: options.budgetMs ?? DEFAULT_RETENTION_BUDGET_MS,
+    maxBatches: options.maxBatches,
+    clock: options.clock,
+    continuation,
+    logger: activeLogger,
+    logReport: options.logReport,
+    runBatch: async ({ batchSize, cutoff: activeCutoff, remainingBudgetMs }) => {
+      if (!activeCutoff) return 0
+      const softDeleted = await options.em.transactional((txEm) =>
+        deleteSoftDeletedIntegrationCredentialsBatch(txEm, {
+          cutoff: activeCutoff,
+          batchSize,
+        }),
+      )
+      const remaining = batchSize - softDeleted
+      if (remaining <= 0 || !options.purgeOrphanedChannelCredentials) {
+        return {
+          affected: softDeleted,
+          scanned: softDeleted,
+          hasMore: softDeleted >= batchSize,
+        }
+      }
+      const previousCursor = orphanCursor
+      const orphanedRaw = await options.purgeOrphanedChannelCredentials({
+        em: options.em,
+        cutoff: activeCutoff,
+        batchSize: remaining,
+        now,
+        cursor: previousCursor,
+        remainingBudgetMs,
+        clock: options.clock,
+        credentialsService: options.credentialsService ?? null,
+      })
+      const orphaned = typeof orphanedRaw === 'number'
+        ? { affected: orphanedRaw, scanned: orphanedRaw, hasMore: orphanedRaw >= remaining, nextCursor: null }
+        : orphanedRaw
+      const nextCursor = orphaned.nextCursor ?? null
+      const cursorAdvanced = Boolean(
+        nextCursor
+        && (!previousCursor || nextCursor.updatedAt !== previousCursor.updatedAt || nextCursor.id !== previousCursor.id),
+      )
+      orphanCursor = nextCursor
+      const orphanedHasMore = orphaned.hasMore && (orphaned.affected > 0 || cursorAdvanced)
+      return {
+        affected: softDeleted + orphaned.affected,
+        scanned: softDeleted + orphaned.scanned,
+        hasMore: softDeleted >= batchSize || orphanedHasMore,
+      }
+    },
+  })
 }
 
 function computeExplicitCutoff(days: number, now: Date): Date {

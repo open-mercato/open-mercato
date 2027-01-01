@@ -1096,13 +1096,15 @@ async function runExternalRetentionSweep(
   const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000)
   await runHubReadCommittedTx(em.fork(), async (trx) => {
     const { connection } = await checkHubFence(trx, fence)
-    await trx.nativeUpdate(CalendarExternalEvent, {
+    await trx.nativeDelete(CalendarExternalEvent, {
       connectionId: connection.id,
       tenantId: connection.tenantId,
       organizationId: connection.organizationId ?? null,
-      deletedAt: null,
-      endsAt: { $lt: cutoff },
-    }, { deletedAt: now })
+      $or: [
+        { endsAt: { $lt: cutoff } },
+        { deletedAt: { $lt: cutoff } },
+      ],
+    })
     connection.lastRetentionAt = now
     await trx.flush()
   }).catch(error => {

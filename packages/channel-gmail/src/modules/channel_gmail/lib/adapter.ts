@@ -24,6 +24,7 @@ import type {
   PushRegistration,
   RefreshCredentialsInput,
   RefreshedCredentials,
+  RevokeCredentialsInput,
   RegisterPushInput,
   ResolveContactInput,
   ContactHint,
@@ -432,6 +433,20 @@ class GmailChannelAdapter implements ChannelAdapter {
       credentials: refreshed as unknown as Record<string, unknown>,
       expiresAt,
     }
+  }
+
+  async revokeCredentials(input: RevokeCredentialsInput): Promise<void> {
+    const parsed = gmailUserCredentialsSchema.safeParse(input.credentials)
+    const token = parsed.success
+      ? parsed.data.refreshToken?.trim() || parsed.data.accessToken?.trim()
+      : (typeof input.credentials.refreshToken === 'string' && input.credentials.refreshToken.trim())
+        || (typeof input.credentials.accessToken === 'string' && input.credentials.accessToken.trim())
+        || ''
+    if (!token) return
+    await getGoogleOAuthClient().revokeToken?.({
+      token,
+      errorLabel: 'Gmail OAuth token revocation failed',
+    })
   }
 
   async listInboundSources(input: ListInboundSourcesInput): Promise<InboundSourceOption[]> {

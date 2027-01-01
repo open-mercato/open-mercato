@@ -29,6 +29,7 @@ import {
   createCommunicationChannelsPrivacyHandler,
   type IntegrationCredentialsDeleter,
 } from './lib/privacy'
+import { purgeOrphanedChannelCredentials } from './lib/credential-cleanup'
 
 function registerLegacy(container: AppContainer) {
   // Test-only: register the network-free stub channel adapter when
@@ -100,6 +101,9 @@ function registerServices(container: AppContainer) {
     // this to recover a mailbox delivery whose queue job was lost; absent module
     // means there is no mailbox path to recover.
     communicationChannelsEnqueueOutboundDelivery: asValue(enqueueOutboundDelivery),
+    // Softly resolved by `integrations:credentials-pruner` to revoke and hard-delete
+    // orphaned per-user channel credentials after the disconnect/delete undo window.
+    communicationChannelsPurgeOrphanedCredentials: asValue(purgeOrphanedChannelCredentials),
     communicationChannelsPrivacyHandler: asScopedService((scope) =>
       createCommunicationChannelsPrivacyHandler(
         scope.resolve<EntityManager>('em'),

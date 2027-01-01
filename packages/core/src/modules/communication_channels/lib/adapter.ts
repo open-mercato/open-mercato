@@ -658,6 +658,13 @@ export interface RefreshedCredentials {
   expiresAt?: Date
 }
 
+export interface RevokeCredentialsInput {
+  channelId: string
+  credentials: Record<string, unknown>
+  scope: TenantScope
+  oauthClient?: OAuthClientConfig
+}
+
 export interface ValidateCredentialsInput {
   providerKey: string
   credentials: Record<string, unknown>
@@ -863,6 +870,13 @@ export interface ChannelAdapter {
    * providers (IMAP, WhatsApp Business API).
    */
   refreshCredentials?(input: RefreshCredentialsInput): Promise<RefreshedCredentials>
+
+  /**
+   * Best-effort provider-side revocation of stored OAuth tokens when a channel's
+   * credentials are purged after the disconnect/delete undo window. Optional —
+   * providers without a token-revocation endpoint omit this method.
+   */
+  revokeCredentials?(input: RevokeCredentialsInput): Promise<void>
 
   /**
    * Validate provided credentials at setup time before persisting. Returns

@@ -100,6 +100,7 @@ function createMockEm(conn: CalendarConnection, options: { ownerActive?: boolean
     getReference: jest.fn((_e: unknown, id: string) => store.connections.find((c) => c.id === id) ?? { id }),
     flush: jest.fn(async () => {}),
     nativeUpdate: jest.fn(async () => 0),
+    nativeDelete: jest.fn(async () => 0),
     refresh: jest.fn(async () => {}),
     fork: jest.fn(),
     transactional: jest.fn(async (fn: (trx: unknown) => Promise<unknown>) => fn(em)),
@@ -237,9 +238,18 @@ describe('runInboundSync', () => {
     for (const kind of ['expand', 'retire', 'replace']) {
       expect(enqueueWork).toHaveBeenCalledWith(expect.objectContaining({ kind, connectionId: conn.id }))
     }
-    expect(em.nativeUpdate).toHaveBeenCalledWith(CalendarExternalEvent,
-      expect.objectContaining({ connectionId: conn.id, tenantId: TENANT_ID, organizationId: ORG_ID }),
-      expect.objectContaining({ deletedAt: expect.any(Date) }))
+    expect(em.nativeDelete).toHaveBeenCalledWith(
+      CalendarExternalEvent,
+      expect.objectContaining({
+        connectionId: conn.id,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        $or: [
+          { endsAt: { $lt: expect.any(Date) } },
+          { deletedAt: { $lt: expect.any(Date) } },
+        ],
+      }),
+    )
   })
 
   it.each(['disabled', 'paused'])('resumes overdue conference checks after a %s connection returns', async mode => {

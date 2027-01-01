@@ -10,6 +10,7 @@ export { tokenResponseToExpiresAt }
 
 export const GOOGLE_OAUTH_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 export const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
+export const GOOGLE_OAUTH_REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
 export const GOOGLE_OAUTH_USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo'
 
 export type GoogleFetchTransport = (
@@ -43,6 +44,15 @@ export interface RefreshTokenInput {
   errorLabel?: string
 }
 
+export interface RevokeTokenInput {
+  token: string
+  revokeUrl?: string
+  transport?: GoogleFetchTransport
+  timeoutMs?: number
+  signal?: AbortSignal
+  errorLabel?: string
+}
+
 export interface FetchUserInfoOptions {
   transport?: GoogleFetchTransport
   timeoutMs?: number
@@ -64,6 +74,7 @@ export interface GoogleOAuthClient {
   buildAuthorizeUrl(input: BuildAuthorizeUrlInput): string
   exchangeCode(input: ExchangeCodeInput): Promise<TokenResponse>
   refreshToken(input: RefreshTokenInput): Promise<TokenResponse>
+  revokeToken?(input: RevokeTokenInput): Promise<void>
   fetchUserInfo(accessToken: string, options?: FetchUserInfoOptions): Promise<UserInfoResponse>
 }
 
@@ -74,6 +85,51 @@ function combineSignals(timeoutMs: number, externalSignal?: AbortSignal): AbortS
     return AbortSignal.any([externalSignal, timeoutSignal])
   }
   return externalSignal
+}
+
+export async function revokeGoogleToken(input: RevokeTokenInput): Promise<void> {
+  const token = input.token.trim()
+  if (!token) return
+  const transport = input.transport ?? fetch
+  const timeoutMs = input.timeoutMs ?? 8_000
+  const url = input.revokeUrl ?? GOOGLE_OAUTH_REVOKE_URL
+  const errorLabel = input.errorLabel ?? 'Google OAuth token revocation failed'
+  const signal = combineSignals(timeoutMs, input.signal)
+  const params = new URLSearchParams()
+  params.set('token', token)
+
+  const res = await transport(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: params.toString(),
+    redirect: 'manual',
+    signal,
+  })
+  if (res.status === 200) {
+    await res.body?.cancel().catch(() => undefined)
+    return
+  }
+  const rawBody = await res.text().catch(() => '')
+  let parsedError: string | undefined
+  try {
+    const parsed = JSON.parse(rawBody) as { error?: unknown }
+    if (typeof parsed?.error === 'string') parsedError = parsed.error
+  } catch {
+    parsedError = undefined
+  }
+  // RFC 7009 / Google OAuth2: an already-revoked or expired token answers 400 invalid_token.
+  if (res.status === 400 && parsedError === 'invalid_token') {
+    return
+  }
+  throw new GoogleHttpError(
+    `${errorLabel}: ${parsedError ?? `${res.status} ${res.statusText}`}`,
+    {
+      status: res.status,
+      headers: res.headers,
+      body: parsedError ?? '',
+      code: 'google_revoke_failed',
+    },
+  )
 }
 
 export async function fetchGoogleUserInfo(
@@ -136,6 +192,13 @@ export class RealGoogleOAuthClient implements GoogleOAuthClient {
     params.set('client_secret', input.clientSecret)
     return requestOAuthToken(input.tokenUrl ?? GOOGLE_OAUTH_TOKEN_URL, params, {
       errorLabel: input.errorLabel ?? 'Google OAuth refresh failed',
+    })
+  }
+
+  async revokeToken(input: RevokeTokenInput): Promise<void> {
+    return revokeGoogleToken({
+      ...input,
+      errorLabel: input.errorLabel ?? 'Google OAuth token revocation failed',
     })
   }
 

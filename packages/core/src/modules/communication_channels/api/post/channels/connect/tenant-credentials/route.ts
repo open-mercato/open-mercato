@@ -161,6 +161,15 @@ export async function POST(req: Request): Promise<Response> {
       { status: 409 },
     )
   }
+  if (result.status === 'revocation_in_progress') {
+    return NextResponse.json(
+      {
+        error: result.reason,
+        code: 'channel_revocation_in_progress',
+      },
+      { status: 409 },
+    )
+  }
   await guard.afterSuccess()
   return NextResponse.json(
     {
@@ -183,6 +192,7 @@ export const openApi = {
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Organization access is denied' },
         { status: 404, description: 'Unknown provider' },
+        { status: 409, description: 'Mailbox already connected or credential revocation is in progress' },
         { status: 422, description: 'Invalid body or credential validation failed' },
       ],
     },

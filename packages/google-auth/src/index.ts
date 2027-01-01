@@ -15,11 +15,13 @@ export {
 
 export {
   GOOGLE_OAUTH_AUTHORIZE_URL,
+  GOOGLE_OAUTH_REVOKE_URL,
   GOOGLE_OAUTH_TOKEN_URL,
   GOOGLE_OAUTH_USERINFO_URL,
   RealGoogleOAuthClient,
   fetchGoogleUserInfo,
   getGoogleOAuthClient,
+  revokeGoogleToken,
   setGoogleOAuthClient,
   tokenResponseToExpiresAt,
   type BuildAuthorizeUrlInput,
@@ -28,6 +30,7 @@ export {
   type GoogleFetchTransport,
   type GoogleOAuthClient,
   type RefreshTokenInput,
+  type RevokeTokenInput,
   type TokenResponse,
   type UserInfoResponse,
 } from './oauth'

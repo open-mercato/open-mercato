@@ -17,6 +17,7 @@ import type {
   PushRegistration,
   RefreshCredentialsInput,
   RefreshedCredentials,
+  RevokeCredentialsInput,
   RegisterPushInput,
   SendMessageInput,
   SendMessageResult,
@@ -199,6 +200,24 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
       },
       ...(expiresAt ? { expiresAt } : {}),
     }
+  }
+
+  async revokeCredentials(input: RevokeCredentialsInput): Promise<void> {
+    const parsed = googleUserCredentialsSchema.safeParse(input.credentials)
+    const token = parsed.success
+      ? parsed.data.refreshToken?.trim() || parsed.data.accessToken?.trim()
+      : (typeof input.credentials.refreshToken === 'string' && input.credentials.refreshToken.trim())
+        || (typeof input.credentials.accessToken === 'string' && input.credentials.accessToken.trim())
+        || ''
+    if (!token) return
+    const cfg = readGoogleCalendarConfig()
+    await getGoogleOAuthClient().revokeToken?.({
+      token,
+      revokeUrl: cfg.oauthRevokeUrl,
+      transport: this.transport,
+      timeoutMs: Math.min(cfg.requestTimeoutMs, 8_000),
+      errorLabel: 'Google Calendar OAuth token revocation failed',
+    })
   }
 
   resolvePushNotificationUrl(): string | null {

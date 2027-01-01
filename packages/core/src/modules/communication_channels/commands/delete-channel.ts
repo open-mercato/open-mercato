@@ -30,6 +30,11 @@ import {
 import { pushUnregister } from './push-unregister'
 import { emitCommunicationChannelsEvent } from '../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { ChannelCredentialsService } from '../lib/channel-credentials'
+import {
+  resolveCommittedLifecycleGeneration,
+  scheduleDisconnectedChannelCredentialCleanup,
+} from '../lib/credential-cleanup'
 import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 import { getChannelAdapter } from '../lib/registry'
 import { resolveProviderRequiredConnectFeatures } from '../lib/provider-policy'
@@ -58,6 +63,7 @@ export interface DeleteChannelUndoSnapshot extends ChannelRestoreRecord {
   // Optional only for back-compat with any pre-existing log entries; new
   // snapshots always set it so the undo lookup stays tenant-scoped.
   tenantId?: string
+  previousCredentialsRef?: string | null
 }
 
 export const COMMUNICATION_CHANNELS_DELETE_CHANNEL_COMMAND_ID =
@@ -402,9 +408,14 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
       }
     }
 
+    const previousCredentialsRef = channel.credentialsRef ?? null
+    const previousLifecycleGeneration = channel.lifecycleGeneration
     const restoreRecord = await captureChannelRestoreRecord(em, channel)
     channel.isPrimary = false
-    bumpChannelLifecycleGeneration(channel, { deletedAt: new Date() })
+    const lifecycleBumped = bumpChannelLifecycleGeneration(channel, {
+      deletedAt: new Date(),
+      credentialsRef: null,
+    })
     await em.flush()
 
     await clearChannelInboxStatesForChannel(ctx, em, {
@@ -431,10 +442,32 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
       { persistent: true },
     )
 
+    if (previousCredentialsRef && channel.userId && channel.providerKey) {
+      const committedGeneration = resolveCommittedLifecycleGeneration(
+        previousLifecycleGeneration,
+        channel.lifecycleGeneration,
+        lifecycleBumped,
+      )
+      await scheduleDisconnectedChannelCredentialCleanup({
+        channelId: channel.id,
+        credentialsRef: previousCredentialsRef,
+        providerKey: channel.providerKey,
+        tenantId: input.scope.tenantId,
+        organizationId: channel.organizationId ?? input.scope.organizationId ?? null,
+        userId: channel.userId,
+        ...(committedGeneration !== undefined ? { lifecycleGeneration: committedGeneration } : {}),
+      })
+    }
+
     return {
       status: 'deleted',
       channelId: channel.id,
-      undo: { channelId: channel.id, tenantId: channel.tenantId, ...restoreRecord },
+      undo: {
+        channelId: channel.id,
+        tenantId: channel.tenantId,
+        previousCredentialsRef,
+        ...restoreRecord,
+      },
     }
   },
   // Persist the undo snapshot into the action log. Without this, the command bus
@@ -454,8 +487,77 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
     const snapshot = extractSnapshotFromLog(logEntry)
     if (!snapshot || !snapshot.tenantId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const restored = await restoreDeletedChannel(em, { ...snapshot, tenantId: snapshot.tenantId })
-    if (restored) {
+    const credentialsService = ctx.container.resolve<Pick<ChannelCredentialsService, 'hasInstance'> | undefined>(
+      'integrationCredentialsService',
+      { allowUnregistered: true },
+    )
+    let requiresReconnect = false
+    const restored = await restoreDeletedChannel(
+      em,
+      { ...snapshot, tenantId: snapshot.tenantId },
+      {
+        onBeforeFlush: async (channel) => {
+          const credentialsRef = snapshot.previousCredentialsRef ?? null
+          if (!channel.userId) return
+          if (credentialsRef) {
+            const verified = Boolean(await credentialsService?.hasInstance?.(
+              credentialsRef,
+              `channel_${channel.providerKey}`,
+              channel.id,
+              {
+                tenantId: channel.tenantId,
+                organizationId: channel.organizationId ?? channel.tenantId,
+                userId: channel.userId,
+              },
+            ))
+            if (verified) {
+              bumpChannelLifecycleGeneration(channel, { credentialsRef })
+            } else {
+              requiresReconnect = true
+              channel.isPrimary = false
+              channel.lastError = 'credentials_shared_reconnect_required'
+              bumpChannelLifecycleGeneration(channel, {
+                status: 'requires_reauth',
+                isActive: false,
+                credentialsRef: null,
+              })
+            }
+            return
+          }
+          // Legacy pre-snapshot delete whose credentials were purged while deleted:
+          // never resurrect a connected user-owned channel without credentials.
+          if (channel.status === 'connected' && !channel.credentialsRef) {
+            requiresReconnect = true
+            channel.isPrimary = false
+            channel.lastError = 'credentials_shared_reconnect_required'
+            bumpChannelLifecycleGeneration(channel, {
+              status: 'requires_reauth',
+              isActive: false,
+              credentialsRef: null,
+            })
+          }
+        },
+      },
+    )
+    if (!restored) return
+
+    if (requiresReconnect || restored.status === 'requires_reauth') {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.requires_reauth',
+        {
+          channelId: restored.id,
+          providerKey: restored.providerKey,
+          channelType: restored.channelType,
+          reason: restored.lastError ?? 'credentials_shared_reconnect_required',
+          tenantId: restored.tenantId,
+          organizationId: restored.organizationId ?? null,
+        },
+        { persistent: true },
+      )
+      return
+    }
+
+    if (restored.status === undefined || restored.status === 'connected') {
       await emitCommunicationChannelsEvent(
         'communication_channels.channel.connected',
         {
@@ -485,6 +587,9 @@ export function extractUndoPayload(value: unknown): DeleteChannelUndoSnapshot | 
   return {
     channelId: obj.channelId,
     tenantId: typeof obj.tenantId === 'string' ? obj.tenantId : undefined,
+    ...(typeof obj.previousCredentialsRef === 'string' || obj.previousCredentialsRef === null
+      ? { previousCredentialsRef: obj.previousCredentialsRef as string | null }
+      : {}),
     ...parseChannelRestoreRecord(obj),
   }
 }

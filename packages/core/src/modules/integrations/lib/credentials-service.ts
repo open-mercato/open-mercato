@@ -829,6 +829,30 @@ export function createCredentialsService(
     },
 
     /**
+     * Hard-deletes the exact row `rowId` of `integrationId` in `scope`,
+     * including soft-deleted rows. Refuses reserved `__oauth_grant` rows.
+     */
+    async deleteById(
+      rowId: string,
+      integrationId: string,
+      scope: IntegrationScope,
+    ): Promise<boolean> {
+      const id = typeof rowId === 'string' ? rowId.trim() : ''
+      const targetIntegrationId = typeof integrationId === 'string' ? integrationId.trim() : ''
+      if (!id || !targetIntegrationId || isReservedOAuthGrantId(targetIntegrationId)) return false
+      return withCredentialWriteLock(em, targetIntegrationId, scope, async (tx) => {
+        const deleted = await tx.nativeDelete(IntegrationCredentials, {
+          id,
+          integrationId: targetIntegrationId,
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          userId: scope.userId || null,
+        })
+        return deleted > 0
+      })
+    },
+
+    /**
      * Hard-deletes every per-user credential row for `userId` in `tenantId`,
      * including soft-deleted rows. Never touches tenant-wide (`user_id IS NULL`) rows.
      */
@@ -851,7 +875,7 @@ export function createCredentialsService(
 }
 
 type BuiltInCredentialsService = ReturnType<typeof createCredentialsService>
-type CredentialExtensions = 'withLockedEdit' | 'resolveForList'
+type CredentialExtensions = 'withLockedEdit' | 'resolveForList' | 'deleteById'
 
 export type CredentialsService = Omit<BuiltInCredentialsService, CredentialExtensions>
   & Partial<Pick<BuiltInCredentialsService, CredentialExtensions>>

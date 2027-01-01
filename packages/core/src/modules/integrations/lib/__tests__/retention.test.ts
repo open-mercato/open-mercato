@@ -11,7 +11,12 @@ import {
 import { DAY_MS, resetRetentionWindowWarnings } from '@open-mercato/shared/lib/retention/windows'
 import { Migration20261214220000_integrations } from '../../migrations/Migration20261214220000_integrations'
 import {
+  DEFAULT_INTEGRATION_CREDENTIALS_RETENTION_HOURS,
   DEFAULT_INTEGRATION_LOGS_RETENTION_DAYS,
+  INTEGRATION_CREDENTIALS_PRUNER_QUEUE,
+  INTEGRATION_CREDENTIALS_PRUNER_SCHEDULE_KEY,
+  INTEGRATION_CREDENTIALS_RETENTION_ENV_VAR,
+  INTEGRATION_CREDENTIALS_TABLE,
   INTEGRATION_LOG_PRUNER_QUEUE,
   INTEGRATION_LOG_PRUNER_SCHEDULE_KEY,
   INTEGRATION_LOGS_RETENTION_ENV_VAR,
@@ -20,6 +25,8 @@ import {
   integrationLogPrunerCoalesceKey,
   parseIntegrationLogPrunerPayload,
   pruneIntegrationLogs,
+  pruneOrphanedIntegrationCredentials,
+  readIntegrationCredentialsRetentionHours,
   readIntegrationLogsRetentionDays,
   registerIntegrationsRetentionSchedule,
 } from '../retention'
@@ -335,7 +342,13 @@ describe('integrations operational retention helpers', () => {
       await registerIntegrationsRetentionSchedule(container, { em, afterCommit })
 
       expect(stored.get(first.scheduleId)?.isEnabled).toBe(false)
-      expect(register.mock.calls[1]?.[1]).toEqual({ em, afterCommit })
+      expect(register.mock.calls[2]?.[1]).toEqual({ em, afterCommit })
+      expect(register.mock.calls[1]?.[0]).toMatchObject({
+        id: stableScheduleUuid(INTEGRATION_CREDENTIALS_PRUNER_SCHEDULE_KEY),
+        targetQueue: INTEGRATION_CREDENTIALS_PRUNER_QUEUE,
+        targetPayload: {},
+        sourceModule: INTEGRATIONS_MODULE_ID,
+      })
     })
 
     it('returns scheduler_unavailable without resolving when schedulerService is absent', async () => {
@@ -353,6 +366,156 @@ describe('integrations operational retention helpers', () => {
         reason: 'scheduler_unavailable',
       })
       expect(resolve).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('readIntegrationCredentialsRetentionHours & pruneOrphanedIntegrationCredentials', () => {
+    it('defaults to 1 hour, disables on 0, and warns once without value on invalid input', () => {
+      const warn = jest.fn()
+      expect(readIntegrationCredentialsRetentionHours({ env: {}, logger: { warn } })).toBe(
+        DEFAULT_INTEGRATION_CREDENTIALS_RETENTION_HOURS,
+      )
+      expect(
+        readIntegrationCredentialsRetentionHours({
+          env: { [INTEGRATION_CREDENTIALS_RETENTION_ENV_VAR]: '4' },
+          logger: { warn },
+        }),
+      ).toBe(4)
+      expect(
+        readIntegrationCredentialsRetentionHours({
+          env: { [INTEGRATION_CREDENTIALS_RETENTION_ENV_VAR]: '0' },
+          logger: { warn },
+        }),
+      ).toBeNull()
+      expect(
+        readIntegrationCredentialsRetentionHours({
+          env: { [INTEGRATION_CREDENTIALS_RETENTION_ENV_VAR]: 'secret-bad-hours' },
+          logger: { warn },
+        }),
+      ).toBe(DEFAULT_INTEGRATION_CREDENTIALS_RETENTION_HOURS)
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-bad-hours')
+    })
+
+    it('disables safely on env=0 without touching the database or calling the channel purger', async () => {
+      const { em, transactional, execute } = createTransactionalEmStub([5])
+      const purgeOrphanedChannelCredentials = jest.fn(async () => 3)
+      const continuationQueue = { enqueue: jest.fn(async () => undefined) }
+
+      const result = await pruneOrphanedIntegrationCredentials({
+        em,
+        env: { [INTEGRATION_CREDENTIALS_RETENTION_ENV_VAR]: '0' },
+        purgeOrphanedChannelCredentials,
+        continuationQueue,
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      })
+
+      expect(result).toMatchObject({
+        moduleId: INTEGRATIONS_MODULE_ID,
+        table: INTEGRATION_CREDENTIALS_TABLE,
+        disabled: true,
+        affected: 0,
+      })
+      expect(transactional).not.toHaveBeenCalled()
+      expect(execute).not.toHaveBeenCalled()
+      expect(purgeOrphanedChannelCredentials).not.toHaveBeenCalled()
+      expect(continuationQueue.enqueue).not.toHaveBeenCalled()
+    })
+
+    it('hard-deletes expired soft-deleted rows inside a transaction and delegates orphaned channel credentials outside the transaction', async () => {
+      const now = new Date('2026-12-27T12:00:00.000Z')
+      const { em, transactional, execute } = createTransactionalEmStub([2])
+      const purgeOrphanedChannelCredentials = jest.fn(async () => 3)
+
+      const result = await pruneOrphanedIntegrationCredentials({
+        em,
+        now,
+        batchSize: 10,
+        env: {},
+        purgeOrphanedChannelCredentials,
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      })
+
+      expect(result).toMatchObject({
+        moduleId: INTEGRATIONS_MODULE_ID,
+        table: INTEGRATION_CREDENTIALS_TABLE,
+        disabled: false,
+        affected: 5,
+        batches: 1,
+        hasMore: false,
+      })
+      expect(transactional).toHaveBeenCalledTimes(1)
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(purgeOrphanedChannelCredentials).toHaveBeenCalledWith(
+        expect.objectContaining({
+          em,
+          cutoff: new Date('2026-12-27T11:00:00.000Z'),
+          batchSize: 8,
+          now,
+        }),
+      )
+    })
+
+    it('threads keyset cursor across batches and halts cleanly when deferred rows make zero forward progress', async () => {
+      const now = new Date('2026-12-27T12:00:00.000Z')
+      const { em } = createTransactionalEmStub([0, 0, 0])
+      const continuationQueue = { enqueue: jest.fn(async () => undefined) }
+      const cursor1 = { updatedAt: '2026-12-27T10:00:00.000Z', id: '11111111-1111-4111-8111-111111111111' }
+      const purgeOrphanedChannelCredentials = jest
+        .fn()
+        .mockResolvedValueOnce({ affected: 0, scanned: 25, hasMore: true, nextCursor: cursor1 })
+        .mockResolvedValueOnce({ affected: 2, scanned: 2, hasMore: false })
+
+      const result = await pruneOrphanedIntegrationCredentials({
+        em,
+        now,
+        batchSize: 25,
+        env: {},
+        purgeOrphanedChannelCredentials,
+        continuationQueue,
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      })
+
+      expect(result).toMatchObject({
+        affected: 2,
+        scanned: 27,
+        batches: 2,
+        hasMore: false,
+        continuationQueued: false,
+      })
+      expect(purgeOrphanedChannelCredentials).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ cursor: null }),
+      )
+      expect(purgeOrphanedChannelCredentials).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ cursor: cursor1 }),
+      )
+      expect(continuationQueue.enqueue).not.toHaveBeenCalled()
+
+      // Non-advancing cursor with zero deletions must stop immediately instead of spinning.
+      const stuckPurger = jest.fn(async () => ({
+        affected: 0,
+        scanned: 25,
+        hasMore: true,
+        nextCursor: null,
+      }))
+      const stuckResult = await pruneOrphanedIntegrationCredentials({
+        em,
+        now,
+        batchSize: 25,
+        env: {},
+        purgeOrphanedChannelCredentials: stuckPurger,
+        continuationQueue,
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      })
+      expect(stuckResult).toMatchObject({
+        affected: 0,
+        batches: 1,
+        hasMore: false,
+        continuationQueued: false,
+      })
+      expect(stuckPurger).toHaveBeenCalledTimes(1)
     })
   })
 

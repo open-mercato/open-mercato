@@ -3,6 +3,7 @@ import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getAppBaseUrl, toAbsoluteUrl } from '@open-mercato/shared/lib/url'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   ChannelSubjectMismatchError,
@@ -10,6 +11,10 @@ import {
   MailboxAlreadyConnectedError,
   ReconnectTargetInvalidError,
 } from '../../../../../lib/connect-channel'
+import {
+  ChannelRevocationInProgressError,
+  withOAuthReconnectFence,
+} from '../../../../../lib/credential-revocation-fence'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
 import {
@@ -161,6 +166,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       provider,
     })
   }
+  const exchangeOAuthCode = adapter.exchangeOAuthCode.bind(adapter)
 
   let statePayload
   try {
@@ -316,95 +322,130 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   // configured app origin rather than the raw request URL.
   const redirectUri = toAbsoluteUrl(req, `/api/communication_channels/oauth/${provider}/callback`)
 
-  let exchange
-  try {
-    exchange = await adapter.exchangeOAuthCode({
-      code,
-      redirectUri,
-      credentials: oauthClientCredentials,
-      scope: {
-        tenantId: statePayload.tenantId,
-        organizationId: statePayload.organizationId ?? statePayload.tenantId,
-      },
-      stateExtra: statePayload.extra,
-    })
-  } catch (err) {
-    logger.warn(
-      'code exchange failed for provider',
-      { provider, err },
-    )
-    return redirectWithFlash(req, returnUrl, {
-      type: 'error',
-      code: 'exchange_failed',
-      provider,
-    })
-  }
+  // Resolve the EM up front for optional OAuth reconnect fencing (serialized
+  // against concurrent disconnect/delete credential revocation so an in-flight
+  // provider revoke never kills a newly exchanged OAuth grant).
+  const rawEmForFence = tryResolve<EntityManager>(container, 'em')
+  // Fork per-request EM so fence transactions stay isolated from any shared request identity map.
+  const emForFence = rawEmForFence && typeof rawEmForFence.fork === 'function'
+    ? rawEmForFence.fork()
+    : (rawEmForFence ?? null)
 
-  // Persist the encrypted credentials in the channel's own per-user
-  // `integration_credentials` row, once the channel to connect is known.
-  const em = (container.resolve('em') as EntityManager).fork()
-  const integrationsAvailable = !hasEnabledModulesRegistry() || isModuleEnabled('integrations')
-  let persistedRef: string | null = null
-  const issuingClientId =
-    typeof oauthClientCredentials.clientId === 'string' && oauthClientCredentials.clientId.trim().length > 0
-      ? oauthClientCredentials.clientId.trim()
-      : undefined
-  const persistCredentials = async (target: { channelId: string; organizationId: string | null; em: EntityManager }) =>
-    (persistedRef = await persistChannelCredentials(integrationsAvailable ? credentialsService : null, {
-      providerKey: provider,
-      channelId: target.channelId,
-      em: target.em,
-      credentials: {
-        ...exchange.credentials,
-        ...(issuingClientId ? { oauthClientId: issuingClientId } : {}),
-        userId: auth.sub,
-        expiresAt: exchange.expiresAt ? exchange.expiresAt.toISOString() : undefined,
-      },
-      scope: {
-        tenantId: statePayload.tenantId,
-        organizationId: target.organizationId ?? statePayload.tenantId,
-        userId: auth.sub as string,
-      },
-    }))
-
-  // Fast-fail subject mismatch when state bound an expectedSubject for reconnect
-  // before touching the database or persisting credentials.
-  const exchangeSubject =
-    typeof exchange.providerSubject === 'string' && exchange.providerSubject.trim().length > 0
-      ? exchange.providerSubject.trim()
-      : null
-  if (statePayload.expectedSubject && exchangeSubject !== statePayload.expectedSubject) {
-    return redirectWithFlash(req, returnUrl, {
-      type: 'error',
-      code: 'account_mismatch',
-      provider,
-    })
-  }
-
-  const externalIdentifier = exchange.externalIdentifier ?? null
-  const displayName = exchange.displayName ?? externalIdentifier ?? `${provider} channel`
-  // Fail-safe: if credentials persistence failed (no `credentialsRef` available),
-  // create the channel in `requires_reauth` so workers don't poll a channel that
-  // has no usable credentials. The user can re-run the OAuth flow to recover
-  // (see review R2-H4 / F6, 2026-05-26).
   let channel
+  let persistedRef: string | null = null
   try {
-    channel = await createConnectedChannelRow({
-      em,
-      adapter,
-      providerKey: provider,
-      displayName,
-      externalIdentifier,
-      credentialsRefId: null,
-      persistCredentials,
-      userId: auth.sub as string,
-      scope: { tenantId: statePayload.tenantId, organizationId: statePayload.organizationId ?? null },
-      adoptUnidentifiedChannel: Boolean(externalIdentifier) && !statePayload.reconnectChannelId,
-      initialChannelState: exchange.initialChannelState,
-      ...(exchangeSubject ? { providerSubject: exchangeSubject } : {}),
-      ...(statePayload.reconnectChannelId ? { reconnectChannelId: statePayload.reconnectChannelId } : {}),
-    })
+    const fenced = await withOAuthReconnectFence(
+      emForFence,
+      {
+        tenantId: statePayload.tenantId,
+        userId: auth.sub as string,
+        providerKey: provider,
+      },
+      async () => {
+        let exchanged
+        try {
+          exchanged = await exchangeOAuthCode({
+            code,
+            redirectUri,
+            credentials: oauthClientCredentials,
+            scope: {
+              tenantId: statePayload.tenantId,
+              organizationId: statePayload.organizationId ?? statePayload.tenantId,
+            },
+            stateExtra: statePayload.extra,
+          })
+        } catch (err) {
+          logger.warn(
+            'code exchange failed for provider',
+            { provider, err },
+          )
+          return {
+            errorResponse: redirectWithFlash(req, returnUrl, {
+              type: 'error',
+              code: 'exchange_failed',
+              provider,
+            }),
+          }
+        }
+
+        // Persist the encrypted credentials in the channel's own per-user
+        // `integration_credentials` row, once the channel to connect is known.
+        const em = emForFence ?? (container.resolve('em') as EntityManager).fork()
+        const integrationsAvailable = !hasEnabledModulesRegistry() || isModuleEnabled('integrations')
+        const issuingClientId =
+          typeof oauthClientCredentials.clientId === 'string' && oauthClientCredentials.clientId.trim().length > 0
+            ? oauthClientCredentials.clientId.trim()
+            : undefined
+        const persistCredentials = async (target: { channelId: string; organizationId: string | null; em: EntityManager }) =>
+          (persistedRef = await persistChannelCredentials(integrationsAvailable ? credentialsService : null, {
+            providerKey: provider,
+            channelId: target.channelId,
+            em: target.em,
+            credentials: {
+              ...exchanged.credentials,
+              ...(issuingClientId ? { oauthClientId: issuingClientId } : {}),
+              userId: auth.sub,
+              expiresAt: exchanged.expiresAt ? exchanged.expiresAt.toISOString() : undefined,
+            },
+            scope: {
+              tenantId: statePayload.tenantId,
+              organizationId: target.organizationId ?? statePayload.tenantId,
+              userId: auth.sub as string,
+            },
+          }))
+
+        // Fast-fail subject mismatch when state bound an expectedSubject for reconnect
+        // before touching the database or persisting credentials.
+        const exchangeSubject =
+          typeof exchanged.providerSubject === 'string' && exchanged.providerSubject.trim().length > 0
+            ? exchanged.providerSubject.trim()
+            : null
+        if (statePayload.expectedSubject && exchangeSubject !== statePayload.expectedSubject) {
+          return {
+            errorResponse: redirectWithFlash(req, returnUrl, {
+              type: 'error',
+              code: 'account_mismatch',
+              provider,
+            }),
+          }
+        }
+
+        const externalIdentifier = exchanged.externalIdentifier ?? null
+        const displayName = exchanged.displayName ?? externalIdentifier ?? `${provider} channel`
+        // Fail-safe: if credentials persistence failed (no `credentialsRef` available),
+        // create the channel in `requires_reauth` so workers don't poll a channel that
+        // has no usable credentials. The user can re-run the OAuth flow to recover
+        // (see review R2-H4 / F6, 2026-05-26).
+        const created = await createConnectedChannelRow({
+          em,
+          adapter,
+          providerKey: provider,
+          displayName,
+          externalIdentifier,
+          credentialsRefId: null,
+          persistCredentials,
+          userId: auth.sub as string,
+          scope: { tenantId: statePayload.tenantId, organizationId: statePayload.organizationId ?? null },
+          adoptUnidentifiedChannel: Boolean(externalIdentifier) && !statePayload.reconnectChannelId,
+          initialChannelState: exchanged.initialChannelState,
+          ...(exchangeSubject ? { providerSubject: exchangeSubject } : {}),
+          ...(statePayload.reconnectChannelId ? { reconnectChannelId: statePayload.reconnectChannelId } : {}),
+        })
+        return { channel: created }
+      },
+    )
+    if ('errorResponse' in fenced && fenced.errorResponse) {
+      return fenced.errorResponse
+    }
+    channel = fenced.channel
   } catch (err) {
+    if (err instanceof ChannelRevocationInProgressError) {
+      return redirectWithFlash(req, returnUrl, {
+        type: 'error',
+        code: 'revocation_in_progress',
+        provider,
+      })
+    }
     if (err instanceof ChannelSubjectMismatchError) {
       return redirectWithFlash(req, returnUrl, {
         type: 'error',

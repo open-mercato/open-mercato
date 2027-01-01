@@ -1,7 +1,18 @@
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
+  withAdvisoryXactLock: jest.fn((em: unknown, _key: string, fn: (txEm: unknown) => Promise<unknown>) => fn(em)),
+}))
+
+jest.mock('../../lib/credential-cleanup', () => ({
+  ...jest.requireActual('../../lib/credential-cleanup'),
+  scheduleDisconnectedChannelCredentialCleanup: jest.fn(async () => true),
+}))
+
 import disconnectChannelCommand, {
   COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID,
   extractUndoPayload,
 } from '../disconnect-channel'
+import { scheduleDisconnectedChannelCredentialCleanup } from '../../lib/credential-cleanup'
+const scheduleCleanupMock = scheduleDisconnectedChannelCredentialCleanup as unknown as jest.Mock
 
 describe('disconnectChannelCommand metadata', () => {
   it('exports the canonical command id', () => {
@@ -104,16 +115,23 @@ describe('disconnectChannelCommand behaviour', () => {
     expect(result).toMatchObject({ status: 'noop' })
   })
 
-  it('disconnects connected channel and captures an undo snapshot', async () => {
+  it('disconnects connected channel, captures undo snapshot, and schedules delayed credential cleanup', async () => {
+    scheduleCleanupMock.mockClear()
+    const credId = '55555555-5555-4555-8555-555555555555'
     const channel = {
       id: validInput.channelId,
       userId: validInput.userId,
+      tenantId: validInput.scope.tenantId,
+      organizationId: null,
+      providerKey: 'gmail',
+      channelType: 'email',
       status: 'connected',
       isActive: true,
       isPrimary: true,
-      credentialsRef: 'cred-1',
+      credentialsRef: credId,
       lastError: null,
       lastPolledAt: null,
+      lifecycleGeneration: '1',
     }
     const { ctx, em } = makeCtxWithChannel(channel)
     const result = await disconnectChannelCommand.execute(validInput, ctx)
@@ -125,7 +143,7 @@ describe('disconnectChannelCommand behaviour', () => {
         previousStatus: 'connected',
         previousIsActive: true,
         previousIsPrimary: true,
-        previousCredentialsRef: 'cred-1',
+        previousCredentialsRef: credId,
         previousLastError: null,
       },
     })
@@ -135,6 +153,15 @@ describe('disconnectChannelCommand behaviour', () => {
     expect(channel.isPrimary).toBe(false)
     expect(channel.credentialsRef).toBeNull()
     expect(channel.lastError).toBe('user-disconnected')
+    expect(scheduleCleanupMock).toHaveBeenCalledWith({
+      channelId: channel.id,
+      credentialsRef: credId,
+      providerKey: 'gmail',
+      tenantId: validInput.scope.tenantId,
+      organizationId: null,
+      userId: validInput.userId,
+      lifecycleGeneration: '2',
+    })
   })
 
   it.each([true, false])('undo() restores credentials only when verified (%s)', async (verified) => {

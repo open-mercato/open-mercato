@@ -2,6 +2,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
+import { isCredentialCleanupLeaseKey } from './credential-revocation-fence'
 import { isPushStateKey } from './push-state'
 
 export function syncState(
@@ -9,7 +10,7 @@ export function syncState(
   extraPushStateKeys?: readonly string[],
 ): Record<string, unknown> {
   return Object.fromEntries(Object.entries(state ?? {}).filter(([key]) =>
-    !isPushStateKey(key, extraPushStateKeys),
+    !isPushStateKey(key, extraPushStateKeys) && !isCredentialCleanupLeaseKey(key),
   ))
 }
 

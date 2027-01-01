@@ -12,8 +12,13 @@ import {
 } from '../../data/entities'
 import { createCalendarSyncPrivacyHandler } from '../actorPrivacy'
 import { Migration20261215123000_calendar_sync } from '../../migrations/Migration20261215123000_calendar_sync'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { createAutoCreatePeopleHandler } from '../auto-create-people'
 import type { HubCommandRunner } from '../demotion'
+import { runFencedConnectionCleanup } from '../lifecycle'
+import { runInboundSync } from '../inbound-runner'
+import { FakeCalendarProviderAdapter } from '../provider/fake-adapter'
 
 const postgresUrl = process.env.OM_CALENDAR_SYNC_PG_URL
 const describePostgres = postgresUrl ? describe : describe.skip
@@ -25,7 +30,7 @@ describePostgres('calendar sync on PostgreSQL', () => {
   beforeAll(async () => {
     orm = await MikroORM.init({
       clientUrl: postgresUrl,
-      entities: [CalendarSyncSettings, CalendarChannelSetup, CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity],
+      entities: [CalendarSyncSettings, CalendarChannelSetup, CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity, CommunicationChannel],
     })
     await orm.em.execute(`create schema "${schema}"`)
   })
@@ -145,5 +150,165 @@ describePostgres('calendar sync on PostgreSQL', () => {
     const people = await read()
     expect(people).toHaveLength(1)
     expect(results).toEqual([[people[0].id], [people[0].id]])
+  })
+
+  it('hard-deletes copied calendar_sync_external_events on disconnect cleanup and retention sweep (#13939)', async () => {
+    const localSchema = `calendar_cleanup_${randomUUID().replaceAll('-', '')}`
+    await orm.em.execute(`create schema "${localSchema}"`)
+    const scopedOrm = await MikroORM.init({
+      clientUrl: postgresUrl,
+      schema: localSchema,
+      entities: [CalendarSyncSettings, CalendarChannelSetup, CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity, CommunicationChannel, User],
+    })
+    try {
+      const f = scopedOrm.em.fork()
+      await f.execute(`set search_path to "${localSchema}"`)
+      const migration = new Migration20261215123000_calendar_sync(f.getDriver(), scopedOrm.config)
+      migration.up()
+      for (const statement of migration.getQueries()) await f.execute(statement)
+      await f.execute(`create table "${localSchema}".communication_channels (
+        id uuid primary key,
+        provider_key text not null,
+        channel_type text not null default 'calendar',
+        display_name text not null default 'Calendar',
+        external_identifier text null,
+        credentials_ref uuid null,
+        capabilities json null,
+        is_active boolean not null default true,
+        user_id uuid null,
+        is_primary boolean not null default false,
+        visibility text not null default 'private',
+        poll_interval_seconds int null,
+        last_polled_at timestamptz null,
+        connected_at timestamptz null,
+        status text not null,
+        last_error text null,
+        channel_state json null,
+        inbound_sources json null,
+        inbound_sources_updated_at timestamptz null,
+        lifecycle_generation bigint not null default 0,
+        tenant_id uuid not null,
+        organization_id uuid null,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now(),
+        deleted_at timestamptz null
+      )`)
+
+      await f.execute(`create table "${localSchema}".users (
+        id uuid primary key,
+        tenant_id uuid null,
+        organization_id uuid null,
+        email text not null,
+        email_hash text null,
+        name text null,
+        password_hash text null,
+        is_confirmed boolean not null default true,
+        kind varchar(20) not null default 'human',
+        timezone text null,
+        last_login_at timestamptz null,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz null,
+        deleted_at timestamptz null,
+        anonymized_at timestamptz null
+      )`)
+
+      const tenantId = randomUUID()
+      const organizationId = randomUUID()
+      const userId = randomUUID()
+      const channelId = randomUUID()
+      const connectionId = randomUUID()
+      const linkId = randomUUID()
+
+      await f.execute(
+        `insert into "${localSchema}".users (id, tenant_id, organization_id, email, is_confirmed)
+         values (?, ?, ?, 'owner@example.com', true)`,
+        [userId, tenantId, organizationId],
+      )
+
+      await f.execute(
+        `insert into "${localSchema}".communication_channels (id, tenant_id, organization_id, user_id, provider_key, status, is_active, lifecycle_generation)
+         values (?, ?, ?, ?, 'fake_cal', 'disconnected', false, 2)`,
+        [channelId, tenantId, organizationId, userId],
+      )
+      await f.execute(
+        `insert into "${localSchema}".calendar_sync_connections (id, tenant_id, organization_id, provider_key, channel_id, user_id, external_calendar_id, status, lease_epoch, paused_reason)
+         values (?, ?, ?, 'fake_cal', ?, ?, 'primary', 'paused', 5, 'disconnect')`,
+        [connectionId, tenantId, organizationId, channelId, userId],
+      )
+      await f.execute(
+        `insert into "${localSchema}".calendar_sync_event_links (id, tenant_id, organization_id, connection_id, provider_key, placement, origin, state, ical_uid)
+         values (?, ?, ?, ?, 'fake_cal', 'external', 'provider', 'linked', 'uid-1')`,
+        [linkId, tenantId, organizationId, connectionId],
+      )
+      await f.execute(
+        `insert into "${localSchema}".calendar_sync_external_events (id, tenant_id, organization_id, link_id, connection_id, owner_user_id, provider_key, kind, starts_at, ends_at, title)
+         values (gen_random_uuid(), ?, ?, ?, ?, ?, 'fake_cal', 'meeting', now(), now() + interval '1 hour', 'Private Meeting')`,
+        [tenantId, organizationId, linkId, connectionId, userId],
+      )
+
+      const cleanupResult = await runFencedConnectionCleanup(
+        { em: scopedOrm.em.fork(), now: () => new Date() },
+        { connectionId, tenantId },
+      )
+      expect(cleanupResult).toEqual({ completed: true, capped: false })
+
+      const remainingAfterDisconnect = await scopedOrm.em.fork().execute<Array<{ cnt: string }>>(
+        `select count(*)::text as cnt from "${localSchema}".calendar_sync_external_events where connection_id = ?`,
+        [connectionId],
+      )
+      expect(Number(remainingAfterDisconnect[0]?.cnt)).toBe(0)
+
+      // Retention sweep also hard-deletes expired external events on an active connection
+      const activeChannelId = randomUUID()
+      const activeConnId = randomUUID()
+      const expiredLinkId = randomUUID()
+      const freshLinkId = randomUUID()
+      const credRef = randomUUID()
+
+      await f.execute(
+        `insert into "${localSchema}".communication_channels (id, tenant_id, organization_id, user_id, provider_key, status, is_active, credentials_ref, lifecycle_generation)
+         values (?, ?, ?, ?, 'fake_cal', 'connected', true, ?, 1)`,
+        [activeChannelId, tenantId, organizationId, userId, credRef],
+      )
+      await f.execute(
+        `insert into "${localSchema}".calendar_sync_connections (id, tenant_id, organization_id, provider_key, channel_id, user_id, external_calendar_id, status, lease_epoch, channel_generation)
+         values (?, ?, ?, 'fake_cal', ?, ?, 'primary', 'active', 1, 1)`,
+        [activeConnId, tenantId, organizationId, activeChannelId, userId],
+      )
+      await f.execute(
+        `insert into "${localSchema}".calendar_sync_event_links (id, tenant_id, organization_id, connection_id, provider_key, placement, origin, state, ical_uid)
+         values (?, ?, ?, ?, 'fake_cal', 'external', 'provider', 'linked', 'uid-expired'),
+                (?, ?, ?, ?, 'fake_cal', 'external', 'provider', 'linked', 'uid-fresh')`,
+        [expiredLinkId, tenantId, organizationId, activeConnId, freshLinkId, tenantId, organizationId, activeConnId],
+      )
+      await f.execute(
+        `insert into "${localSchema}".calendar_sync_external_events (id, tenant_id, organization_id, link_id, connection_id, owner_user_id, provider_key, kind, starts_at, ends_at, title)
+         values (gen_random_uuid(), ?, ?, ?, ?, ?, 'fake_cal', 'meeting', now() - interval '400 days', now() - interval '399 days', 'Old Event'),
+                (gen_random_uuid(), ?, ?, ?, ?, ?, 'fake_cal', 'meeting', now(), now() + interval '1 hour', 'Current Event')`,
+        [tenantId, organizationId, expiredLinkId, activeConnId, userId, tenantId, organizationId, freshLinkId, activeConnId, userId],
+      )
+
+      const fake = new FakeCalendarProviderAdapter({ providerKey: 'fake_cal' })
+      const syncResult = await runInboundSync(
+        {
+          em: scopedOrm.em.fork(),
+          applyDeps: { em: scopedOrm.em.fork() } as never,
+          getAdapter: () => fake,
+          credentialsService: { resolveById: async () => ({ accessToken: 'tok' }), resolve: async () => ({ accessToken: 'tok' }) } as never,
+          enqueueWork: jest.fn(),
+        },
+        { connectionId: activeConnId, tenantId },
+      )
+      expect(syncResult.outcome).toBe('completed')
+
+      const remainingAfterRetention = await scopedOrm.em.fork().execute<Array<{ title: string }>>(
+        `select title from "${localSchema}".calendar_sync_external_events where connection_id = ?`,
+        [activeConnId],
+      )
+      expect(remainingAfterRetention).toEqual([{ title: 'Current Event' }])
+    } finally {
+      await scopedOrm.close(true)
+      await orm.em.execute(`drop schema if exists "${localSchema}" cascade`)
+    }
   })
 })

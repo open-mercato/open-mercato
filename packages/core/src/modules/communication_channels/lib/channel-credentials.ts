@@ -32,6 +32,11 @@ export type ChannelCredentialsService = {
     credentials: Record<string, unknown>,
     scope: ChannelCredentialsScope,
   ) => Promise<string>
+  deleteById?: (
+    rowId: string,
+    integrationId: string,
+    scope: ChannelCredentialsScope,
+  ) => Promise<boolean>
 }
 
 /**
