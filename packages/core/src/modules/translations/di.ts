@@ -10,7 +10,7 @@ import { translatableFields as entitiesFields } from '../entities/translations'
 import { translatableFields as resourcesFields } from '../resources/translations'
 import { registerDeletedTranslationHooks } from '@open-mercato/core/helpers/localization/deletedTranslations'
 import { deletedTranslationHooks } from './lib/deleted-translations'
-import { applyTranslationOverlays } from './lib/apply'
+import { applyTranslationOverlays, translationSearchSource } from './lib/apply'
 import { resolveLocaleFromRequest } from './lib/locale'
 import { resolveTenantSupportedLocales } from './lib/supported-locales'
 
@@ -29,7 +29,7 @@ export function register() {
   registerTranslatableFields(dictionaryFields)
   registerTranslatableFields(entitiesFields)
   registerTranslatableFields(resourcesFields)
-  registerTranslationOverlayPlugin(applyTranslationOverlays, resolveLocaleFromRequest)
+  registerTranslationOverlayPlugin(applyTranslationOverlays, resolveLocaleFromRequest, translationSearchSource)
 }
 
 defineProcessDiRegistrar((container: AppContainer) => registerProcessActivation(container, register), { legacy: register })

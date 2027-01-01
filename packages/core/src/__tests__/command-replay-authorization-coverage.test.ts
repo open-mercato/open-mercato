@@ -24,7 +24,7 @@ const ACL_CEILING = 0
 const CUSTOM_POLICY_CEILING = 6
 const CORE_PARITY_ALLOWLIST_CEILING = 14
 const NON_CORE_PARITY_ALLOWLIST_CEILING = 0
-const MULTI_ROUTE_OR_CEILING = 25
+const MULTI_ROUTE_OR_CEILING = 28
 const ROUTELESS_COMMAND_CEILING = 14
 const UNRESOLVED_API_COMMAND_BUS_DISPATCH_CEILING = 13
 
@@ -240,6 +240,27 @@ const MULTI_ROUTE_OR_ALLOWLIST: ReadonlyArray<[string, { reason: string; allowed
     {
       reason: 'Deprecated bridge reusing customers.interactions authorizeReplay to restrict customers.activities.manage to adapter:activity records',
       allowedGroups: [['customers.interactions.manage'], ['customers.activities.manage']],
+    },
+  ],
+  [
+    'customers.contact_points.create',
+    {
+      reason: 'Parent kind determines access. authorizeReplay locks the live parent and requires its matching view and manage features',
+      allowedGroups: [['customers.people.view', 'customers.people.manage'], ['customers.companies.view', 'customers.companies.manage']],
+    },
+  ],
+  [
+    'customers.contact_points.delete',
+    {
+      reason: 'Parent kind determines access. authorizeReplay locks the live parent and requires its matching view and manage features',
+      allowedGroups: [['customers.people.view', 'customers.people.manage'], ['customers.companies.view', 'customers.companies.manage']],
+    },
+  ],
+  [
+    'customers.contact_points.update',
+    {
+      reason: 'Parent kind determines access. authorizeReplay locks the live parent and requires its matching view and manage features',
+      allowedGroups: [['customers.people.view', 'customers.people.manage'], ['customers.companies.view', 'customers.companies.manage']],
     },
   ],
   [
@@ -734,6 +755,15 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
   ],
   'customers.companies.create': [
     { path: 'packages/core/src/modules/customers/inbox-actions.ts', kind: 'indirect-dispatcher' },
+  ],
+  'customers.contact_points.create': [
+    { path: 'packages/core/src/modules/customers/api/contact-points/route.ts', method: 'POST', kind: 'dynamic-route' },
+  ],
+  'customers.contact_points.delete': [
+    { path: 'packages/core/src/modules/customers/api/contact-points/route.ts', method: 'DELETE', kind: 'dynamic-route' },
+  ],
+  'customers.contact_points.update': [
+    { path: 'packages/core/src/modules/customers/api/contact-points/route.ts', method: 'PUT', kind: 'dynamic-route' },
   ],
   'customers.deals.create': [
     { path: 'packages/enterprise/src/modules/agent_orchestrator/lib/seeds.ts', kind: 'non-route' },

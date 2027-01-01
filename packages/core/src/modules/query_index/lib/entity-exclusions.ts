@@ -1,5 +1,6 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
+import { isQueryIndexExcludedEntityType } from './excluded-entity-types'
 
 /**
  * High-churn operational/log tables, append-only price history, M:N join tables, and
@@ -79,7 +80,7 @@ export function getExcludedQueryIndexEntities(): string[] {
 }
 
 export function isQueryIndexEntityExcluded(entityType: string): boolean {
-  return resolveExcludedQueryIndexEntitySet().has(entityType)
+  return isQueryIndexExcludedEntityType(entityType) || resolveExcludedQueryIndexEntitySet().has(entityType)
 }
 
 export function skipExcludedQueryIndexEntity(entityType: string): boolean {

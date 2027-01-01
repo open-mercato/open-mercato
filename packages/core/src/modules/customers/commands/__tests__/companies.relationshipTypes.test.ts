@@ -627,6 +627,18 @@ describe('company relationship type commands', () => {
     expect(store.rows.map(row => row.value)).toEqual(['supplier'])
   })
 
+  it('shares the refreshed company lock when a profile submits primary fields, health and relationship types together', async () => {
+    const { ctx, store, guard } = fixture(new CompanyStore().seed(partner), originalVersion)
+    const result = await update.execute({
+      id: companyId, primaryEmail: null, relationshipType: ['supplier'], relationshipHealth: ' Monitor ',
+    }, ctx)
+    expect(store.entity).toMatchObject({ relationshipHealth: 'Monitor', relationshipHealthHash: hashForLookup('Monitor') })
+    expect(store.trace.filter(step => step === 'company lock')).toHaveLength(1)
+    expect(guard).toHaveBeenCalledTimes(1)
+    expect(guard).toHaveBeenCalledWith(expect.objectContaining({ current: originalVersion }))
+    expect(result.relationshipTypes).toMatchObject({ before: [partner], after: [{ value: 'supplier' }], changed: true })
+  })
+
   it.each(['accept_mine', 'merged'])('rechecks the reviewed company version under lock for %s and rejects a later write', async (resolution) => {
     const { ctx, store, guard, services } = fixture(new CompanyStore().seed(), originalVersion)
     const reviewed = new Date('2026-02-01T00:00:00.000Z')

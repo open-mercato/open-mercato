@@ -103,7 +103,7 @@ describe('create activity type dictionary entry', () => {
     })
 
     expect(find).toHaveBeenNthCalledWith(1, em, CustomerDictionaryEntry, { id: row.id, ...scope }, {}, scope)
-    expect(find).toHaveBeenNthCalledWith(2, em, CustomerDictionaryEntry, { id: row.id, ...scope }, {}, scope)
+    expect(find).toHaveBeenNthCalledWith(2, em, CustomerDictionaryEntry, { id: row.id, ...scope }, { refresh: true }, scope)
     expect(em.nativeDelete).toHaveBeenCalledWith(CustomerDictionaryEntry, { id: row.id, ...scope })
   })
 

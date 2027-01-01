@@ -1,6 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   CustomerAddress,
+  CustomerContactPoint,
   CustomerDeal,
   CustomerDealCompanyLink,
   CustomerDealLineCreateReceipt,
@@ -10,6 +12,11 @@ import {
   CustomerPersonProfile,
 } from '../../data/entities'
 import { createCustomersPrivacyHandler } from '../privacy'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => {
+  const actual = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/find')>('@open-mercato/shared/lib/encryption/find')
+  return { ...actual, findWithDecryption: jest.fn(actual.findWithDecryption) }
+})
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -59,6 +66,7 @@ function makeCustomersEm(options: {
 
   const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
     if (entity === CustomerPersonProfile) return [profile]
+    if (entity === CustomerContactPoint) return [{ id: 'point-1' }, { id: 'point-2' }]
     if (entity === CustomerAddress) return [{ id: 'addr-1' }]
     if (entity === CustomerDealCompanyLink && options.hasSharedDeal) return [{ deal: DEAL_SHARED_ID }]
     if (entity === CustomerDealPersonLink) {
@@ -94,12 +102,12 @@ function makeCustomersEm(options: {
     transactional: jest.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
   }
   em.fork.mockReturnValue(em)
-  return { em: em as unknown as EntityManager, person, profile, soleDeal, dealLine, find, nativeDelete, flush }
+  return { em: em as unknown as EntityManager, tx, person, profile, soleDeal, dealLine, find, nativeDelete, flush }
 }
 
 describe('customersPrivacyHandler.eraseSubject', () => {
   it('anonymizes person, profile, and sole deal in place while hard-deleting addresses', async () => {
-    const { em, person, profile, soleDeal, nativeDelete, flush } = makeCustomersEm({ hasSoleDeal: true })
+    const { em, tx, person, profile, soleDeal, nativeDelete, flush } = makeCustomersEm({ hasSoleDeal: true })
     const handler = createCustomersPrivacyHandler(em)
 
     const dryRun = await handler.eraseSubject!(
@@ -107,7 +115,8 @@ describe('customersPrivacyHandler.eraseSubject', () => {
       { dryRun: true, mode: 'anonymize' },
     )
     expect(dryRun.blockers).toEqual([])
-    expect(dryRun.deleted).toBe(1) // address
+    expect(dryRun.deleted).toBe(3)
+    expect(dryRun.tableBreakdown).toContainEqual({ table: 'customer_contact_points', action: 'delete', count: 2 })
     expect(dryRun.anonymized).toBe(3) // person + profile + sole deal
     expect(nativeDelete).not.toHaveBeenCalled()
     expect(person.relationshipHealth).toBe('at_risk')
@@ -119,7 +128,19 @@ describe('customersPrivacyHandler.eraseSubject', () => {
     )
     expect(applied.blockers).toEqual([])
     expect(applied.anonymized).toBe(3)
-    expect(applied.deleted).toBe(1)
+    expect(applied.deleted).toBe(3)
+    expect(applied.deletedRefs).toEqual(dryRun.deletedRefs)
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    for (const owner of [em, tx]) {
+      expect(findWithDecryption).toHaveBeenCalledWith(
+        owner, CustomerContactPoint, { entity: PERSON_ID, ...scope },
+        { fields: ['id'], orderBy: { id: 'asc' } }, scope,
+      )
+    }
+    expect(applied.touched).toEqual(expect.arrayContaining(['point-1', 'point-2'].map((recordId) => ({
+      entityType: 'customers:customer_contact_point', recordId, organizationId: ORG_ID,
+    }))))
+    expect(nativeDelete).toHaveBeenCalledWith(CustomerContactPoint, { entity: PERSON_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
     expect(applied.anonymizedRefs).toEqual(
       expect.arrayContaining([
         { entityType: 'customers:customer_entity', recordId: PERSON_ID, organizationId: ORG_ID },

@@ -4,7 +4,7 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { acceptanceEndpoint, accountSnapshot, expectRecordPreserved, invitationEndpoint, invitationSnapshot } from './fixtures/invitationCompany'
-import { expectGenericRefusal, fillInvitation, openInvitation, signInStaff, submitInvitation, test, waitForPortalDashboard } from './fixtures/invitationCompanyBrowser'
+import { expectGenericRefusal, fillInvitation, openInvitation, openPortalAccountTab, signInStaff, submitInvitation, test, waitForPortalDashboard } from './fixtures/invitationCompanyBrowser'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'portal', 'customer_accounts'] }
 
@@ -14,7 +14,7 @@ test('a view-only staff actor has no invite action and direct denial preserves a
   const accountsBefore = await accountSnapshot(fixture)
   await signInStaff(page, fixture, 2)
   await page.goto(`/backend/customers/people-v2/${fixture.personId}`)
-  await page.getByRole('tab', { name: 'Portal account', exact: true }).click()
+  await openPortalAccountTab(page)
   await expect(page.getByText('Invitation pending', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: /Invite to Portal|Send Invitation|Resend invitation|Cancel invitation/ })).toHaveCount(0)
   for (let attempt = 0; attempt < 2; attempt += 1) {

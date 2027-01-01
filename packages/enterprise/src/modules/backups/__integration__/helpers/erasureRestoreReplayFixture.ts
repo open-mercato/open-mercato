@@ -55,6 +55,7 @@ import {
   CustomerAddress,
   CustomerComment,
   CustomerCompanyProfile,
+  CustomerContactPoint,
   CustomerDeal,
   CustomerDealCompanyLink,
   CustomerDealPersonLink,
@@ -142,6 +143,7 @@ const REPLAY_FIXTURE_ENTITIES = [
   CustomerPersonProfile,
   CustomerCompanyProfile,
   CustomerAddress,
+  CustomerContactPoint,
   CustomerComment,
   CustomerActivity,
   CustomerInteraction,
@@ -209,6 +211,7 @@ const REPLAY_FIXTURE_ENTITY_IDS = {
     customer_person_profile: 'customers:customer_person_profile',
     customer_company_profile: 'customers:customer_company_profile',
     customer_address: 'customers:customer_address',
+    customer_contact_point: 'customers:customer_contact_point',
     customer_comment: 'customers:customer_comment',
     customer_activity: 'customers:customer_activity',
     customer_interaction: 'customers:customer_interaction',
@@ -389,6 +392,7 @@ export type IsolatedBackupRestoreReplayEvidence = {
   }
   preReplayResurrection: {
     deletePersonPresent: boolean
+    restoredContactPointCount: number
     deleteUserPresent: boolean
     deletePortalUserPresent: boolean
     deleteConsentIpIntact: boolean
@@ -406,6 +410,7 @@ export type IsolatedBackupRestoreReplayEvidence = {
   postReplayVerification: {
     publicSchemaResidueHits: PublicSchemaResidueHit[]
     deletePersonCount: number
+    remainingContactPointCount: number
     deleteUserCount: number
     deletePortalUserCount: number
     deleteCustomFieldsCount: number
@@ -810,6 +815,10 @@ async function seedSyntheticMultiTenantDataset(em: EntityManager): Promise<Synth
     addressLine1: delAddressMarker,
     isPrimary: true,
   })
+  const delContact = em.create(CustomerContactPoint, {
+    id: randomUUID(), entity: delPerson, organizationId: orgAId, tenantId: tenantAId,
+    kind: 'email', value: delEmail, normalizedValue: delEmail, isPrimary: true,
+  })
   const delComment = em.create(CustomerComment, {
     id: randomUUID(),
     organizationId: orgAId,
@@ -981,6 +990,10 @@ async function seedSyntheticMultiTenantDataset(em: EntityManager): Promise<Synth
     entity: anonPerson,
     addressLine1: anonAddressMarker,
     isPrimary: true,
+  })
+  const anonContact = em.create(CustomerContactPoint, {
+    id: randomUUID(), entity: anonPerson, organizationId: orgAId, tenantId: tenantAId,
+    kind: 'email', value: anonEmail, normalizedValue: anonEmail, isPrimary: true,
   })
   const anonActionLogId = randomUUID()
   const anonActionLog = em.create(ActionLog, {
@@ -1187,6 +1200,7 @@ async function seedSyntheticMultiTenantDataset(em: EntityManager): Promise<Synth
     delPerson,
     delPersonProfile,
     delAddress,
+    delContact,
     delComment,
     delPortalUser,
     delPortalSession,
@@ -1200,6 +1214,7 @@ async function seedSyntheticMultiTenantDataset(em: EntityManager): Promise<Synth
     anonPerson,
     anonPersonProfile,
     anonAddress,
+    anonContact,
     anonActionLog,
     anonEntityIndex,
     controlAPerson,
@@ -1926,7 +1941,14 @@ export async function runIsolatedBackupRestoreErasureReplayVerification(): Promi
     })
     await restoreClient.connect()
 
+    const countRestoredContacts = async (client: Client) => (
+      await client.query<{ count: number }>(
+        'SELECT count(*)::int AS count FROM customer_contact_points WHERE tenant_id = $1 AND organization_id = $2 AND entity_id IN ($3, $4)',
+        [seeded.tenantA.tenantId, seeded.tenantA.orgId, seeded.tenantA.deleteSubject.personId, seeded.tenantA.anonymizeSubject.personId],
+      )
+    ).rows[0]?.count ?? -1
     const preReplayResurrection = {
+      restoredContactPointCount: await countRestoredContacts(restoreClient),
       deletePersonPresent:
         (
           await restoreClient.query<{ count: number }>(
@@ -2311,6 +2333,7 @@ export async function runIsolatedBackupRestoreErasureReplayVerification(): Promi
       postReplayVerification: {
         publicSchemaResidueHits,
         deletePersonCount,
+        remainingContactPointCount: await countRestoredContacts(restoreClient),
         deleteUserCount,
         deletePortalUserCount,
         deleteCustomFieldsCount,

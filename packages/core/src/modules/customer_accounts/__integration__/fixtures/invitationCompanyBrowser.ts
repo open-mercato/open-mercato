@@ -35,13 +35,26 @@ export async function signInStaff(page: Page, fixture: InvitationCompanyFixture,
   await acknowledgeGlobalNotices(page, origin)
 }
 
+export async function openPortalAccountTab(page: Page) {
+  const portalTab = page.getByRole('tab', { name: 'Portal account', exact: true })
+  const menuItem = page.getByRole('menuitem', { name: 'Portal account', exact: true })
+  await expect(page.getByTestId('detail-tabs-row')).toHaveAttribute('aria-busy', 'false', { timeout: 10_000 })
+  await expect(async () => {
+    if (await portalTab.isVisible()) {
+      await portalTab.click({ timeout: 2_000 })
+    } else {
+      if (!(await menuItem.isVisible())) await page.getByTestId('detail-tabs-more').click({ timeout: 2_000 })
+      await menuItem.click({ timeout: 2_000 })
+    }
+    await expect(portalTab).toHaveAttribute('aria-selected', 'true', { timeout: 2_000 })
+  }).toPass({ timeout: 10_000 })
+}
+
 export async function inviteThroughPersonCard(page: Page, fixture: InvitationCompanyFixture) {
   await signInStaff(page, fixture)
   await page.goto(`/backend/customers/people-v2/${fixture.personId}`, { waitUntil: 'domcontentloaded' })
-  const portalTab = page.getByRole('tab', { name: 'Portal account', exact: true })
+  await openPortalAccountTab(page)
   const inviteButton = page.getByRole('button', { name: 'Invite to Portal', exact: true })
-  await expect(portalTab).toBeVisible({ timeout: 10_000 })
-  await portalTab.click()
   await expect(inviteButton).toBeVisible({ timeout: 10_000 })
   await inviteButton.click()
   await expect(page.getByRole('textbox', { name: 'Email', exact: true })).toHaveValue(fixture.email, { timeout: 10_000 })

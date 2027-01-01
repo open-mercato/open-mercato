@@ -412,10 +412,14 @@ async function loadImportCustomFieldDefinitions(
   return byKey
 }
 
-function buildCommandContext(container: Container, scope: TenantScope): CommandRuntimeContext {
+function buildCommandContext(
+  container: Container,
+  scope: TenantScope,
+  auth: NonNullable<CommandRuntimeContext['auth']>,
+): CommandRuntimeContext {
   return {
     container,
-    auth: null,
+    auth,
     organizationScope: {
       selectedId: scope.organizationId,
       filterIds: [scope.organizationId],
@@ -1178,7 +1182,7 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = requireRunInput({
       const document = await parseCsvStreamMetadata(source.openStream())
       const resolvedMapping = assertResolvedSyncExcelMapping(document.headers, input.mapping as SyncExcelDataMapping)
       const startOffset = cursor?.uploadId === upload.id ? cursor.offset : 0
-      const commandContext = buildCommandContext(container, input.scope)
+      const commandContext = buildCommandContext(container, input.scope, auth)
       const customFieldDefinitions = await loadImportCustomFieldDefinitions(em, input.scope)
       const emailDedupeIndex = await buildEmailDedupeIndex({
         em,

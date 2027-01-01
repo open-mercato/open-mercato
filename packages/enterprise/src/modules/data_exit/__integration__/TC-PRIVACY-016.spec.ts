@@ -371,6 +371,7 @@ test('TC-PRIVACY-016: schema-wide residue scan enforces exact retained-row and J
     cleanup.unshift(() =>
       withClient(async (client) => {
         await client.query('delete from customer_addresses where entity_id = $1', [personId])
+        await client.query('delete from customer_contact_points where entity_id = $1 and organization_id = $2 and tenant_id = $3', [personId, org.id, org.tenantId])
         await client.query('delete from customer_people where entity_id = $1', [personId])
         await client.query('delete from customer_entities where id = $1', [personId])
       }),

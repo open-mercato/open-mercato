@@ -50,6 +50,7 @@ test('TC-BACKUPS-ERASURE-REPLAY-001: isolated backup restore replays post-backup
   // 3. Negative control: pre-erasure values were resurrected in the isolated restore DB before replay
   expect(evidence.preReplayResurrection).toEqual({
     deletePersonPresent: true,
+    restoredContactPointCount: 2,
     deleteUserPresent: true,
     deletePortalUserPresent: true,
     deleteConsentIpIntact: true,
@@ -82,6 +83,7 @@ test('TC-BACKUPS-ERASURE-REPLAY-001: isolated backup restore replays post-backup
   expect(evidence.postReplayVerification.publicSchemaResidueHits).toEqual([])
   expect(evidence.postReplayVerification).toMatchObject({
     deletePersonCount: 0,
+    remainingContactPointCount: 0,
     deleteUserCount: 0,
     deletePortalUserCount: 0,
     deleteCustomFieldsCount: 0,
