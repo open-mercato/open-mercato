@@ -1,6 +1,10 @@
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { conflict, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  isExplicitlyEmptyOrganizationScope,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import { conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { withRequiredFeatures } from '@open-mercato/core/modules/wms/commands/featureGuard'
@@ -8,13 +12,55 @@ import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/core/m
 import { invalidateWmsInventoryEnricherCache } from '@open-mercato/core/modules/wms/lib/invalidateInventoryEnricherCache'
 import {
   reRunReservationInputSchema,
-  resolveAssignmentFeatureScope,
   type ReRunReservationInput,
 } from '@open-mercato/core/modules/wms/commands/sales-order-assignment'
+import {
+  isOrganizationAllowedByScope,
+  normalizeScopeId,
+  throwIfSelectionRejected,
+} from '../lib/authorizedOrgScope'
 import { rerunOrderReservations } from '../lib/salesOrderInventoryAutomation'
 import type { ReservationStatus } from '../lib/orderStockDemand'
 
 type RerunResult = { ok: boolean; status: ReservationStatus; unitMismatch: boolean }
+
+async function resolveRerunReservationFeatureScope(
+  input: { tenantId?: string | null; organizationId?: string | null },
+  ctx: CommandRuntimeContext,
+) {
+  const scope = ctx.organizationScope
+  if (ctx.auth && scope) {
+    await throwIfSelectionRejected(scope, ctx.request)
+    if (isExplicitlyEmptyOrganizationScope(scope)) {
+      throw forbidden()
+    }
+  }
+  const tenantId =
+    normalizeScopeId(input?.tenantId)
+    ?? normalizeScopeId(scope?.tenantId)
+    ?? normalizeScopeId(ctx.auth?.tenantId)
+  const organizationId =
+    normalizeScopeId(input?.organizationId)
+    ?? normalizeScopeId(ctx.selectedOrganizationId)
+    ?? (scope ? null : normalizeScopeId(ctx.auth?.orgId))
+  if (ctx.auth) {
+    if (tenantId) ensureTenantScope(ctx, tenantId)
+    if (scope) {
+      if (!organizationId) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(400, {
+          error: translate('api.errors.organizationRequired', 'Organization context is required'),
+          code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+        })
+      }
+      if (!isOrganizationAllowedByScope(scope, organizationId)) {
+        throw forbidden()
+      }
+    }
+    if (organizationId) ensureOrganizationScope(ctx, organizationId)
+  }
+  return { tenantId, organizationId }
+}
 
 const reRunReservationHandler: CommandHandler<ReRunReservationInput, RerunResult> = {
   id: 'wms.sales-order.re-run-reservation',
@@ -54,10 +100,10 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, RerunResult
       actionLabel: translate('wms.audit.salesOrder.reRunReservation', 'Re-run reservation for order'),
       resourceKind: 'wms.sales_order_reservation',
       resourceId: input?.salesOrderId ?? null,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? (ctx.organizationScope ? null : ctx.auth?.orgId ?? null),
     }
   },
 }
 
-registerCommand(withRequiredFeatures(reRunReservationHandler, [['wms.manage_reservations']], resolveAssignmentFeatureScope))
+registerCommand(withRequiredFeatures(reRunReservationHandler, [['wms.manage_reservations']], resolveRerunReservationFeatureScope))
