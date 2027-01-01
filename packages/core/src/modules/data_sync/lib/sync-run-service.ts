@@ -75,6 +75,20 @@ async function findRunningOverlap(
   return run ?? null
 }
 
+export async function lockAndFindRunningOverlap(
+  tx: EntityManager,
+  integrationId: string,
+  entityType: string,
+  direction: SyncRun['direction'],
+  scope: SyncScope,
+): Promise<SyncRun | null> {
+  const lockKey = `data_sync:run:${JSON.stringify([
+    scope.tenantId.toLowerCase(), scope.organizationId.toLowerCase(), integrationId, entityType, direction,
+  ])}`
+  await tx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [lockKey])
+  return findRunningOverlap(tx, integrationId, entityType, direction, scope)
+}
+
 export type CursorCommitOptions = {
   /**
    * Mirror the committed cursor into the shared `sync_cursors` row. Defaults to
@@ -171,16 +185,12 @@ export function createSyncRunService(em: EntityManager) {
       deferAfterCommit: (callback: () => void | Promise<void>) => void,
     ) => Promise<string | null>): Promise<SyncRun> {
       const { integrationId, entityType, direction } = input
-      const lockKey = `data_sync:run:${JSON.stringify([
-        scope.tenantId.toLowerCase(), scope.organizationId.toLowerCase(), integrationId, entityType, direction,
-      ])}`
       const afterCommitCallbacks: Array<() => void | Promise<void>> = []
       const deferAfterCommit = (callback: () => void | Promise<void>) => {
         afterCommitCallbacks.push(callback)
       }
       const row = await em.transactional(async (tx) => {
-        await tx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [lockKey])
-        const activeRun = await findRunningOverlap(tx, integrationId, entityType, direction, scope)
+        const activeRun = await lockAndFindRunningOverlap(tx, integrationId, entityType, direction, scope)
         if (activeRun) throw new SyncRunOverlapError(activeRun.id)
 
         let resolvedCursor = input.cursor ?? null
@@ -309,9 +319,7 @@ export function createSyncRunService(em: EntityManager) {
     ): Promise<SyncRun | null> {
       const allowedStatuses: SyncRun['status'][] = status === 'running'
         ? ['pending', 'running']
-        : status === 'paused'
-          ? ['pending', 'running', 'paused']
-          : ['pending', 'running', 'paused', status]
+        : ['pending', 'running', 'paused']
       const updated = await em.nativeUpdate(
         SyncRun,
         {
@@ -339,6 +347,7 @@ export function createSyncRunService(em: EntityManager) {
       if (row && typeof em.refresh === 'function') {
         await em.refresh(row)
       }
+      if (updated === 0 && row?.status === status) return null
       return row
     },
 

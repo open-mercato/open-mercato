@@ -56,6 +56,7 @@ SINGLE='x'
       PORT: '3000',
       APP_URL: 'https://example.up.railway.app',
       CUSTOM_SETTING: 'enabled',
+      OM_AI_MODEL: 'gpt-5.4-mini',
       OM_MCP_MUTATION_MODE: 'approval',
     })
     expect(variables.RAILWAY_API_TOKEN).toBeUndefined()

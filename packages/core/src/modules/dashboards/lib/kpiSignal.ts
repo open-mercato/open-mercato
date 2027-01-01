@@ -80,7 +80,7 @@ function calendarDay(date: Date): Date {
 export function resolveSeriesWindow(request: WidgetDataRequest, { weekStartsOn, now }: SeriesCalendar = {}): SeriesWindow | null {
   const granularity = request.groupBy?.granularity
   const dateRange = request.dateRange
-  if (!granularity || !dateRange) return null
+  if (!granularity || !dateRange || request.groupBy?.field !== dateRange.field) return null
   if ('preset' in dateRange) {
     const range = resolveDateRange(dateRange.preset, now, { weekStartsOn })
     return {

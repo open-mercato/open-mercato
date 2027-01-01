@@ -1,8 +1,10 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { emitOrganizationScopeChanged, getCurrentOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { readApiResultOrThrow, readScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import DateLocaleSettingsPage from '../page'
 
@@ -137,6 +139,53 @@ describe('Date locale settings page permissions and errors', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
     expect(await screen.findByTestId('date-locale-preview')).toBeVisible()
     expect(readApiResultOrThrow).toHaveBeenCalledTimes(2)
+  })
+
+  it('sends version zero only until the first successful save', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    const versions: string[] = []
+    const updatedAt = '2026-11-02T09:00:00.000Z'
+    const save = async () => {
+      versions.push(readScopedApiRequestHeaders()[OPTIMISTIC_LOCK_HEADER_NAME])
+      return { ok: true, result: { ...payload, updatedAt } } as Awaited<ReturnType<typeof updateCrud>>
+    }
+    jest.mocked(updateCrud).mockImplementationOnce(save).mockImplementationOnce(save)
+    renderWithProviders(<DateLocaleSettingsPage />)
+    const submit = (await screen.findAllByRole('button', { name: /Save settings/ }))[0]
+    fireEvent.click(submit)
+    await waitFor(() => expect(submit).not.toBeInTheDocument())
+    fireEvent.click(screen.getAllByRole('button', { name: /Save settings/ })[0])
+    await waitFor(() => expect(versions).toEqual([OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION, updatedAt]))
+  })
+
+  it('ignores a delayed save from the previous tenant after switching scope', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    const originalScope = getCurrentOrganizationScope()
+    const settings = { ...payload.settings, dateFormat: 'd MMMM yyyy', timeZone: 'UTC' }
+    const previous = { ...payload, settings: { ...settings, locale: 'it-IT' }, updatedAt: '2026-11-02T09:00:00.000Z' }
+    const current = { ...payload, settings: { ...settings, locale: 'fr-FR' }, updatedAt: '2026-11-02T10:00:00.000Z' }
+    jest.mocked(readApiResultOrThrow).mockResolvedValueOnce(previous).mockResolvedValueOnce(current)
+    let finishSave!: () => void
+    const pending = new Promise<void>((resolve) => { finishSave = resolve })
+    jest.mocked(updateCrud).mockClear().mockImplementationOnce(async () => {
+      await pending
+      return { ok: true, result: { ...previous, updatedAt: '2026-11-02T11:00:00.000Z' } } as Awaited<ReturnType<typeof updateCrud>>
+    })
+    const view = renderWithProviders(<DateLocaleSettingsPage />)
+    try {
+      expect(await screen.findByText('31 dicembre 2026')).toBeVisible()
+      fireEvent.click(screen.getAllByRole('button', { name: /Save settings/ })[0])
+      await waitFor(() => expect(updateCrud).toHaveBeenCalledTimes(1))
+      await act(async () => emitOrganizationScopeChanged({ tenantId: 'other-tenant', organizationId: null }))
+      expect(await screen.findByText('31 décembre 2026')).toBeVisible()
+      await act(async () => finishSave())
+      expect(screen.queryByText('31 dicembre 2026')).not.toBeInTheDocument()
+      expect(screen.getByText('31 décembre 2026')).toBeVisible()
+    } finally {
+      finishSave()
+      view.unmount()
+      emitOrganizationScopeChanged(originalScope)
+    }
   })
 
   it('saves on Ctrl+Enter and Meta+Enter from select and time zone fields', async () => {

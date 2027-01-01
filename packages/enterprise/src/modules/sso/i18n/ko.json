@@ -21,6 +21,7 @@
   "settings.sections.auth": "인증",
   "sso.admin.action.activate": "활성화",
   "sso.admin.action.deactivate": "비활성화",
+  "sso.admin.action.retry": "다시 시도",
   "sso.admin.action.test": "디스커버리 확인",
   "sso.admin.activated": "SSO 구성이 활성화되었습니다",
   "sso.admin.activity.empty": "아직 SSO 로그인 활동이 없습니다. 사용자가 SSO로 로그인을 시작하면 여기에 활동이 표시됩니다.",

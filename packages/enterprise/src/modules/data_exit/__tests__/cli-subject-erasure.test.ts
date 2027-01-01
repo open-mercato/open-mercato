@@ -240,7 +240,7 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
   })
 })
 
-describe('subject-erase execution', () => {
+describe('Data Exit CLI execution', () => {
   const tenantId = '00000000-0000-4000-8000-000000000001'
   const actorId = '00000000-0000-4000-8000-000000000010'
   const personId = '00000000-0000-4000-8000-000000000101'
@@ -274,6 +274,20 @@ describe('subject-erase execution', () => {
   afterEach(() => {
     process.exitCode = previousExitCode
     jest.restoreAllMocks()
+  })
+
+  it.each([
+    ['incomplete', 'incomplete'],
+    ['failed', 'failed, resumable'],
+    ['cancelled', 'cancelled, resumable'],
+  ] as const)('reports only standalone resume capability for a %s subject export', async (status, expected) => {
+    const run = { id: runId, tenantId, kind: 'subject', status, mode: 'plain', resumable: true }
+    const em = { fork: () => ({ findOne: async () => run, find: async () => [] }) }
+    jest.mocked(containerModule.createRequestContainer).mockResolvedValue(
+      { resolve: () => em } as unknown as Awaited<ReturnType<typeof containerModule.createRequestContainer>>,
+    )
+    await cli.find((entry) => entry.command === 'status')!.run([runId])
+    expect(console.log).toHaveBeenCalledWith(`Run ${runId}: ${expected}`)
   })
 
   it('refuses submission without an operator before calling the service', async () => {

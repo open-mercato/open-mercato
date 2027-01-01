@@ -4,6 +4,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { GalleryShell } from '../components/GalleryShell'
+import { galleryFamilies } from '../registry'
 import type { GalleryEntry } from '../types'
 
 const mockSearchParams = new URLSearchParams('family=buttons&entry=button')
@@ -69,6 +70,8 @@ function mountGallery() {
     'design_system.portal.nav.components': 'Components',
     'design_system.portal.browse': 'Browse components',
     'design_system.gallery.backToNamedFamily': 'Back to {family}',
+    'design_system.gallery.loadFailed': 'Could not load this family',
+    'design_system.gallery.retry': 'Retry',
   }}><GalleryShell /></I18nProvider>, {
     wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
   })
@@ -80,6 +83,31 @@ beforeAll(() => {
 })
 
 describe('native gallery search navigation', () => {
+  it('keeps partial search results and retries a failed import without clearing the query', async () => {
+    mockSearchParams.delete('entry')
+    const family = galleryFamilies.find((item) => item.id === 'inputs')!
+    const load = jest.spyOn(family, 'load').mockRejectedValueOnce(new Error('offline'))
+    try {
+      mountGallery()
+      await screen.findByText('Live specimen')
+      const search = screen.getByRole('searchbox', { name: 'Search components…' })
+      fireEvent.change(search, { target: { value: 'input' } })
+      expect(await screen.findByText('Inputs — Could not load this family')).toBeVisible()
+      expect(screen.queryByText('No components match your search')).toBeNull()
+      fireEvent.change(search, { target: { value: 'button' } })
+      expect(screen.getByRole('heading', { name: 'Button' })).toBeVisible()
+      expect(screen.getByText('Inputs — Could not load this family')).toBeVisible()
+      fireEvent.change(search, { target: { value: 'input' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(await screen.findByRole('heading', { name: 'Input' })).toBeVisible()
+      expect(search).toHaveValue('input')
+      expect(load).toHaveBeenCalledTimes(2)
+    } finally {
+      load.mockRestore()
+      mockSearchParams.set('entry', 'button')
+    }
+  })
+
   it('opens style agents as one sidebar destination without component search or duplicate studio on home', async () => {
     mockSearchParams.delete('family')
     mockSearchParams.delete('entry')

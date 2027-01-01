@@ -117,7 +117,7 @@ export function computeRailwayVariables(input: {
     NEXT_TELEMETRY_DISABLED: '1',
     PORT: '3000',
     OM_AI_PROVIDER: input.env.OM_AI_PROVIDER || 'openai',
-    OM_AI_MODEL: input.env.OM_AI_MODEL || 'gpt-5-mini',
+    OM_AI_MODEL: input.env.OM_AI_MODEL || 'gpt-5.4-mini',
     OM_MCP_MUTATION_MODE: input.env.OM_MCP_MUTATION_MODE || 'approval',
     QUEUE_STRATEGY: 'async',
     NEXT_PUBLIC_QUEUE_STRATEGY: 'async',

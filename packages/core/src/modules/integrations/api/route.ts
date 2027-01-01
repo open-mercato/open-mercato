@@ -82,105 +82,64 @@ export async function GET(req: Request) {
   const scope = { organizationId, tenantId: auth.tenantId as string }
   const searchNeedle = query.q?.trim().toLowerCase() ?? ''
 
-  type ListRow = {
-    id: string
-    title: string
-    description: string | null
-    category: string | null
-    tags: string[]
-    hub: string | null
-    providerKey: string | null
-    bundleId: string | null
-    author: string | null
-    company: string | null
-    version: string | null
+  const definitions = getAllIntegrations().filter((definition) =>
+    matchesSearchQuery(definition, searchNeedle)
+    && (!query.category || definition.category === query.category)
+    && (!query.bundleId || definition.bundleId === query.bundleId),
+  )
+  const states = stateService.resolveStates
+    ? await stateService.resolveStates(definitions.map(({ id }) => id), scope)
+    : new Map(await Promise.all(definitions.map(async ({ id }) => [id, await stateService.resolveState(id, scope)] as const)))
+  const candidates = definitions.map((definition) => {
+    const state = states.get(definition.id)!
+    return {
+      ...definition,
+      isEnabled: state.isEnabled,
+      state,
+      sortEnabledAtMs: state.enabledAt?.getTime() ?? 0,
+      sortTitle: definition.title.toLowerCase(),
+      sortCategory: (definition.category ?? '').toLowerCase(),
+    }
+  }).filter((row) => query.isEnabled === undefined || row.isEnabled === query.isEnabled)
+
+  type Candidate = typeof candidates[number]
+  type Health = {
     hasCredentials: boolean
     credentialsStatus?: IntegrationCredentialsStatus
-    isEnabled: boolean
-    apiVersion: string | null
     healthStatus: IntegrationHealthDisplayStatus
-    lastHealthCheckedAt: string | null
-    lastHealthLatencyMs: number | null
-    enabledAt: string | null
-    stateUpdatedAt: string | null
-    sortEnabledAtMs: number
-    sortTitle: string
-    sortCategory: string
   }
 
-  const baseRows: ListRow[] = await Promise.all(
-    getAllIntegrations().map(async (integration) => {
+  async function loadHealth(rows: Candidate[]) {
+    const credentials = await credentialsService.resolveForList?.(rows.map(({ id }) => id), scope)
+    const details = new Map<string, Health>()
+    await Promise.all(rows.map(async ({ id, state }) => {
       let credentialsStatus: IntegrationCredentialsStatus | undefined
-      const [resolvedCredentials, state] = await Promise.all([
-        credentialsService.resolve(integration.id, scope).catch((err) => {
-          const status = resolveCredentialsStatusFromError(err)
-          if (!status) throw err
-          credentialsStatus = status
-          return null
-        }),
-        stateService.resolveState(integration.id, scope),
-      ])
-
-      const hasCredentials =
-        resolvedCredentials != null && Object.keys(resolvedCredentials).length > 0
-      const healthConfig = getEffectiveHealthCheckConfig(integration.id)
-      const hasHealthCheck = Boolean(healthConfig?.service)
-      const healthStatus = deriveIntegrationHealthStatus({
-        hasHealthCheck,
-        hasCredentials: await hasHealthCheckCredentials(container, healthConfig, scope, resolvedCredentials),
-        lastHealthStatus: state.lastHealthStatus,
-        lastHealthCheckedAt: state.lastHealthCheckedAt,
+      const resolved = await (credentials?.get(id) ?? credentialsService.resolve(id, scope)).catch((error) => {
+        credentialsStatus = resolveCredentialsStatusFromError(error) ?? undefined
+        if (!credentialsStatus) throw error
+        return null
       })
-
-      const enabledAtMs = state.enabledAt?.getTime() ?? 0
-
-      return {
-        id: integration.id,
-        title: integration.title,
-        description: integration.description ?? null,
-        category: integration.category ?? null,
-        tags: integration.tags ?? [],
-        hub: integration.hub ?? null,
-        providerKey: integration.providerKey ?? null,
-        bundleId: integration.bundleId ?? null,
-        author: integration.author ?? null,
-        company: integration.company ?? null,
-        version: integration.version ?? null,
-        hasCredentials,
+      const config = getEffectiveHealthCheckConfig(id)
+      details.set(id, {
+        hasCredentials: resolved != null && Object.keys(resolved).length > 0,
         credentialsStatus,
-        isEnabled: state.isEnabled,
-        apiVersion: state.apiVersion,
-        healthStatus,
-        lastHealthCheckedAt: state.lastHealthCheckedAt?.toISOString() ?? null,
-        lastHealthLatencyMs: state.lastHealthLatencyMs,
-        enabledAt: state.enabledAt?.toISOString() ?? null,
-        stateUpdatedAt: state.updatedAt?.toISOString() ?? null,
-        sortEnabledAtMs: enabledAtMs,
-        sortTitle: integration.title.toLowerCase(),
-        sortCategory: (integration.category ?? '').toLowerCase(),
-      }
-    }),
-  )
-
-  let filtered = baseRows.filter((row) => matchesSearchQuery(
-    { title: row.title, description: row.description ?? undefined, tags: row.tags },
-    searchNeedle,
-  ))
-
-  if (query.category) {
-    filtered = filtered.filter((row) => row.category === query.category)
-  }
-  if (query.bundleId) {
-    filtered = filtered.filter((row) => row.bundleId === query.bundleId)
-  }
-  if (query.isEnabled !== undefined) {
-    filtered = filtered.filter((row) => row.isEnabled === query.isEnabled)
-  }
-  if (query.healthStatus) {
-    filtered = filtered.filter((row) => row.healthStatus === query.healthStatus)
+        healthStatus: deriveIntegrationHealthStatus({
+          hasHealthCheck: Boolean(config?.service),
+          hasCredentials: await hasHealthCheckCredentials(container, config, scope, resolved),
+          lastHealthStatus: state.lastHealthStatus,
+          lastHealthCheckedAt: state.lastHealthCheckedAt,
+        }),
+      })
+    }))
+    return details
   }
 
   const sortKey = query.sort ?? 'title'
+  const health = query.healthStatus || sortKey === 'healthStatus' ? await loadHealth(candidates) : null
+  const filtered = query.healthStatus
+    ? candidates.filter(({ id }) => health?.get(id)?.healthStatus === query.healthStatus)
+    : candidates
+
   const orderSign = query.order === 'desc' ? -1 : 1
 
   const sorted = [...filtered].sort((rowA, rowB) => {
@@ -193,8 +152,8 @@ export async function GET(req: Request) {
     } else if (sortKey === 'enabledAt') {
       cmp = rowA.sortEnabledAtMs - rowB.sortEnabledAtMs
       if (cmp === 0) cmp = rowA.sortTitle.localeCompare(rowB.sortTitle)
-    } else if (sortKey === 'healthStatus') {
-      cmp = HEALTH_SORT_RANK[rowA.healthStatus] - HEALTH_SORT_RANK[rowB.healthStatus]
+    } else if (sortKey === 'healthStatus' && health) {
+      cmp = HEALTH_SORT_RANK[health.get(rowA.id)!.healthStatus] - HEALTH_SORT_RANK[health.get(rowB.id)!.healthStatus]
       if (cmp === 0) cmp = rowA.sortTitle.localeCompare(rowB.sortTitle)
     }
     return cmp * orderSign
@@ -208,35 +167,33 @@ export async function GET(req: Request) {
   const offset = (safePage - 1) * pageSize
   const pageSlice = sorted.slice(offset, offset + pageSize)
 
-  const analyticsMap = await logService.aggregateAnalytics(
-    pageSlice.map((row) => row.id),
-    scope,
-    30,
-  )
+  const [analyticsMap, pageHealth] = await Promise.all([
+    logService.aggregateAnalytics(pageSlice.map((row) => row.id), scope, 30),
+    health ?? loadHealth(pageSlice),
+  ])
 
   const items = pageSlice.map((row) => {
     const analytics = analyticsMap.get(row.id)
+    const { state } = row
     return {
       id: row.id,
       title: row.title,
-      description: row.description,
-      category: row.category,
-      tags: row.tags,
-      hub: row.hub,
-      providerKey: row.providerKey,
-      bundleId: row.bundleId,
-      author: row.author,
-      company: row.company,
-      version: row.version,
-      hasCredentials: row.hasCredentials,
-      credentialsStatus: row.credentialsStatus,
+      description: row.description ?? null,
+      category: row.category ?? null,
+      tags: row.tags ?? [],
+      hub: row.hub ?? null,
+      providerKey: row.providerKey ?? null,
+      bundleId: row.bundleId ?? null,
+      author: row.author ?? null,
+      company: row.company ?? null,
+      version: row.version ?? null,
+      ...pageHealth.get(row.id),
       isEnabled: row.isEnabled,
-      apiVersion: row.apiVersion,
-      healthStatus: row.healthStatus,
-      lastHealthCheckedAt: row.lastHealthCheckedAt,
-      lastHealthLatencyMs: row.lastHealthLatencyMs,
-      enabledAt: row.enabledAt,
-      stateUpdatedAt: row.stateUpdatedAt,
+      apiVersion: state.apiVersion,
+      lastHealthCheckedAt: state.lastHealthCheckedAt?.toISOString() ?? null,
+      lastHealthLatencyMs: state.lastHealthLatencyMs,
+      enabledAt: state.enabledAt?.toISOString() ?? null,
+      stateUpdatedAt: state.updatedAt?.toISOString() ?? null,
       analytics: analytics ?? {
         lastActivityAt: null,
         totalCount: 0,

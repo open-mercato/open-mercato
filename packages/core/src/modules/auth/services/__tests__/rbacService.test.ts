@@ -107,7 +107,7 @@ describe('RbacService', () => {
       expect(transactionalEm.fork).not.toHaveBeenCalled()
     })
 
-    it('preserves API-key empty-organization semantics on the supplied EntityManager', async () => {
+    it('treats an empty role organization list as deny-all for API keys on the supplied EntityManager', async () => {
       const transactionalEm = createMockEm()
       transactionalEm.findOne.mockImplementation(async (entity: unknown) => entity === ApiKey ? {
         id: 'key-empty-organizations',
@@ -129,8 +129,8 @@ describe('RbacService', () => {
         { tenantId: 'tenant-1', organizationId: null },
       )).resolves.toEqual({
         isSuperAdmin: false,
-        features: ['documents.view'],
-        organizations: null,
+        features: [],
+        organizations: [],
       })
 
       expect(em.fork).not.toHaveBeenCalled()
@@ -645,11 +645,71 @@ describe('RbacService', () => {
       })
 
       const acl = await service.loadAcl(baseUser.id!, { tenantId: null, organizationId: 'org-3' })
-      // The role's features still apply, but its empty organization allowlist must project
-      // to an empty accessible set so scoped reads and deletes fail closed. Collapsing it to
-      // null would mean "every organization" and reopen the scoped-deletion hole from #4033.
+      // An empty organization allowlist is deny-all: it contributes zero organizations
+      // and zero features so it cannot activate through another role's org visibility.
       expect(acl.organizations).toEqual([])
-      expect(acl.features).toEqual(['entities.records.view'])
+      expect(acl.features).toEqual([])
+    })
+
+    it('does not leak features from an empty-organization role into organizations granted by another role', async () => {
+      const powerRole: Partial<Role> = { id: 'role-power' }
+      const anchorRole: Partial<Role> = { id: 'role-anchor' }
+      const spareRole: Partial<Role> = { id: 'role-spare' }
+      const links: Array<Partial<UserRole>> = [
+        { user: baseUser as User, role: powerRole as Role },
+        { user: baseUser as User, role: anchorRole as Role },
+        { user: baseUser as User, role: spareRole as Role },
+      ]
+      const racls: Array<Partial<RoleAcl>> = [
+        { role: powerRole as Role, tenantId: 'tenant-1', isSuperAdmin: false, featuresJson: ['customers.companies.view'], organizationsJson: [] },
+        { role: anchorRole as Role, tenantId: 'tenant-1', isSuperAdmin: false, featuresJson: [], organizationsJson: ['org-a'] },
+        { role: spareRole as Role, tenantId: 'tenant-1', isSuperAdmin: false, featuresJson: [], organizationsJson: ['org-b'] },
+      ]
+
+      em.findOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === User && where?.id === baseUser.id) return baseUser
+        if (entity === UserAcl) return null
+        if (entity === Organization && (where?.id === 'org-a' || where?.id === 'org-b')) {
+          return { id: where.id, ancestorIds: [] }
+        }
+        return null
+      })
+      em.find.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === User) return [baseUser]
+        if (entity === UserRole) return links
+        if (entity === RoleAcl && where?.tenantId === 'tenant-1') return racls
+        return []
+      })
+
+      for (const organizationId of ['org-a', 'org-b', null] as const) {
+        const acl = await service.loadAcl(baseUser.id!, { tenantId: 'tenant-1', organizationId })
+        expect(acl.features).toEqual([])
+        expect(acl.organizations).toEqual(['org-a', 'org-b'])
+
+        const emAcl = await service.loadAclWithEntityManager(em as Parameters<RbacService['loadAclWithEntityManager']>[0], baseUser.id!, { tenantId: 'tenant-1', organizationId })
+        expect(emAcl.features).toEqual([])
+        expect(emAcl.organizations).toEqual(['org-a', 'org-b'])
+
+        await expect(service.userHasAllFeatures(
+          baseUser.id!,
+          ['customers.companies.view'],
+          { tenantId: 'tenant-1', organizationId },
+        )).resolves.toBe(false)
+      }
+
+      const featureAccess = await service.resolveFeatureOrganizationAccess(
+        baseUser.id!,
+        ['customers.companies.view'],
+        { tenantId: 'tenant-1' },
+      )
+      expect(featureAccess.unrestricted).toBe(false)
+      expect(featureAccess.filterOrganizationIds([{ id: 'org-a' }, { id: 'org-b' }])).toEqual([])
+
+      await expect(service.filterUsersByOrganizationFeatures(
+        [baseUser.id!],
+        { tenantId: 'tenant-1', organizationId: 'org-b' },
+        ['customers.companies.view'],
+      )).resolves.toEqual([])
     })
 
     it('marks isSuperAdmin when any role ACL has isSuperAdmin=true', async () => {
@@ -714,7 +774,6 @@ describe('RbacService', () => {
 
     it.each([
       ['null', null],
-      ['empty', []],
       ['__all__', ['__all__']],
     ])('keeps a %s organization role-level super-admin global in scoped projections', async (_label, organizationsJson) => {
       const restrictedRole: Partial<Role> = { id: 'role-restricted' }
@@ -758,6 +817,51 @@ describe('RbacService', () => {
         isSuperAdmin: true,
         features: ['*'],
         organizations: null,
+      })
+    })
+
+    it('does not treat an empty-organization super-admin role as global in scoped projections', async () => {
+      const restrictedRole: Partial<Role> = { id: 'role-restricted' }
+      const denyAllSuperRole: Partial<Role> = { id: 'role-empty-super' }
+      const links: Array<Partial<UserRole>> = [
+        { role: restrictedRole as Role },
+        { role: denyAllSuperRole as Role },
+      ]
+      const racls: Array<Partial<RoleAcl>> = [
+        {
+          role: restrictedRole as Role,
+          tenantId: 'tenant-1',
+          isSuperAdmin: true,
+          featuresJson: [],
+          organizationsJson: ['org-1'],
+        },
+        {
+          role: denyAllSuperRole as Role,
+          tenantId: 'tenant-1',
+          isSuperAdmin: true,
+          featuresJson: [],
+          organizationsJson: [],
+        },
+      ]
+      em.findOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === UserAcl && where?.isSuperAdmin) return null
+        if (entity === User && where?.id === baseUser.id) return baseUser
+        if (entity === UserAcl) return null
+        return null
+      })
+      em.find.mockImplementation(async (entity: unknown) => {
+        if (entity === UserRole) return links
+        if (entity === RoleAcl) return racls
+        return []
+      })
+
+      await expect(service.loadAcl(baseUser.id!, {
+        tenantId: 'tenant-2',
+        organizationId: 'org-2',
+      })).resolves.toEqual({
+        isSuperAdmin: false,
+        features: [],
+        organizations: ['org-1'],
       })
     })
 
@@ -961,30 +1065,51 @@ describe('RbacService', () => {
       await expect(service.userHasAllFeatures(baseUser.id!, ['documents.view'], scope)).resolves.toBe(false)
     })
 
-    it('treats an empty role organization list as all-org visibility for an API key', async () => {
+    it('treats an empty role organization list as deny-all for an API key', async () => {
       const key: Partial<ApiKey> = {
         id: 'key-empty-organizations',
         tenantId: 'tenant-1',
         organizationId: null,
-        rolesJson: ['role-a'],
+        rolesJson: ['role-a', 'role-b'],
         deletedAt: null,
       }
-      const roleAcl: Partial<RoleAcl> = {
+      const denyAllRoleAcl: Partial<RoleAcl> = {
         tenantId: 'tenant-1',
         isSuperAdmin: false,
         featuresJson: ['documents.view'],
         organizationsJson: [],
       }
+      const orgRoleAcl: Partial<RoleAcl> = {
+        tenantId: 'tenant-1',
+        isSuperAdmin: false,
+        featuresJson: [],
+        organizationsJson: ['org-2'],
+      }
       em.findOne.mockImplementation(async (entity: any) => entity === ApiKey ? key : null)
-      em.find.mockImplementation(async (entity: any) => entity === RoleAcl ? [roleAcl] : [])
+      em.find.mockImplementation(async (entity: any) => entity === RoleAcl ? [denyAllRoleAcl] : [])
 
       await expect(service.loadAcl('api_key:key-empty-organizations', {
         tenantId: 'tenant-1',
         organizationId: 'org-2',
       })).resolves.toEqual({
         isSuperAdmin: false,
-        features: ['documents.view'],
-        organizations: null,
+        features: [],
+        organizations: [],
+      })
+
+      const secondKey: Partial<ApiKey> = {
+        ...key,
+        id: 'key-empty-and-org',
+      }
+      em.findOne.mockImplementation(async (entity: any) => entity === ApiKey ? secondKey : null)
+      em.find.mockImplementation(async (entity: any) => entity === RoleAcl ? [denyAllRoleAcl, orgRoleAcl] : [])
+      await expect(service.loadAcl('api_key:key-empty-and-org', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-2',
+      })).resolves.toEqual({
+        isSuperAdmin: false,
+        features: [],
+        organizations: ['org-2'],
       })
     })
 
@@ -1798,7 +1923,7 @@ describe('RbacService', () => {
       expect(em.find.mock.calls.filter(([entity]) => entity === UserRole)).toHaveLength(1)
     })
 
-    it('keeps an empty-organization super-admin role globally authorized', async () => {
+    it('treats an empty-organization super-admin role as deny-all', async () => {
       const role: Partial<Role> = { id: 'role-super' }
       em.findOne.mockImplementation(async (entity: any, where: any) => {
         if (entity === User && where?.id === baseUser.id) return baseUser
@@ -1822,8 +1947,13 @@ describe('RbacService', () => {
         { tenantId: 'tenant-1' },
       )
 
-      expect(access.unrestricted).toBe(true)
-      expect(access.filterOrganizationIds(organizations)).toEqual(['org-1', 'org-2'])
+      expect(access.unrestricted).toBe(false)
+      expect(access.filterOrganizationIds(organizations)).toEqual([])
+      await expect(service.loadAcl(baseUser.id!, { tenantId: 'tenant-1', organizationId: 'org-1' })).resolves.toEqual({
+        isSuperAdmin: false,
+        features: [],
+        organizations: [],
+      })
     })
 
     it('preserves the existing cross-tenant global super-admin shortcut', async () => {
@@ -1957,7 +2087,7 @@ describe('RbacService', () => {
       })
 
       it('ignores a malformed cached grant snapshot', async () => {
-        await cache.set(`rbac:feature-organizations:scoped-admin-v2:${baseUser.id}:tenant-1`, { kind: 'roles', roleGrants: 'invalid' })
+        await cache.set(`rbac:feature-organizations:scoped-admin-v3:${baseUser.id}:tenant-1`, { kind: 'roles', roleGrants: 'invalid' })
 
         const access = await service.resolveFeatureOrganizationAccess(
           baseUser.id!,

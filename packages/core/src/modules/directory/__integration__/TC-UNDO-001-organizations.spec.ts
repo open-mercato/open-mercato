@@ -177,6 +177,25 @@ test.describe('TC-UNDO-001 directory organizations', () => {
     expect(await persistedState(directory.tenantId, ids)).toEqual(afterStored)
   })
 
+  test('undoing a rename preserves a later move logged on a child', async ({ request, directory }) => {
+    const name = `Parent ${randomUUID()}`
+    const parent = await directory.create({ name, parentId: directory.rootId })
+    const child = await directory.create({ parentId: parent.id })
+    const rename = await apiRequest(request, 'PUT', ORGANIZATIONS, {
+      token: directory.token, headers: ALL_ORGANIZATIONS, data: { id: parent.id, name: 'Renamed' },
+    })
+    expect(rename.status()).toBe(200)
+    const operation = expectOperation(rename, 'directory.organizations.update')
+    const move = await apiRequest(request, 'PUT', ORGANIZATIONS, {
+      token: directory.token, headers: ALL_ORGANIZATIONS, data: { id: child.id, parentId: directory.rootId },
+    })
+    expect(move.status()).toBe(200)
+    await undoOk(directory.selectedRequest, directory.token, operation.undoToken, 'undo only the rename')
+    const state = await directory.read([parent.id, child.id])
+    expect(requiredOrganization(state, parent.id).name).toBe(name)
+    expect(requiredOrganization(state, child.id).parentId).toBe(directory.rootId)
+  })
+
   test('update → undo → redo restores all scalars, hierarchy collections, and custom fields (I1/I4/I6)', async ({ request, directory }) => {
     const field = directory.customFieldKey()
     const removedField = directory.customFieldKey()

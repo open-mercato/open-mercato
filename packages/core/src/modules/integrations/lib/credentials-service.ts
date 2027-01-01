@@ -227,6 +227,12 @@ export function bundleFallthroughId(integrationId: string): string | null {
   return bundleId
 }
 
+type LockedCredentials = {
+  resolve(integrationId: string, scope: IntegrationScope): Promise<Record<string, unknown> | null>
+  resolveUpdatedAt(integrationId: string, scope: IntegrationScope): Promise<Date | null>
+  save(integrationId: string, credentials: Record<string, unknown>, scope: IntegrationScope): Promise<void>
+}
+
 type EncryptionMapCacheInvalidator = Pick<TenantDataEncryptionService, 'invalidateMap'>
 
 /**
@@ -622,6 +628,66 @@ export function createCredentialsService(
   }
 
   return {
+    async resolveForList(
+      integrationIds: string[],
+      scope: IntegrationScope,
+      readOptions?: CredentialsReadOptions,
+    ) {
+      const ids = new Set(integrationIds)
+      for (const id of integrationIds) {
+        const bundleId = bundleFallthroughId(id)
+        if (bundleId) ids.add(bundleId)
+      }
+      const rowsById = new Map<string, IntegrationCredentials>()
+      let readIndividually = Boolean(scope.userId)
+      if (ids.size && !readIndividually) {
+        try {
+          const rows = await findWithDecryption(em, IntegrationCredentials, {
+            ...buildCredentialsFilter('', scope),
+            integrationId: { $in: [...ids] },
+          }, { orderBy: CREDENTIAL_ROW_ORDER }, scope)
+          for (const row of rows) {
+            if (!rowsById.has(row.integrationId)) rowsById.set(row.integrationId, row)
+          }
+        } catch (error) {
+          if (!isEncryptionUnavailableError(error)) throw error
+          readIndividually = true
+        }
+      }
+      const resolved = new Map<string, Promise<Record<string, unknown> | null>>()
+      for (const id of integrationIds) {
+        const row = rowsById.get(id) ?? rowsById.get(bundleFallthroughId(id) ?? '')
+        resolved.set(id, readIndividually
+          ? this.resolve(id, scope, readOptions)
+          : row
+            ? decryptCredentialsBlob(row.credentials, scope).then((decrypted) => {
+                logCredentialRead({ operation: 'resolve', integrationId: id, scope, found: true, caller: readOptions?.caller })
+                return decrypted
+              })
+            : Promise.resolve().then(() => {
+                logCredentialRead({ operation: 'resolve', integrationId: id, scope, found: false, caller: readOptions?.caller })
+                return null
+              }))
+      }
+      return resolved
+    },
+
+    async withLockedEdit<Result>(
+      integrationId: string,
+      scope: IntegrationScope,
+      edit: (service: LockedCredentials) => Promise<Result>,
+    ): Promise<Result> {
+      const ids = [...new Set([integrationId, bundleFallthroughId(integrationId)])]
+        .filter((id): id is string => Boolean(id))
+        .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+      return em.transactional(async (tx) => {
+        for (const id of ids) {
+          await tx.execute(CREDENTIAL_LOCK_SQL, [scope.tenantId, scope.organizationId, id, scope.userId ?? null])
+        }
+        return edit(createCredentialsService(tx, encryptionService, options))
+      }, { clear: true })
+    },
+
     async getRaw(
       integrationId: string,
       scope: IntegrationScope,
@@ -876,7 +942,11 @@ export function createCredentialsService(
   }
 }
 
-export type CredentialsService = ReturnType<typeof createCredentialsService>
+type BuiltInCredentialsService = ReturnType<typeof createCredentialsService>
+type CredentialExtensions = 'withLockedEdit' | 'resolveForList'
+
+export type CredentialsService = Omit<BuiltInCredentialsService, CredentialExtensions>
+  & Partial<Pick<BuiltInCredentialsService, CredentialExtensions>>
 
 /**
  * Wrap a {@link CredentialsService} with a declared caller identity and an explicit
@@ -930,6 +1000,39 @@ export function createScopedCredentialsService(
       assertAllowed(integrationId)
       return service.saveField(integrationId, fieldKey, value, scope, options)
     },
+    ...(service.resolveForList
+      ? {
+          async resolveForList(integrationIds, scope, readOptions) {
+            for (const id of integrationIds) {
+              assertAllowed(id)
+            }
+            return service.resolveForList!(integrationIds, scope, {
+              caller: readOptions?.caller ?? policy.caller,
+            })
+          },
+        }
+      : {}),
+    ...(service.withLockedEdit
+      ? {
+          async withLockedEdit(integrationId, scope, edit) {
+            assertAllowed(integrationId)
+            return service.withLockedEdit!(integrationId, scope, (locked) => edit({
+              async resolve(id, innerScope) {
+                assertAllowed(id)
+                return locked.resolve(id, innerScope)
+              },
+              async resolveUpdatedAt(id, innerScope) {
+                assertAllowed(id)
+                return locked.resolveUpdatedAt(id, innerScope)
+              },
+              async save(id, credentials, innerScope) {
+                assertAllowed(id)
+                return locked.save(id, credentials, innerScope)
+              },
+            }))
+          },
+        }
+      : {}),
     async deleteForUser() {
       throw new CredentialsAccessDeniedError('*', policy.caller)
     },
