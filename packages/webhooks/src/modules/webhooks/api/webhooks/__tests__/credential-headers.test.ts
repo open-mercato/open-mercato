@@ -135,7 +135,17 @@ describe('POST /api/webhooks destination visibility', () => {
       url: entity.url,
       subscribedEvents: ['customers.person.created'],
     })
-    const createCtx = { ...ctx, selectedOrganizationId: entity.organizationId }
+    const createCtx = {
+      ...ctx,
+      selectedOrganizationId: entity.organizationId,
+      organizationIds: [entity.organizationId],
+      organizationScope: {
+        tenantId: entity.tenantId,
+        selectedId: entity.organizationId,
+        filterIds: [entity.organizationId],
+        allowedIds: [entity.organizationId],
+      },
+    }
 
     await captured.hooks?.beforeCreate(input, createCtx)
     await captured.hooks?.afterCreate(entity, createCtx)

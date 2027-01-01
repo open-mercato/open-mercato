@@ -16,12 +16,23 @@ import { invalidateWebhookSubscriptionCacheFor } from '../../lib/subscription-ca
 import { applyWebhookActiveState } from '../../lib/activation'
 import { planWebhookCustomHeadersUpdate } from '../../lib/custom-headers'
 import { WEBHOOK_REDACTED_URL } from '../../lib/destination-redaction'
+import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { cacheWebhookSecretAccess, canRevealWebhookCredentialHeaders, serializeWebhookListItem, translateWebhookCustomHeadersRejection } from '../helpers'
+import {
+  buildOrganizationSelectionInvalidResponse,
+  cacheWebhookSecretAccess,
+  canRevealWebhookCredentialHeaders,
+  resolveWebhookCrudCreateOrganizationId,
+  resolveWebhookCrudListScope,
+  serializeWebhookListItem,
+  translateWebhookCustomHeadersRejection,
+} from '../helpers'
 
 type WebhookCrudCtx = CrudCtx & {
   __webhookSecret?: string
   __revealDestination?: boolean
+  __organizationId?: string
+  __tenantId?: string
 }
 
 type CreatedWebhook = WebhookEntity & {
@@ -95,6 +106,28 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       const scopedCtx = ctx as WebhookCrudCtx
       const secret = scopedCtx.__webhookSecret
       if (!secret) throw new Error('Webhook secret not prepared')
+      const resolvedOrg = scopedCtx.__organizationId
+        ? { kind: 'allow' as const, organizationId: scopedCtx.__organizationId }
+        : resolveWebhookCrudCreateOrganizationId(ctx)
+      if (resolvedOrg.kind === 'forbidden') {
+        throw new CrudHttpError(403, { error: 'Forbidden' })
+      }
+      if (resolvedOrg.kind === 'selection_rejected') {
+        throw new CrudHttpError(422, {
+          error: 'Your selected organization is no longer available. Please re-select an organization and try again.',
+          code: 'organization_selection_invalid',
+        })
+      }
+      if (resolvedOrg.kind !== 'allow') {
+        throw new CrudHttpError(400, {
+          error: 'Organization context required',
+          code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+        })
+      }
+      const tenantId = scopedCtx.__tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
+      if (!tenantId) {
+        throw new CrudHttpError(400, { error: 'Tenant context required' })
+      }
       return {
         name: input.name,
         description: input.description ?? null,
@@ -110,8 +143,8 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
         rateLimitPerMinute: input.rateLimitPerMinute ?? 0,
         autoDisableThreshold: input.autoDisableThreshold ?? 100,
         integrationId: input.integrationId ?? null,
-        organizationId: ctx.auth?.orgId ?? '',
-        tenantId: ctx.auth?.tenantId ?? '',
+        organizationId: resolvedOrg.organizationId,
+        tenantId,
       }
     },
     response: (entity: CreatedWebhook) => ({
@@ -155,15 +188,21 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
     beforeList: async (query, ctx) => {
       const auth = ctx.auth
       const { translate } = await resolveTranslations()
-      if (!auth?.tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
-      const { tenantId } = auth
+      const tenantId = ctx.organizationScope?.tenantId ?? auth?.tenantId ?? null
+      if (!tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
 
       const page = Math.max(parseInt(query.page ?? '1', 10) || 1, 1)
       const pageSize = Math.min(Math.max(parseInt(query.pageSize ?? '20', 10) || 20, 1), 100)
       const search = (query.search ?? '').trim().toLowerCase()
 
-      const organizationIds = Array.isArray(ctx.organizationIds) ? ctx.organizationIds : null
-      if (organizationIds && organizationIds.length === 0) {
+      const listScope = resolveWebhookCrudListScope(ctx)
+      if (listScope.kind === 'forbidden') {
+        throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (listScope.kind === 'selection_rejected') {
+        throw buildOrganizationSelectionInvalidResponse(translate, { clearCookie: true })
+      }
+      if (listScope.kind === 'empty') {
         throw json({ items: [], total: 0, page, pageSize, totalPages: 0 })
       }
 
@@ -172,10 +211,7 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       qb.where({ deletedAt: null })
       qb.andWhere({ tenantId })
 
-      const selectedId = ctx.organizationScope ? ctx.selectedOrganizationId : auth.orgId
-      const scopedOrganizationIds = organizationIds
-        ?? ctx.organizationScope?.filterIds
-        ?? (selectedId ? [selectedId] : ctx.organizationScope?.allowedIds ?? null)
+      const scopedOrganizationIds = listScope.organizationIds
       if (scopedOrganizationIds) {
         qb.andWhere({ organizationId: { $in: scopedOrganizationIds } })
       }
@@ -231,13 +267,32 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
     beforeCreate: async (input, ctx) => {
       const auth = ctx.auth
       const { translate } = await resolveTranslations()
-      if (!auth?.tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
-      if (!auth?.orgId) throw json({ error: translate('webhooks.errors.orgRequired', 'Organization context required') }, { status: 400 })
+      const tenantId = ctx.organizationScope?.tenantId ?? auth?.tenantId ?? null
+      if (!tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+
+      const resolvedOrg = resolveWebhookCrudCreateOrganizationId(ctx)
+      if (resolvedOrg.kind === 'forbidden') {
+        throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (resolvedOrg.kind === 'selection_rejected') {
+        throw buildOrganizationSelectionInvalidResponse(translate, { clearCookie: false })
+      }
+      if (resolvedOrg.kind === 'org_required') {
+        throw json(
+          {
+            error: translate('webhooks.errors.orgRequired', 'Organization context required'),
+            code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+          },
+          { status: 400 },
+        )
+      }
 
       const scopedCtx = ctx as WebhookCrudCtx
+      scopedCtx.__tenantId = tenantId
+      scopedCtx.__organizationId = resolvedOrg.organizationId
       scopedCtx.__revealDestination = await canRevealWebhookCredentialHeaders(ctx.container, auth, {
-        tenantId: auth.tenantId,
-        organizationId: ctx.selectedOrganizationId ?? auth.orgId,
+        tenantId,
+        organizationId: resolvedOrg.organizationId,
       })
       scopedCtx.__webhookSecret = generateWebhookSecret()
 
@@ -256,25 +311,29 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       await invalidateWebhookSubscriptionCacheFor(ctx.container, resolveTenantIdForInvalidation(entity, ctx))
     },
     afterDelete: async (_id, ctx) => {
-      await invalidateWebhookSubscriptionCacheFor(ctx.container, ctx.auth?.tenantId ?? null)
+      await invalidateWebhookSubscriptionCacheFor(ctx.container, ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null)
     },
     beforeDelete: async (id, ctx) => {
       const auth = ctx.auth
       const { translate } = await resolveTranslations()
-      if (!auth?.tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      const tenantId = ctx.organizationScope?.tenantId ?? auth?.tenantId ?? null
+      if (!tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
       if (!isGuidShape(id)) {
         throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
       }
 
-      const organizationIds = Array.isArray(ctx.organizationIds) ? ctx.organizationIds : null
-      if (organizationIds && organizationIds.length === 0) {
+      const deleteScope = resolveWebhookCrudListScope(ctx)
+      if (deleteScope.kind === 'forbidden') {
+        throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (deleteScope.kind === 'selection_rejected') {
+        throw buildOrganizationSelectionInvalidResponse(translate, { clearCookie: false })
+      }
+      if (deleteScope.kind === 'empty') {
         throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
       }
 
-      const selectedId = ctx.organizationScope ? ctx.selectedOrganizationId : auth.orgId
-      const scopedOrganizationIds = organizationIds
-        ?? ctx.organizationScope?.filterIds
-        ?? (selectedId ? [selectedId] : ctx.organizationScope?.allowedIds ?? null)
+      const scopedOrganizationIds = deleteScope.organizationIds
       const em = ctx.container.resolve('em') as EntityManager
       const record = await findOneWithDecryption(
         em,
@@ -282,11 +341,11 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
         {
           id,
           deletedAt: null,
-          tenantId: auth.tenantId,
+          tenantId,
           ...(scopedOrganizationIds ? { organizationId: { $in: scopedOrganizationIds } } : {}),
         },
         {},
-        { tenantId: auth.tenantId, organizationId: selectedId ?? null },
+        { tenantId, organizationId: deleteScope.selectedOrganizationId },
       )
       if (!record) throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
     },

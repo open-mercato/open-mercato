@@ -2,15 +2,27 @@ import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  isExplicitlyEmptyOrganizationScope,
+  resolveSingleOrganizationIdOrDeny,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WebhookDeliveryEntity, WebhookEntity } from '../data/entities'
 import { redactWebhookCustomHeaders, type WebhookCustomHeadersUpdate } from '../lib/custom-headers'
 import { WEBHOOK_REDACTED_URL } from '../lib/destination-redaction'
+
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
 
 export type WebhookRequestScope = {
   container: Awaited<ReturnType<typeof createRequestContainer>>
@@ -19,6 +31,183 @@ export type WebhookRequestScope = {
   organizationId: string | null
   allowedOrganizationIds: string[] | null
   auth?: AuthContext
+}
+
+export type WebhookCrudListScopeResult =
+  | { kind: 'allow'; organizationIds: string[] | null; selectedOrganizationId: string | null }
+  | { kind: 'empty' }
+  | { kind: 'forbidden' }
+  | { kind: 'selection_rejected' }
+
+export type WebhookCrudCreateScopeResult =
+  | { kind: 'allow'; organizationId: string }
+  | { kind: 'org_required' }
+  | { kind: 'forbidden' }
+  | { kind: 'selection_rejected' }
+
+function normalizeOrganizationId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function normalizeOrganizationIds(values: readonly string[] | null | undefined): string[] | null {
+  if (!Array.isArray(values)) return null
+  return Array.from(
+    new Set(
+      values
+        .map((value) => normalizeOrganizationId(value))
+        .filter((value): value is string => value !== null),
+    ),
+  )
+}
+
+function isScopeRejectedByFeature(scope: OrganizationScope): boolean {
+  return (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0)
+    || (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope))
+}
+
+export function buildOrganizationSelectionInvalidResponse(
+  translate: (key: string, fallback?: string) => string,
+  options: { clearCookie?: boolean } = {},
+): Response {
+  const headers = options.clearCookie ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE } : undefined
+  return json(
+    {
+      error: translate(
+        'api.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    },
+    { status: 422, headers },
+  )
+}
+
+export function resolveWebhookCrudListScope(
+  ctx: Pick<CrudCtx, 'organizationScope' | 'organizationIds'>,
+): WebhookCrudListScopeResult {
+  const scope = ctx.organizationScope ?? null
+  if (!scope) {
+    return { kind: 'empty' }
+  }
+
+  if (scope.selectionRejected === true) {
+    if (isScopeRejectedByFeature(scope)) {
+      return { kind: 'forbidden' }
+    }
+    return { kind: 'selection_rejected' }
+  }
+
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    return { kind: 'empty' }
+  }
+
+  const ctxIds = normalizeOrganizationIds(ctx.organizationIds)
+  if (ctxIds !== null && ctxIds.length === 0) {
+    return { kind: 'empty' }
+  }
+
+  const selectedId = normalizeOrganizationId(scope.selectedId)
+  const filterIds = normalizeOrganizationIds(scope.filterIds)
+  const allowedIds = normalizeOrganizationIds(scope.allowedIds)
+
+  if (
+    selectedId
+    && (
+      (allowedIds !== null && !allowedIds.includes(selectedId))
+      || (filterIds !== null && !filterIds.includes(selectedId))
+      || (ctxIds !== null && !ctxIds.includes(selectedId))
+    )
+  ) {
+    return { kind: 'forbidden' }
+  }
+
+  if (
+    selectedId === null
+    && scope.selectedId === null
+    && scope.filterIds === null
+    && scope.allowedIds === null
+  ) {
+    return {
+      kind: 'allow',
+      organizationIds: ctxIds,
+      selectedOrganizationId: null,
+    }
+  }
+
+  let scopedIds: string[] | null = null
+  if (filterIds !== null) {
+    const allowedScoped = allowedIds !== null
+      ? filterIds.filter((id) => allowedIds.includes(id))
+      : filterIds
+    scopedIds = ctxIds !== null
+      ? allowedScoped.filter((id) => ctxIds.includes(id))
+      : allowedScoped
+  } else if (selectedId !== null) {
+    scopedIds = ctxIds !== null
+      ? (ctxIds.includes(selectedId) ? [selectedId] : [])
+      : [selectedId]
+  } else if (allowedIds !== null) {
+    scopedIds = ctxIds !== null
+      ? allowedIds.filter((id) => ctxIds.includes(id))
+      : allowedIds
+  }
+
+  if (!scopedIds || scopedIds.length === 0) {
+    return { kind: 'empty' }
+  }
+
+  return {
+    kind: 'allow',
+    organizationIds: scopedIds,
+    selectedOrganizationId: selectedId,
+  }
+}
+
+export function resolveWebhookCrudCreateOrganizationId(
+  ctx: Pick<CrudCtx, 'organizationScope' | 'organizationIds'>,
+): WebhookCrudCreateScopeResult {
+  const scope = ctx.organizationScope ?? null
+  if (!scope) {
+    return { kind: 'forbidden' }
+  }
+
+  if (scope.selectionRejected === true) {
+    if (isScopeRejectedByFeature(scope)) {
+      return { kind: 'forbidden' }
+    }
+    return { kind: 'selection_rejected' }
+  }
+
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    return { kind: 'forbidden' }
+  }
+
+  const ctxIds = normalizeOrganizationIds(ctx.organizationIds)
+  if (ctxIds !== null && ctxIds.length === 0) {
+    return { kind: 'forbidden' }
+  }
+
+  let organizationId: string | null = null
+  try {
+    organizationId = resolveSingleOrganizationIdOrDeny(scope, null)
+  } catch (error) {
+    if (isCrudHttpError(error) && error.status === 403) {
+      return { kind: 'forbidden' }
+    }
+    throw error
+  }
+
+  if (!organizationId) {
+    return { kind: 'org_required' }
+  }
+
+  if (ctxIds !== null && !ctxIds.includes(organizationId)) {
+    return { kind: 'forbidden' }
+  }
+
+  return { kind: 'allow', organizationId }
 }
 
 export function json(payload: unknown, init: ResponseInit = { status: 200 }): Response {
@@ -41,13 +230,55 @@ export async function resolveWebhookRequestScope(
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
-  const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-  resolveSingleOrganizationIdOrDeny(scope, null)
-  const organizationId = scope?.selectedId ?? null
-  const allowedOrganizationIds = scope?.filterIds ?? scope?.allowedIds ?? null
+  if (!scope) {
+    return json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+
+  if (scope.selectionRejected === true) {
+    if (isScopeRejectedByFeature(scope)) {
+      return json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    }
+    return buildOrganizationSelectionInvalidResponse(translate, {
+      clearCookie: request.method.toUpperCase() === 'GET',
+    })
+  }
+
+  const organizationId = resolveSingleOrganizationIdOrDeny(scope, null)
+  const scopeTenantId = normalizeOrganizationId(scope.tenantId)
+  const authTenantId = normalizeOrganizationId(auth.tenantId)
+  if (!auth.isSuperAdmin && scopeTenantId && authTenantId && scopeTenantId !== authTenantId) {
+    return json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+  const tenantId = scopeTenantId ?? authTenantId
 
   if (!tenantId) {
     return json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+  }
+
+  const filterIds = normalizeOrganizationIds(scope.filterIds)
+  const allowedIds = normalizeOrganizationIds(scope.allowedIds)
+  let allowedOrganizationIds: string[] | null
+  if (
+    organizationId === null
+    && scope.selectedId === null
+    && scope.filterIds === null
+    && scope.allowedIds === null
+  ) {
+    allowedOrganizationIds = null
+  } else if (filterIds !== null) {
+    allowedOrganizationIds = allowedIds !== null
+      ? filterIds.filter((id) => allowedIds.includes(id))
+      : filterIds
+  } else if (organizationId !== null) {
+    allowedOrganizationIds = [organizationId]
+  } else if (allowedIds !== null) {
+    allowedOrganizationIds = allowedIds
+  } else {
+    return json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+
+  if (Array.isArray(allowedOrganizationIds) && allowedOrganizationIds.length === 0) {
+    throw forbidden()
   }
 
   return {

@@ -94,6 +94,110 @@ describe('resolveWebhookRequestScope', () => {
       tenantId: 'tenant-1', organizationId: 'org-other', allowedOrganizationIds: ['org-other'],
     })
   })
+
+  it('narrows allowedOrganizationIds to selectedId when filterIds is null instead of widening to allowedIds', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: 'tenant-1', selectedId: 'org-other', filterIds: null, allowedIds: ['org-home', 'org-other'],
+    })
+
+    await expect(resolveWebhookRequestScope(new Request('http://localhost/api/webhooks'))).resolves.toMatchObject({
+      tenantId: 'tenant-1', organizationId: 'org-other', allowedOrganizationIds: ['org-other'],
+    })
+  })
+
+  it('fails closed with 403 before resolving em when scope resolution returns null', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue(null)
+
+    const result = await resolveWebhookRequestScope(new Request('http://localhost/api/webhooks'))
+
+    expect(result).toBeInstanceOf(Response)
+    expect((result as Response).status).toBe(403)
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 when scope omits filterIds and allowedIds instead of widening to all organizations', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: 'tenant-1', selectedId: null,
+    })
+
+    const result = await resolveWebhookRequestScope(new Request('http://localhost/api/webhooks'))
+
+    expect(result).toBeInstanceOf(Response)
+    expect((result as Response).status).toBe(403)
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 and clears om_selected_org cookie on GET when selectionRejected is true', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: 'tenant-1',
+      selectedId: 'org-home',
+      filterIds: ['org-home'],
+      allowedIds: null,
+      selectionRejected: true,
+    })
+
+    const result = await resolveWebhookRequestScope(new Request('http://localhost/api/webhooks/123', { method: 'GET' }))
+
+    expect(result).toBeInstanceOf(Response)
+    const response = result as Response
+    expect(response.status).toBe(422)
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=0')
+    await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 without clearing om_selected_org cookie on write methods when selectionRejected is true', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: 'tenant-1',
+      selectedId: 'org-home',
+      filterIds: ['org-home'],
+      allowedIds: null,
+      selectionRejected: true,
+    })
+
+    const result = await resolveWebhookRequestScope(new Request('http://localhost/api/webhooks/123', { method: 'PUT' }))
+
+    expect(result).toBeInstanceOf(Response)
+    const response = result as Response
+    expect(response.status).toBe(422)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
+
+  it('intersects filterIds with allowedIds when both arrays are provided', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: ['org-home', 'org-other'],
+      allowedIds: ['org-other'],
+    })
+
+    await expect(resolveWebhookRequestScope(new Request('http://localhost/api/webhooks'))).resolves.toMatchObject({
+      tenantId: 'tenant-1',
+      organizationId: null,
+      allowedOrganizationIds: ['org-other'],
+    })
+  })
+
+  it('rejects a non-superadmin scope whose tenantId mismatches auth.tenantId', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: 'tenant-other',
+      selectedId: 'org-other',
+      filterIds: ['org-other'],
+      allowedIds: ['org-other'],
+    })
+
+    const result = await resolveWebhookRequestScope(
+      new Request('http://localhost/api/webhooks'),
+      { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home', roles: [] },
+    )
+
+    expect(result).toBeInstanceOf(Response)
+    expect((result as Response).status).toBe(403)
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
 })
 
 describe('findScopedWebhook and findScopedDelivery (WHK-11, WHK-16)', () => {

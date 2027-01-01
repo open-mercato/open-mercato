@@ -186,4 +186,43 @@ describe('webhook delivery list organization scope', () => {
       { tenantId, organizationId: null },
     )
   })
+
+  it('fails closed returning empty page without querying DB when organizationScope is null', async () => {
+    const createQueryBuilder = jest.fn()
+    resolveOrganizationScopeMock.mockResolvedValue(null)
+    resolveContainerValue.mockImplementation((key: string) => {
+      if (key === 'em') return { createQueryBuilder }
+      return null
+    })
+
+    const response = await GET(new Request('http://localhost/api/webhook-deliveries?page=1&pageSize=20'))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 20,
+      totalPages: 0,
+    })
+    expect(createQueryBuilder).not.toHaveBeenCalled()
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 and clears cookie when selectionRejected is true', async () => {
+    resolveOrganizationScopeMock.mockResolvedValue({
+      tenantId,
+      selectedId: homeOrgId,
+      filterIds: [homeOrgId],
+      allowedIds: null,
+      selectionRejected: true,
+    })
+
+    const response = await GET(new Request('http://localhost/api/webhook-deliveries?page=1&pageSize=20'))
+
+    expect(response.status).toBe(422)
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=0')
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
 })

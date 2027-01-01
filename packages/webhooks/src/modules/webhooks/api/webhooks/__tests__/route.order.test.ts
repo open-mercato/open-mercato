@@ -6,6 +6,12 @@ type BeforeList = (
     auth: { tenantId: string; orgId: string; sub?: string }
     container: { resolve: jest.Mock }
     organizationIds?: string[]
+    organizationScope?: {
+      tenantId: string | null
+      selectedId: string | null
+      filterIds: string[] | null
+      allowedIds: string[] | null
+    } | null
   },
 ) => Promise<void>
 
@@ -44,6 +50,13 @@ describe('webhook list ordering', () => {
 
     await expect(beforeList({ page: '2', pageSize: '10' }, {
       auth: { tenantId: 'tenant-1', orgId: 'org-1' },
+      organizationIds: ['org-1'],
+      organizationScope: {
+        tenantId: 'tenant-1',
+        selectedId: 'org-1',
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+      },
       container: { resolve: jest.fn(() => ({ createQueryBuilder: jest.fn(() => qb) })) },
     })).rejects.toMatchObject({ status: 200 })
 
@@ -77,6 +90,12 @@ describe('webhook list ordering', () => {
     const response = await beforeList({ page: '1', pageSize: '10', search: 'receiver' }, {
       auth: { tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' },
       organizationIds: ['org-1', 'org-2'],
+      organizationScope: {
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: ['org-1', 'org-2'],
+        allowedIds: ['org-1', 'org-2'],
+      },
       container: {
         resolve: jest.fn((key) => key === 'em' ? { createQueryBuilder: () => qb } : { userHasAllFeatures }),
       },
