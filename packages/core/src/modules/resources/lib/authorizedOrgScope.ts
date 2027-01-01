@@ -8,6 +8,7 @@ import {
 } from '@open-mercato/shared/lib/auth/organizationScope'
 import {
   SELECTED_ORGANIZATION_COOKIE,
+  isAllOrganizationsSelection,
   parseSelectedOrganizationCookie,
 } from '@open-mercato/shared/lib/scope/cookies'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
@@ -165,15 +166,19 @@ function isUnrestrictedAllOrganizationsScope(
     && normalizeScopeId(scope.tenantId) !== null
 }
 
-function hasSelectedOrganizationCookie(request?: Request): boolean {
-  if (!request) return false
+function readSelectedOrganizationCookie(request?: Request): string | null {
+  if (!request) return null
   const cookieCapable = request as CookieCapableRequest
   if (cookieCapable.cookies && typeof cookieCapable.cookies.get === 'function') {
     const cookieVal = normalizeScopeId(cookieCapable.cookies.get(SELECTED_ORGANIZATION_COOKIE)?.value)
-    if (cookieVal) return true
+    if (cookieVal) return cookieVal
   }
   const cookieHeader = typeof request.headers?.get === 'function' ? request.headers.get('cookie') : null
-  return Boolean(parseSelectedOrganizationCookie(cookieHeader))
+  return normalizeScopeId(parseSelectedOrganizationCookie(cookieHeader))
+}
+
+function hasSelectedOrganizationCookie(request?: Request): boolean {
+  return Boolean(readSelectedOrganizationCookie(request))
 }
 
 async function resolveSuperAdminDefaultScope(
@@ -304,11 +309,18 @@ export async function resolveAuthorizedSingleOrgScope(input: {
       code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
     })
   }
+  const tenantId = assertAuthorizedTenantId(scope, auth, translate)
   throwIfSelectionRejected(scope, request, translate)
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
-  const tenantId = assertAuthorizedTenantId(scope, auth, translate)
+  const explicitSelectedOrgCookie = readSelectedOrganizationCookie(request)
+  if (explicitSelectedOrgCookie && isAllOrganizationsSelection(explicitSelectedOrgCookie)) {
+    throw new CrudHttpError(400, {
+      error: translate('resources.availability.errors.organizationRequired', 'Organization context is required.'),
+      code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+    })
+  }
   const selectedId = normalizeScopeId(scope.selectedId)
   if (selectedId) {
     if (!isOrganizationAllowedByScope(scope, selectedId)) {

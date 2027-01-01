@@ -261,6 +261,31 @@ describe('resources resource tag assignment routes', () => {
       expect(commandBusExecuteMock).not.toHaveBeenCalled()
     })
 
+    it('rejects explicit __all__ cookie with 400 organization_scope_required even when resolveOrganizationScope falls back selectedId to home org for restricted multi-org users', async () => {
+      getAuthFromRequestMock.mockResolvedValueOnce({
+        sub: userId,
+        tenantId,
+        orgId: homeOrganizationId,
+      })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        tenantId,
+        selectedId: homeOrganizationId,
+        filterIds: [homeOrganizationId],
+        allowedIds: [homeOrganizationId, organizationId],
+      })
+
+      const response = await handler(
+        buildTagRequest(path, { cookie: 'om_selected_org=__all__' }),
+      )
+
+      expect(response.status).toBe(400)
+      await expect(response.json()).resolves.toEqual(
+        expect.objectContaining({ code: 'organization_scope_required' }),
+      )
+      expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+      expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    })
+
     it('rejects superadmin explicit __all__ selection with 400 organization_scope_required', async () => {
       getAuthFromRequestMock.mockResolvedValueOnce({
         sub: userId,
