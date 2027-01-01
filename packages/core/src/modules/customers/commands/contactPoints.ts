@@ -100,7 +100,7 @@ async function trustedTenant(ctx: CommandRuntimeContext) {
   return tenantId
 }
 
-async function scopedParent(
+async function authorizeLockedParent(
   em: EntityManager, ctx: CommandRuntimeContext, parentId: string, scope: Scope, bind?: () => Promise<unknown>,
 ) {
   try {
@@ -116,6 +116,13 @@ async function scopedParent(
     throw await contactPointNotFound()
   }
   await authorizeContactPointParent(em, locked, ctx)
+  return { lock, parentKind: locked.kind }
+}
+
+async function scopedParent(
+  em: EntityManager, ctx: CommandRuntimeContext, parentId: string, scope: Scope, bind?: () => Promise<unknown>,
+) {
+  const { lock } = await authorizeLockedParent(em, ctx, parentId, scope, bind)
   const parent = await loadLockedContactPointParent(em, lock)
   if (!parent) throw await contactPointNotFound()
   return parent
@@ -424,9 +431,7 @@ function restoreReplayRow(em: EntityManager, parent: CustomerEntity, entry: Repl
   return { before, after: snapshotContactPoint(row, parent.kind), change: desired.deletedAt ? 'deleted' : before && !before.deletedAt ? 'updated' : 'created' }
 }
 
-async function replay(direction: 'redo', logEntry: CommandUndoLogEntry, ctx: CommandRuntimeContext, input: unknown): Promise<Logged<MutationResponse>>
-async function replay(direction: 'undo', logEntry: CommandUndoLogEntry, ctx: CommandRuntimeContext): Promise<void>
-async function replay(direction: 'undo' | 'redo', logEntry: CommandUndoLogEntry, ctx: CommandRuntimeContext, input?: unknown): Promise<Logged<MutationResponse> | void> {
+async function replayTarget(logEntry: CommandUndoLogEntry, ctx: CommandRuntimeContext) {
   const tenantId = await trustedTenant(ctx)
   const undo = extractUndoPayload<UndoData>(logEntry)
   const resourceId = logEntry.resourceId
@@ -438,6 +443,13 @@ async function replay(direction: 'undo' | 'redo', logEntry: CommandUndoLogEntry,
   }
   const em = ctx.transactionalEm
   if (!em) throw new Error('[internal] Contact point replay requires a transaction-bound entity manager')
+  return { em, tenantId, organizationId, entityId, kind, parentKind: loggedTarget.parentKind, undo, resourceId }
+}
+
+async function replay(direction: 'redo', logEntry: CommandUndoLogEntry, ctx: CommandRuntimeContext, input: unknown): Promise<Logged<MutationResponse>>
+async function replay(direction: 'undo', logEntry: CommandUndoLogEntry, ctx: CommandRuntimeContext): Promise<void>
+async function replay(direction: 'undo' | 'redo', logEntry: CommandUndoLogEntry, ctx: CommandRuntimeContext, input?: unknown): Promise<Logged<MutationResponse> | void> {
+  const { em, tenantId, organizationId, entityId, kind, undo, resourceId } = await replayTarget(logEntry, ctx)
   return transaction(em, async () => {
     const parent = await scopedParent(em, ctx, entityId, { tenantId, organizationId })
     const previous = parent.updatedAt
@@ -504,12 +516,17 @@ function childCommand(op: Mutation['op']): Omit<CommandHandler<unknown, Logged<M
   return {
     isUndoable: true,
     atomicReplay: true,
-    // The bus accepts either pair. scopedParent checks the actual parent under lock during replay.
+    // The bus accepts either pair. Check the live parent before claiming the log and again during replay.
     replayAuthorization: {
       features: [
         ['customers.people.view', 'customers.people.manage'],
         ['customers.companies.view', 'customers.companies.manage'],
       ],
+    },
+    async authorizeReplay({ ctx, logEntry }) {
+      const target = await replayTarget(logEntry, ctx)
+      const { parentKind } = await authorizeLockedParent(target.em, ctx, target.entityId, target)
+      if (parentKind !== target.parentKind) throw await contactPointReplayConflict()
     },
     async execute(raw, ctx) {
       const tenantId = await trustedTenant(ctx)

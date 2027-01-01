@@ -568,6 +568,22 @@ it('declares both parent permission pairs for contact point undo and redo', () =
   }
 })
 
+it('checks the live parent permissions before claiming an undo or redo log', async () => {
+  const setup = fixture('company')
+  const logEntry = await setup.log('create', await setup.create('new@example.org'))
+  const ctx = { ...setup.ctx, transactionalEm: setup.em }
+  const authorize = (operation: 'undo' | 'redo') =>
+    handler('create').authorizeReplay!({ operation, input: {}, ctx, logEntry })
+  for (const operation of ['undo', 'redo'] as const) {
+    setup.rbac.userHasAllFeaturesWithEntityManager.mockImplementation((_em, _actor, features: string[]) =>
+      features.every(feature => feature.startsWith('customers.people.')))
+    await expect(authorize(operation)).rejects.toMatchObject({ status: 404 })
+    setup.rbac.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+    await expect(authorize(operation)).resolves.toBeUndefined()
+  }
+  expect(setup.logState.claimed).toBe(false)
+})
+
 it('reauthorizes execute, undo and redo with both parent features', async () => {
   const setup = fixture('company')
   const result = await setup.create('new@example.org')
