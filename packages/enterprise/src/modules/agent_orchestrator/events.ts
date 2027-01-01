@@ -92,11 +92,15 @@ const events = [
   // (clientBroadcast) so the open Executions list refetches the changed row.
   // excludeFromTriggers: it is a derived read-model echo, not a domain fact.
   { id: 'agent_orchestrator.process.updated', label: 'Process Execution Projection Updated', entity: 'process_execution', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
-  // Live run progress (per tool call). clientBroadcast so a UI trigger can show
-  // step-by-step progress while a synchronous run is in flight (the run POST does
-  // not return until the run finishes). Browser SSE projection keeps structural
-  // progress fields only and omits free-text `label` (search query / URL) as well
-  // as unallowlisted external runner fields. excludeFromTriggers: it is a transient
+  // Live run progress (per tool call / native step). clientBroadcast so a UI
+  // trigger can show step-by-step progress while a synchronous run is in flight
+  // (the run POST does not return until the run finishes). A native run started
+  // with `clientRunId` emits { runId, agentId, tenantId, organizationId,
+  // recipientUserId, clientRunId, sequence, stage, stepIndex, maxSteps,
+  // toolNames? } to that user only (`recipientUserId` is consumed by audience
+  // routing before projection). Browser SSE projection keeps structural progress
+  // fields only and omits free-text `label` (search query / URL) as well as
+  // unallowlisted external runner fields. excludeFromTriggers: it is a transient
   // per-step echo, not a domain fact — like process.updated it must never drive
   // workflow triggers.
   {
@@ -118,6 +122,11 @@ const events = [
       'status',
       'external',
       'channel',
+      'clientRunId',
+      'stage',
+      'stepIndex',
+      'maxSteps',
+      'toolNames',
     ],
     excludeFromTriggers: true,
   },
@@ -150,12 +159,18 @@ const events = [
     excludeFromTriggers: true,
   },
   // File plane overlay (spec 2026-06-26). `artifact.captured` fires after a
-  // file-enabled OpenCode run's outputs are hashed + stored (clientBroadcast so
+  // run's artifact outputs are hashed + stored (clientBroadcast so
   // the run-detail Artifacts panel live-updates). `artifact.promoted` fires when
   // an approved `attachments.attach_artifact` proposal materializes a durable
   // Attachment from a captured artifact.
   { id: 'agent_orchestrator.artifact.captured', label: 'Agent Artifact Captured', entity: 'artifact', category: 'lifecycle', clientBroadcast: true },
   { id: 'agent_orchestrator.artifact.promoted', label: 'Agent Artifact Promoted', entity: 'artifact', category: 'lifecycle', clientBroadcast: true },
+  // UI-defined agent authoring lifecycle (spec 2026-12-24-ui-defined-agents).
+  { id: 'agent_orchestrator.agent_definition.created', label: 'Agent Definition Created', entity: 'agent_definition', category: 'crud' },
+  { id: 'agent_orchestrator.agent_definition.updated', label: 'Agent Definition Updated', entity: 'agent_definition', category: 'crud' },
+  { id: 'agent_orchestrator.agent_definition.deleted', label: 'Agent Definition Deleted', entity: 'agent_definition', category: 'crud' },
+  { id: 'agent_orchestrator.agent_definition.published', label: 'Agent Definition Published', entity: 'agent_definition', category: 'lifecycle', clientBroadcast: true },
+  { id: 'agent_orchestrator.agent_definition.archived', label: 'Agent Definition Archived', entity: 'agent_definition', category: 'lifecycle', clientBroadcast: true },
 ] as const
 
 export const eventsConfig = createModuleEvents({

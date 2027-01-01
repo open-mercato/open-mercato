@@ -2,12 +2,15 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { buildQueueStatusSnapshot } from '../../lib/queue-status'
 import { QUEUE_STATUS_ERROR_CODES, reportQueueStatusError } from '../../lib/queue-status-telemetry'
 import type { QueueStatusSnapshot } from '../../lib/queue-status.types'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   configsTag,
   queueStatusResponseSchema,
@@ -23,19 +26,23 @@ export const metadata = {
 } as const
 
 /**
- * Whether this session ALSO holds the privileged `.inspect_payloads` feature (#3105) —
- * echoed in the snapshot so the UI knows whether to render Tier 1 rows as click-through
- * into the Job Inspector. This is advisory only: the Inspector route re-checks the feature
- * itself via `requireFeatures`, so a stale/forged echo here cannot grant payload access.
+ * Whether this session ALSO holds the privileged `.inspect_payloads` feature (#3105) in
+ * the request's authorized organization — echoed in the snapshot so the UI knows whether
+ * to render Tier 1 rows as click-through into the Job Inspector. This is advisory only:
+ * the Inspector route re-checks the feature itself via `requireFeatures`, so a stale/forged
+ * echo here cannot grant payload access.
  */
-async function resolveCanInspectPayloads(auth: { sub: string; tenantId: string | null; orgId: string | null }): Promise<boolean> {
+async function resolveCanInspectPayloads(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  auth: { sub: string; tenantId: string | null },
+  organizationId: string | null,
+): Promise<boolean> {
   try {
-    const container = await createRequestContainer()
     const rbacService = container.resolve('rbacService') as RbacService
     return await rbacService.userHasAllFeatures(
       auth.sub,
       ['configs.queues_status.inspect_payloads'],
-      { tenantId: auth.tenantId, organizationId: auth.orgId },
+      { tenantId: auth.tenantId, organizationId },
     )
   } catch {
     return false
@@ -62,7 +69,14 @@ export async function GET(req: Request) {
   }
 
   try {
-    const canInspectPayloads = await resolveCanInspectPayloads(auth)
+    const container = await createRequestContainer()
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+    const canInspectPayloads = await resolveCanInspectPayloads(container, auth, organizationId)
     const snapshot: QueueStatusSnapshot = await buildQueueStatusSnapshot({
       queue: parsedQuery.data.queue ?? null,
       type: parsedQuery.data.type ?? null,
@@ -70,6 +84,9 @@ export async function GET(req: Request) {
     })
     return NextResponse.json(snapshot)
   } catch (error) {
+    if (isCrudHttpError(error)) {
+      return crudHttpErrorResponse(error)
+    }
     logger.error('failed to build queue status snapshot', { component: 'queues-status', err: error })
     reportQueueStatusError(error, QUEUE_STATUS_ERROR_CODES.snapshotFailed)
     const { translate } = await resolveTranslations()
@@ -96,6 +113,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid query parameters', schema: configErrorSchema },
         { status: 401, description: 'Unauthorized', schema: configErrorSchema },
         { status: 403, description: 'Missing configs.queues_status.view', schema: configErrorSchema },
+        { status: 422, description: 'Invalid organization selection', schema: configErrorSchema },
         { status: 500, description: 'Failed to load queue status', schema: configErrorSchema },
       ],
     },

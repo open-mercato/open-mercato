@@ -16,7 +16,7 @@ import {
 import { isAllOrganizationsSelection } from '../constants'
 
 type OrganizationScopeRbac = {
-  invalidateUserCache(userId: string): Promise<void>
+  invalidateUserCache(userId: string, tenantId?: string | null): Promise<void>
   loadAcl(
     userId: string,
     scope: { tenantId: string | null; organizationId: string | null },
@@ -116,9 +116,10 @@ export class DefaultOrganizationScopeService implements OrganizationScopeService
     tenantId?: string | null
     requiredFeatures?: readonly string[]
   }) {
-    await this.rbac.invalidateUserCache(input.auth.sub)
+    const effectiveTenantId = input.tenantId ?? input.auth.tenantId ?? null
+    await this.rbac.invalidateUserCache(input.auth.sub, effectiveTenantId)
     const acl = await this.rbac.loadAcl(input.auth.sub, {
-      tenantId: input.tenantId ?? input.auth.tenantId ?? null,
+      tenantId: effectiveTenantId,
       organizationId: input.selectedId ?? input.auth.orgId ?? null,
     })
     const freshRbac: Parameters<typeof resolveOrganizationScope>[0]['rbac'] = {

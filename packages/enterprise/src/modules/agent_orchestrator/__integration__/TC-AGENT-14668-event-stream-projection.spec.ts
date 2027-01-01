@@ -151,6 +151,11 @@ const EXPECTED_CLIENT_PAYLOAD_FIELDS: Record<string, string[]> = {
     'status',
     'external',
     'channel',
+    'clientRunId',
+    'stage',
+    'stepIndex',
+    'maxSteps',
+    'toolNames',
   ],
   'agent_orchestrator.web_search.progress': [
     'id',
@@ -259,6 +264,8 @@ test.describe('TC-AGENT-14668: agent_orchestrator SSE stream projects away sensi
       foreignOrgStream = await openStaffEventStream(unprivilegedOrgB.token)
 
       const runId = randomUUID()
+      const nativeProgressRunId = randomUUID()
+      const nativeClientRunId = randomUUID()
       const proposalId = randomUUID()
       const workflowInstanceId = randomUUID()
       const secretError = `SECRET-ERR-${stamp}-model-prompt-excerpt`
@@ -325,6 +332,27 @@ test.describe('TC-AGENT-14668: agent_orchestrator SSE stream projects away sensi
             status: 'ok',
             external: true,
             channel: 'external-runtime',
+            label: secretLabel,
+            transcriptSnippet: secretExternalExtra,
+          },
+        },
+        {
+          event: 'agent_orchestrator.run.progress',
+          matchKey: 'runId',
+          matchValue: nativeProgressRunId,
+          payload: {
+            id: nativeProgressRunId,
+            runId: nativeProgressRunId,
+            agentId: 'crm.deal_researcher',
+            tenantId,
+            organizationId: orgAId,
+            recipientUserId: unprivilegedOrgA.userId,
+            clientRunId: nativeClientRunId,
+            sequence: 2,
+            stage: 'tools_started',
+            stepIndex: 1,
+            maxSteps: 5,
+            toolNames: ['sales.get_order'],
             label: secretLabel,
             transcriptSnippet: secretExternalExtra,
           },
@@ -430,6 +458,28 @@ test.describe('TC-AGENT-14668: agent_orchestrator SSE stream projects away sensi
       expect(runProgressFrame?.raw).not.toContain(secretLabel)
       expect(runProgressFrame?.raw).not.toContain(secretExternalExtra)
 
+      const nativeProgressFrame = sameOrgStream.events.find(
+        (frame) => frame.id === 'agent_orchestrator.run.progress' && frame.payload?.runId === nativeProgressRunId,
+      )
+      expect(nativeProgressFrame?.payload).toEqual({
+        id: nativeProgressRunId,
+        runId: nativeProgressRunId,
+        agentId: 'crm.deal_researcher',
+        tenantId,
+        organizationId: orgAId,
+        clientRunId: nativeClientRunId,
+        sequence: 2,
+        stage: 'tools_started',
+        stepIndex: 1,
+        maxSteps: 5,
+        toolNames: ['sales.get_order'],
+      })
+      expect(nativeProgressFrame?.payload).not.toHaveProperty('label')
+      expect(nativeProgressFrame?.payload).not.toHaveProperty('transcriptSnippet')
+      expect(nativeProgressFrame?.payload).not.toHaveProperty('recipientUserId')
+      expect(nativeProgressFrame?.raw).not.toContain(secretLabel)
+      expect(nativeProgressFrame?.raw).not.toContain(secretExternalExtra)
+
       const webSearchFrame = sameOrgStream.events.find(
         (frame) => frame.id === 'agent_orchestrator.web_search.progress' && frame.payload?.runId === runId,
       )
@@ -480,7 +530,12 @@ test.describe('TC-AGENT-14668: agent_orchestrator SSE stream projects away sensi
         .toBe(true)
 
       const foreignLeaks = foreignOrgStream.events.filter(
-        (frame) => frame.payload?.id === runId || frame.payload?.id === proposalId || frame.payload?.runId === runId,
+        (frame) =>
+          frame.payload?.id === runId ||
+          frame.payload?.id === nativeProgressRunId ||
+          frame.payload?.id === proposalId ||
+          frame.payload?.runId === runId ||
+          frame.payload?.runId === nativeProgressRunId,
       )
       expect(foreignLeaks).toEqual([])
       expect(

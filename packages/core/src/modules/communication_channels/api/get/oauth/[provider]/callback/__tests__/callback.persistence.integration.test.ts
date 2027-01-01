@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { IntegrationCredentials } from '@open-mercato/core/modules/integrations/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { StartedTestContainer } from 'testcontainers'
@@ -88,7 +89,7 @@ describeWithPostgres('Gmail OAuth reconnect against PostgreSQL', () => {
       .start()
     orm = await MikroORM.init<PostgreSqlDriver, EntityManager<PostgreSqlDriver>>({
       driver: PostgreSqlDriver,
-      entities: [CommunicationChannel, ExternalConversation, ExternalMessage, IntegrationCredentials],
+      entities: [CommunicationChannel, ExternalConversation, ExternalMessage, IntegrationCredentials, User],
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
       dbName: 'channels', user: 'channels', password: 'channels',
@@ -187,6 +188,13 @@ describeWithPostgres('Gmail OAuth reconnect against PostgreSQL', () => {
       credentials: { access_token: 'test-token' },
       externalIdentifier: mailbox,
       initialChannelState,
+    })
+    em.create(User, {
+      id: scope.userId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      email: mailbox,
+      isConfirmed: true,
     })
     em.create(IntegrationCredentials, { ...scope, integrationId, credentials: {} })
     await em.flush()

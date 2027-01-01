@@ -625,6 +625,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
           displayName: editDisplayName.trim() || prev.displayName,
           personEntityId: editPersonEntityId,
           customerEntityId: editCustomerEntityId,
+          sessions: editActive === false ? [] : prev.sessions,
           updatedAt: call.result?.updatedAt ?? prev.updatedAt,
         } : prev)
       }, { displayName: editDisplayName, isActive: editActive, roleIds: selectedRoleIds, personEntityId: editPersonEntityId, customerEntityId: editCustomerEntityId })
@@ -1100,8 +1101,8 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
         ) : (
           <div className="divide-y">
             {data.sessions.map((session) => (
-              <div key={session.id} className="flex items-center justify-between py-2 text-sm">
-                <div className="space-y-0.5">
+              <div key={session.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="font-medium">
                     {session.ipAddress || t('customer_accounts.admin.detail.unknownIp', 'Unknown IP')}
                   </p>
@@ -1117,6 +1118,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
                     type="button"
                     variant="outline"
                     size="sm"
+                    className="shrink-0"
                     onClick={() => { void handleRevokeSession(session.id) }}
                   >
                     {t('customer_accounts.admin.detail.actions.revoke', 'Revoke')}

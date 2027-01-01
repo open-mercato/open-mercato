@@ -61,7 +61,7 @@ export async function authenticateHttpApiKey(
     } else if (
       (typeof isSessionBoundApiKey === 'function'
         ? isSessionBoundApiKey(record)
-        : Boolean(record.sessionTokenHash || record.sessionToken || record.sessionUserId || record.sessionSecretEncrypted || record.opencodeSessionId))
+        : Boolean(record.sessionTokenHash || record.sessionToken || record.sessionUserId || record.sessionSecretEncrypted))
       && !(await resolveVerifiedSessionKeyUserId(em, record))
     ) {
       rejectReason = 'invalid_or_expired'

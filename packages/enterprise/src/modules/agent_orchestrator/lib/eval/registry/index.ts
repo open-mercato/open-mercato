@@ -8,12 +8,13 @@ import { textScorers } from './text'
 import { toolScorers } from './tools'
 
 /**
- * The single source of truth for scorer identity. 23 definitions — 22 deterministic
- * plus `llm_judge` — consumed by the online plane (EvalRuntimeService), the offline
- * plane (replay engine, CI gate) and `GET /eval-scorers`, which generates the
- * assertion form from `fields`.
+ * The single source of truth for scorer identity. 25 built-in definitions — 24
+ * deterministic plus `llm_judge` — plus any custom deterministic scorers registered
+ * at runtime via `registerEvalScorer`. Consumed by the online plane
+ * (EvalRuntimeService), the offline plane (replay engine, CI gate) and
+ * `GET /eval-scorers`, which generates the assertion form from `fields`.
  */
-const definitions: ReadonlyArray<ScorerDefinition<never>> = [
+const builtinDefinitions: ReadonlyArray<ScorerDefinition<never>> = [
   ...textScorers,
   ...structuredScorers,
   ...toolScorers,
@@ -22,16 +23,72 @@ const definitions: ReadonlyArray<ScorerDefinition<never>> = [
   ...judgeScorers,
 ] as unknown as ReadonlyArray<ScorerDefinition<never>>
 
-const registry = new Map<string, ScorerDefinition<never>>(
-  definitions.map((definition) => [definition.scorerKey, definition]),
+const builtinRegistry = new Map<string, ScorerDefinition<never>>(
+  builtinDefinitions.map((definition) => [definition.scorerKey, definition]),
 )
 
+export const CUSTOM_EVAL_SCORER_KEY_PATTERN = /^[a-z][a-z0-9_]*\.[a-z0-9][a-z0-9_.-]*$/
+export const CUSTOM_EVAL_SCORER_KEY_MAX_LENGTH = 100
+
+const customRegistry = new Map<string, ScorerDefinition<never>>()
+
+export function registerEvalScorer<TConfig = unknown>(definition: ScorerDefinition<TConfig>): void {
+  if (!definition || typeof definition !== 'object') {
+    throw new Error('[internal] eval scorer definition must be an object')
+  }
+  const { scorerKey } = definition
+  if (typeof scorerKey !== 'string' || scorerKey.length === 0) {
+    throw new Error(`[internal] invalid eval scorer key "${String(scorerKey)}" (expected "<module>.<name>")`)
+  }
+  if (builtinRegistry.has(scorerKey)) {
+    throw new Error(`[internal] eval scorer "${scorerKey}" collides with a built-in scorer`)
+  }
+  if (
+    scorerKey.length > CUSTOM_EVAL_SCORER_KEY_MAX_LENGTH ||
+    !CUSTOM_EVAL_SCORER_KEY_PATTERN.test(scorerKey)
+  ) {
+    throw new Error(
+      `[internal] invalid eval scorer key "${scorerKey}" (expected "<module>.<name>", max ${CUSTOM_EVAL_SCORER_KEY_MAX_LENGTH} chars)`,
+    )
+  }
+  if (customRegistry.has(scorerKey)) {
+    throw new Error(`[internal] duplicate eval scorer "${scorerKey}"`)
+  }
+  if (definition.kind !== 'deterministic') {
+    throw new Error(`[internal] custom eval scorer "${scorerKey}" must have kind "deterministic"`)
+  }
+  if (typeof definition.score !== 'function') {
+    throw new Error(`[internal] custom eval scorer "${scorerKey}" must provide a score function`)
+  }
+  if (!definition.configSchema || typeof definition.configSchema.safeParse !== 'function') {
+    throw new Error(`[internal] custom eval scorer "${scorerKey}" must provide a zod configSchema`)
+  }
+  if (typeof definition.needsExpected !== 'function') {
+    throw new Error(`[internal] custom eval scorer "${scorerKey}" must provide a needsExpected function`)
+  }
+  if (!Array.isArray(definition.fields)) {
+    throw new Error(`[internal] custom eval scorer "${scorerKey}" must provide a fields array`)
+  }
+  if (typeof definition.labelKey !== 'string' || definition.labelKey.length === 0) {
+    throw new Error(`[internal] custom eval scorer "${scorerKey}" must provide a non-empty labelKey`)
+  }
+  customRegistry.set(scorerKey, definition as unknown as ScorerDefinition<never>)
+}
+
+export function unregisterEvalScorer(scorerKey: string): boolean {
+  return customRegistry.delete(scorerKey)
+}
+
+export function resetCustomEvalScorersForTests(): void {
+  customRegistry.clear()
+}
+
 export function getScorerDefinition(scorerKey: string): ScorerDefinition<never> | undefined {
-  return registry.get(scorerKey)
+  return builtinRegistry.get(scorerKey) ?? customRegistry.get(scorerKey)
 }
 
 export function listScorerDefinitions(): ReadonlyArray<ScorerDefinition<never>> {
-  return definitions
+  return [...builtinDefinitions, ...customRegistry.values()]
 }
 
 /** The registry scorer an assertion runs: its non-null `scorer_key` column. */
@@ -41,7 +98,7 @@ export function resolveScorerKey(assertion: { scorerKey: string }): string {
 
 /** Serializable projection for the browser — never ships `configSchema` or `score`. */
 export function describeScorers(): ScorerDescriptor[] {
-  return definitions.map((definition) => ({
+  return listScorerDefinitions().map((definition) => ({
     scorerKey: definition.scorerKey,
     labelKey: definition.labelKey,
     group: definition.group,

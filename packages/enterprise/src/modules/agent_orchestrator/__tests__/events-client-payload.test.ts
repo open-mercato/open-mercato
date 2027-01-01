@@ -53,6 +53,11 @@ const EXPECTED_ALLOWLISTS = {
     'status',
     'external',
     'channel',
+    'clientRunId',
+    'stage',
+    'stepIndex',
+    'maxSteps',
+    'toolNames',
   ],
   'agent_orchestrator.web_search.progress': [
     'id',
@@ -253,6 +258,44 @@ describe('agent_orchestrator browser SSE event payload projection (#14668)', () 
     expect(projectedExternal).not.toHaveProperty('label')
     expect(JSON.stringify(projectedExternal)).not.toContain(SECRET_EXTERNAL_EXTRA)
     expect(JSON.stringify(projectedExternal)).not.toContain(SECRET_QUERY)
+
+    const nativeRunPayload: Record<string, unknown> = {
+      id: RUN_ID,
+      runId: RUN_ID,
+      agentId: AGENT_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      recipientUserId: '77777777-7777-4777-8777-777777777777',
+      clientRunId: '88888888-8888-4888-8888-888888888888',
+      sequence: 2,
+      stage: 'tools_started',
+      stepIndex: 1,
+      maxSteps: 5,
+      toolNames: ['sales.get_order'],
+      label: SECRET_URL,
+      extraSecret: SECRET_EXTERNAL_EXTRA,
+    }
+    const projectedNative = projectClientEventPayload(nativeRunPayload, definition!.clientPayloadFields!)
+    expect(projectedNative).toEqual({
+      id: RUN_ID,
+      runId: RUN_ID,
+      agentId: AGENT_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      clientRunId: '88888888-8888-4888-8888-888888888888',
+      sequence: 2,
+      stage: 'tools_started',
+      stepIndex: 1,
+      maxSteps: 5,
+      toolNames: ['sales.get_order'],
+    })
+    expect(projectedNative).not.toHaveProperty('label')
+    expect(projectedNative).not.toHaveProperty('extraSecret')
+    expect(projectedNative).not.toHaveProperty('recipientUserId')
+    expect(JSON.stringify(projectedNative)).not.toContain(SECRET_URL)
+    expect(JSON.stringify(projectedNative)).not.toContain(SECRET_EXTERNAL_EXTRA)
+    // Server payload retains recipientUserId for SSE audience matching.
+    expect(nativeRunPayload.recipientUserId).toBe('77777777-7777-4777-8777-777777777777')
   })
 
   it('projects agent_orchestrator.web_search.progress without query, detail, or query-derived id', () => {

@@ -25,7 +25,7 @@ export const DEFAULT_TRACE_CAPTURE_POLICY: TraceCapturePolicy = traceCapturePoli
 
 export type TraceCapturePolicySource = 'tenant' | 'default'
 
-export type TraceCaptureRunSource = 'runtime' | 'eval'
+export type TraceCaptureRunSource = 'runtime' | 'eval' | 'draft'
 
 type EnvLike = Record<string, string | undefined>
 

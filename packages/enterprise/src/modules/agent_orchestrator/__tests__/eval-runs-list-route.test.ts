@@ -77,6 +77,7 @@ describe('GET /api/agent_orchestrator/eval-runs', () => {
           evalSetSnapshotId: '55555555-5555-4555-8555-555555555555',
           manifestHash: 'sha256:known-one',
           agentVersion: 'v2',
+          minPassScore: 0.85,
         }),
         suiteRunRow('run-legacy', { evalSetVersion: 'release-1' }),
       ],
@@ -92,14 +93,15 @@ describe('GET /api/agent_orchestrator/eval-runs', () => {
     expect(body.total).toBe(2)
     expect(body.items[0]).toMatchObject({
       id: 'run-pinned',
+      min_pass_score: 0.85,
       eval_set_version: 'sha256:known-one',
       eval_set_snapshot_id: '55555555-5555-4555-8555-555555555555',
       manifest_hash: 'sha256:known-one',
       agent_version: 'v2',
     })
-    expect(body.items[1]).toMatchObject({ id: 'run-legacy', eval_set_version: 'release-1', manifest_hash: null, agent_version: null })
+    expect(body.items[1]).toMatchObject({ id: 'run-legacy', min_pass_score: null, eval_set_version: 'release-1', manifest_hash: null, agent_version: null })
     const [, , where, options, scope] = findAndCountWithDecryption.mock.calls[0]
-    expect(options.fields).toEqual(expect.arrayContaining(['manifestHash', 'agentVersion', 'evalSetSnapshotId']))
+    expect(options.fields).toEqual(expect.arrayContaining(['minPassScore', 'manifestHash', 'agentVersion', 'evalSetSnapshotId']))
     expect(options.fields).not.toContain('summary')
     expect(options.fields).not.toContain('mockSummary')
     expect(where).toMatchObject({ tenantId: TENANT, organizationId: ORG, agentDefinitionId: 'deals.health_check' })

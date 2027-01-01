@@ -18,6 +18,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { ChallengeMethod, SudoChallengeConfig } from '../../data/entities'
 import '../createSudoConfig'
@@ -47,16 +48,42 @@ function buildRecord(overrides?: Partial<ConfigRecord>): ConfigRecord {
   } as ConfigRecord
 }
 
-function createContext(records: ConfigRecord[]) {
+function createContext(
+  records: ConfigRecord[],
+  organizations: Array<{ id: string; tenant: string; deletedAt: Date | null }> = [],
+) {
   const em = {
-    findOne: jest.fn(async (_entity: unknown, query: Record<string, unknown>) => {
+    findOne: jest.fn(async (entity: unknown, query: Record<string, unknown>) => {
+      if (entity === Organization) {
+        return organizations.find((organization) => {
+          if (query.id !== undefined && organization.id !== query.id) return false
+          if (query.tenant !== undefined) {
+            if (typeof query.tenant === 'string') {
+              if (organization.tenant !== query.tenant) return false
+            } else if (typeof query.tenant === 'object' && query.tenant !== null) {
+              const tenantQuery = query.tenant as { id?: string; deletedAt?: Date | null }
+              if (tenantQuery.id !== undefined && organization.tenant !== tenantQuery.id) return false
+              if ('deletedAt' in tenantQuery && tenantQuery.deletedAt !== null) return false
+            }
+          }
+          if ('deletedAt' in query && organization.deletedAt !== query.deletedAt) return false
+          return true
+        }) ?? null
+      }
       return records.find((record) => {
         if (query.id !== undefined && record.id !== query.id) return false
+        if (query.targetIdentifier !== undefined && record.targetIdentifier !== query.targetIdentifier) return false
+        if (query.tenantId !== undefined && record.tenantId !== query.tenantId) return false
+        if (query.organizationId !== undefined && record.organizationId !== query.organizationId) return false
+        if (query.isDeveloperDefault !== undefined && record.isDeveloperDefault !== query.isDeveloperDefault) return false
         if (query.deletedAt !== undefined && record.deletedAt !== query.deletedAt) return false
         return true
       }) ?? null
     }),
-    create: jest.fn((_entity: unknown, data: Record<string, unknown>) => data),
+    create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({
+      id: `created-${records.length + 1}`,
+      ...data,
+    })),
     persist: jest.fn((record: ConfigRecord) => records.push(record)),
     flush: jest.fn().mockResolvedValue(undefined),
   }
@@ -193,8 +220,13 @@ describe('sudo config commands through the command bus', () => {
 
   function buildBusContext(commandId: string, input: unknown) {
     const record = buildRecord({ id: configId, tenantId, targetIdentifier: 'security.admin.mfa.reset' })
+    const organizations = [
+      { id: '33333333-3333-4333-8333-333333333333', tenant: tenantId, deletedAt: null },
+      { id: '44444444-4444-4444-8444-444444444444', tenant: tenantId, deletedAt: null },
+      { id: '55555555-5555-4555-8555-555555555555', tenant: '99999999-9999-4999-8999-999999999999', deletedAt: null },
+    ]
     const em = {
-      ...createContext([record]).em,
+      ...createContext([record], organizations).em,
       find: jest.fn(async () => [] as Array<{ id: string; ancestorIds?: string[] }>),
     }
     const tx = { ...em, findOne: jest.fn(em.findOne), flush: jest.fn().mockResolvedValue(undefined) }
@@ -493,6 +525,75 @@ describe('sudo config commands through the command bus', () => {
     )
   })
 
+  test('create rejects an organization belonging to another tenant before persisting or auditing', async () => {
+    const foreignOrgId = '55555555-5555-4555-8555-555555555555'
+    const ownOrgId = '33333333-3333-4333-8333-333333333333'
+    const { ctx, em, logs, service } = buildBusContext('security.sudo.config.create', {
+      tenantId,
+      organizationId: foreignOrgId,
+      targetIdentifier: 'security.foreign.org.create',
+      isEnabled: true,
+    })
+    jest.mocked(service.createConfig).mockRestore()
+    jest.mocked(emitSecurityEvent).mockClear()
+
+    await expect(new CommandBus().execute('security.sudo.config.create', {
+      input: {
+        tenantId,
+        organizationId: foreignOrgId,
+        targetIdentifier: 'security.foreign.org.create',
+        isEnabled: true,
+      },
+      ctx,
+      skipCacheInvalidation: true,
+    })).rejects.toMatchObject({ statusCode: 404 })
+
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(emitSecurityEvent).not.toHaveBeenCalled()
+    expect(logs.log).not.toHaveBeenCalled()
+
+    // Control: own-tenant organization succeeds
+    em.persist.mockClear()
+    const created = await new CommandBus().execute('security.sudo.config.create', {
+      input: {
+        tenantId,
+        organizationId: ownOrgId,
+        targetIdentifier: 'security.own.org.create',
+        isEnabled: true,
+      },
+      ctx,
+      skipCacheInvalidation: true,
+    })
+    expect(created.result).toMatchObject({ id: expect.any(String) })
+    expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId,
+      organizationId: ownOrgId,
+      targetIdentifier: 'security.own.org.create',
+    }))
+  })
+
+  test('update rejects moving a sudo config to a foreign tenant organization before flushing or auditing', async () => {
+    const foreignOrgId = '55555555-5555-4555-8555-555555555555'
+    const { ctx, record, tx, logs } = buildBusContext('security.sudo.config.update', {
+      id: configId,
+      data: { organizationId: foreignOrgId },
+    })
+    const before = captureSudoConfigSnapshot(record)
+    jest.mocked(emitSecurityEvent).mockClear()
+
+    await expect(new CommandBus().execute('security.sudo.config.update', {
+      input: { id: configId, data: { organizationId: foreignOrgId } },
+      ctx,
+      skipCacheInvalidation: true,
+    })).rejects.toMatchObject({ statusCode: 404 })
+
+    expect(tx.flush).not.toHaveBeenCalled()
+    expect(emitSecurityEvent).not.toHaveBeenCalled()
+    expect(logs.log).not.toHaveBeenCalled()
+    expect(captureSudoConfigSnapshot(record)).toEqual(before)
+  })
+
   test.each(writeCommands)('$commandId denies restricted tenant-wide writes before locking or side effects even with an unrestricted companion role', async ({ commandId, input }) => {
     const { ctx, em, record, tx, logs, service, rbacService } = buildBusContext(commandId, input)
     em.find.mockResolvedValue([{ id: 'org-1', ancestorIds: [] }])
@@ -546,6 +647,13 @@ describe('sudo config commands through the command bus', () => {
     await expect(new CommandBus().execute(commandId, {
       input,
       ctx,
+      redoLogEntry: historicalLog,
+      skipCacheInvalidation: true,
+    })).rejects.toMatchObject({ status: 403, message: 'Forbidden' })
+
+    await expect(new CommandBus().execute(commandId, {
+      input,
+      ctx: { ...ctx, auth: null, systemActor: true },
       redoLogEntry: historicalLog,
       skipCacheInvalidation: true,
     })).rejects.toThrow('[internal] Sudo configuration commands do not support replay')

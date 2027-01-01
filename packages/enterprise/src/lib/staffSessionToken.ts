@@ -10,7 +10,7 @@ export type StaffSessionIdentity = {
 }
 
 type MfaState =
-  | { stage: 'pending'; existingDeviceId?: string; recordsPasswordAttempt?: boolean }
+  | { stage: 'pending'; challengeId?: string; existingDeviceId?: string; recordsPasswordAttempt?: boolean }
   | {
       stage: 'verified'
       methods: string[]
@@ -35,6 +35,7 @@ export function issueStaffSessionToken(identity: StaffSessionIdentity, mfa?: Mfa
       ...claims,
       mfa_pending: true,
       mfa_verified: false,
+      ...(mfa.challengeId ? { mfa_challenge_id: mfa.challengeId } : {}),
       ...(mfa.recordsPasswordAttempt ? { mfa_login_attempt: true } : {}),
       ...(mfa.existingDeviceId ? { mfa_existing_device: mfa.existingDeviceId } : {}),
     }, 10 * 60)

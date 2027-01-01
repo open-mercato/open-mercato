@@ -1,14 +1,11 @@
 import type { DataMapping, DataSyncAdapter, ImportBatch, ImportItem, ValidationResult } from '@open-mercato/core/modules/data_sync/lib/adapter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createShopifyClient, type ShopifyClient } from './client'
-import { createShopifyImporter, type ShopifyImporter } from './importer'
+import { createShopifyImporter } from './importer'
 import {
   SHOPIFY_ENTITY_TYPES,
   SHOPIFY_PROVIDER_KEY,
-  type ShopifyCustomerNode,
   type ShopifyEntityType,
-  type ShopifyOrderNode,
-  type ShopifyProductNode,
 } from './types'
 
 export type ShopifyAdapterDeps = {
@@ -59,31 +56,16 @@ function staticMapping(entityType: ShopifyEntityType): DataMapping {
   }
 }
 
-async function importProducts(
-  nodes: ShopifyProductNode[],
-  importer: ShopifyImporter,
-  currencyCode: string,
+async function importPage<Node>(
+  nodes: Node[],
+  write: (node: Node) => Promise<ImportItem>,
+  signal?: AbortSignal,
 ): Promise<ImportItem[]> {
   const items: ImportItem[] = []
-  for (const node of nodes) items.push(await importer.upsertProduct(node, currencyCode))
-  return items
-}
-
-async function importCustomers(
-  nodes: ShopifyCustomerNode[],
-  importer: ShopifyImporter,
-): Promise<ImportItem[]> {
-  const items: ImportItem[] = []
-  for (const node of nodes) items.push(await importer.upsertCustomer(node))
-  return items
-}
-
-async function importOrders(
-  nodes: ShopifyOrderNode[],
-  importer: ShopifyImporter,
-): Promise<ImportItem[]> {
-  const items: ImportItem[] = []
-  for (const node of nodes) items.push(await importer.upsertOrder(node))
+  for (const node of nodes) {
+    if (signal?.aborted) break
+    items.push(await write(node))
+  }
   return items
 }
 
@@ -126,9 +108,11 @@ export function createShopifyDataSyncAdapter(deps: ShopifyAdapterDeps = {}): Dat
     },
 
     async *streamImport(input): AsyncIterable<ImportBatch> {
+      if (input.signal?.aborted) return
       const entityType = assertEntityType(input.entityType)
       const client = createClient(input.credentials)
-      const importer = await openImporter(input.scope)
+      const importer = await openImporter(input.scope, input.signal)
+      if (input.signal?.aborted) return
       const currencyCode = entityType === 'products' ? await shopCurrency(client) : ''
       let cursor = input.cursor ?? null
       let batchIndex = 0
@@ -141,21 +125,21 @@ export function createShopifyDataSyncAdapter(deps: ShopifyAdapterDeps = {}): Dat
         if (entityType === 'products') {
           const page = await client.listProducts(cursor, input.batchSize)
           if (input.signal?.aborted) return
-          items = await importProducts(page.nodes, importer, currencyCode)
+          items = await importPage(page.nodes, (node) => importer.upsertProduct(node, currencyCode), input.signal)
           endCursor = page.endCursor
           hasNextPage = page.hasNextPage
           processedCount = page.nodes.length
         } else if (entityType === 'customers') {
           const page = await client.listCustomers(cursor, input.batchSize)
           if (input.signal?.aborted) return
-          items = await importCustomers(page.nodes, importer)
+          items = await importPage(page.nodes, (node) => importer.upsertCustomer(node), input.signal)
           endCursor = page.endCursor
           hasNextPage = page.hasNextPage
           processedCount = page.nodes.length
         } else {
           const page = await client.listOrders(cursor, input.batchSize)
           if (input.signal?.aborted) return
-          items = await importOrders(page.nodes, importer)
+          items = await importPage(page.nodes, (node) => importer.upsertOrder(node), input.signal)
           endCursor = page.endCursor
           hasNextPage = page.hasNextPage
           processedCount = page.nodes.length

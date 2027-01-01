@@ -165,3 +165,45 @@ describe('proxy guided-tour CSP frame-ancestors', () => {
     expect(csp).not.toContain('https://docs.example.com')
   })
 })
+
+describe.each([
+  ['apps/mercato proxy', proxy],
+  ['create-app template proxy', templateProxy],
+])('embedded mode toggle in %s', (_label, handler) => {
+  it('sets the embedded cookie and forwards it to the current render for ?embed=1', async () => {
+    const response = await handler(new NextRequest('http://localhost/backend?embed=1', { headers: { cookie: 'a=1' } }))
+    expect(response.cookies.get('om_embedded')?.value).toBe('1')
+    expect(response.headers.get('x-middleware-request-cookie') ?? '').toContain('om_embedded=1')
+  })
+
+  it('clears the embedded cookie for ?embed=0', async () => {
+    const response = await handler(new NextRequest('http://localhost/backend?embed=0', { headers: { cookie: 'om_embedded=1' } }))
+    expect(response.cookies.get('om_embedded')?.value).toBe('')
+    expect(response.headers.get('x-middleware-request-cookie') ?? '').not.toContain('om_embedded=1')
+  })
+
+  it('leaves the cookie untouched without the query parameter', async () => {
+    const response = await handler(new NextRequest('http://localhost/backend'))
+    expect(response.cookies.get('om_embedded')).toBeUndefined()
+  })
+
+  it('ignores ?embed= on RSC prefetch and non-GET/HEAD requests', async () => {
+    const prefetch = await handler(new NextRequest('http://localhost/backend?embed=1', {
+      headers: { 'next-router-prefetch': '1' },
+    }))
+    expect(prefetch.cookies.get('om_embedded')).toBeUndefined()
+
+    const purposePrefetch = await handler(new NextRequest('http://localhost/backend?embed=1', {
+      headers: { purpose: 'prefetch' },
+    }))
+    expect(purposePrefetch.cookies.get('om_embedded')).toBeUndefined()
+
+    const secPurposePrefetch = await handler(new NextRequest('http://localhost/backend?embed=1', {
+      headers: { 'sec-purpose': 'prefetch;prerender' },
+    }))
+    expect(secPurposePrefetch.cookies.get('om_embedded')).toBeUndefined()
+
+    const post = await handler(new NextRequest('http://localhost/backend?embed=1', { method: 'POST' }))
+    expect(post.cookies.get('om_embedded')).toBeUndefined()
+  })
+})

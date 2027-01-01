@@ -1,3 +1,4 @@
+import { stripBasePath } from '@open-mercato/shared/lib/url/basePath'
 import type { TourAnchorDefinition } from '@open-mercato/shared/lib/guided-tours/registry'
 import {
   buildErrorMessage,
@@ -62,7 +63,7 @@ export function createEmbeddedRouter(options: EmbeddedRouterOptions): EmbeddedRo
   let blockingTimer: ReturnType<typeof setTimeout> | null = null
   let disposed = false
 
-  const currentPath = () => win.location.pathname
+  const currentPath = () => stripBasePath(win.location.pathname)
   const currentRoute = () => resolveRoutePattern(routePatterns, currentPath())
 
   const paint = (state: TourHighlightState | null) => {

@@ -84,6 +84,8 @@
   "data_sync.dashboard.status.running": "Läuft",
   "data_sync.dashboard.title": "Synchronisierungsläufe",
   "data_sync.errors.integrationDisabled": "Die Integration ist deaktiviert",
+  "data_sync.errors.missingRunInput": "Für diesen Lauf wurden keine Eingaben gespeichert. Öffnen Sie die Integration und bestätigen Sie die Zuordnung vor dem erneuten Import.",
+  "data_sync.errors.unsupportedDirection": "Diese Integration unterstützt die gewählte Synchronisierungsrichtung nicht.",
   "data_sync.integrationTab.columns.actions": "Actions",
   "data_sync.integrationTab.columns.lastRun": "Last run",
   "data_sync.integrationTab.columns.value": "Value",

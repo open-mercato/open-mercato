@@ -18,7 +18,13 @@ import {
 import { getScorerDefinition, parseScorerConfig } from './registry'
 import { collectRubricRefs, readRubricRef, resolveRubricRef } from './rubrics'
 import type { Json } from './types'
-import { EVAL_CASE_MAX_TOOL_MOCKS, normalizeCaseMocks } from './toolMocks'
+import {
+  evalSetFileCaseMocksSchema,
+  jsonValueSchema as jsonSchema,
+  normalizeCaseMocks,
+} from './caseMocks'
+
+export { evalSetFileCaseMocksSchema, evalSetFileToolMockSchema } from './caseMocks'
 
 export const SUPPORTED_EVAL_SET_FORMAT_VERSIONS: ReadonlyArray<number> = [EVAL_SET_FORMAT_VERSION]
 export const EVAL_SET_FILE_MAX_CASES = 5000
@@ -44,17 +50,6 @@ export const EVAL_SET_FILE_ISSUE = {
 export type EvalSetFileIssueCode = (typeof EVAL_SET_FILE_ISSUE)[keyof typeof EVAL_SET_FILE_ISSUE]
 
 export type EvalSetFileIssue = { code: EvalSetFileIssueCode; path: string; message: string }
-
-const jsonSchema: z.ZodType<Json> = z.lazy(() =>
-  z.union([
-    z.string(),
-    z.number(),
-    z.boolean(),
-    z.null(),
-    z.array(jsonSchema),
-    z.record(z.string(), jsonSchema),
-  ]),
-)
 
 const jsonObjectSchema = z.record(z.string(), jsonSchema)
 
@@ -90,64 +85,6 @@ export const evalSetFileCaseAssertionRefSchema = z
     disabled: z.boolean().optional(),
   })
   .strict()
-
-const toolMockMatchSchema = z.enum(['strict', 'ordered', 'any'])
-
-export const evalSetFileToolMockSchema = z
-  .object({
-    id: z
-      .string()
-      .min(1)
-      .max(100)
-      .regex(/^[A-Za-z0-9][A-Za-z0-9._#-]*$/, 'mock ids may contain letters, digits, ".", "_", "#" and "-"')
-      .optional(),
-    tool: z.string().min(1).max(200),
-    match: toolMockMatchSchema.optional(),
-    args: jsonSchema.optional(),
-    output: jsonSchema.optional(),
-    error: z.string().min(1).max(2000).optional(),
-    required: z.boolean().optional(),
-  })
-  .strict()
-
-export const evalSetFileCaseMocksSchema = z
-  .object({
-    match: toolMockMatchSchema.optional(),
-    tools: z.array(evalSetFileToolMockSchema).min(1).max(EVAL_CASE_MAX_TOOL_MOCKS),
-  })
-  .strict()
-  .superRefine((mocks, ctx) => {
-    const caseDefault = mocks.match ?? 'strict'
-    mocks.tools.forEach((mock, index) => {
-      const hasOutput = mock.output !== undefined
-      const hasError = mock.error !== undefined
-      if (hasOutput === hasError) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['tools', index, hasOutput ? 'error' : 'output'],
-          message: 'a mock must declare exactly one of output or error',
-        })
-      }
-      const effective = mock.match ?? caseDefault
-      if (effective === 'strict' && mock.args === undefined) {
-        ctx.addIssue({ code: 'custom', path: ['tools', index, 'args'], message: 'a strict mock must declare args' })
-      }
-      if (effective !== 'strict' && mock.args !== undefined) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['tools', index, 'args'],
-          message: `args are ignored by "${effective}" matching and must be omitted`,
-        })
-      }
-    })
-    const seen = new Set<string>()
-    normalizeCaseMocks(mocks).forEach((mock, index) => {
-      if (seen.has(mock.id)) {
-        ctx.addIssue({ code: 'custom', path: ['tools', index, 'id'], message: `duplicate mock id "${mock.id}"` })
-      }
-      seen.add(mock.id)
-    })
-  })
 
 export const evalSetFileCaseSchema = z
   .object({
@@ -267,13 +204,6 @@ function assertionIssues(agentId: string, assertion: EvalSetFileAssertion, index
       code: EVAL_SET_FILE_ISSUE.scorerTypeMismatch,
       path: `${path}.type`,
       message: `scorer "${assertion.scorerKey}" is ${definition.kind}, not ${assertion.type}`,
-    })
-  }
-  if (definition.kind === 'llm_judge' && assertion.severity === 'gate') {
-    issues.push({
-      code: EVAL_SET_FILE_ISSUE.judgeGate,
-      path: `${path}.severity`,
-      message: 'llm_judge assertions must use severity "warn"',
     })
   }
   const parsed = parseScorerConfig(assertion.scorerKey, assertion.config ?? {})

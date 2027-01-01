@@ -199,15 +199,21 @@ export function createMaintenanceCoordinator(deps: CoordinatorDeps): Maintenance
       const gateRevision = reservation.gateRevision
       let released = false
 
-      const releaseReservation = async () => {
-        if (released) return
-        released = true
-        clearInterval(heartbeatTimer)
-        await mutateState(store, (current) => {
-          if (current.hold?.id !== holdId) return { next: null, result: undefined }
-          return { next: { ...current, hold: null }, result: undefined }
-        }).catch((error) => logger.error('Failed to release maintenance hold', { holdId, err: error }))
-        await emitMaintenanceEventSafely('maintenance.hold.released', { windowId, holdId, operation: input.operation })
+      let releasing: Promise<void> | null = null
+      const releaseReservation = () => {
+        if (releasing) return releasing
+        releasing = mutateState(store, (current) => {
+          if (current.hold?.id !== holdId) return { next: null, result: false }
+          return { next: { ...current, hold: null }, result: true }
+        }).then(async (removed) => {
+          released = true
+          clearInterval(heartbeatTimer)
+          if (removed) await emitMaintenanceEventSafely('maintenance.hold.released', { windowId, holdId, operation: input.operation })
+        }).catch((error) => {
+          releasing = null
+          throw error
+        })
+        return releasing
       }
 
       const heartbeatTimer = setInterval(() => {
@@ -255,6 +261,7 @@ export function createMaintenanceCoordinator(deps: CoordinatorDeps): Maintenance
           drainReport = await collectDrainReport(store, gateRevision, expected, deps.config.heartbeatMs)
         }
       } catch (error) {
+        clearInterval(heartbeatTimer)
         await releaseReservation()
         throw error
       }

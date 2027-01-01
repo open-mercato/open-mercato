@@ -6,12 +6,25 @@ import {
 } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
+const HOME_ORG = '22222222-2222-4222-8222-222222222222'
 const OTHER_TENANT = '99999999-9999-4999-8999-999999999999'
 const USER = '33333333-3333-4333-8333-333333333333'
 const OVERRIDE_VERSION = new Date('2026-07-16T10:00:00.000Z')
 
 const authState: { auth: { sub: string; tenantId: string; orgId?: string | null } | null } = {
-  auth: { sub: USER, tenantId: TENANT, orgId: null },
+  auth: { sub: USER, tenantId: TENANT, orgId: HOME_ORG },
+}
+
+const rbacState = {
+  available: true,
+  unrestricted: true,
+}
+
+const rbacService = {
+  resolveFeatureOrganizationAccess: jest.fn(async () => ({
+    unrestricted: rbacState.unrestricted,
+    filterOrganizationIds: () => [],
+  })),
 }
 
 const em = {
@@ -26,6 +39,10 @@ const em = {
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
+    if (name === 'rbacService') {
+      if (!rbacState.available) throw new Error('rbacService not registered')
+      return rbacService
+    }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
   dispose: jest.fn(async () => {}),
@@ -82,13 +99,9 @@ jest.mock('../../../lib/notification-type-registry', () => ({
 }))
 
 jest.mock('../../../lib/routeHelpers', () => {
-  const { isCrudHttpError } = jest.requireActual('@open-mercato/shared/lib/crud/errors')
+  const actual = jest.requireActual('../../../lib/routeHelpers')
   return {
-    NOTIFICATION_SETTINGS_RESOURCE_KIND: 'notifications.settings',
-    notificationCrudErrorResponse: (error: unknown) =>
-      isCrudHttpError(error)
-        ? Response.json((error as { body: unknown }).body ?? {}, { status: (error as { status: number }).status })
-        : null,
+    ...actual,
     runGuardedNotificationWrite: (...args: never[]) => runGuardedNotificationWriteMock(...args),
   }
 })
@@ -143,7 +156,9 @@ function patchRequest(body: unknown, expectedVersion?: string): Request {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  authState.auth = { sub: USER, tenantId: TENANT, orgId: null }
+  authState.auth = { sub: USER, tenantId: TENANT, orgId: HOME_ORG }
+  rbacState.available = true
+  rbacState.unrestricted = true
   ambientLocale.value = 'en'
   process.env.OM_OPTIMISTIC_LOCK = 'all'
   em.create.mockImplementation((_entity: unknown, data: Record<string, unknown>) => ({ ...data }))
@@ -452,17 +467,40 @@ describe('PATCH /api/notifications/types', () => {
     expect(response.status).toBe(200)
   })
 
-  it('runs the write through the mutation guard with the caller scope', async () => {
+  it('403s an org-restricted admin without querying or mutating notification types', async () => {
+    rbacState.unrestricted = false
+    const response = await PATCH(patchRequest({ id: 'a.builtin', channels: ['in_app'] }))
+    expect(response.status).toBe(403)
+    expect(rbacService.resolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+      USER,
+      ['notifications.manage'],
+      { tenantId: TENANT },
+    )
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(runGuardedNotificationWriteMock).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('403s (fails closed) when rbacService is unavailable', async () => {
+    rbacState.available = false
+    const response = await PATCH(patchRequest({ id: 'a.builtin', channels: ['in_app'] }))
+    expect(response.status).toBe(403)
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(runGuardedNotificationWriteMock).not.toHaveBeenCalled()
+  })
+
+  it('runs the write through the mutation guard with tenant-wide scope (organizationId: null)', async () => {
     em.findOne.mockImplementation(async (entity: unknown) => (entity === NotificationType ? typeRow() : null))
     await PATCH(patchRequest({ id: 'a.builtin', nonOptOut: true }))
     expect(runGuardedNotificationWriteMock).toHaveBeenCalledTimes(1)
     const [, scope, , options] = runGuardedNotificationWriteMock.mock.calls[0] as unknown[] as [
       unknown,
-      { tenantId: string; userId: string },
+      { tenantId: string; organizationId: string | null; userId: string },
       unknown,
       { resourceKind: string; operation: string },
     ]
     expect(scope.tenantId).toBe(TENANT)
+    expect(scope.organizationId).toBeNull()
     expect(scope.userId).toBe(USER)
     expect(options.resourceKind).toBe('notifications.settings')
     expect(options.operation).toBe('update')

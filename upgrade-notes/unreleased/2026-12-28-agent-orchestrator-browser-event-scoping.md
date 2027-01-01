@@ -10,7 +10,7 @@ Fixes #14668. Four `clientBroadcast: true` events in `packages/enterprise/src/mo
 
 - `agent_orchestrator.run.completed`: `['id', 'agentId', 'status', 'resultKind', 'tenantId', 'organizationId']` — omits `errorMessage`.
 - `agent_orchestrator.proposal.created`: `['id', 'runId', 'agentId', 'source', 'optionCount', 'workflowInstanceId', 'stepId', 'tenantId', 'organizationId']` — omits `subject`.
-- `agent_orchestrator.run.progress`: `['id', 'runId', 'agentId', 'tenantId', 'organizationId', 'sequence', 'callId', 'tool', 'phase', 'status', 'external', 'channel']` — omits `label` and any unallowlisted external progress fields.
+- `agent_orchestrator.run.progress`: `['id', 'runId', 'agentId', 'tenantId', 'organizationId', 'sequence', 'callId', 'tool', 'phase', 'status', 'external', 'channel', 'clientRunId', 'stage', 'stepIndex', 'maxSteps', 'toolNames']` — omits `label` and any unallowlisted external progress fields.
 - `agent_orchestrator.web_search.progress`: `['id', 'runId', 'agentId', 'tenantId', 'organizationId', 'sequence', 'phase', 'event', 'adapterId', 'latencyMs', 'resultCount']` — omits `query` and `detail`.
 
 In addition, `toProgressPayload` and `createStepEmitter` in `packages/enterprise/src/modules/agent_orchestrator/lib/webSearch/steps.ts` no longer fall back to `scope.query` for `id` when `runId` is null; they now use an opaque correlation ID (`scope.searchId` or a generated UUID).
