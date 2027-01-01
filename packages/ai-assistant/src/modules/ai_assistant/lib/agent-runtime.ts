@@ -1437,11 +1437,12 @@ function resolveCatalogMetadataWithoutCredentials(
   const bareModelCandidates = [
     runtimeOverridesAllowed ? normalizeMetadataToken(input.requestOverride?.modelId) : null,
     normalizeMetadataToken(input.callerOverride),
+    runtimeOverridesAllowed ? normalizeMetadataToken(input.agentOverride?.modelId) : null,
+    normalizeMetadataToken(input.agentDefaultModel),
     runtimeOverridesAllowed ? normalizeMetadataToken(input.tenantOverride?.modelId) : null,
     hasModule
       ? normalizeMetadataToken(env[`OM_AI_${moduleUpper}_MODEL`]) ?? normalizeMetadataToken(env[`${moduleUpper}_AI_MODEL`])
       : null,
-    normalizeMetadataToken(input.agentDefaultModel),
     normalizeMetadataToken(env.OM_AI_MODEL),
   ].filter((token): token is string => token !== null)
 
@@ -1509,7 +1510,7 @@ export async function resolveAgentTargetModelMetadata(
   input: ResolveAgentTargetModelMetadataInput,
 ): Promise<ResolvedAgentTargetModelMetadata | null> {
   const agent = input.agent ?? getAgent(input.agentId)
-  const [tenantRuntimeOverride, tenantAllowlistSnapshot] = await Promise.all([
+  const [runtimeOverride, tenantAllowlistSnapshot] = await Promise.all([
     resolveRuntimeModelOverride(input.agentId, input.container, input.tenantId, input.organizationId),
     resolveTenantAllowlistSnapshot(input.container, input.tenantId, input.organizationId),
   ])
@@ -1521,7 +1522,8 @@ export async function resolveAgentTargetModelMetadata(
     callerOverride: input.modelOverride,
     providerOverride: input.providerOverride,
     allowRuntimeOverride: agent ? resolveAllowRuntimeOverride(agent) : true,
-    tenantOverride: tenantRuntimeOverride ?? undefined,
+    agentOverride: runtimeOverride?.agentOverride ?? undefined,
+    tenantOverride: runtimeOverride?.tenantOverride ?? undefined,
     requestOverride: input.requestOverride ?? undefined,
     tenantAllowlist: tenantAllowlistSnapshot ?? null,
   }
@@ -1840,7 +1842,7 @@ export async function composeSystemPromptWithMeta(
   tenantId: string | null,
   organizationId: string | null,
   userId?: string | null,
-  options?: { skipPromptOverride?: boolean },
+  options?: { skipPromptOverride?: boolean; conversationId?: string | null },
 ): Promise<ComposedSystemPromptWithMeta> {
   const resolvedBase = options?.skipPromptOverride
     ? { prompt: agent.systemPrompt, override: null }
@@ -1876,6 +1878,7 @@ export async function composeSystemPromptWithMeta(
     tenantId,
     organizationId,
     userId: userId ?? null,
+    ...(options?.conversationId !== undefined ? { conversationId: options.conversationId } : {}),
   }
   try {
     const hydrated = await resolve(hydrationInput)
@@ -2571,6 +2574,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     input.authContext.tenantId,
     input.authContext.organizationId,
     input.authContext.userId,
+    { conversationId: effectiveSessionId },
   )
   // Untrusted attachment extracts are injected into delimited user message parts
   // (never into the privileged system prompt) to prevent prompt injection (`AI-11`).
@@ -2631,7 +2635,10 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   await reportPromptResolved(observe, agent.id, runPromptContext)
   const effectiveCallSettings = mergeCallSettings(agent.modelSettings, input.callSettings)
   const hasCallSettings = Object.keys(effectiveCallSettings).length > 0
-  const sdkCallSettings = toSdkCallSettings(effectiveCallSettings, resolvedModel.providerOptions)
+  const sdkCallSettings = toSdkCallSettings(effectiveCallSettings, resolvedModel.providerOptions, {
+    providerId: resolvedModel.providerId,
+    modelId: resolvedModel.modelId,
+  })
   const { providerOptions: modelProviderOptions, ...sdkCallSettingsWithoutProviderOptions } = sdkCallSettings
   const modelCallHooks = createModelCallObserverHooks(observe, {
     agentId: agent.id,
@@ -3430,6 +3437,10 @@ export async function runAiAgentObject<TSchema = unknown>(
   const { providerOptions: objectProviderOptions, ...objectCallSettings } = toSdkCallSettings(
     effectiveCallSettings,
     resolvedObjectModel.providerOptions,
+    {
+      providerId: resolvedObjectModel.providerId,
+      modelId: resolvedObjectModel.modelId,
+    },
   )
   const sdkCallSettings = {
     ...objectCallSettings,

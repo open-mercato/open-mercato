@@ -42,12 +42,28 @@ describe('useMessageCompose recipient suggestions', () => {
     })
   })
 
-  it('scopes recipient suggestions to the composer active organization', async () => {
+  it('scopes recipient suggestions to the composer active organization and excludes deactivated accounts (#14968)', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: {
+        items: [
+          { id: 'active-1', email: 'active@example.com', name: 'Active Staff', isConfirmed: true },
+          { id: 'inactive-1', email: 'former@example.com', name: 'Former Staff', isConfirmed: false },
+          { id: 'legacy-1', email: 'legacy@example.com', name: 'Legacy Payload' },
+        ],
+      },
+      response: { status: 200 },
+    })
+
     const { result } = renderHook(() => useMessageCompose({ variant: 'compose' }), {
       wrapper: createWrapper(),
     })
 
-    await result.current.loadRecipientSuggestions()
+    let suggestions: Awaited<ReturnType<typeof result.current.loadRecipientSuggestions>> = []
+    await act(async () => {
+      suggestions = await result.current.loadRecipientSuggestions()
+    })
 
     const authUsersCall = (apiCall as jest.Mock).mock.calls.find(
       ([url]) => typeof url === 'string' && url.startsWith('/api/auth/users'),
@@ -56,6 +72,8 @@ describe('useMessageCompose recipient suggestions', () => {
 
     const requestedUrl = new URL(`http://localhost${authUsersCall[0]}`)
     expect(requestedUrl.searchParams.get('scopeToActiveOrganization')).toBe('1')
+    expect(requestedUrl.searchParams.get('isConfirmed')).toBe('true')
+    expect(suggestions.map((option) => option.value)).toEqual(['active-1', 'legacy-1'])
   })
 })
 

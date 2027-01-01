@@ -18,12 +18,17 @@ import {
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 import {
   buildMinimalFormSchema,
   portalCall,
   uniqueClientIp,
   waitForAutosaveWindow,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
+
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
 
 type ErasurePreviewResponse = {
   canApply: boolean
@@ -283,6 +288,7 @@ async function cleanupFormsOrgData(args: {
 }
 
 test.describe('TC-FORMS-PRIV-001: Forms mixed-subject erasure fallback and fail-closed API regression', () => {
+  useRaisedExternalEmailBudget()
   test('public/start and portal paths: strict hard_delete refuses with fallback option; approved fallback anonymizes public/start, hard-deletes portal, preserves admin audit and control', async ({
     request,
   }) => {

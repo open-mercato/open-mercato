@@ -2514,6 +2514,14 @@ export function createRateLimiter(requestsPerSecond: number) {
 
 ---
 
+### Import recovery and queue redelivery (#14513)
+
+Before creating work, check the registered adapter's direction and corresponding stream method. Reject unsupported manual launches and schedule writes for registered providers with 422. Recheck schedules at execution so a stale or unavailable adapter cannot enqueue work. Reject retries with 422 when the adapter is unavailable or no longer supports the run direction. File-backed adapters can verify that the input still exists inside the admission transaction before creating a progress job.
+
+An adapter that needs the original input can pin the initial cursor and mapping in the run's existing parameters. The server owns this snapshot and excludes it from operator parameters. Resume uses the last committed checkpoint. Restart uses the original cursor. Other adapters keep their existing mapping resolution.
+
+Start events still describe individual deliveries. Only the worker that wins the terminal status transition closes progress and emits the terminal event. This also covers failures during mapping setup. Exercise both worker directions, competing completions and redelivery after setup failure.
+
 ### Schedule write error disclosure correction (#6001)
 
 `POST /api/data_sync/schedules`, `PUT /api/data_sync/schedules/[id]`, and
@@ -2703,6 +2711,7 @@ before or after the code rolls out.
 
 | Date | Change |
 |------|--------|
+| 2026-12-27 | Documented adapter checks, pinned inputs and terminal event ownership on replay (#14513). |
 | 2026-11-19 | Corrected schedule write error disclosure/status mapping (#6001), preserving typed 422 validation and reporting unexpected failures server-side. |
 | 2026-02-24 | Initial Data Sync Hub draft |
 | 2026-02-24 | Added scheduler and progress integration details |

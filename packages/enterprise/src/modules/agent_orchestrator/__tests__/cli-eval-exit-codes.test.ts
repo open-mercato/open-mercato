@@ -9,7 +9,8 @@ import { EVAL_SET_FORMAT, EVAL_SET_FORMAT_VERSION, hashManifest } from '../lib/e
 
 const mockRunEvalGate = jest.fn<Promise<EvalGateResult>, [unknown, EvalGateInput]>()
 const mockBuildEvalReport = jest.fn<Promise<EvalReport | null>, unknown[]>()
-const mockFork = jest.fn(() => ({ forked: true }))
+type FakeSuiteRun = { mockSummary?: unknown } | null
+const mockFork = jest.fn(() => ({ forked: true, findOne: async (): Promise<FakeSuiteRun> => null }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
@@ -115,11 +116,9 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
 
   it('A-3 forwards explicit offline model replay and rejects live fallback', async () => {
     mockRunEvalGate.mockResolvedValue(gateResult())
-    mockFork.mockReturnValueOnce({ forked: true, findOne: async () => null } as ReturnType<typeof mockFork>)
     await runEval([...scopeArgs, '--replay', reportDir, '--offline', 'true'])
     expect(mockRunEvalGate.mock.calls[0][1]).toMatchObject({ modelFixtures: { mode: 'replay', directory: reportDir }, toolFixtures: { mode: 'replay', onMiss: 'error', match: 'strict' } })
     mockRunEvalGate.mockClear()
-    mockFork.mockReturnValueOnce({ forked: true, findOne: async () => null } as ReturnType<typeof mockFork>)
     await runEval([...scopeArgs, '--replay', reportDir, '--fixture-match', 'ordered'])
     expect(mockRunEvalGate.mock.calls[0][1]).toMatchObject({ toolFixtures: { mode: 'replay', onMiss: 'error', match: 'ordered' } })
     mockRunEvalGate.mockClear()
@@ -170,7 +169,7 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     const written = JSON.parse(fs.readFileSync(path.join(reportDir, 'report.json'), 'utf8'))
     expect(evalReportSchema.parse(written).status).toBe('completed')
     expect(mockBuildEvalReport).toHaveBeenCalledWith(
-      { forked: true },
+      expect.objectContaining({ forked: true }),
       { tenantId: TENANT_ID, organizationId: ORG_ID },
       'suite-1',
       { includePayloads: false },
@@ -201,9 +200,10 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     expect(fs.existsSync(path.join(reportDir, 'junit.xml'))).toBe(true)
   })
 
-  it('narrows a pass to exit 1 when the pass score is below --min-pass-score', async () => {
+  it('narrows a pass to exit 1 when the pass score is below --min-pass-score and forwards minPassScore on pinned runs', async () => {
     mockRunEvalGate.mockResolvedValue(gateResult({ passScore: 0.7 }))
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--min-pass-score', '0.8'])).toBe(1)
+    expect(mockRunEvalGate.mock.calls[0]?.[1]).toMatchObject({ minPassScore: 0.8 })
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--min-pass-score', '0.7'])).toBeUndefined()
     mockRunEvalGate.mockResolvedValue(gateResult({ passScore: null }))
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--min-pass-score', '0'])).toBe(1)
@@ -213,14 +213,33 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     const pinnedGate = [...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true']
 
     async function runReplayEval(argv: string[]): Promise<number | undefined> {
-      mockFork.mockReturnValueOnce({ forked: true, findOne: async () => null } as ReturnType<typeof mockFork>)
       return runEval(argv)
     }
+
+    function runWithStoredMocks(argv: string[]): Promise<number | undefined> {
+      const suiteRun = { mockSummary: { totals: { cases: 2, used: 1, unused: 1, requiredUnused: 0, unmatched: 1 } } }
+      mockFork.mockReturnValueOnce({ forked: true, findOne: async () => suiteRun })
+      return runEval(argv)
+    }
+
+    it.each([
+      ['--eval-set-version', 'v1'],
+      ['--snapshot', `sha256:${'a'.repeat(64)}`],
+    ])('prints the mock summary and fails the gate on an errored database run with stored mocks (%s)', async (flag, value) => {
+      mockRunEvalGate.mockResolvedValue(gateResult({ passScore: 1, errorCount: 1 }))
+      expect(await runWithStoredMocks([...scopeArgs, flag, value, '--gate', 'true'])).toBe(1)
+      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('mocks: 1 used, 1 unused (0 required), 1 unmatched calls'))
+    })
+
+    it('stays advisory on a mocked run whose misses run live', async () => {
+      mockRunEvalGate.mockResolvedValue(gateResult({ passScore: 1, errorCount: 1 }))
+      expect(await runWithStoredMocks([...pinnedGate, '--replay', reportDir, '--on-fixture-miss', 'live'])).toBeUndefined()
+    })
 
     it('exits 1 when offline replay leaves a case unmeasured, even though the stored outcome passed', async () => {
       mockRunEvalGate.mockResolvedValue(gateResult({ passScore: 1, errorCount: 2 }))
       expect(await runReplayEval([...pinnedGate, '--replay', reportDir, '--offline', 'true'])).toBe(1)
-      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('2 case run(s) errored under fixture replay'))
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('2 case run(s) errored in a run that replays'))
     })
 
     it('exits 1 on an errored case under tool-only replay that errors on a miss', async () => {
@@ -345,6 +364,7 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     ['--min-pass-score not a number', [...scopeArgs, '--min-pass-score', 'high']],
     ['--min-pass-score negative', [...scopeArgs, '--min-pass-score', '-0.1']],
     ['bad --fail-on-flaky', [...scopeArgs, '--fail-on-flaky', 'maybe']],
+    ['bad --allow-judge-gate', [...scopeArgs, '--allow-judge-gate', 'maybe']],
     ['bad --include-payloads', [...scopeArgs, '--include-payloads', 'sometimes']],
     ['bad --repeat', [...scopeArgs, '--repeat', '0']],
     ['malformed --snapshot', [...scopeArgs, '--snapshot', 'sha256:not-a-hash']],
@@ -410,5 +430,42 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true'])).toBe(2)
     expect(mockRunEvalGate).not.toHaveBeenCalled()
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('--user (or OM_EVAL_USER_ID) must be a user id (UUID)'))
+  })
+
+  it('forwards --max-output-tokens and --reasoning-effort to runEvalGate and exits 2 on invalid values', async () => {
+    mockRunEvalGate.mockResolvedValue(gateResult())
+    expect(
+      await runEval([
+        ...scopeArgs,
+        '--eval-set-version',
+        'v1',
+        '--max-output-tokens',
+        '4096',
+        '--reasoning-effort',
+        'medium',
+      ]),
+    ).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[0]?.[1].callSettings).toEqual({
+      maxOutputTokens: 4096,
+      reasoningEffort: 'medium',
+    })
+
+    mockRunEvalGate.mockReset()
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--max-output-tokens', '0'])).toBe(2)
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--reasoning-effort', 'ultra'])).toBe(2)
+    expect(mockRunEvalGate).not.toHaveBeenCalled()
+  })
+
+  it('forwards --allow-judge-gate true and omits it when false or unspecified', async () => {
+    mockRunEvalGate.mockResolvedValue(gateResult())
+
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--allow-judge-gate', 'true'])).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[0]?.[1].allowJudgeGate).toBe(true)
+
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--allow-judge-gate', 'false'])).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[1]?.[1]).not.toHaveProperty('allowJudgeGate')
+
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true'])).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[2]?.[1]).not.toHaveProperty('allowJudgeGate')
   })
 })

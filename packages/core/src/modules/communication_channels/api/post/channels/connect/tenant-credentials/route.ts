@@ -12,6 +12,7 @@ import {
 import type { ChannelAdapterRegistry } from '../../../../../lib/registry'
 import {
   buildChannelCommandOrgContext,
+  hasTenantWideChannelWriteAccess,
   organizationAccessDeniedResponse,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
@@ -51,7 +52,14 @@ export async function POST(req: Request): Promise<Response> {
   const container = await createRequestContainer()
   const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
   if (!orgScope.ok) return orgScope.response
-  if (orgScope.isEmpty) {
+  if (
+    !(await hasTenantWideChannelWriteAccess({
+      container,
+      auth,
+      orgScope,
+      requiredFeatures: ['communication_channels.connect_tenant_channel'],
+    }))
+  ) {
     return organizationAccessDeniedResponse()
   }
 

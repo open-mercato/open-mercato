@@ -722,12 +722,26 @@ export const complianceFormValuesFromApiRecord = (
   };
 };
 
-export const createInitialProductFormValues = (): ProductFormValues => ({
-  ...BASE_INITIAL_VALUES,
-  firstListedAt: new Date().toISOString().slice(0, 10),
-  mediaDraftId: createLocalId(),
-  variants: [createVariantDraft(null, { isDefault: true })],
-});
+export type InitialProductFormValuesOptions = {
+  defaultVariantTitle?: string;
+};
+
+export const createInitialProductFormValues = (
+  options: InitialProductFormValuesOptions = {},
+): ProductFormValues => {
+  const defaultVariantTitle = options.defaultVariantTitle?.trim();
+  return {
+    ...BASE_INITIAL_VALUES,
+    firstListedAt: new Date().toISOString().slice(0, 10),
+    mediaDraftId: createLocalId(),
+    variants: [
+      createVariantDraft(null, {
+        isDefault: true,
+        ...(defaultVariantTitle ? { title: defaultVariantTitle } : {}),
+      }),
+    ],
+  };
+};
 
 export const createVariantDraft = (
   productTaxRateId: string | null,

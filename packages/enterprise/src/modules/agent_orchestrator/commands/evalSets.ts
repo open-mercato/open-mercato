@@ -27,6 +27,12 @@ import {
   type EvalSetFileCase,
   type EvalSetFileIssue,
 } from '../lib/eval/evalSetFile'
+import {
+  caseMocksTooLargeMessage,
+  EVAL_CASE_MOCKS_MAX_BYTES,
+  storedCaseMocksBytes,
+  toStoredCaseMocks,
+} from '../lib/eval/caseMocks'
 import { EVAL_SET_IMPORT_FEATURES, hasEvalSetFeatures } from '../lib/eval/evalSetAccess'
 import { deterministicCaseId, EvalSetTooLargeError } from '../lib/eval/manifest'
 import { getScorerDefinition } from '../lib/eval/registry'
@@ -52,8 +58,8 @@ export type ImportEvalSetCommandInput = z.input<typeof importEvalSetCommandSchem
 
 export type EvalSetImportChange = 'created' | 'updated' | 'unchanged'
 export type EvalSetImportCounts = { cases: number; assertions: number }
-export type EvalSetImportOmitted = { fixtures: string[]; mocks: string[] }
-export type EvalSetImportWarningCode = 'fixtures_omitted' | 'mocks_omitted'
+export type EvalSetImportOmitted = { fixtures: string[] }
+export type EvalSetImportWarningCode = 'fixtures_omitted' | 'mocks_kept'
 export type EvalSetImportWarning = {
   code: EvalSetImportWarningCode
   caseKeys: string[]
@@ -83,6 +89,9 @@ type CaseSnapshot = {
   inputKey: string | null
   sourceId: string | null
   externalKey: string | null
+  /** Absent in undo entries logged before mocks were stored; undo then leaves them alone. */
+  mocks?: unknown
+  mockCount?: number
 }
 
 export type EvalSetImportUndoPayload = {
@@ -114,13 +123,9 @@ function collectOmittedFileOnlyFields(cases: ReadonlyArray<EvalSetFileCase>): {
   warnings: EvalSetImportWarning[]
 } {
   const fixtures: string[] = []
-  const mocks: string[] = []
   for (const entry of cases) {
     if (entry.fixtures && (entry.fixtures.tools !== undefined || entry.fixtures.model !== undefined)) {
       fixtures.push(entry.key)
-    }
-    if (entry.mocks) {
-      mocks.push(entry.key)
     }
   }
   const warnings: EvalSetImportWarning[] = []
@@ -131,14 +136,15 @@ function collectOmittedFileOnlyFields(cases: ReadonlyArray<EvalSetFileCase>): {
       message: `${fixtures.length} case(s) declare file-only fixtures that are not stored in the database (${fixtures.join(', ')}). Run the file via CLI --cases to replay fixtures.`,
     })
   }
-  if (mocks.length > 0) {
-    warnings.push({
-      code: 'mocks_omitted',
-      caseKeys: mocks,
-      message: `${mocks.length} case(s) declare file-only mocks that are not stored in the database (${mocks.join(', ')}). Run the file via CLI --cases to use mocks.`,
-    })
+  return { omitted: { fixtures }, warnings }
+}
+
+function mocksKeptWarning(caseKeys: string[]): EvalSetImportWarning {
+  return {
+    code: 'mocks_kept',
+    caseKeys,
+    message: `${caseKeys.length} case(s) have no mocks in the file and keep the mocks stored in the database (${caseKeys.join(', ')}). Remove them in the case editor.`,
   }
-  return { omitted: { fixtures, mocks }, warnings }
 }
 
 function invalidFile(issues: EvalSetFileIssue[]): CrudHttpError {
@@ -146,17 +152,25 @@ function invalidFile(issues: EvalSetFileIssue[]): CrudHttpError {
 }
 
 function storageIssues(file: EvalSetFile): EvalSetFileIssue[] {
-  return file.cases.flatMap((entry, index) =>
-    entry.name && entry.name.length > EVAL_CASE_NAME_MAX_LENGTH
-      ? [
-          {
-            code: EVAL_SET_FILE_ISSUE.schema,
-            path: `cases.${index}.name`,
-            message: `an imported case name must be at most ${EVAL_CASE_NAME_MAX_LENGTH} characters`,
-          },
-        ]
-      : [],
-  )
+  return file.cases.flatMap((entry, index) => {
+    const issues: EvalSetFileIssue[] = []
+    if (entry.name && entry.name.length > EVAL_CASE_NAME_MAX_LENGTH) {
+      issues.push({
+        code: EVAL_SET_FILE_ISSUE.schema,
+        path: `cases.${index}.name`,
+        message: `an imported case name must be at most ${EVAL_CASE_NAME_MAX_LENGTH} characters`,
+      })
+    }
+    const mocksBytes = entry.mocks ? storedCaseMocksBytes(entry.mocks) : 0
+    if (mocksBytes > EVAL_CASE_MOCKS_MAX_BYTES) {
+      issues.push({
+        code: EVAL_SET_FILE_ISSUE.schema,
+        path: `cases.${index}.mocks`,
+        message: caseMocksTooLargeMessage(mocksBytes),
+      })
+    }
+    return issues
+  })
 }
 
 /**
@@ -209,6 +223,8 @@ function caseSnapshot(row: AgentEvalCase): CaseSnapshot {
     inputKey: row.inputKey ?? null,
     sourceId: row.sourceId ?? null,
     externalKey: row.externalKey ?? null,
+    mocks: row.mocks ?? null,
+    mockCount: row.mockCount ?? 0,
   }
 }
 
@@ -291,6 +307,9 @@ function assertScopeMatchesActor(ctx: CommandRuntimeContext, scope: { tenantId: 
 export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, ImportEvalSetCommandResult> = {
   id: IMPORT_EVAL_SET_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.eval.manage'],
+  },
   async execute(rawInput, ctx) {
     const input = importEvalSetCommandSchema.parse(rawInput)
     const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
@@ -417,6 +436,7 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
     }
 
     const claimedCaseIds = new Set<string>()
+    const mocksKept: string[] = []
     const incompatibleCaseKeys: string[] = []
     const versionChecks: Array<{ id: string; key: string; updatedAt: string }> = []
     file.cases.forEach((entry, index) => {
@@ -426,6 +446,7 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
         expected: entry.expected ?? null,
         assertions: caseRefs(entry, assertionIdsByKey),
       }
+      const storedMocks = entry.mocks ? toStoredCaseMocks(entry.mocks) : null
       const legacyCandidate = casesByLegacySourceId.get(legacySourceIds[index]) ?? null
       const candidate =
         casesByExternalKey.get(entry.key) ?? legacyCandidate ?? casesById.get(entry.key.toLowerCase()) ?? null
@@ -448,6 +469,7 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
               inputKey: canonicalInputKey(target.input),
               expected: target.expected,
               assertions: target.assertions,
+              ...(storedMocks ?? {}),
               status,
               approvedByUserId: approverId,
             }),
@@ -459,7 +481,9 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
         return
       }
       claimedCaseIds.add(existing.id)
-      const contentChanged = !caseContentMatches(existing, target)
+      const contentChanged =
+        !caseContentMatches(existing, target) || (storedMocks !== null && !sameJson(existing.mocks, storedMocks.mocks))
+      if (!storedMocks && existing.mocks) mocksKept.push(entry.key)
       const approveNow = approverId !== null && (contentChanged || existing.status !== 'approved')
       const demote = contentChanged && !approverId && existing.status === 'approved'
       if (!contentChanged && !approveNow) {
@@ -482,6 +506,10 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
           existing.input = target.input
           existing.expected = target.expected
           existing.assertions = target.assertions
+          if (storedMocks) {
+            existing.mocks = storedMocks.mocks
+            existing.mockCount = storedMocks.mockCount
+          }
         }
         existing.inputKey = canonicalInputKey(target.input)
         if (adoptExternalKey) {
@@ -537,6 +565,7 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
     }
 
     const { omitted, warnings } = collectOmittedFileOnlyFields(file.cases)
+    if (mocksKept.length > 0) warnings.push(mocksKeptWarning(mocksKept))
 
     return {
       version,
@@ -621,6 +650,10 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
             row.inputKey = before.inputKey
             if (before.sourceId !== undefined) row.sourceId = before.sourceId
             if (before.externalKey !== undefined) row.externalKey = before.externalKey
+            if (before.mocks !== undefined) {
+              row.mocks = before.mocks
+              row.mockCount = before.mockCount ?? 0
+            }
           }
           for (const id of payload.createdAssertionIds) {
             const row = assertionsById.get(id)

@@ -112,13 +112,13 @@ export type PrivacyPortalReceiptView = {
   status: PrivacyPortalStatus
 }
 
-function computeNextAction(row: PrivacyRequest): PrivacyRequestListRow['nextAction'] {
+function computeNextAction(row: PrivacyRequest, retryable: boolean): PrivacyRequestListRow['nextAction'] {
   if (row.state === 'closed') return 'closed'
   if (row.state === 'pending_approval') return 'approve_run'
   if (row.state === 'dispatching' || row.state === 'processing') return 'await_run'
   if (row.state === 'ready_for_response') return 'record_response'
   if (row.state === 'attention_required') {
-    return row.linkedRunStatus === 'incomplete' ? 'retry_run' : 'review_action'
+    return row.linkedRunStatus === 'incomplete' && retryable ? 'retry_run' : 'review_action'
   }
   if (!row.verifiedSubject) return 'verify'
   return 'review_action'
@@ -157,7 +157,7 @@ function projectSubjectLabel(row: PrivacyRequest): string | null {
 /**
  * Minimized staff inbox row projection. Strictly excludes `sourceIp` and raw identifiers.
  */
-export function serializeRequestListRow(row: PrivacyRequest): PrivacyRequestListRow {
+export function serializeRequestListRow(row: PrivacyRequest, retryable = false): PrivacyRequestListRow {
   return {
     id: row.id,
     receipt: row.receipt,
@@ -181,7 +181,7 @@ export function serializeRequestListRow(row: PrivacyRequest): PrivacyRequestList
     updatedAt: row.updatedAt.toISOString(),
     closedAt: row.closedAt ? row.closedAt.toISOString() : null,
     responseRecordedAt: row.responseRecordedAt ? row.responseRecordedAt.toISOString() : null,
-    nextAction: computeNextAction(row),
+    nextAction: computeNextAction(row, retryable),
   }
 }
 
@@ -224,7 +224,7 @@ export function serializeRequestDetail(
   linkedRun: DataExitSubjectRunSummary | null = null,
 ): PrivacyRequestDetailView {
   return {
-    ...serializeRequestListRow(row),
+    ...serializeRequestListRow(row, linkedRun?.retryable),
     requesterActorKind: row.requesterActorKind,
     recorderActorKind: row.recorderActorKind,
     recordedByUserId: row.recordedByUserId ?? null,

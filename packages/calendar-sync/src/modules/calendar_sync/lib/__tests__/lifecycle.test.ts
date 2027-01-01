@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -122,6 +123,16 @@ describe('deriveDesiredConnectionState', () => {
       lastError: 'channel_error',
     })
     expect(deriveDesiredConnectionState(makeChannel({ status: 'disconnected' }), baseConn)).toEqual({
+      status: 'paused',
+      pausedReason: 'disconnect',
+      lastError: null,
+    })
+    expect(deriveDesiredConnectionState(makeChannel({ status: 'connected', isActive: false }), baseConn)).toEqual({
+      status: 'paused',
+      pausedReason: 'disconnect',
+      lastError: null,
+    })
+    expect(deriveDesiredConnectionState(makeChannel({ status: 'connected' }), baseConn, { ownerActive: false })).toEqual({
       status: 'paused',
       pausedReason: 'disconnect',
       lastError: null,
@@ -420,5 +431,23 @@ describe('connection revocation and cleanup', () => {
     expect(manager.nativeDelete).not.toHaveBeenCalled()
     expect(primary.isPrimary).toBe(true)
     expect(connection.cleanupEpoch).toBeFalsy()
+  })
+
+  it('pauses an active connection when the owning user is deactivated even if the channel is still connected (#13938)', async () => {
+    const { deps, manager, connection, channel, input } = fixture()
+    channel.status = 'connected'
+    channel.isActive = true
+    connection.userId = channel.userId!
+    const baseFind = manager.find.getMockImplementation()!
+    manager.find.mockImplementation(async (entity: unknown, where: Record<string, unknown>, options?: { limit?: number }) => {
+      if (entity === User) return []
+      return baseFind(entity, where, options)
+    })
+
+    await reconcileCalendarChannelLifecycle(deps, input)
+
+    expect(connection.status).toBe('paused')
+    expect(connection.pausedReason).toBe('disconnect')
+    expect(deps.enqueueInbound).not.toHaveBeenCalled()
   })
 })

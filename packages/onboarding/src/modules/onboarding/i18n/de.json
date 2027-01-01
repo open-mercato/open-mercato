@@ -111,6 +111,8 @@
   "onboarding.verify.goToLogin": "Zum Login",
   "onboarding.verify.invalidTitle": "Verifizierungslink nicht verfügbar",
   "onboarding.verify.loading": "Arbeitsbereich wird aktiviert...",
+  "onboarding.verify.processing": "Die Einrichtung läuft bereits. Prüfen Sie den Status in wenigen Sekunden erneut.",
+  "onboarding.verify.retry": "Erneut prüfen",
   "onboarding.verify.submit": "Arbeitsbereich aktivieren",
   "onboarding.verify.subtitle": "Bestätigen Sie Ihre Angaben und legen Sie ein Passwort fest, um Ihr Konto zu aktivieren.",
   "onboarding.verify.title": "Einrichtung Ihres Arbeitsbereichs abschließen",

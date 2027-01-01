@@ -21,6 +21,14 @@ import {
 } from '../retention'
 import { SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION } from '../upload-storage'
 
+jest.mock('@open-mercato/core/modules/data_sync/lib/id-mapping', () => ({
+  pruneScopedIdMappings: jest.fn().mockResolvedValue(0),
+}))
+
+jest.mock('@open-mercato/core/modules/data_sync/lib/sync-run-service', () => ({
+  lockAndFindRunningOverlap: jest.fn().mockResolvedValue(null),
+}))
+
 function createMockLogger() {
   return {
     info: jest.fn(),
@@ -93,7 +101,7 @@ describe('sync_excel operational retention library', () => {
   })
 
   describe('selectPrunableSyncExcelUploadsBatch', () => {
-    it('filters to non-importing statuses past cutoff and supports microsecond keyset cursor', async () => {
+    it('includes linked importing rows for a run status check past cutoff and supports microsecond keyset cursor', async () => {
       const execute = jest.fn(async () => [makeRawRow()])
       const em = { execute } as unknown as EntityManager
       const cutoff = new Date('2026-11-14T00:00:00.000Z')
@@ -107,7 +115,7 @@ describe('sync_excel operational retention library', () => {
       })
       const [firstSql, firstParams] = execute.mock.calls[0] as [string, unknown[]]
       expect(firstSql).toContain("status in ('uploaded', 'previewed', 'completed', 'failed')")
-      expect(firstSql).not.toContain("'importing'")
+      expect(firstSql).toContain("status = 'importing' and sync_run_id is not null")
       expect(firstSql).toContain('created_at < ?')
       expect(firstSql).toContain('order by created_at asc, id asc')
       expect(firstParams).toEqual([cutoff, 100])
@@ -135,6 +143,8 @@ describe('sync_excel operational retention library', () => {
         execute: jest.fn(async (sql: string) => {
           expect(sql).toContain("status in ('uploaded', 'previewed', 'completed', 'failed')")
           expect(sql).toContain('created_at < ?')
+          expect(sql).toContain('sync_run_id is not distinct from ?::uuid')
+          expect(sql).toContain('and status = ?')
           order.push('tx:delete-upload')
           return { affectedRows: 1 }
         }),

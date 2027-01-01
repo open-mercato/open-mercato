@@ -44,9 +44,11 @@ const agentItemSchema = z.object({
   runtime: z.enum(['native', 'external']),
   /** Registered runner key for `runtime: 'external'` agents; null otherwise. */
   externalRunner: z.string().nullable(),
-  // Where the agent is authored (`file` = an agents/<id>/ directory), independent
-  // of the runtime it executes on — file agents run natively by default.
-  source: z.enum(['code', 'file']),
+  // Where the agent is authored (`file` = an agents/<id>/ directory, `ui` = DB-backed UI definition),
+  // independent of the runtime it executes on — file and UI agents run natively by default.
+  source: z.enum(['code', 'file', 'ui']),
+  version: z.number().int().optional(),
+  stale: z.boolean().optional(),
   tools: z.array(z.string()),
   skills: z.array(z.string()),
   acceptedMediaTypes: z.array(z.enum(['image', 'pdf', 'file'])),
@@ -166,28 +168,34 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
   const items = entries
     .map((entry) => ({ entry, invocable: !enforcementEnabled || isAgentInvocable(entry, acl) }))
     .filter(({ invocable }) => invocable || isManager)
-    .map(({ entry, invocable }) => ({
-      id: entry.id,
-      resultKind: entry.resultKind,
-      agentType: entry.agentType ?? null,
-      allowedActions: entry.allowedActions ? [...entry.allowedActions] : null,
-      runtime: entry.runtime,
-      externalRunner: entry.externalRunner ?? null,
-      source: resolveAgentDefinitionSource(entry),
-      tools: entry.tools,
-      skills: entry.skills,
-      acceptedMediaTypes: entry.acceptedMediaTypes ? [...entry.acceptedMediaTypes] : [],
-      ...(isManager ? { requiredFeatures: entry.requiredFeatures ? [...entry.requiredFeatures] : [] } : {}),
-      ...(principalStates ? { principal: summarizeAgentPrincipal(entry, principalStates.get(entry.id)) } : {}),
-      invocable,
-      label: entry.label,
-      description: entry.description,
-      icon: iconByAgent.get(entry.id) ?? null,
-      tags: tagsByAgent.get(entry.id) ?? [],
-      sampleInput: entry.sampleInput,
-      outcomeSchema: resolveAgentOutcomeJsonSchema(entry),
-      facts: entry.facts,
-    }))
+    .map(({ entry, invocable }) => {
+      const source = resolveAgentDefinitionSource(entry)
+      return {
+        id: entry.id,
+        resultKind: entry.resultKind,
+        agentType: entry.agentType ?? null,
+        allowedActions: entry.allowedActions ? [...entry.allowedActions] : null,
+        runtime: entry.runtime,
+        externalRunner: entry.externalRunner ?? null,
+        source,
+        ...(source === 'ui' && entry.version !== undefined ? { version: entry.version } : {}),
+        ...(entry.stale ? { stale: true } : {}),
+        tools: entry.tools,
+        skills: entry.skills,
+        acceptedMediaTypes: entry.acceptedMediaTypes ? [...entry.acceptedMediaTypes] : [],
+        ...(isManager ? { requiredFeatures: entry.requiredFeatures ? [...entry.requiredFeatures] : [] } : {}),
+        ...(principalStates ? { principal: summarizeAgentPrincipal(entry, principalStates.get(entry.id)) } : {}),
+        invocable,
+        label: entry.label,
+        description: entry.description,
+        icon: iconByAgent.get(entry.id) ?? null,
+        tags: tagsByAgent.get(entry.id) ?? [],
+        // Never expose encrypted `sampleInput` on the list endpoint for UI-defined agents.
+        ...(source === 'ui' ? {} : { sampleInput: entry.sampleInput }),
+        outcomeSchema: resolveAgentOutcomeJsonSchema(entry),
+        facts: entry.facts,
+      }
+    })
   return NextResponse.json({ items })
 }
 

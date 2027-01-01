@@ -2,16 +2,18 @@ import { NextResponse } from 'next/server'
 import { attachmentStorageErrorResponse, attachmentStorageErrorSchema } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { agentRunRequestSchema } from '../../../../data/validators'
 import type { AgentRunCtx, AgentRuntimeService } from '../../../../lib/runtime/agentRuntime'
+import { callerHasAuthorFeature } from '../../../../lib/authoring/agentDefinitionValidation'
 import { invokerFromAuth, invokeDeniedErrorSchema, principalMissingErrorSchema } from '../../../../lib/access/invokeDenial'
 import {
   agentAttachmentErrorSchema,
+  agentDefinitionStaleErrorSchema,
   agentRunErrorResponse,
   agentRunErrorSchema as errorSchema,
   agentRunSuccessResponse,
@@ -22,6 +24,7 @@ import {
   guardrailBlockedErrorSchema,
   runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
+  providerModelUnavailableErrorSchema,
   parseAgentRunRequest,
   unclassifiedErrorSchema,
   outcomeSchemaRejectedErrorSchema,
@@ -31,10 +34,10 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['agent_orchestrator.agents.run'] },
 }
 
-type RouteContext = { params: Promise<{ id: string }> }
+type RouteContext = { params: Promise<{ id: string }>; auth?: AuthContext | null }
 
 export async function POST(req: Request, ctx: RouteContext) {
-  const auth = await getAuthFromRequest(req)
+  const auth = ctx.auth ?? null
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   if (!auth.tenantId || !auth.sub) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
@@ -73,7 +76,12 @@ export async function POST(req: Request, ctx: RouteContext) {
       resourceKind: 'agent_orchestrator.agent_run',
       resourceId: id,
       operation: 'create',
-      mutationPayload: { input: parsed.input, ...(parsed.callSettings ? { callSettings: parsed.callSettings } : {}) },
+      mutationPayload: {
+        input: parsed.input,
+        ...(parsed.callSettings ? { callSettings: parsed.callSettings } : {}),
+        ...(parsed.lifecycle ? { lifecycle: parsed.lifecycle } : {}),
+        ...(parsed.clientRunId ? { clientRunId: parsed.clientRunId } : {}),
+      },
     },
     legacyOperation: 'custom',
   })
@@ -83,6 +91,24 @@ export async function POST(req: Request, ctx: RouteContext) {
 
   const guarded = guardResult.modifiedPayload ? parseAgentRunRequest(guardResult.modifiedPayload) : parsed
   if (!guarded.ok) return guarded.response
+
+  if (guarded.lifecycle === 'draft') {
+    const canAuthor = await callerHasAuthorFeature({
+      container,
+      auth,
+      tenantId: auth.tenantId,
+      organizationId,
+    })
+    if (!canAuthor) {
+      return NextResponse.json(
+        {
+          error: 'Missing agent_orchestrator.agents.author permission to run draft agent definitions',
+          code: 'agent_definition_draft_not_allowed',
+        },
+        { status: 403 },
+      )
+    }
+  }
 
   const runIdObserver = createRunIdObserver()
   const runCtx: AgentRunCtx = {
@@ -94,6 +120,8 @@ export async function POST(req: Request, ctx: RouteContext) {
     onRunPersisted: runIdObserver.onRunPersisted,
     abortSignal: req.signal,
     ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
+    ...(guarded.lifecycle ? { lifecycle: guarded.lifecycle } : {}),
+    ...(guarded.clientRunId ? { progressClientRunId: guarded.clientRunId } : {}),
   }
 
   let result: unknown
@@ -126,7 +154,7 @@ export const openApi: OpenApiRouteDoc = {
         contentType: 'application/json',
         schema: agentRunRequestSchema,
         description:
-          'Agent input payload (shape is agent-specific) plus optional `callSettings` (temperature 0–2, topP 0–1, topK 1–1000, maxOutputTokens 1–32768, seed, at most 4 stopSequences of up to 64 characters, penalties -2–2), merged over the agent\'s `modelSettings`. Unknown keys, `providerOptions` and out-of-range values are rejected with 422.',
+          'Agent input payload (shape is agent-specific) plus optional `callSettings` (temperature 0–2, topP 0–1, topK 1–1000, maxOutputTokens 1–32768, seed, at most 4 stopSequences of up to 64 characters, penalties -2–2), merged over the agent\'s `modelSettings`. An optional `clientRunId` (UUID) asks a native run to emit `agent_orchestrator.run.progress` events, delivered only to the calling user and echoing the id. Unknown keys, `providerOptions` and out-of-range values are rejected with 422.',
       },
       responses: [
         {
@@ -170,14 +198,20 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 500,
           description:
-            'The run failed for a reason this route does not classify (`code: "agent_run_failed"`), or the LLM provider rejected the agent output schema (`code: "outcome_schema_rejected"`); both carry a truncated `reason`',
+            'The run failed for a reason this route does not classify (`code: "agent_run_failed"`), or the LLM provider rejected the agent output schema (`code: "outcome_schema_rejected"`); `reason` is present on the latter, and on the former only when the LLM provider wrote the message',
           schema: z.union([unclassifiedErrorSchema, outcomeSchemaRejectedErrorSchema]),
         },
         {
           status: 503,
           description:
-            'The deployment has no usable LLM provider, attachment storage configuration is rejected (`ATTACHMENT_STORAGE_CONFIGURATION_INVALID`), or attachment bounded streaming / service is unavailable',
-          schema: z.union([modelUnavailableErrorSchema, attachmentStorageErrorSchema, agentAttachmentErrorSchema]),
+            'The deployment has no usable LLM provider, the provider no longer serves the configured model (`code: "provider_model_unavailable"`), a UI-defined agent references a removed/forbidden tool or skill (`code: "agent_definition_stale_reference"`), attachment storage configuration is rejected (`ATTACHMENT_STORAGE_CONFIGURATION_INVALID`), or attachment bounded streaming / service is unavailable',
+          schema: z.union([
+            modelUnavailableErrorSchema,
+            providerModelUnavailableErrorSchema,
+            agentDefinitionStaleErrorSchema,
+            attachmentStorageErrorSchema,
+            agentAttachmentErrorSchema,
+          ]),
         },
         {
           status: 504,

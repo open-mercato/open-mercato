@@ -6,6 +6,9 @@ import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { ChannelTestSend } from '@open-mercato/core/modules/communication_channels/components/ChannelTestSend'
 
 type ChannelDetail = {
   id: string
@@ -15,6 +18,9 @@ type ChannelDetail = {
   externalIdentifier: string | null
   capabilities: Record<string, unknown> | null
   isActive: boolean
+  status?: string
+  recipientFormat?: 'email' | 'provider-native'
+  isPersonal?: boolean
 }
 
 type ChannelHealth = {
@@ -37,6 +43,8 @@ type ChannelHealth = {
 export default function ChannelDetailPage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const id = params?.id ?? ''
+  const { payload, isLoading: isLoadingAccess } = useBackendChrome()
+  const features = isLoadingAccess ? undefined : payload?.grantedFeatures
 
   const [detail, setDetail] = React.useState<ChannelDetail | null>(null)
   const [health, setHealth] = React.useState<ChannelHealth | null>(null)
@@ -122,6 +130,11 @@ export default function ChannelDetailPage({ params }: { params?: { id?: string }
     )
   }
 
+  const canTestSend =
+    detail.isActive &&
+    detail.status === 'connected' &&
+    hasFeature(features, 'communication_channels.connect_user_channel') &&
+    (detail.isPersonal === true || hasFeature(features, 'communication_channels.manage'))
   const capabilities = (detail.capabilities ?? {}) as Record<string, unknown>
   const capabilityKeys = Object.keys(capabilities)
 
@@ -144,6 +157,10 @@ export default function ChannelDetailPage({ params }: { params?: { id?: string }
             <Tag variant="neutral">{t('communication_channels.status.inactive', 'Inactive')}</Tag>
           )}
         </header>
+
+        {canTestSend ? (
+          <ChannelTestSend channelId={detail.id} recipientFormat={detail.recipientFormat ?? 'email'} />
+        ) : null}
 
         <section
           className="mb-4 rounded-md border bg-card p-4"

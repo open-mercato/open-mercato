@@ -240,3 +240,120 @@ test('protects the conventional default branch rather than the checked-out featu
   execFileSync('git', ['checkout', '-q', '-b', 'feat/ci'], { cwd: appDir })
   assert.deepEqual(detectBranches(appDir), ['main'])
 })
+
+test('--node auto clears a saved Node pin and restores .nvmrc, .node-version, engines.node, and Node 24 fallback detection', async () => {
+  const { run } = await loadGenerator()
+  const appDir = makeApp()
+  try {
+    fs.writeFileSync(path.join(appDir, '.nvmrc'), '22\n')
+    assert.equal(run(['--node', '20'], { cwd: appDir, log: () => {} }), 0)
+    assert.match(read(appDir, '.github/actions/setup/action.yml'), /node-version: '20'/)
+    assert.doesNotMatch(read(appDir, '.github/actions/setup/action.yml'), /node-version-file:/)
+    assert.equal(JSON.parse(read(appDir, '.github/om-ci.json')).options.node, '20')
+    assert.match(read(appDir, 'docs/ci/README.md'), /reset with `--node auto`/)
+
+    assert.equal(run(['--force'], { cwd: appDir, log: () => {} }), 0)
+    assert.equal(JSON.parse(read(appDir, '.github/om-ci.json')).options.node, '20')
+
+    assert.equal(run(['--node', 'auto', '--force'], { cwd: appDir, log: () => {} }), 0)
+    assert.equal(JSON.parse(read(appDir, '.github/om-ci.json')).options.node, null)
+    assert.match(read(appDir, '.github/actions/setup/action.yml'), /node-version-file: \.nvmrc/)
+    assert.doesNotMatch(read(appDir, '.github/actions/setup/action.yml'), /node-version:/)
+
+    // Stays auto-detected across subsequent --force refreshes
+    assert.equal(run(['--force'], { cwd: appDir, log: () => {} }), 0)
+    assert.equal(JSON.parse(read(appDir, '.github/om-ci.json')).options.node, null)
+    assert.match(read(appDir, '.github/actions/setup/action.yml'), /node-version-file: \.nvmrc/)
+
+    // Falls back to .node-version, then engines.node, then 24 when .nvmrc is absent
+    fs.rmSync(path.join(appDir, '.nvmrc'))
+    fs.writeFileSync(path.join(appDir, '.node-version'), '22.14.0\n')
+    assert.equal(run(['--force'], { cwd: appDir, log: () => {} }), 0)
+    assert.match(read(appDir, '.github/actions/setup/action.yml'), /node-version-file: \.node-version/)
+
+    fs.rmSync(path.join(appDir, '.node-version'))
+    const pkgPath = path.join(appDir, 'package.json')
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as Record<string, unknown>
+    pkg.engines = { node: '>=22.0.0' }
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2))
+    assert.equal(run(['--node', '20', '--force'], { cwd: appDir, log: () => {} }), 0)
+    assert.match(read(appDir, '.github/actions/setup/action.yml'), /node-version: '20'/)
+    assert.equal(run(['--node', 'AUTO', '--force'], { cwd: appDir, log: () => {} }), 0)
+    assert.equal(JSON.parse(read(appDir, '.github/om-ci.json')).options.node, null)
+    assert.match(read(appDir, '.github/actions/setup/action.yml'), /node-version: '22'/)
+
+    delete pkg.engines
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2))
+    assert.equal(run(['--force'], { cwd: appDir, log: () => {} }), 0)
+    assert.match(read(appDir, '.github/actions/setup/action.yml'), /node-version: '24'/)
+  } finally {
+    fs.rmSync(appDir, { recursive: true, force: true })
+  }
+
+  const docsMdx = fs.readFileSync(path.join(repoRoot, 'apps', 'docs', 'docs', 'deployment', 'github-ci.mdx'), 'utf8')
+  assert.match(docsMdx, /--node auto/, 'github-ci.mdx must document clearing a saved --node pin with --node auto')
+  assert.match(docsMdx, /else `24`/, 'github-ci.mdx must document the Node 24 fallback')
+})
+
+test('SKILL.md step 5 uses configured audit severity from .github/om-ci.json instead of hardcoded high', () => {
+  const skillMd = fs.readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8')
+  const step5 = skillMd.match(/^5\..+$/m)?.[0]
+  assert.ok(step5, 'SKILL.md must have a step 5')
+  assert.doesNotMatch(step5, /audit-ci\.mjs --severity high\b/, 'step 5 must not hardcode --severity high')
+  assert.match(step5, /\.github\/om-ci\.json/, 'step 5 must reference .github/om-ci.json')
+  assert.match(step5, /auditSeverity/, 'step 5 must reference options.auditSeverity')
+  assert.match(skillMd, /--node auto/, 'SKILL.md options must document --node auto')
+})
+
+test('standalone routing directs CI, GitHub Actions, and security scanning requests to om-setup-ci', () => {
+  const taskFamilies = fs.readFileSync(
+    path.join(skillRoot, '..', 'om-help', 'references', 'task-families.md'),
+    'utf8',
+  )
+  assert.match(
+    taskFamilies,
+    /CI, GitHub Actions, or security scanning[^\n]*\| `om-setup-ci`/,
+    'om-help task-families.md must route CI/GitHub Actions/security scanning to om-setup-ci',
+  )
+
+  for (const relativeRoot of [
+    path.join('agentic', 'shared', 'AGENTS.md.template'),
+    path.join('template', 'AGENTS.md'),
+  ]) {
+    const content = fs.readFileSync(path.resolve(libDir, '..', '..', relativeRoot), 'utf8')
+    assert.match(
+      content,
+      /CI, GitHub Actions, or security scanning[^\n]*\|`om-setup-ci`\|/,
+      `${relativeRoot} must route CI/GitHub Actions/security scanning to om-setup-ci`,
+    )
+  }
+})
+
+test('generated ci.yml runs the full dependency audit on manual workflow_dispatch runs', async () => {
+  const { run } = await loadGenerator()
+  const appDir = makeApp()
+  try {
+    assert.equal(run(['--audit-severity', 'moderate'], { cwd: appDir, log: () => {} }), 0)
+    const workflow = read(appDir, '.github/workflows/ci.yml')
+    const auditJob = workflow.match(/^  audit:\n([\s\S]*?)(?=^  [a-z][a-z0-9-]*:\n|^#@)/m)?.[1]
+    assert.ok(auditJob, 'generated ci.yml must define an audit job')
+    assert.match(
+      auditJob,
+      /^\s+if: github\.event_name == 'workflow_dispatch' \|\| needs\.changes\.outputs\.dependencies == 'true'$/m,
+      'audit job must run unconditionally on workflow_dispatch as well as when dependencies change',
+    )
+    assert.match(
+      auditJob,
+      /node scripts\/ci\/audit-ci\.mjs --severity moderate "\$\{ARGS\[@\]\}"/,
+      'audit job must invoke audit-ci.mjs with the configured severity',
+    )
+    assert.match(
+      auditJob,
+      /if \[ -n "\$BASE" \] && git show "\$BASE:yarn\.lock"[\s\S]*?else[\s\S]*?No baseline yarn\.lock available, auditing strictly\./,
+      'audit job must run strictly without --baseline when workflow_dispatch produces an empty BASE',
+    )
+    assert.match(read(appDir, 'docs/ci/README.md'), /workflow_dispatch/)
+  } finally {
+    fs.rmSync(appDir, { recursive: true, force: true })
+  }
+})

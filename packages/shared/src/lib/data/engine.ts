@@ -74,6 +74,28 @@ function shouldTriggerCoverageRefresh(entityType: string | undefined, tenantId: 
 }
 
 type CustomEntityValues = Record<string, unknown>
+type CustomEntityVersionGuard = (current: Date | null) => Promise<void>
+
+type CustomEntityStorageTarget = {
+  entityType: string
+  entityId: string
+  organizationId: string | null
+  tenantId: string | null
+}
+
+function customEntityStorageLockKey(target: CustomEntityStorageTarget): string {
+  return `custom_entity_create:${JSON.stringify([target.tenantId, target.organizationId, target.entityType, target.entityId.toLowerCase()])}`
+}
+
+function scopeCustomEntityStorage<Query extends {
+  where(column: 'entity_type' | 'entity_id' | 'organization_id' | 'tenant_id', operator: '=' | 'is', value: string | null): Query
+}>(query: Query, target: CustomEntityStorageTarget): Query {
+  return query
+    .where('entity_type', '=', target.entityType)
+    .where('entity_id', '=', target.entityId)
+    .where('organization_id', target.organizationId === null ? 'is' : '=', target.organizationId)
+    .where('tenant_id', target.tenantId === null ? 'is' : '=', target.tenantId)
+}
 
 type CustomEntityStorageDatabase = {
   custom_entities_storage: {
@@ -150,6 +172,9 @@ export interface DataEngine {
     notify?: boolean // keep event emitting as it is via setCustomFields (updated)
   }): Promise<{ id: string }>
 
+  /** Opt in only when the method awaits beforeWrite under its storage lock. */
+  supportsCustomEntityVersionGuard?(method: 'updateCustomEntityRecord' | 'deleteCustomEntityRecord'): boolean
+
   updateCustomEntityRecord(opts: {
     entityId: string
     recordId: string
@@ -158,6 +183,7 @@ export interface DataEngine {
     values: CustomEntityValues
     notify?: boolean // keep event emitting as it is via setCustomFields (updated)
     requireActive?: boolean
+    beforeWrite?: CustomEntityVersionGuard
   }): Promise<void>
 
   deleteCustomEntityRecord(opts: {
@@ -165,6 +191,7 @@ export interface DataEngine {
     recordId: string
     organizationId?: string | null
     tenantId?: string | null
+    beforeWrite?: CustomEntityVersionGuard
     soft?: boolean // default true: sets deleted_at
     notify?: boolean // keep event emitting as it is (no extra events here)
   }): Promise<void>
@@ -546,25 +573,33 @@ export class DefaultDataEngine implements DataEngine {
     }
   }
 
-  private async writeCustomEntityStorageDoc(target: {
-    entityType: string
-    entityId: string
-    organizationId: string | null
-    tenantId: string | null
+  private async writeCustomEntityStorageDoc(target: CustomEntityStorageTarget & {
     doc: Record<string, unknown>
+    merge?: boolean
     requireActive?: boolean
+    beforeWrite?: CustomEntityVersionGuard
   }): Promise<void> {
-    const lockKey = `custom_entity_create:${JSON.stringify([target.tenantId, target.organizationId, target.entityType, target.entityId.toLowerCase()])}`
-    await this.withCustomEntityStorageLock(lockKey, async (txEm) => {
+    await this.withCustomEntityStorageLock(customEntityStorageLockKey(target), async (txEm) => {
       const db = txEm.getKysely<CustomEntityStorageDatabase>()
-      const doc = sql<CustomEntityValues>`${JSON.stringify(target.doc)}::jsonb`
-      let update = db
-        .updateTable('custom_entities_storage')
-        .set({ doc, updated_at: sql<Date>`now()`, deleted_at: null })
-        .where('entity_type', '=', target.entityType)
-        .where('entity_id', '=', target.entityId)
-        .where('organization_id', target.organizationId === null ? 'is' : '=', target.organizationId)
-        .where('tenant_id', target.tenantId === null ? 'is' : '=', target.tenantId)
+      let document = target.doc
+      if (target.merge) {
+        let read = scopeCustomEntityStorage(db.selectFrom('custom_entities_storage').select(['doc', 'updated_at']), target)
+        if (target.requireActive) read = read.where('deleted_at', 'is', null)
+        const row = await read.executeTakeFirst()
+        await target.beforeWrite?.(row?.updated_at ?? null)
+        if (target.requireActive && !row) throw notFound()
+        document = await encryptCustomEntityRecordDocument(txEm, {
+          entityId: target.entityType,
+          organizationId: target.organizationId,
+          tenantId: target.tenantId,
+          doc: { ...row?.doc, ...target.doc, id: target.entityId },
+          encryptionService: this.resolveCustomEntityEncryptionService(),
+        })
+      }
+      const doc = sql<CustomEntityValues>`${JSON.stringify(document)}::jsonb`
+      let update = scopeCustomEntityStorage(db.updateTable('custom_entities_storage').set({
+        doc, updated_at: sql<Date>`greatest(clock_timestamp(), updated_at + interval '1 millisecond')`, deleted_at: null,
+      }), target)
       if (target.requireActive) update = update.where('deleted_at', 'is', null)
       const updated = await update.executeTakeFirst()
       if (Number(updated.numUpdatedRows) > 0) return
@@ -632,7 +667,7 @@ export class DefaultDataEngine implements DataEngine {
         error.body.code = 'custom_entity_record_exists'
         return error
       }
-      const lockKey = `custom_entity_create:${JSON.stringify([tenantId, orgId, opts.entityId, id.toLowerCase()])}`
+      const lockKey = customEntityStorageLockKey({ entityType: opts.entityId, entityId: id, tenantId, organizationId: orgId })
       await this.withCustomEntityStorageLock(lockKey, async (txEm) => {
         const storage = txEm.getKysely<CustomEntityStorageDatabase>()
         const existing = await storage
@@ -674,9 +709,12 @@ export class DefaultDataEngine implements DataEngine {
     return { id }
   }
 
+  supportsCustomEntityVersionGuard(method: 'updateCustomEntityRecord' | 'deleteCustomEntityRecord'): boolean {
+    return this[method] === DefaultDataEngine.prototype[method]
+  }
+
   async updateCustomEntityRecord(opts: Parameters<DataEngine['updateCustomEntityRecord']>[0]): Promise<void> {
     assertCustomEntityStorageEntityId(this.em, opts.entityId)
-    const db = this.getKysely()
     const sanitizedValues = await sanitizeCustomFieldHtmlRichTextValuesServer(this.em, {
       entityId: opts.entityId,
       organizationId: opts.organizationId ?? null,
@@ -687,33 +725,17 @@ export class DefaultDataEngine implements DataEngine {
     const id = String(opts.recordId)
     const orgId = opts.organizationId ?? null
     const tenantId = opts.tenantId ?? null
-    const requireActive = opts.requireActive === true
-
-    // Merge doc shallowly: load existing doc and overlay
     await this.ensureStorageTableExists()
-    const applyScope = <T extends { where: (col: any, op: any, val?: any) => T }>(q: T) => {
-      let chain = q.where('entity_type' as any, '=', opts.entityId)
-      chain = chain.where('entity_id' as any, '=', id)
-      chain = orgId === null
-        ? chain.where('organization_id' as any, 'is', null as any)
-        : chain.where('organization_id' as any, '=', orgId)
-      chain = tenantId === null
-        ? chain.where('tenant_id' as any, 'is', null as any)
-        : chain.where('tenant_id' as any, '=', tenantId)
-      if (requireActive) chain = chain.where('deleted_at', 'is', null)
-      return chain
-    }
-    const row = await applyScope(
-      db.selectFrom('custom_entities_storage' as any).select(['doc' as any])
-    ).executeTakeFirst()
-    if (requireActive && !row) throw notFound()
-    const prevDoc: Record<string, unknown> = (row as any)?.doc || { id }
-    const nextDoc = await encryptCustomEntityRecordDocument(this.em, {
-      entityId: opts.entityId, organizationId: orgId, tenantId,
-      doc: { ...prevDoc, ...this.normalizeDocValues(sanitizedValues || {}), id },
-      encryptionService: this.resolveCustomEntityEncryptionService(),
+    await this.writeCustomEntityStorageDoc({
+      entityType: opts.entityId,
+      entityId: id,
+      organizationId: orgId,
+      tenantId,
+      doc: this.normalizeDocValues(sanitizedValues || {}),
+      merge: true,
+      requireActive: opts.requireActive,
+      beforeWrite: opts.beforeWrite,
     })
-    await this.writeCustomEntityStorageDoc({ entityType: opts.entityId, entityId: id, organizationId: orgId, tenantId, doc: nextDoc, requireActive })
 
     // Optional EAV backward compatibility (disabled by default)
     if (this.backcompatEavEnabled() && sanitizedValues && Object.keys(sanitizedValues).length > 0) {
@@ -734,34 +756,27 @@ export class DefaultDataEngine implements DataEngine {
 
   async deleteCustomEntityRecord(opts: Parameters<DataEngine['deleteCustomEntityRecord']>[0]): Promise<void> {
     assertCustomEntityStorageEntityId(this.em, opts.entityId)
-    const db = this.getKysely()
     const id = String(opts.recordId)
     const orgId = opts.organizationId ?? null
     const tenantId = opts.tenantId ?? null
-    const soft = opts.soft !== false
-
-    const applyScope = <T extends { where: (col: any, op: any, val?: any) => T }>(q: T) => {
-      let chain = q.where('entity_type' as any, '=', opts.entityId)
-      chain = chain.where('entity_id' as any, '=', id)
-      chain = orgId === null
-        ? chain.where('organization_id' as any, 'is', null as any)
-        : chain.where('organization_id' as any, '=', orgId)
-      chain = tenantId === null
-        ? chain.where('tenant_id' as any, 'is', null as any)
-        : chain.where('tenant_id' as any, '=', tenantId)
-      return chain
-    }
-
-    if (soft) {
-      await applyScope(
-        db.updateTable('custom_entities_storage' as any).set({
-          deleted_at: sql`now()`,
-          updated_at: sql`now()`,
-        } as any) as any
-      ).execute()
-    } else {
-      await applyScope(db.deleteFrom('custom_entities_storage' as any) as any).execute()
-    }
+    const target = { entityType: opts.entityId, entityId: id, tenantId, organizationId: orgId }
+    await this.withCustomEntityStorageLock(customEntityStorageLockKey(target), async (txEm) => {
+      const db = txEm.getKysely<CustomEntityStorageDatabase>()
+      if (opts.beforeWrite) {
+        const row = await scopeCustomEntityStorage(db.selectFrom('custom_entities_storage').select('updated_at'), target)
+          .where('deleted_at', 'is', null)
+          .executeTakeFirst()
+        await opts.beforeWrite(row?.updated_at ?? null)
+        if (!row) return
+      }
+      if (opts.soft === false) {
+        await scopeCustomEntityStorage(db.deleteFrom('custom_entities_storage'), target).execute()
+      } else {
+        await scopeCustomEntityStorage(db.updateTable('custom_entities_storage').set({
+          deleted_at: sql<Date>`now()`, updated_at: sql<Date>`now()`,
+        }), target).execute()
+      }
+    })
 
     // Soft-delete EAV values to preserve current behavior
     try {

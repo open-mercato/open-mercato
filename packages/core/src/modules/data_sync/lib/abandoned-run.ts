@@ -1,4 +1,6 @@
 import { resolveProgressService } from './resolve-progress-service'
+import { finalizeFailedRun } from './failed-run'
+import type { SyncRunService } from './sync-run-service'
 import type { AbandonedJobInfo } from '@open-mercato/queue'
 
 /**
@@ -35,17 +37,7 @@ export async function failAbandonedRun(payload: unknown, info: AbandonedJobInfo)
 
   const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
   const container = await createRequestContainer()
-  const runService = container.resolve('dataSyncRunService') as {
-    markStatus(
-      runId: string,
-      status: string,
-      scope: { organizationId: string; tenantId: string },
-      error?: string,
-    ): Promise<{ progressJobId?: string | null } | null>
-  }
-  const run = await runService.markStatus(runId, 'failed', runScope, errorMessage)
-  if (!run?.progressJobId) return
-
+  const runService = container.resolve<SyncRunService>('dataSyncRunService')
   const progressService = resolveProgressService(container)
-  await progressService?.failJob(run.progressJobId, { errorMessage }, runScope)
+  await finalizeFailedRun(runService, progressService, runId, runScope, errorMessage)
 }

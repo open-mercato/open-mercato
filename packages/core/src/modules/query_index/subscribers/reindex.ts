@@ -177,23 +177,24 @@ export default async function handle(payload: Record<string, unknown>, ctx: Subs
       vectorService,
       onProgress: (info) => updateProgress(info),
     })
-    await updateProgress(
-      { processed: result.processed, total: result.total },
-      { complete: true },
-    )
-    // A refused sweep is byte-identical to a successful zero-row one, so without this the
-    // status page - the one screen built to answer "why is this entity type not indexed" -
-    // reports a green completion with no stated reason. That undercuts the guard's own
-    // safety argument, which is that a missing declaration "shows up in the log".
+    const skipped = result.refused === 'configured-entity-exclusion'
+    const message = result.refused
+      ? `Reindex ${skipped ? 'skipped' : 'refused'} for ${entityType}: ${REINDEX_REFUSAL_MESSAGES[result.refused]}`
+      : `Reindex completed for ${entityType}`
+    if (result.refused === 'column-probe-failed') throw new Error(message)
+    if (!skipped) {
+      await updateProgress(
+        { processed: result.processed, total: result.total },
+        result.refused ? { failed: true, errorMessage: message } : { complete: true },
+      )
+    }
     await recordIndexerLog(
       { em },
       {
         source: 'query_index',
         handler: 'event:query_index.reindex',
         level: result.refused ? 'warn' : undefined,
-        message: result.refused
-          ? `Reindex refused for ${entityType}: ${REINDEX_REFUSAL_MESSAGES[result.refused]}`
-          : `Reindex completed for ${entityType}`,
+        message,
         entityType,
         tenantId: tenantId ?? null,
         organizationId: organizationId ?? null,

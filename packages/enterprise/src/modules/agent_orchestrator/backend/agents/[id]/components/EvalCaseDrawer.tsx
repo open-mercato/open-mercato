@@ -34,6 +34,10 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { formatDateTime } from '../../../../components/types'
+import { formatEvalSetOverflow, type EvalCaseStatusResult } from '../../../../components/evalSetOverflow'
+import type { StoredCaseMocks } from '../../../../lib/eval/caseMocks'
+import { buildMocksFromDraft, createMocksDraft, sameStoredMocks, type MocksDraft } from '../../../../lib/eval/caseMocksDraft'
+import { EvalCaseMocksEditor, EvalCaseMocksSummary } from './EvalCaseMocksEditor'
 
 type EvalCaseStatus = 'draft' | 'approved' | 'archived'
 type EvalCaseSourceType = 'correction' | 'golden_run' | 'file' | 'manual'
@@ -65,6 +69,7 @@ type EvalCaseDetail = {
   processType: string | null
   input: unknown
   expected: unknown
+  mocks: StoredCaseMocks | null
   approvedByUserId: string | null
   createdAt: string | null
   updatedAt: string | null
@@ -76,6 +81,7 @@ type CaseFormValues = {
   processType?: string
   input: string
   expected?: string
+  mocks?: MocksDraft
 }
 
 export type EvalCaseDrawerProps = {
@@ -87,6 +93,8 @@ export type EvalCaseDrawerProps = {
   agentId: string
   agentLabel: string
   onChanged: () => void
+  /** Open an existing case straight in edit mode, once it has loaded. */
+  initialEditing?: boolean
 }
 
 function readString(record: Record<string, unknown>, ...keys: string[]): string {
@@ -112,6 +120,7 @@ function mapDetail(record: Record<string, unknown>): EvalCaseDetail | null {
     processType: readString(record, 'process_type', 'processType') || null,
     input: record.input ?? null,
     expected: record.expected ?? null,
+    mocks: (record.mocks as StoredCaseMocks | null | undefined) ?? null,
     approvedByUserId: readString(record, 'approved_by_user_id', 'approvedByUserId') || null,
     createdAt: readString(record, 'created_at', 'createdAt') || null,
     updatedAt: readString(record, 'updated_at', 'updatedAt') || null,
@@ -133,7 +142,7 @@ function MetaRow({ label, value }: { label: string; value: React.ReactNode }) {
  * that route) and offers Approve/Archive; in `create` mode it authors a new case
  * with the agent prefilled to the host agent.
  */
-export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agentLabel, onChanged }: EvalCaseDrawerProps) {
+export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agentLabel, onChanged, initialEditing }: EvalCaseDrawerProps) {
   const t = useT()
   const locale = useLocale()
   const dateLocaleSettings = useDateLocaleSettings()
@@ -180,21 +189,26 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
     if (!detail) return
     setIsBusy(true)
     try {
-      await runMutation({
+      const call = await runMutation({
         operation: () =>
           withScopedApiRequestHeaders(
             buildOptimisticLockHeader(detail.updatedAt),
-            () => apiCallOrThrow(
+            () => apiCallOrThrow<EvalCaseStatusResult>(
               `/api/agent_orchestrator/eval-cases/${encodeURIComponent(detail.id)}/${action}`,
               { method: 'POST' },
             ),
           ),
         context: { retryLastMutation },
       })
-      flash(
-        t(action === 'approve' ? 'agent_orchestrator.evalCases.flash.approved' : 'agent_orchestrator.evalCases.flash.archived'),
-        'success',
-      )
+      const overflow = call.result?.evalSetOverflow
+      if (overflow) {
+        flash(formatEvalSetOverflow(t, overflow), 'warning')
+      } else {
+        flash(
+          t(action === 'approve' ? 'agent_orchestrator.evalCases.flash.approved' : 'agent_orchestrator.evalCases.flash.archived'),
+          'success',
+        )
+      }
       await load({ silent: true })
       onChanged()
     } catch (err) {
@@ -211,16 +225,48 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
   const [editing, setEditing] = React.useState(false)
   const [editName, setEditName] = React.useState('')
   const [editExpected, setEditExpected] = React.useState<unknown>({})
+  const [editMocks, setEditMocks] = React.useState<MocksDraft>(() => createMocksDraft(null))
+  const [showMockErrors, setShowMockErrors] = React.useState(false)
+  const initialEditAppliedRef = React.useRef(false)
 
   const startEdit = React.useCallback(() => {
     if (!detail) return
     setEditName(detail.name ?? '')
     setEditExpected(detail.expected ?? {})
+    setEditMocks(createMocksDraft(detail.mocks))
+    setShowMockErrors(false)
     setEditing(true)
   }, [detail])
 
+  React.useEffect(() => {
+    if (!open) {
+      initialEditAppliedRef.current = false
+      return
+    }
+    if (!initialEditing || initialEditAppliedRef.current || !detail || detail.status === 'archived') return
+    initialEditAppliedRef.current = true
+    startEdit()
+  }, [open, initialEditing, detail, startEdit])
+
   const saveEdit = React.useCallback(async () => {
     if (!detail) return
+    const built = buildMocksFromDraft(editMocks)
+    if (!built.ok) {
+      setShowMockErrors(true)
+      flash(t('agent_orchestrator.evalCases.mocks.errors.invalid'), 'error')
+      return
+    }
+    // Only changed fields are sent: an untouched missing `expected` must not become `{}`
+    // and count as a content change that removes the approval.
+    const changes: Record<string, unknown> = {}
+    const name = editName.trim() || null
+    if (name !== detail.name) changes.name = name
+    if (!sameStoredMocks(editExpected, detail.expected ?? {})) changes.expected = editExpected
+    if (!sameStoredMocks(built.mocks, detail.mocks)) changes.mocks = built.mocks
+    if (Object.keys(changes).length === 0) {
+      setEditing(false)
+      return
+    }
     setIsBusy(true)
     try {
       await runMutation({
@@ -230,7 +276,7 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
             () => apiCallOrThrow('/api/agent_orchestrator/eval-cases', {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: detail.id, name: editName.trim() || null, expected: editExpected }),
+              body: JSON.stringify({ id: detail.id, ...changes }),
             }),
           ),
         context: { retryLastMutation },
@@ -244,7 +290,7 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
     } finally {
       setIsBusy(false)
     }
-  }, [detail, editName, editExpected, runMutation, retryLastMutation, load, onChanged, t])
+  }, [detail, editName, editExpected, editMocks, runMutation, retryLastMutation, load, onChanged, t])
 
   const createSchema = React.useMemo(
     () =>
@@ -254,6 +300,7 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
         processType: z.string().optional(),
         input: z.string().min(1, 'agent_orchestrator.evalCases.form.errors.inputRequired'),
         expected: z.string().optional(),
+        mocks: z.custom<MocksDraft>().optional(),
       }),
     [],
   )
@@ -299,13 +346,40 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
         type: 'textarea',
         description: t('agent_orchestrator.evalCases.form.jsonHint'),
       },
+      {
+        id: 'mocks',
+        label: t('agent_orchestrator.evalCases.mocks.section'),
+        type: 'custom',
+        component: ({ value, setValue, values, error, disabled }) => (
+          <EvalCaseMocksEditor
+            value={(value as MocksDraft | undefined) ?? createMocksDraft(null)}
+            onChange={setValue}
+            agentId={String(values?.agentDefinitionId ?? agentId)}
+            showErrors={Boolean(error)}
+            disabled={disabled}
+          />
+        ),
+      },
     ],
-    [t, agentOptions],
+    [t, agentOptions, agentId],
+  )
+
+  const createInitialValues = React.useMemo(
+    () => ({ agentDefinitionId: agentId, input: '', mocks: createMocksDraft(null) }),
+    [agentId],
   )
 
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>
-      <DrawerContent side="right" className="max-w-xl">
+      <DrawerContent
+        side="right"
+        className="max-w-xl"
+        onKeyDown={(event) => {
+          if (!editing || !(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
+          event.preventDefault()
+          if (!isBusy) void saveEdit()
+        }}
+      >
         <DrawerHeader>
           <span className="text-xs font-medium uppercase tracking-wide text-brand-violet">
             {t('agent_orchestrator.agentDetail.evaluation.section.cases', 'Cases')}
@@ -323,7 +397,7 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
             <CrudForm<CaseFormValues>
               embedded
               fields={createFields}
-              initialValues={{ agentDefinitionId: agentId, input: '' }}
+              initialValues={createInitialValues}
               entityIds={['agent_orchestrator:agent_eval_case']}
               schema={createSchema}
               submitLabel={t('agent_orchestrator.evalCases.form.submit')}
@@ -345,6 +419,11 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
                     throw createCrudFormError(message, { expected: message })
                   }
                 }
+                const built = buildMocksFromDraft(values.mocks ?? createMocksDraft(null))
+                if (!built.ok) {
+                  const message = t('agent_orchestrator.evalCases.mocks.errors.invalid')
+                  throw createCrudFormError(message, { mocks: message })
+                }
                 const processType = values.processType?.trim() ?? ''
                 await createCrud('agent_orchestrator/eval-cases', {
                   agentDefinitionId: values.agentDefinitionId,
@@ -352,6 +431,7 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
                   input: parsedInput,
                   expected: expectedRaw ? parsedExpected : undefined,
                   processType: processType || undefined,
+                  mocks: built.mocks ?? undefined,
                 })
                 flash(t('agent_orchestrator.evalCases.flash.created'), 'success')
                 onOpenChange(false)
@@ -415,6 +495,22 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
                       <p className="text-sm text-muted-foreground">{t('agent_orchestrator.evalCases.detail.noPayload')}</p>
                     ) : (
                       <JsonDisplay data={detail.expected} maxHeight="16rem" />
+                    )}
+                  </section>
+
+                  <section className="space-y-2">
+                    <SectionHeader title={t('agent_orchestrator.evalCases.mocks.section')} />
+                    {editing ? (
+                      <EvalCaseMocksEditor
+                        value={editMocks}
+                        onChange={setEditMocks}
+                        agentId={detail.agentDefinitionId}
+                        showErrors={showMockErrors}
+                        approved={detail.status === 'approved'}
+                        disabled={isBusy}
+                      />
+                    ) : (
+                      <EvalCaseMocksSummary mocks={detail.mocks} />
                     )}
                   </section>
 

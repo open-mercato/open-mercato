@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -12,7 +13,7 @@ import type { ApplyEventDeps } from '../apply-normalized-event'
 import inboundWork from '../../workers/inbound-work'
 import { registerCalendarProviderAdapter } from '../provider/registry'
 import type { NormalizedCalendarEvent } from '../provider/types'
-import { enqueueInboundWork } from '../queues'
+import { enqueueInboundWork, enqueueLifecycleReconcile } from '../queues'
 import { runInboundSync, type InboundRunDeps } from '../inbound-runner'
 import { FakeCalendarProviderAdapter } from '../provider/fake-adapter'
 import { CalendarAuthError, CalendarRateLimitError } from '../provider/errors'
@@ -21,6 +22,7 @@ import { isExternalEventRedactedForViewer, serializeExternalEventListItem } from
 jest.mock('../queues', () => ({
   CALENDAR_SYNC_QUEUES: {},
   enqueueInboundWork: jest.fn(),
+  enqueueLifecycleReconcile: jest.fn(),
 }))
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -28,7 +30,7 @@ const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const OWNER_ID = '33333333-3333-4333-8333-333333333333'
 const OTHER_USER_ID = '44444444-4444-4444-8444-444444444444'
 
-function createMockEm(conn: CalendarConnection) {
+function createMockEm(conn: CalendarConnection, options: { ownerActive?: boolean } = {}) {
   const store = {
     connections: [conn],
     links: [] as CalendarEventLink[],
@@ -36,6 +38,15 @@ function createMockEm(conn: CalendarConnection) {
     externals: [] as CalendarExternalEvent[],
     statuses: [] as CalendarInteractionStatus[],
     settings: [] as CalendarSyncSettings[],
+    users: [
+      {
+        id: conn.userId,
+        tenantId: conn.tenantId,
+        organizationId: conn.organizationId,
+        isConfirmed: options.ownerActive !== false,
+        deletedAt: null,
+      },
+    ],
   }
   const listFor = (entity: unknown): unknown[] => {
     if (entity === CalendarConnection) return store.connections
@@ -44,6 +55,7 @@ function createMockEm(conn: CalendarConnection) {
     if (entity === CalendarExternalEvent) return store.externals
     if (entity === CalendarInteractionStatus) return store.statuses
     if (entity === CalendarSyncSettings) return store.settings
+    if (entity === User) return store.users
     return []
   }
   const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean => {
@@ -238,6 +250,30 @@ describe('runInboundSync', () => {
         ],
       }),
     )
+  })
+
+  it.each(['disabled', 'paused'])('resumes overdue conference checks after a %s connection returns', async mode => {
+    const conn = createConnection()
+    const { em, store } = createMockEm(conn)
+    const link = Object.assign(new CalendarEventLink(), {
+      id: randomUUID(), connection: conn, tenantId: TENANT_ID, organizationId: ORG_ID,
+      externalEventId: 'pending', conferencePending: true, lastSyncedAt: new Date(0),
+    })
+    store.links.push(link)
+    const payload = {
+      connectionId: conn.id, tenantId: TENANT_ID, kind: 'confirm', conferencePoll: true,
+      linkId: link.id, externalId: 'pending', attempt: 5,
+    }
+    if (mode === 'paused') conn.status = 'paused'
+    const services = { em, integrationStateService: { isEnabled: async () => false } }
+    await inboundWork({ payload } as never, { resolve: (key: keyof typeof services) => services[key] } as never)
+    expect(link.conferencePending).toBe(true)
+    conn.status = 'active'
+    const enqueueWork = jest.fn()
+    await runInboundSync({
+      em, applyDeps: { em } as ApplyEventDeps, getAdapter: () => new FakeCalendarProviderAdapter(), enqueueWork,
+    }, { connectionId: conn.id, tenantId: TENANT_ID })
+    expect(enqueueWork).toHaveBeenCalledWith({ ...payload, attempt: 1 })
   })
 
   it('hands off a resolved identity to a durable expansion', async () => {
@@ -485,5 +521,53 @@ describe('server-side external event redaction', () => {
     expect(otherView.redacted).toBe(true)
     expect(otherView.kind).toBe('out_of_office')
     expect(otherView.title).toBeUndefined()
+  })
+})
+
+describe('deactivated calendar owner guards (#13938)', () => {
+  beforeEach(() => jest.clearAllMocks())
+
+  it('skips runInboundSync without calling provider and requests lifecycle reconcile when owner is deactivated', async () => {
+    const conn = createConnection()
+    const { em } = createMockEm(conn, { ownerActive: false })
+    const adapter = new FakeCalendarProviderAdapter()
+    const listChanges = jest.spyOn(adapter, 'listChanges')
+
+    const result = await runInboundSync(
+      {
+        em,
+        applyDeps: {} as ApplyEventDeps,
+        getAdapter: () => adapter,
+      },
+      { connectionId: conn.id, tenantId: TENANT_ID },
+    )
+
+    expect(result).toMatchObject({ acquired: false, outcome: 'not_acquired', eventsApplied: 0 })
+    expect(listChanges).not.toHaveBeenCalled()
+    expect(enqueueLifecycleReconcile).toHaveBeenCalledWith({
+      channelId: conn.channelId,
+      tenantId: TENANT_ID,
+    })
+  })
+
+  it('skips inbound-work without calling provider when owner is deactivated', async () => {
+    const conn = createConnection()
+    const { em } = createMockEm(conn, { ownerActive: false })
+    const adapter = new FakeCalendarProviderAdapter()
+    conn.providerKey = adapter.providerKey
+    registerCalendarProviderAdapter(adapter)
+    const getEvent = jest.spyOn(adapter, 'getEvent')
+
+    await inboundWork(
+      {
+        id: 'work-deactivated',
+        payload: { kind: 'apply', connectionId: conn.id, tenantId: TENANT_ID, externalId: 'ext-1' },
+      } as never,
+      {
+        resolve: ((name: string) => (name === 'em' ? em : undefined)) as <T>(name: string) => T,
+      } as never,
+    )
+
+    expect(getEvent).not.toHaveBeenCalled()
   })
 })

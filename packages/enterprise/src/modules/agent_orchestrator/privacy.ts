@@ -6,7 +6,7 @@ export const privacy: PrivacyModuleDeclaration = {
       id: 'agent_orchestrator.runs',
       retentionPolicy: {
         mode: 'controller_managed',
-        reason: 'Trace content has a separate tenant-configured expiry. The controller sets retention for run and trace records.',
+        reason: 'Trace content has a separate tenant-configured expiry. The controller sets retention for run and trace records, including scoped judge-cost Money snapshots and encrypted eval-case tool mocks. Subject-linked cases and their frozen mocks are erased with their source process; manual and imported cases remain controller-managed.',
       },
       subjectKinds: ['customers:person'],
       tables: [

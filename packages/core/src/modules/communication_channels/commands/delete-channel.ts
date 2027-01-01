@@ -1,11 +1,22 @@
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandHandler, CommandReplayAuthorizationArgs } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandReplayScopeResolver,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+  ReplayRbacService,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '../data/entities'
@@ -25,6 +36,8 @@ import {
   scheduleDisconnectedChannelCredentialCleanup,
 } from '../lib/credential-cleanup'
 import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
+import { getChannelAdapter } from '../lib/registry'
+import { resolveProviderRequiredConnectFeatures } from '../lib/provider-policy'
 
 const logger = createLogger('communication_channels').child({ component: 'delete-channel' })
 
@@ -78,88 +91,6 @@ async function createDeleteChannelReplayForbiddenError() {
   return forbidden(message)
 }
 
-async function authorizeDeleteChannelReplay({
-  operation,
-  input,
-  ctx,
-  logEntry,
-}: CommandReplayAuthorizationArgs<DeleteChannelInput>): Promise<void> {
-  const actorUserId = ctx.auth?.isApiKey ? null : normalizeUserId(ctx.auth?.sub)
-  const actorTenantId = normalizeUserId(ctx.auth?.tenantId)
-  if (!actorUserId || !actorTenantId) {
-    throw await createDeleteChannelReplayForbiddenError()
-  }
-  const logTenantId = normalizeUserId(logEntry.tenantId)
-  if (logTenantId && logTenantId !== actorTenantId) {
-    throw await createDeleteChannelReplayForbiddenError()
-  }
-  const ownerIds = new Set<string>()
-  const logActorId = normalizeUserId(logEntry.actorUserId)
-  if (logActorId) ownerIds.add(logActorId)
-
-  const snapshot = extractSnapshotFromLog(logEntry)
-  const snapshotTenantId = normalizeUserId(snapshot?.tenantId)
-  if (snapshotTenantId && snapshotTenantId !== actorTenantId) {
-    throw await createDeleteChannelReplayForbiddenError()
-  }
-
-  let redoChannelId: string | null = null
-  let redoTenantId: string | null = null
-  if (operation === 'redo' && input && typeof input === 'object') {
-    const raw = input as Partial<DeleteChannelInput>
-    const inputUserId = normalizeUserId(typeof raw.userId === 'string' ? raw.userId : null)
-    if (inputUserId) ownerIds.add(inputUserId)
-    const inputTenantId = normalizeUserId(typeof raw.scope?.tenantId === 'string' ? raw.scope.tenantId : null)
-    if (inputTenantId && inputTenantId !== actorTenantId) {
-      throw await createDeleteChannelReplayForbiddenError()
-    }
-    if (typeof raw.channelId === 'string' && raw.channelId.trim().length > 0) {
-      redoChannelId = raw.channelId.trim()
-    }
-    if (typeof raw.scope?.tenantId === 'string' && raw.scope.tenantId.trim().length > 0) {
-      redoTenantId = raw.scope.tenantId.trim()
-    }
-  }
-
-  for (const ownerId of ownerIds) {
-    if (ownerId !== actorUserId) {
-      throw await createDeleteChannelReplayForbiddenError()
-    }
-  }
-
-  const channelIds = new Set<string>()
-  if (snapshot?.channelId) channelIds.add(snapshot.channelId)
-  if (redoChannelId) channelIds.add(redoChannelId)
-  if (typeof logEntry.resourceId === 'string' && logEntry.resourceId.trim().length > 0) {
-    channelIds.add(logEntry.resourceId.trim())
-  }
-  const tenantId = snapshot?.tenantId ?? redoTenantId ?? logEntry.tenantId ?? ctx.auth!.tenantId!
-  if (channelIds.size === 0 || !tenantId) {
-    throw await createDeleteChannelReplayForbiddenError()
-  }
-
-  // Isolated read context when authorizeReplay runs outside an ambient transaction.
-  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-  const channels = await findWithDecryption(
-    em,
-    CommunicationChannel,
-    { id: { $in: Array.from(channelIds) }, tenantId },
-    undefined,
-    { tenantId, organizationId: logEntry.organizationId ?? null },
-  )
-  for (const channel of channels) {
-    const channelOwnerId = normalizeUserId(channel.userId)
-    if (!channelOwnerId || channelOwnerId !== actorUserId) {
-      throw await createDeleteChannelReplayForbiddenError()
-    }
-    ownerIds.add(channelOwnerId)
-  }
-
-  if (ownerIds.size === 0) {
-    throw await createDeleteChannelReplayForbiddenError()
-  }
-}
-
 /**
  * Soft-delete a per-user channel (sets `deleted_at`) — the channel row only.
  * Channel re-resolution (polling scheduler, inbound routing) and the
@@ -180,11 +111,250 @@ async function authorizeDeleteChannelReplay({
  * NOT re-claim primary status (would risk the one-primary-per-user constraint);
  * the owner re-selects a primary after a restore.
  */
+function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
+  if (explicitEm && typeof explicitEm === 'object') return explicitEm as EntityManager
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  try {
+    const resolved = tryResolve<EntityManager>(ctx.container, 'em')
+    if (!resolved || typeof resolved !== 'object') return null
+    return typeof resolved.fork === 'function' ? resolved.fork() : resolved
+  } catch (error) {
+    reportTelemetryError(error, { module: 'communication_channels', code: 'communication_channels.replay_em_unavailable' })
+    return null
+  }
+}
+
+function readRedoInput(
+  operation: CommandReplayOperation,
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): DeleteChannelInput | null {
+  if (operation !== 'redo') return null
+  const candidate = input ?? (
+    logEntry.commandPayload && typeof logEntry.commandPayload === 'object' && !Array.isArray(logEntry.commandPayload)
+      ? (logEntry.commandPayload as Record<string, unknown>).__redoInput
+      : null
+  )
+  const parsed = deleteChannelSchema.safeParse(candidate)
+  return parsed.success ? parsed.data : null
+}
+
+function resolveConsistentString(values: readonly (string | null | undefined)[]): { ok: true; value: string | null } | { ok: false } {
+  let resolved: string | null = null
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    if (resolved !== null && resolved.toLowerCase() !== trimmed.toLowerCase()) return { ok: false }
+    resolved = trimmed
+  }
+  return { ok: true, value: resolved }
+}
+
+const resolveDeleteChannelReplayScope: CommandReplayScopeResolver = async ({
+  operation,
+  ctx,
+  logEntry,
+  em: explicitEm,
+}) => {
+  const snapshot = extractSnapshotFromLog(logEntry)
+  const redoInput = readRedoInput(operation, undefined, logEntry)
+  const channelId = redoInput?.channelId ?? snapshot?.channelId ?? (typeof logEntry.resourceId === 'string' ? logEntry.resourceId : null)
+  const tenantId = redoInput?.scope.tenantId ?? snapshot?.tenantId ?? (typeof logEntry.tenantId === 'string' ? logEntry.tenantId : null) ?? ctx.auth?.tenantId ?? null
+  const em = resolveReplayEm(ctx, explicitEm)
+  const channel = em && channelId && tenantId
+    ? await findOneWithDecryption(
+        em,
+        CommunicationChannel,
+        { id: channelId, tenantId },
+        undefined,
+        { tenantId, organizationId: null },
+      )
+    : null
+  const resolvedTenantId = channel?.tenantId ?? tenantId
+  const resolvedOrganizationId = channel
+    ? (channel.organizationId ?? null)
+    : redoInput
+      ? (redoInput.scope.organizationId ?? null)
+      : (logEntry.organizationId ?? null)
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeUserId(ctx.auth?.sub)
+  const personalNullOrgSelfReplay = Boolean(
+    channel
+    && channel.channelType === 'calendar'
+    && (channel.organizationId ?? null) === null
+    && channel.userId != null
+    && actorUserId !== null
+    && normalizeUserId(channel.userId) === actorUserId,
+  )
+  return {
+    tenantId: resolvedTenantId,
+    organizationId: resolvedOrganizationId,
+    personalNullOrgSelfReplay,
+  }
+}
+
+async function evaluateDeleteChannelReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeUserId(ctx.auth?.sub)
+  if (!actorUserId) return false
+  const logActorId = normalizeUserId(logEntry.actorUserId)
+  if (logActorId && logActorId !== actorUserId) return false
+  const em = resolveReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const snapshot = extractSnapshotFromLog(logEntry)
+  const redoInput = readRedoInput(operation, input, logEntry)
+  if (operation === 'redo') {
+    if (!redoInput) return false
+    if (normalizeUserId(redoInput.userId) !== actorUserId) return false
+  }
+
+  const channelIdRes = resolveConsistentString([
+    redoInput?.channelId,
+    snapshot?.channelId,
+    logEntry.resourceId,
+  ])
+  const tenantIdRes = resolveConsistentString([
+    redoInput?.scope.tenantId,
+    snapshot?.tenantId,
+    logEntry.tenantId,
+  ])
+  if (!channelIdRes.ok || !channelIdRes.value || !tenantIdRes.ok || !tenantIdRes.value) {
+    return false
+  }
+
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    { id: channelIdRes.value, tenantId: tenantIdRes.value },
+    undefined,
+    { tenantId: tenantIdRes.value, organizationId: null },
+  )
+  if (!channel) return false
+  if (channel.tenantId && channel.tenantId.toLowerCase() !== tenantIdRes.value.toLowerCase()) return false
+
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' && ctx.auth.tenantId.trim().length > 0
+    ? ctx.auth.tenantId.trim()
+    : null
+  if (!actorTenantId || actorTenantId.toLowerCase() !== tenantIdRes.value.toLowerCase()) return false
+  try {
+    ensureTenantScope(ctx, tenantIdRes.value)
+  } catch {
+    return false
+  }
+  if (ctx.organizationScope?.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
+    return false
+  }
+
+  // Strict owner-only personal mailbox privacy: communication_channels.admin grants no cross-user access.
+  if (normalizeUserId(channel.userId) !== actorUserId) return false
+
+  const channelOrgId = channel.organizationId ?? null
+  const redoOrgId = redoInput ? (redoInput.scope.organizationId ?? null) : null
+  if (redoInput && (redoOrgId === null) !== (channelOrgId === null)) return false
+  if (redoInput && redoOrgId !== null && channelOrgId !== null && redoOrgId.toLowerCase() !== channelOrgId.toLowerCase()) return false
+  if (
+    channelOrgId !== null
+    && logEntry.organizationId !== undefined
+    && logEntry.organizationId !== null
+    && logEntry.organizationId.toLowerCase() !== channelOrgId.toLowerCase()
+  ) {
+    return false
+  }
+
+  if (channelOrgId !== null) {
+    try {
+      ensureOrganizationScope(ctx, channelOrgId)
+    } catch {
+      return false
+    }
+  } else if (channel.channelType !== 'calendar') {
+    if (ctx.organizationScope) {
+      if (ctx.organizationScope.allowedIds !== null) return false
+    } else if (ctx.auth?.isSuperAdmin !== true && (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null) !== null) {
+      return false
+    }
+  }
+
+  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(
+    getChannelAdapter(channel.providerKey) ?? { channelType: channel.channelType },
+  )
+  if (extraRequiredFeatures.length > 0) {
+    let rbac: ReplayRbacService | undefined
+    try {
+      rbac = ctx.container.resolve('rbacService') as ReplayRbacService | undefined
+    } catch {
+      return false
+    }
+    if (!rbac || typeof rbac !== 'object') return false
+    if (channelOrgId === null && channel.channelType !== 'calendar') {
+      if (typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function') {
+        const access = await rbac.resolveFeatureOrganizationAccessWithEntityManager(
+          em,
+          actorUserId,
+          extraRequiredFeatures,
+          { tenantId: tenantIdRes.value },
+        )
+        if (access?.unrestricted !== true) return false
+      } else if (typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+        const access = await rbac.resolveFeatureOrganizationAccess(
+          actorUserId,
+          extraRequiredFeatures,
+          { tenantId: tenantIdRes.value },
+        )
+        if (access?.unrestricted !== true) return false
+      } else {
+        return false
+      }
+    } else {
+      const featureScope = {
+        tenantId: tenantIdRes.value,
+        organizationId: channelOrgId ?? (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null),
+      }
+      if (typeof rbac.userHasAllFeaturesWithEntityManager === 'function') {
+        const ok = await rbac.userHasAllFeaturesWithEntityManager(em, actorUserId, extraRequiredFeatures, featureScope)
+        if (ok !== true) return false
+      } else if (typeof rbac.userHasAllFeatures === 'function') {
+        const ok = await rbac.userHasAllFeatures(actorUserId, extraRequiredFeatures, featureScope)
+        if (ok !== true) return false
+      } else {
+        return false
+      }
+    }
+  }
+
+  return true
+}
+
+const authorizeDeleteChannelReplay = async (
+  args: CommandReplayAuthorizationArgs<DeleteChannelInput>,
+): Promise<void> => {
+  const allowed = await evaluateDeleteChannelReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) throw await createDeleteChannelReplayForbiddenError()
+}
+
 const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResult> = {
   id: COMMUNICATION_CHANNELS_DELETE_CHANNEL_COMMAND_ID,
   // Explicitly undoable (the bus also infers this from `undo` below, but
   // declaring it keeps undoability from silently dropping under a refactor).
   isUndoable: true,
+  replayAuthorization: {
+    features: ['communication_channels.connect_user_channel'],
+    resolveScope: resolveDeleteChannelReplayScope,
+  },
+  authorizeReplay: authorizeDeleteChannelReplay,
   async execute(rawInput, ctx) {
     const input = deleteChannelSchema.parse(rawInput) as DeleteChannelInput
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -313,7 +483,6 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
       payload: { undo: result.undo },
     }
   },
-  authorizeReplay: authorizeDeleteChannelReplay,
   async undo({ ctx, logEntry }) {
     const snapshot = extractSnapshotFromLog(logEntry)
     if (!snapshot || !snapshot.tenantId) return
