@@ -88,11 +88,17 @@ function isFeatureOrEmptyRejectedSelection(scope: OrganizationScope): boolean {
     || (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope))
 }
 
-async function buildRejectedReadScopeResponse(scope: OrganizationScope): Promise<NextResponse | null> {
+async function buildRejectedReadScopeResponse(
+  scope: OrganizationScope,
+  options?: { requireValidSelection?: boolean },
+): Promise<NextResponse | null> {
   if (!scope.selectionRejected) return null
   const { translate } = await resolveTranslations()
   if (isFeatureOrEmptyRejectedSelection(scope)) {
     return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+  if (!options?.requireValidSelection) {
+    return null
   }
   return NextResponse.json(
     {
@@ -446,7 +452,9 @@ export async function GET(req: Request, routeCtx?: { auth?: AuthContext }) {
     request: req,
     tenantId: trimmedSelectedTenantId ?? actorTenantId,
   })
-  const rejectedScopeResponse = await buildRejectedReadScopeResponse(requestScope)
+  const rejectedScopeResponse = await buildRejectedReadScopeResponse(requestScope, {
+    requireValidSelection: scopeToActiveOrganization === true,
+  })
   if (rejectedScopeResponse) return rejectedScopeResponse
   if (isExplicitlyEmptyOrganizationScope(requestScope)) {
     return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin: false })
@@ -493,6 +501,11 @@ export async function GET(req: Request, routeCtx?: { auth?: AuthContext }) {
           return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
         }
         effectiveOrganizationIds = requestScope.filterIds
+      } else if (Array.isArray(requestScope.allowedIds)) {
+        if (requestScope.allowedIds.length === 0) {
+          return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+        }
+        effectiveOrganizationIds = requestScope.allowedIds
       }
     }
   } else if (trimmedSelectedTenantId) {
@@ -527,11 +540,18 @@ export async function GET(req: Request, routeCtx?: { auth?: AuthContext }) {
   const superAdminOnHomeTenant = isSuperAdmin
     && (!effectiveTenantId || effectiveTenantId === actorHomeTenantId)
   // Superadmins keep their active organization synced on auth.orgId via applySuperAdminScope
-  // (null when __all__ is chosen), whereas non-superadmins always resolve exclusively from
-  // requestScope so raw home auth.orgId is never used when another authorized org is active.
+  // (null when __all__ is chosen), whereas non-superadmins require an explicit selected
+  // organization or a single authorized organization so raw home auth.orgId or an arbitrary
+  // first entry from a multi-organization scope is never used as the active organization.
+  const singleAuthorizedOrganizationId = requestScope.selectedId
+    ?? (Array.isArray(requestScope.filterIds) && requestScope.filterIds.length === 1
+      ? requestScope.filterIds[0] ?? null
+      : Array.isArray(requestScope.allowedIds) && requestScope.allowedIds.length === 1
+        ? requestScope.allowedIds[0] ?? null
+        : null)
   const activeOrganizationId = isSuperAdmin
     ? (requestScope.selectedId ?? (superAdminOnHomeTenant && auth.orgId ? String(auth.orgId) : null))
-    : effectiveScopeOrganizationId
+    : singleAuthorizedOrganizationId
   if (organizationId) filters.push({ organizationId })
   // Recipient/assignee pickers scope to the caller's authorized active organization so they never
   // suggest users outside it.
@@ -1032,7 +1052,7 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 403, description: 'Forbidden', schema: errorResponseSchema },
-        { status: 422, description: 'Selected organization is unavailable', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is unavailable when scoping to the active organization', schema: errorResponseSchema },
       ],
     },
     POST: {

@@ -408,6 +408,15 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
       })
       users.push(allOrgsActorId)
 
+      const orgBOnlyActorEmail = `qa-users-actor-orgb-only-${suffix}@example.test`
+      const orgBOnlyActorId = await createUserFixture(request, superadmin, {
+        email: orgBOnlyActorEmail,
+        password,
+        organizationId: orgA,
+        roles: [roleOrgBLimited],
+      })
+      users.push(orgBOnlyActorId)
+
       const emptyActorEmail = `qa-users-actor-empty-${suffix}@example.test`
       const emptyActorId = await createUserFixture(request, superadmin, {
         email: emptyActorEmail,
@@ -422,6 +431,9 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
       )
       const allOrgsActorToken = await withCredentialIsolatedRequest((isolated) =>
         getAuthToken(isolated, allOrgsActorEmail, password),
+      )
+      const orgBOnlyActorToken = await withCredentialIsolatedRequest((isolated) =>
+        getAuthToken(isolated, orgBOnlyActorEmail, password),
       )
       const emptyActorToken = await withCredentialIsolatedRequest((isolated) =>
         getAuthToken(isolated, emptyActorEmail, password),
@@ -573,16 +585,73 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
         expect(safeUpdateRes.status(), 'PUT /api/auth/users in org B with grantable role should return 200').toBe(200)
       })
 
-      // 3. Unavailable/rejected organization selection fails closed with 422 on GET/POST/PUT/DELETE
+      // 3. Unauthorized/unavailable organization selection confines plain GET browse to authorized
+      //    orgs (TC-AUTH-10479, zero unauthorized home-org leak) while failing closed with 422 on
+      //    scopeToActiveOrganization=1 and POST/PUT/DELETE writes
       const deadOrgId = randomUUID()
       await withCredentialIsolatedRequest(async (isolated) => {
-        const getDead = await apiRequestWithSelectedOrg(isolated, 'GET', '/api/auth/users?page=1&pageSize=20', {
-          token: dualActorToken,
-          selectedOrgId: deadOrgId,
+        // Actor restricted to [orgB] sending unauthorized home orgA cookie: plain GET confines to orgB only
+        const getUnauthorizedHome = await apiRequestWithSelectedOrg(
+          isolated,
+          'GET',
+          '/api/auth/users?page=1&pageSize=100',
+          { token: orgBOnlyActorToken, selectedOrgId: orgA },
+        )
+        expect(getUnauthorizedHome.status(), 'plain GET /api/auth/users with unauthorized home org cookie should confine to authorized scope').toBe(200)
+        const unauthorizedHomeIds = ((await readJsonSafe<{ items?: Array<{ id?: string }> }>(getUnauthorizedHome))?.items ?? []).map((item) => item.id)
+        expect(unauthorizedHomeIds).toContain(targetOrgBId)
+        expect(unauthorizedHomeIds, 'plain GET must never leak unauthorized home orgA users').not.toContain(targetOrgAId)
+
+        // scopeToActiveOrganization=1 with unauthorized home orgA cookie fails closed with 422 and clears cookie
+        const getActiveUnauthorizedHome = await apiRequestWithSelectedOrg(
+          isolated,
+          'GET',
+          '/api/auth/users?page=1&pageSize=20&scopeToActiveOrganization=1',
+          { token: orgBOnlyActorToken, selectedOrgId: orgA },
+        )
+        expect(getActiveUnauthorizedHome.status()).toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(getActiveUnauthorizedHome))?.code).toBe('organization_selection_invalid')
+        expect(getActiveUnauthorizedHome.headers()['set-cookie'] ?? '').toContain('om_selected_org=;')
+
+        // Writes with unauthorized home orgA cookie still fail closed with 422 without clearing cookie
+        const postUnauthorizedHome = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/users', {
+          token: orgBOnlyActorToken,
+          selectedOrgId: orgA,
+          data: {
+            email: `qa-users-unauth-home-${suffix}@example.test`,
+            password,
+            organizationId: orgB,
+            roles: [],
+          },
         })
-        expect(getDead.status()).toBe(422)
-        expect((await readJsonSafe<{ code?: string }>(getDead))?.code).toBe('organization_selection_invalid')
-        expect(getDead.headers()['set-cookie'] ?? '').toContain('om_selected_org=;')
+        const postUnauthorizedHomeBody = await readJsonSafe<{ id?: string; code?: string }>(postUnauthorizedHome)
+        if (postUnauthorizedHomeBody?.id) users.push(postUnauthorizedHomeBody.id)
+        expect(postUnauthorizedHome.status()).toBe(422)
+        expect(postUnauthorizedHomeBody?.code).toBe('organization_selection_invalid')
+        expect(postUnauthorizedHome.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;')
+
+        // Plain GET with dead org cookie confines to authorized orgs without failing
+        const getDeadBrowse = await apiRequestWithSelectedOrg(
+          isolated,
+          'GET',
+          '/api/auth/users?page=1&pageSize=100',
+          { token: orgBOnlyActorToken, selectedOrgId: deadOrgId },
+        )
+        expect(getDeadBrowse.status()).toBe(200)
+        const deadBrowseIds = ((await readJsonSafe<{ items?: Array<{ id?: string }> }>(getDeadBrowse))?.items ?? []).map((item) => item.id)
+        expect(deadBrowseIds).toContain(targetOrgBId)
+        expect(deadBrowseIds).not.toContain(targetOrgAId)
+
+        // scopeToActiveOrganization=1 with dead org cookie fails closed with 422 and clears cookie
+        const getDeadActive = await apiRequestWithSelectedOrg(
+          isolated,
+          'GET',
+          '/api/auth/users?page=1&pageSize=20&scopeToActiveOrganization=1',
+          { token: dualActorToken, selectedOrgId: deadOrgId },
+        )
+        expect(getDeadActive.status()).toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(getDeadActive))?.code).toBe('organization_selection_invalid')
+        expect(getDeadActive.headers()['set-cookie'] ?? '').toContain('om_selected_org=;')
 
         const postDead = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/users', {
           token: dualActorToken,

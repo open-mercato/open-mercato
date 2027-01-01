@@ -1913,7 +1913,86 @@ describe('GET /api/auth/users', () => {
     )
   })
 
-  test('GET fails closed with 422 and clears cookie when organization selection is rejected', async () => {
+  test('GET confines browse reads to authorized organization scope when an unauthorized org cookie is rejected (TC-AUTH-10479)', async () => {
+    const allowedOrgUserId = '423e4567-e89b-12d3-a456-426614174087'
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [secondaryOrganizationId],
+      tenantId,
+      selectionRejected: true,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([
+      [{ id: allowedOrgUserId, email: 'orgb-only@example.com', name: 'Org B Only', tenantId, organizationId: secondaryOrganizationId }],
+      1,
+    ])
+
+    const response = await GET(makeRequest('/api/auth/users?page=1&pageSize=20', {
+      cookie: `om_selected_org=${encodeURIComponent(organizationId)}`,
+    }))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.items.map((item: { id: string }) => item.id)).toEqual([allowedOrgUserId])
+    expect(mockLoadAcl).toHaveBeenCalledWith('user-1', {
+      tenantId,
+      organizationId: secondaryOrganizationId,
+    })
+    const where = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string, unknown>> }
+    expect(where.$and).toEqual(expect.arrayContaining([
+      { tenantId },
+      { organizationId: { $in: [secondaryOrganizationId] } },
+    ]))
+    expect(where.$and).not.toEqual(expect.arrayContaining([
+      { organizationId },
+    ]))
+    expect(mockFindAndCountWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      User,
+      expect.any(Object),
+      expect.any(Object),
+      { tenantId, organizationId: secondaryOrganizationId },
+    )
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ orgId: null }),
+      organizationId: null,
+    }))
+  })
+
+  test('GET confines browse reads to own tenant/org when a regular principal sends a foreign tenant and org cookie (TC-AUTH-10479)', async () => {
+    const foreignTenantId = '123e4567-e89b-12d3-a456-426614174998'
+    const foreignOrgId = '223e4567-e89b-12d3-a456-426614174998'
+    const ownUserId = '423e4567-e89b-12d3-a456-426614174086'
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: organizationId,
+      filterIds: [organizationId],
+      allowedIds: null,
+      tenantId,
+      selectionRejected: true,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([
+      [{ id: ownUserId, email: 'own@example.com', name: 'Own User', tenantId, organizationId }],
+      1,
+    ])
+
+    const response = await GET(makeRequest('/api/auth/users?page=1&pageSize=20', {
+      cookie: `om_selected_tenant=${encodeURIComponent(foreignTenantId)}; om_selected_org=${encodeURIComponent(foreignOrgId)}`,
+    }))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.items.map((item: { id: string }) => item.id)).toEqual([ownUserId])
+    const where = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string, unknown>> }
+    expect(where.$and).toEqual(expect.arrayContaining([
+      { tenantId },
+      { organizationId: { $in: [organizationId] } },
+    ]))
+    expect(where.$and).not.toEqual(expect.arrayContaining([
+      { tenantId: foreignTenantId },
+    ]))
+  })
+
+  test('GET scopeToActiveOrganization=1 fails closed with 422 and clears cookie when organization selection is rejected', async () => {
     mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
       selectedId: null,
       filterIds: [secondaryOrganizationId],
@@ -1922,12 +2001,46 @@ describe('GET /api/auth/users', () => {
       selectionRejected: true,
     })
 
-    const response = await GET(makeRequest('/api/auth/users?page=1&pageSize=20'))
+    const response = await GET(makeRequest('/api/auth/users?page=1&pageSize=20&scopeToActiveOrganization=1'))
     const body = await response.json()
 
     expect(response.status).toBe(422)
     expect(body.code).toBe('organization_selection_invalid')
     expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(mockLoadAcl).not.toHaveBeenCalled()
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+
+  test('GET scopeToActiveOrganization=1 does not pick filterIds[0] when multiple organizations are authorized without a selected org', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [organizationId, secondaryOrganizationId],
+      allowedIds: [organizationId, secondaryOrganizationId],
+      tenantId,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([[], 0])
+
+    const response = await GET(makeRequest('/api/auth/users?page=1&pageSize=20&scopeToActiveOrganization=1&search=alice'))
+    expect(response.status).toBe(200)
+    const where = mockEm.findAndCount.mock.calls[0]?.[1] as { $and?: Array<Record<string, unknown>> } | undefined
+    if (where?.$and) {
+      expect(where.$and).toEqual(expect.arrayContaining([{ organizationId: null }]))
+      expect(where.$and).not.toEqual(expect.arrayContaining([{ organizationId }]))
+    }
+    expect(mockSelectFrom).not.toHaveBeenCalled()
+  })
+
+  test('GET fails closed with 403 when organization selection is rejected with an empty allowed scope', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const response = await GET(makeRequest('/api/auth/users?page=1&pageSize=20'))
+    expect(response.status).toBe(403)
     expect(mockLoadAcl).not.toHaveBeenCalled()
     expect(mockEm.findAndCount).not.toHaveBeenCalled()
   })
