@@ -762,11 +762,11 @@ for (const kind of ['person', 'company'] as const) {
   })
 }
 
-test('TC-CRM-7700 person delete replay preserves historical audit authorization and protects contact rows', async ({ cp }) => {
+test('TC-CRM-7700 person delete replay requires manage for historical logs and view to restore contact rows', async ({ cp }) => {
   skipIfUndoTestsDisabled()
-  const actor = cp.as((await cp.user([
-    'audit_logs.undo_self', 'audit_logs.undo_tenant', 'audit_logs.redo_self', 'audit_logs.redo_tenant',
-  ])).token)
+  const audit = ['audit_logs.undo_self', 'audit_logs.undo_tenant']
+  const auditOnly = cp.as((await cp.user(audit)).token)
+  const manager = cp.as((await cp.user([...audit, 'customers.people.manage'])).token)
   const oldId = await cp.parent('person')
   const legacyDelete = await deleteContactParent(cp, 'person', oldId)
   await withClient(async db => {
@@ -774,18 +774,28 @@ test('TC-CRM-7700 person delete replay preserves historical audit authorization 
       where id = $1 and resource_kind = 'customers.person' and resource_id = $2 and snapshot_before is not null`, [legacyDelete.logId, oldId])
     expect(updated.rowCount).toBe(1)
   })
-  await undoContactAction(actor, legacyDelete)
+  await undoContactAction(auditOnly, legacyDelete, 403)
+  await undoContactAction(manager, legacyDelete)
   expect((await cp.call('GET', `${parentPath('person')}/${oldId}`)).status()).toBe(200)
 
   const emptyId = await cp.parent('person')
-  await undoContactAction(actor, await deleteContactParent(cp, 'person', emptyId))
+  const emptyDelete = await deleteContactParent(cp, 'person', emptyId)
+  await undoContactAction(auditOnly, emptyDelete, 403)
+  await undoContactAction(manager, emptyDelete)
   expect((await cp.call('GET', `${parentPath('person')}/${emptyId}`)).status()).toBe(200)
 
   const currentId = await cp.parent('person', { primaryEmail: email('protected') })
+  const history = await storedContactHistory(currentId)
+  expect(history).toHaveLength(1)
   const operation = await deleteContactParent(cp, 'person', currentId)
-  await undoContactAction(actor, operation, 404)
+  await undoContactAction(auditOnly, operation, 403)
+  await undoContactAction(manager, operation, 404)
   expect((await cp.call('GET', `${parentPath('person')}/${currentId}`)).status()).toBe(404)
   expect(await storedContactHistory(currentId)).toEqual([])
+
+  const authorized = cp.as((await cp.user([...audit, 'customers.people.manage', 'customers.people.view'])).token)
+  await undoContactAction(authorized, operation)
+  expect(await storedContactHistory(currentId)).toEqual(history)
 })
 
 
