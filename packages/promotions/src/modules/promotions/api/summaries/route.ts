@@ -6,14 +6,18 @@ import {
   resolveFeatureScopedOrganizationIds,
   resolveOrganizationScopeForRequest,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { Code, Promotion, Rule } from '../../data/entities'
+import {
+  buildCrudErrorResponse,
+  isOrganizationAllowedByScope,
+  resolveAuthorizedMultiOrgReadScope,
+} from '../../lib/authorizedOrgScope'
 import {
   promotionSummariesResponseSchema,
   promotionSummaryQuerySchema,
@@ -52,19 +56,31 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: translate('promotions.errors.invalidInput', 'Invalid input') }, { status: 400 })
   }
 
-  const { tenantId, sub } = auth
+  const { sub } = auth
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { organizationIds } = resolveOrganizationScopeFilter(scope, auth)
-  const candidates = organizationIds ?? scope?.allowedIds ?? null
-  if (candidates?.length === 0) return NextResponse.json({ items: [] }, responseOptions)
+  let readScope
+  try {
+    readScope = resolveAuthorizedMultiOrgReadScope({ scope, auth, request: req, translate })
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return buildCrudErrorResponse(err, translate, responseOptions.headers)
+    }
+    throw err
+  }
+  const { tenantId, organizationIds: candidates, isEmpty } = readScope
+  if (isEmpty) return NextResponse.json({ items: [] }, responseOptions)
 
   const em = container.resolve<EntityManager>('em').fork()
   const rbac = container.resolve<RbacService>('rbacService')
   const viewOrgIds = await resolveFeatureScopedOrganizationIds({
     em, rbac, subject: sub, tenantId, organizationIds: candidates, requiredFeatures: VIEW_FEATURES,
   })
-  const allowedOrgIds = viewOrgIds ?? candidates
+  const allowedOrgIds = viewOrgIds === null
+    ? candidates
+    : candidates === null
+      ? viewOrgIds
+      : viewOrgIds.filter((id) => candidates.includes(id))
   if (allowedOrgIds?.length === 0) return NextResponse.json({ items: [] }, responseOptions)
 
   const promotions = (await findWithDecryption(em, Promotion, {
@@ -73,7 +89,7 @@ export async function GET(req: Request) {
     deletedAt: null,
     ...(allowedOrgIds ? { organizationId: { $in: allowedOrgIds } } : {}),
   }, { fields: ['id', 'organizationId', 'tenantId'] }, { tenantId })).filter(
-    (promo) => isOrganizationReadAccessAllowed({ scope, auth, organizationId: promo.organizationId }),
+    (promo) => isOrganizationAllowedByScope(scope, promo.organizationId),
   )
   if (!promotions.length) return NextResponse.json({ items: [] }, responseOptions)
 

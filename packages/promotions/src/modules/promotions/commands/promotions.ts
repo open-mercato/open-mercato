@@ -4,16 +4,15 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { runCrudCommandWrite } from '@open-mercato/shared/lib/commands/runCrudCommandWrite'
-import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { E } from '#generated/entities.ids.generated'
 import { Promotion, RuleGroup } from '../data/entities'
-import { assertPromotionScopeOrNotFound } from './shared'
+import { assertPromotionScopeOrNotFound, resolveCommandActorScope } from './shared'
 import {
   promotionCreateSchema,
   promotionUpdateSchema,
@@ -115,14 +114,7 @@ function getPromotionIdentifiers(promotion: Promotion) {
 // `catalog/commands/shared.ts`, but resolves concrete (non-null) ids since a create
 // command must stamp a real scope on the new row.
 function resolveActorScope(ctx: CommandRuntimeContext): { tenantId: string; organizationId: string } {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) {
-    throw new CrudHttpError(400, {
-      error: '[internal] Tenant and organization scope are required to create a promotion',
-    })
-  }
-  return { tenantId, organizationId }
+  return resolveCommandActorScope(ctx, '[internal] Tenant and organization scope are required to create a promotion')
 }
 
 async function loadPromotion(em: EntityManager, id: string): Promise<Promotion | null> {
@@ -140,8 +132,6 @@ const createPromotionCommand: CommandHandler<PromotionCreateInput, { promotionId
   async execute(rawInput, ctx) {
     const parsed = promotionCreateSchema.parse(rawInput)
     const { tenantId, organizationId } = resolveActorScope(ctx)
-    ensureTenantScope(ctx, tenantId)
-    ensureOrganizationScope(ctx, organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let promotion!: Promotion

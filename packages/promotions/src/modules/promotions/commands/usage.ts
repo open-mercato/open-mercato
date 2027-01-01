@@ -1,11 +1,10 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerUsageInputSchema, revertUsageInputSchema } from '../data/validators'
 import { PromotionUsageService, type PromotionsUsageScope } from '../lib/promotion-usage-service'
 import type { RegisterUsageInput, ResolvedEffect, RevertUsageInput } from '../lib/types'
+import { resolveCommandActorScope } from './shared'
 
 // SPEC-055 §Amendment A.2a: `registerUsage`/`revertUsage` are "financially or budget
 // consequential writes" and go through the command pattern the same as `Promotion`/`Code`
@@ -21,16 +20,10 @@ import type { RegisterUsageInput, ResolvedEffect, RevertUsageInput } from '../li
 // organization scope is always the caller's own actor scope (never a client-supplied
 // value), resolved from `ctx.auth`/`ctx.selectedOrganizationId`.
 function resolveActorScope(ctx: CommandRuntimeContext): PromotionsUsageScope {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) {
-    throw new CrudHttpError(400, {
-      error: '[internal] Tenant and organization scope are required for a promotion usage operation',
-    })
-  }
-  ensureTenantScope(ctx, tenantId)
-  ensureOrganizationScope(ctx, organizationId)
-  return { tenantId, organizationId }
+  return resolveCommandActorScope(
+    ctx,
+    '[internal] Tenant and organization scope are required for a promotion usage operation',
+  )
 }
 
 // `ctx.transactionalEm`, when set, is an already-open (possibly ambient — e.g.

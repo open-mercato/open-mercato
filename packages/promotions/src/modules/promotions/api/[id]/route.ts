@@ -4,13 +4,16 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
-import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError, isCrudHttpError, notFound, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Promotion, RuleGroup, Rule, Benefit } from '../../data/entities'
+import {
+  buildCrudErrorResponse,
+  isOrganizationAllowedByScope,
+  resolveAuthorizedDetailReadScope,
+} from '../../lib/authorizedOrgScope'
 
 const logger = createLogger('promotions')
 
@@ -169,28 +172,28 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const { id } = paramsSchema.parse(await params)
     const auth = await getAuthFromRequest(req)
     const { translate } = await resolveTranslations()
-    if (!auth?.tenantId) {
+    if (!auth?.tenantId || !auth.sub) {
       throw new CrudHttpError(401, { error: translate('promotions.errors.unauthorized', 'Unauthorized') })
     }
-    const authenticatedAuth = auth as typeof auth & { tenantId: string }
 
     const container = await createRequestContainer()
-    const scope = await resolveOrganizationScopeForRequest({ container, auth: authenticatedAuth, request: req })
-    // An explicitly empty organization scope is deny-all — answer not-found rather than a
-    // 403 so a cross-tenant/cross-org probe cannot distinguish "exists but denied" from
-    // "does not exist" (§API Contracts: "a mismatch answers identically to 'not found' —
-    // no cross-tenant existence oracle").
-    if (isExplicitlyEmptyOrganizationScope(scope)) {
-      throw notFound(translate('promotions.errors.not_found', 'Promotion not found'))
-    }
+    const rawScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const notFoundMessage = translate('promotions.errors.not_found', 'Promotion not found')
+    const { tenantId, scope } = resolveAuthorizedDetailReadScope({
+      scope: rawScope,
+      auth,
+      request: req,
+      translate,
+      notFoundMessage,
+    })
 
     const em = (container.resolve('em') as EntityManager).fork()
-    const promotion = await em.findOne(Promotion, { id, tenantId: authenticatedAuth.tenantId, deletedAt: null })
+    const promotion = await em.findOne(Promotion, { id, tenantId, deletedAt: null })
     if (!promotion) {
-      throw notFound(translate('promotions.errors.not_found', 'Promotion not found'))
+      throw notFound(notFoundMessage)
     }
-    if (!isOrganizationReadAccessAllowed({ scope, auth: authenticatedAuth, organizationId: promotion.organizationId })) {
-      throw notFound(translate('promotions.errors.not_found', 'Promotion not found'))
+    if (!isOrganizationAllowedByScope(scope, promotion.organizationId)) {
+      throw notFound(notFoundMessage)
     }
 
     const ruleGroupTree = await loadRuleGroupTree(em, promotion)
@@ -222,7 +225,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   } catch (err) {
     const { translate } = await resolveTranslations()
     if (isCrudHttpError(err)) {
-      return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+      return buildCrudErrorResponse(err, translate)
     }
     logger.error('promotions.detail.get failed', { err })
     return NextResponse.json(

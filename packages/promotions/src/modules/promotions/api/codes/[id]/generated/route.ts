@@ -4,15 +4,18 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
-import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError, isCrudHttpError, notFound, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Code, GeneratedCode } from '../../../../data/entities'
+import {
+  buildCrudErrorResponse,
+  isOrganizationAllowedByScope,
+  resolveAuthorizedDetailReadScope,
+} from '../../../../lib/authorizedOrgScope'
 import { normalizeCodeString } from '../../../../lib/code-service'
 
 // Release 4 PLAN.md Step 6.4 / SPEC-055 §API Contracts `GET
@@ -57,26 +60,28 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const { id: codeId } = paramsSchema.parse(await params)
     const auth = await getAuthFromRequest(req)
     const { translate } = await resolveTranslations()
-    if (!auth?.tenantId) {
+    if (!auth?.tenantId || !auth.sub) {
       throw new CrudHttpError(401, { error: translate('promotions.errors.unauthorized', 'Unauthorized') })
     }
-    const authenticatedAuth = auth as typeof auth & { tenantId: string }
 
     const container = await createRequestContainer()
-    const scope = await resolveOrganizationScopeForRequest({ container, auth: authenticatedAuth, request: req })
-    // §API Contracts intro: a cross-tenant/cross-org mismatch answers identically to "not
-    // found" — no existence oracle.
-    if (isExplicitlyEmptyOrganizationScope(scope)) {
-      throw notFound(translate('promotions.errors.code_not_found', 'Promotion code not found'))
-    }
+    const rawScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const notFoundMessage = translate('promotions.errors.code_not_found', 'Promotion code not found')
+    const { tenantId, scope } = resolveAuthorizedDetailReadScope({
+      scope: rawScope,
+      auth,
+      request: req,
+      translate,
+      notFoundMessage,
+    })
 
     const em = (container.resolve('em') as EntityManager).fork()
-    const code = await em.findOne(Code, { id: codeId, tenantId: authenticatedAuth.tenantId, deletedAt: null })
+    const code = await em.findOne(Code, { id: codeId, tenantId, deletedAt: null })
     if (!code) {
-      throw notFound(translate('promotions.errors.code_not_found', 'Promotion code not found'))
+      throw notFound(notFoundMessage)
     }
-    if (!isOrganizationReadAccessAllowed({ scope, auth: authenticatedAuth, organizationId: code.organizationId })) {
-      throw notFound(translate('promotions.errors.code_not_found', 'Promotion code not found'))
+    if (!isOrganizationAllowedByScope(scope, code.organizationId)) {
+      throw notFound(notFoundMessage)
     }
 
     const url = new URL(req.url)
@@ -125,7 +130,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     return NextResponse.json(payload)
   } catch (err) {
     const { translate } = await resolveTranslations()
-    if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate('promotions.errors.invalidInput', 'Invalid input'), issues: err.issues }, { status: 400 })
     }
