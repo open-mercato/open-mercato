@@ -62,17 +62,6 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
         organizations: [orgB],
       })
 
-      const roleAllOrgsLimited = await createRoleFixture(request, superadmin, {
-        tenantId,
-        name: `qa-users-scope-allorgs-lim-${suffix}`,
-      })
-      roles.push(roleAllOrgsLimited)
-      await setRoleAclFeatures(request, superadmin, {
-        roleId: roleAllOrgsLimited,
-        features: ['auth.users.list', 'auth.users.create', 'auth.users.edit', 'auth.users.delete'],
-        organizations: null,
-      })
-
       const roleEmptyScope = await createRoleFixture(request, superadmin, {
         tenantId,
         name: `qa-roles-scope-empty-${suffix}`,
