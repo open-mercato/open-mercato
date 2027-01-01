@@ -9,10 +9,17 @@ const variantId = '77777777-7777-4777-8777-777777777777'
 const otherProductId = '99999999-9999-4999-8999-999999999999'
 const channelId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 
-type Scope = { selectedId: string | null; filterIds: string[] | null; allowedIds: string[] | null; tenantId: string | null }
+type Scope = {
+  selectedId: string | null
+  filterIds: string[] | null
+  allowedIds: string[] | null
+  tenantId: string | null
+  selectionRejected?: boolean
+}
 
 let authValue: Record<string, unknown> | null = null
 let scopeValue: Scope = { selectedId: null, filterIds: null, allowedIds: null, tenantId: null }
+let featureRejectedScope = false
 const findOneWithDecryptionMock = jest.fn()
 const findWithDecryptionMock = jest.fn()
 const presentedEntriesMock = jest.fn()
@@ -39,6 +46,13 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(async () => scopeValue),
+  isSelectionRejectedByFeatureScope: jest.fn(() => featureRejectedScope),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -137,6 +151,7 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
   beforeEach(() => {
     authValue = { sub: userId, tenantId, orgId: organizationId }
     scopeValue = { selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId], tenantId }
+    featureRejectedScope = false
     findOneWithDecryptionMock.mockReset()
     findWithDecryptionMock.mockReset()
     presentedEntriesMock.mockReset()
@@ -325,6 +340,95 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
     expect(response.status).toBe(404)
     expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 404 without falling back to home auth.orgId when filterIds or allowedIds is explicitly empty', async () => {
+    authValue = { sub: userId, tenantId, orgId: organizationId }
+    for (const emptyScope of [
+      { selectedId: null, filterIds: [], allowedIds: [], tenantId },
+      { selectedId: null, filterIds: [], allowedIds: [otherOrganizationId], tenantId },
+      { selectedId: null, filterIds: null, allowedIds: [], tenantId },
+    ] as Scope[]) {
+      scopeValue = emptyScope
+      findOneWithDecryptionMock.mockClear()
+      const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
+      expect(response.status).toBe(404)
+      expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+      expect(resolveOmnibusBlocksMock).not.toHaveBeenCalled()
+    }
+  })
+
+  it('scopes a cross-org caller (home Org A, role limited to Org B) strictly to Org B and never leaks home Org A', async () => {
+    authValue = { sub: userId, tenantId, orgId: organizationId }
+    scopeValue = {
+      selectedId: null,
+      filterIds: [otherOrganizationId],
+      allowedIds: [otherOrganizationId],
+      tenantId,
+    }
+    setupRecords({ product: { id: productId, tenantId, organizationId } })
+
+    const deniedHome = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
+    expect(deniedHome.status).toBe(404)
+    const deniedProductCall = findOneWithDecryptionMock.mock.calls.find(([, entity]) => entity === CatalogProduct)
+    expect(deniedProductCall?.[2]).toMatchObject({ organizationId: { $in: [otherOrganizationId] } })
+    expect(deniedProductCall?.[4]).toEqual({ tenantId, organizationId: otherOrganizationId })
+    expect(resolveOmnibusBlocksMock).not.toHaveBeenCalled()
+
+    findOneWithDecryptionMock.mockClear()
+    setupRecords({ product: { id: productId, tenantId, organizationId: otherOrganizationId } })
+    const allowedOrgB = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
+    expect(allowedOrgB.status).toBe(200)
+    const allowedProductCall = findOneWithDecryptionMock.mock.calls.find(([, entity]) => entity === CatalogProduct)
+    expect(allowedProductCall?.[4]).toEqual({ tenantId, organizationId: otherOrganizationId })
+  })
+
+  it('uses null organizationId in decryptionScope under multi-org and unrestricted all-org scopes rather than auth.orgId', async () => {
+    authValue = { sub: userId, tenantId, orgId: organizationId }
+    for (const wideScope of [
+      { selectedId: null, filterIds: [organizationId, otherOrganizationId], allowedIds: [organizationId, otherOrganizationId], tenantId },
+      { selectedId: null, filterIds: null, allowedIds: null, tenantId },
+    ] as Scope[]) {
+      scopeValue = wideScope
+      findOneWithDecryptionMock.mockClear()
+      const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
+      expect(response.status).toBe(200)
+      const productCall = findOneWithDecryptionMock.mock.calls.find(([, entity]) => entity === CatalogProduct)
+      expect(productCall?.[4]).toEqual({ tenantId, organizationId: null })
+    }
+  })
+
+  it('returns 422 and clears om_selected_org when selectionRejected is true', async () => {
+    scopeValue = {
+      selectedId: null,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+      tenantId,
+      selectionRejected: true,
+    }
+    const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+    expect(resolveOmnibusBlocksMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 without clearing om_selected_org when selection is rejected by feature scope', async () => {
+    featureRejectedScope = true
+    scopeValue = {
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [otherOrganizationId],
+      tenantId,
+      selectionRejected: true,
+    }
+    const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'Forbidden' })
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+    expect(resolveOmnibusBlocksMock).not.toHaveBeenCalled()
   })
 
   it('scopes reads to every organization in a multi-organization scope', async () => {

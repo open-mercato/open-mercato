@@ -8,7 +8,13 @@ const priceKindId = '55555555-5555-4555-8555-555555555555'
 const priceId = '66666666-6666-4666-8666-666666666666'
 
 type Row = Record<string, unknown>
-type Scope = { selectedId: string | null; filterIds: string[] | null; allowedIds: string[] | null; tenantId: string | null }
+type Scope = {
+  selectedId: string | null
+  filterIds: string[] | null
+  allowedIds: string[] | null
+  tenantId: string | null
+  selectionRejected?: boolean
+}
 
 function compareValues(left: unknown, right: unknown): number {
   const normalize = (value: unknown) => (value instanceof Date ? value.getTime() : value)
@@ -45,6 +51,7 @@ let dataset: Row[] = []
 let productRecords: Row[] = []
 let authValue: Record<string, unknown> | null = null
 let scopeValue: Scope = { selectedId: null, filterIds: null, allowedIds: null, tenantId: null }
+let featureRejectedScope = false
 const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const countMock = jest.fn()
@@ -81,6 +88,13 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(async () => scopeValue),
+  isSelectionRejectedByFeatureScope: jest.fn(() => featureRejectedScope),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -145,6 +159,7 @@ describe('GET /api/catalog/prices/history', () => {
     jest.clearAllMocks()
     authValue = { tenantId, sub: userId, orgId: organizationId }
     scopeValue = { selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId], tenantId }
+    featureRejectedScope = false
     dataset = []
     productRecords = [{ id: productId, tenantId, organizationId }]
     findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
@@ -216,6 +231,114 @@ describe('GET /api/catalog/prices/history', () => {
     dataset = [makeRow(1)]
     const response = await GET(scopedRequest('?includeTotal=true'))
     await expect(readJson(response)).resolves.toEqual({ items: [], nextCursor: null, total: 0 })
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed without falling back to home auth.orgId when filterIds or allowedIds is explicitly empty', async () => {
+    authValue = { tenantId, sub: userId, orgId: organizationId }
+    dataset = [makeRow(1, { organizationId })]
+
+    for (const emptyScope of [
+      { selectedId: null, filterIds: [], allowedIds: [], tenantId },
+      { selectedId: null, filterIds: [], allowedIds: [otherOrganizationId], tenantId },
+      { selectedId: null, filterIds: null, allowedIds: [], tenantId },
+    ] as Scope[]) {
+      scopeValue = emptyScope
+      findOneWithDecryptionMock.mockClear()
+      findWithDecryptionMock.mockClear()
+      const response = await GET(scopedRequest('?includeTotal=true'))
+      expect(response.status).toBe(200)
+      await expect(readJson(response)).resolves.toEqual({ items: [], nextCursor: null, total: 0 })
+      expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    }
+  })
+
+  it('scopes a cross-org caller (home Org A, role limited to Org B) strictly to Org B and never leaks home Org A', async () => {
+    authValue = { tenantId, sub: userId, orgId: organizationId }
+    scopeValue = {
+      selectedId: null,
+      filterIds: [otherOrganizationId],
+      allowedIds: [otherOrganizationId],
+      tenantId,
+    }
+    productRecords = [{ id: productId, tenantId, organizationId }]
+    dataset = [makeRow(1, { organizationId })]
+
+    const deniedHome = await GET(scopedRequest('?includeTotal=true'))
+    expect(deniedHome.status).toBe(200)
+    await expect(readJson(deniedHome)).resolves.toEqual({ items: [], nextCursor: null, total: 0 })
+    expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      expect.objectContaining({ organizationId: { $in: [otherOrganizationId] } }),
+      expect.anything(),
+      { tenantId, organizationId: otherOrganizationId },
+    )
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+
+    findOneWithDecryptionMock.mockClear()
+    findWithDecryptionMock.mockClear()
+    productRecords = [{ id: productId, tenantId, organizationId: otherOrganizationId }]
+    dataset = [makeRow(2, { organizationId: otherOrganizationId })]
+
+    const allowedOrgB = await GET(scopedRequest('?includeTotal=true'))
+    expect(allowedOrgB.status).toBe(200)
+    const body = await readJson(allowedOrgB)
+    expect((body.items as Row[]).map((item) => item.id)).toEqual([uuidFor(2)])
+    expect(body.total).toBe(1)
+    expect(findWithDecryptionMock.mock.calls[0][4]).toEqual({ tenantId, organizationId: otherOrganizationId })
+  })
+
+  it('uses null organizationId in decryptionScope under multi-org and unrestricted all-org scopes rather than auth.orgId', async () => {
+    authValue = { tenantId, sub: userId, orgId: organizationId }
+    productRecords = [{ id: productId, tenantId, organizationId: otherOrganizationId }]
+    dataset = [makeRow(1, { organizationId: otherOrganizationId })]
+
+    for (const wideScope of [
+      { selectedId: null, filterIds: [organizationId, otherOrganizationId], allowedIds: [organizationId, otherOrganizationId], tenantId },
+      { selectedId: null, filterIds: null, allowedIds: null, tenantId },
+    ] as Scope[]) {
+      scopeValue = wideScope
+      findOneWithDecryptionMock.mockClear()
+      findWithDecryptionMock.mockClear()
+      const response = await GET(scopedRequest(''))
+      expect(response.status).toBe(200)
+      expect(findOneWithDecryptionMock.mock.calls[0][4]).toEqual({ tenantId, organizationId: null })
+      expect(findWithDecryptionMock.mock.calls[0][4]).toEqual({ tenantId, organizationId: null })
+    }
+  })
+
+  it('returns 422 and clears om_selected_org when selectionRejected is true', async () => {
+    scopeValue = {
+      selectedId: null,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+      tenantId,
+      selectionRejected: true,
+    }
+    const response = await GET(scopedRequest(''))
+    expect(response.status).toBe(422)
+    await expect(readJson(response)).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 without clearing om_selected_org when selection is rejected by feature scope', async () => {
+    featureRejectedScope = true
+    scopeValue = {
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [otherOrganizationId],
+      tenantId,
+      selectionRejected: true,
+    }
+    const response = await GET(scopedRequest(''))
+    expect(response.status).toBe(403)
+    await expect(readJson(response)).resolves.toEqual({ error: 'Forbidden' })
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
     expect(findWithDecryptionMock).not.toHaveBeenCalled()
   })
 

@@ -4,11 +4,17 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CatalogPriceHistoryEntry, CatalogProduct } from '../../../data/entities'
 import { resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { E } from '#generated/entities.ids.generated'
@@ -79,15 +85,37 @@ export async function GET(req: Request) {
 
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    if (scope.selectionRejected) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: translate(
+            'directory.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        {
+          status: 422,
+          headers: { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` },
+        },
+      )
+    }
     const tenantId = scope.tenantId ?? auth.tenantId
-    const organizationIds = resolvePriceHistoryOrganizationIds(scope, auth.orgId)
-    if (organizationIds !== null && organizationIds.length === 0) {
-      return NextResponse.json({ items: [], nextCursor: null, ...(query.includeTotal === 'true' ? { total: 0 } : {}) })
+    const emptyResponse = { items: [], nextCursor: null, ...(query.includeTotal === 'true' ? { total: 0 } : {}) }
+    const organizationIds = resolvePriceHistoryOrganizationIds(scope)
+    if (isExplicitlyEmptyOrganizationScope(scope) || (organizationIds !== null && organizationIds.length === 0)) {
+      return NextResponse.json(emptyResponse)
     }
 
-    const emptyResponse = { items: [], nextCursor: null, ...(query.includeTotal === 'true' ? { total: 0 } : {}) }
     const em = (container.resolve('em') as EntityManager).fork()
-    const decryptionScope = { tenantId, organizationId: scope.selectedId ?? auth.orgId ?? null }
+    const decryptionScope = {
+      tenantId,
+      organizationId: scope.selectedId ?? (organizationIds?.length === 1 ? organizationIds[0] : null),
+    }
     const recordAccess = resolveRouteRecordReadGuard(
       container,
       { request: req, auth, requiredFeatures: metadata.GET.requireFeatures },
@@ -213,6 +241,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid query, or neither productId nor variantId provided', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Missing catalog.price_history.view', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },

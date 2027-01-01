@@ -2,7 +2,10 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -42,6 +45,9 @@ export async function GET(request: Request) {
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
+  if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
   if (scope.selectionRejected) {
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(
@@ -73,7 +79,10 @@ export async function GET(request: Request) {
       ? { organizationId: allowedOrganizationIds[0] }
       : { organizationId: { $in: allowedOrganizationIds } }
   const em = (container.resolve('em') as EntityManager).fork()
-  const decryptionScope = { tenantId, organizationId: scope.selectedId ?? auth.orgId ?? null }
+  const decryptionScope = {
+    tenantId,
+    organizationId: scope.selectedId ?? (allowedOrganizationIds?.length === 1 ? allowedOrganizationIds[0] : null),
+  }
 
   const product = await findOneWithDecryption(
     em,
