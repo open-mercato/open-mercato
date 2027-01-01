@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
@@ -6,7 +7,7 @@ import { OAuthGrantError } from '../../../../lib/oauth/descriptor'
 
 const mockGetAuthFromRequest = jest.fn()
 const mockCreateRequestContainer = jest.fn()
-const mockResolveOrganizationScope = jest.fn()
+const mockResolveAuthorizedOrganizationId = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
 const mockGetGrantedFeatures = jest.fn()
 const mockEraseIntegrationCredentials = jest.fn()
@@ -30,7 +31,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScope(...args),
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) => mockResolveAuthorizedOrganizationId(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/integrations/lib/credentials-service', () => ({
@@ -154,7 +155,7 @@ describe('POST /api/integrations/test-oauth-grants', () => {
     delete (globalThis as FakeServerSlot)[FAKE_SERVER_GLOBAL_KEY]
     mockGetAuthFromRequest.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID })
     mockCreateRequestContainer.mockResolvedValue(mockContainer)
-    mockResolveOrganizationScope.mockResolvedValue({ selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: null, tenantId: TENANT_ID })
+    mockResolveAuthorizedOrganizationId.mockResolvedValue(ORG_ID)
     mockUserHasAllFeatures.mockResolvedValue(true)
     mockGetGrantedFeatures.mockResolvedValue(['integrations.*'])
     mockEraseIntegrationCredentials.mockResolvedValue(true)
@@ -192,7 +193,7 @@ describe('POST /api/integrations/test-oauth-grants', () => {
       POST: { requireAuth: true, requireFeatures: ['integrations.credentials.manage'] },
     })
     expect(openApi.methods.POST?.requestBody?.schema).toBeDefined()
-    expect(openApi.methods.POST?.errors?.map((entry) => entry.status)).toEqual([400, 401, 403, 404, 409])
+    expect(openApi.methods.POST?.errors?.map((entry) => entry.status)).toEqual([400, 401, 403, 404, 409, 422])
   })
 
   it.each([undefined, 'false', '0'])('answers 404 for every action with the flag %p, with no side effect', async (flag) => {
@@ -271,7 +272,7 @@ describe('POST /api/integrations/test-oauth-grants', () => {
       actorOrgId: HOME_ORG_ID,
       isSuperAdmin: true,
     })
-    mockResolveOrganizationScope.mockResolvedValue({ selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT_ID })
+    mockResolveAuthorizedOrganizationId.mockResolvedValue(HOME_ORG_ID)
 
     const response = await postAction({ action: 'reset', integrationId: 'test_oauth_grant' })
 
@@ -282,18 +283,44 @@ describe('POST /api/integrations/test-oauth-grants', () => {
     expect(mockEraseIntegrationCredentials).toHaveBeenCalledWith(mockEm, 'test_oauth_grant', scope)
   })
 
-  it.each([
-    ['filterIds', { selectedId: null, filterIds: [], allowedIds: null, tenantId: TENANT_ID }],
-    ['allowedIds', { selectedId: ORG_ID, filterIds: null, allowedIds: [], tenantId: TENANT_ID }],
-  ])('answers 403 to an explicitly empty organization scope (%s)', async (_label, scope) => {
-    mockResolveOrganizationScope.mockResolvedValue(scope)
+  it('acts in the authorized selected organization rather than home auth.orgId', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: HOME_ORG_ID,
+    })
+    mockResolveAuthorizedOrganizationId.mockResolvedValue(ORG_ID)
+
+    const response = await postAction({ action: 'reset', integrationId: 'test_oauth_grant' })
+
+    expect(response.status).toBe(200)
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith(USER_ID, ['integrations.credentials.manage'], scope)
+    expect(mockEraseIntegrationCredentials).toHaveBeenCalledWith(mockEm, GRANT_ROW_ID, scope)
+    expect(mockEraseIntegrationCredentials).toHaveBeenCalledWith(mockEm, 'test_oauth_grant', scope)
+  })
+
+  it('answers 403 when authorized organization scope resolution denies access', async () => {
+    mockResolveAuthorizedOrganizationId.mockRejectedValue(forbidden())
 
     const response = await postAction({ action: 'reset', integrationId: 'test_oauth_grant' })
 
     expect(response.status).toBe(403)
-    expect(mockResolveOrganizationScope).toHaveBeenCalledWith(
+    expect(mockResolveAuthorizedOrganizationId).toHaveBeenCalledWith(
       expect.objectContaining({ container: mockContainer, request: expect.any(Request) }),
     )
+    expectNoWrites()
+  })
+
+  it('answers 422 organization_selection_invalid when selected organization is rejected', async () => {
+    mockResolveAuthorizedOrganizationId.mockRejectedValue(
+      new CrudHttpError(422, { error: 'Invalid selection', code: 'organization_selection_invalid' }),
+    )
+
+    const response = await postAction({ action: 'reset', integrationId: 'test_oauth_grant' })
+
+    expect(response.status).toBe(422)
+    expect(await readBody(response)).toMatchObject({ code: 'organization_selection_invalid' })
     expectNoWrites()
   })
 
@@ -306,7 +333,7 @@ describe('POST /api/integrations/test-oauth-grants', () => {
       actorOrgId: null,
       isSuperAdmin: true,
     })
-    mockResolveOrganizationScope.mockResolvedValue({ selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT_ID })
+    mockResolveAuthorizedOrganizationId.mockResolvedValue(null)
 
     const response = await postAction({ action: 'reset', integrationId: 'test_oauth_grant' })
 

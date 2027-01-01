@@ -1,4 +1,5 @@
-import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import type { AwilixContainer } from 'awilix'
@@ -23,12 +24,17 @@ type ReadRouteContext = {
   request: Request
   auth: {
     tenantId: string | null
-    orgId: string | null
     sub?: string | null
     features?: unknown
   }
-  organizationId?: string
+  organizationId: string
   container: AwilixContainer
+}
+
+function normalizeScopeId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
 }
 
 function headersToObject(headers: Headers): Record<string, string> {
@@ -67,9 +73,20 @@ function mergeAdditiveBody(
 }
 
 function getEnricherContext(input: ReadRouteContext) {
+  const organizationId = normalizeScopeId(input.organizationId)
+  if (!organizationId) {
+    throw new CrudHttpError(400, {
+      error: 'Select an organization to access this resource',
+      code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+    })
+  }
+  const tenantId = normalizeScopeId(input.auth.tenantId)
+  if (!tenantId) {
+    throw new CrudHttpError(401, { error: 'Unauthorized' })
+  }
   return {
-    organizationId: (input.organizationId ?? resolveActiveOrganizationId(input.auth)) as string,
-    tenantId: input.auth.tenantId as string,
+    organizationId,
+    tenantId,
     userId: input.auth.sub ?? '',
     em: input.container.resolve('em') as EntityManager,
     container: input.container,
