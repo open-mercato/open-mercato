@@ -14,8 +14,8 @@ import {
   extractValidBodyOrganizationId,
   parseOptionalBodyOrganizationId,
   readJsonObjectBody,
-  resolveAuthorizedWmsSalesContext,
 } from '../../../../lib/authorizedOrgScope'
+import { resolveAuthorizedWmsSalesContext } from '../../authorizedContext'
 
 const logger = createLogger('wms')
 

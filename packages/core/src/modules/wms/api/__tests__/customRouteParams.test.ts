@@ -6,12 +6,10 @@ jest.mock('../inventory/helpers', () => ({
   executeWmsCustomPostRoute: (...args: unknown[]) => executeWmsCustomPostRouteMock(...args),
 }))
 
-jest.mock('@open-mercato/core/modules/wms_sales/lib/authorizedOrgScope', () => {
-  const actual = jest.requireActual('@open-mercato/core/modules/wms_sales/lib/authorizedOrgScope')
+jest.mock('@open-mercato/core/modules/wms_sales/api/sales-orders/authorizedContext', () => {
   const tenantId = '11111111-1111-4111-8111-111111111111'
   const organizationId = '22222222-2222-4222-8222-222222222222'
   return {
-    ...actual,
     resolveAuthorizedWmsSalesContext: jest.fn(async ({ request }: { request: Request }) => {
       const container = { resolve: jest.fn(() => ({ userHasAllFeatures: jest.fn(async () => true) })) }
       const auth = { sub: 'user-1', tenantId, orgId: organizationId }

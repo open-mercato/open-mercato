@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { AwilixContainer } from 'awilix'
 import { z } from 'zod'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import {
   ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
@@ -27,9 +26,9 @@ const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max
 const SELECTION_INVALID_KEY = 'directory.errors.organizationSelectionInvalid'
 const DEFAULT_SELECTION_INVALID_MESSAGE =
   'Your selected organization is no longer available. Please re-select an organization and try again.'
-const ORGANIZATION_SCOPE_REQUIRED_KEY = 'api.errors.organizationScopeRequired'
+const ORGANIZATION_SCOPE_REQUIRED_KEY = 'api.errors.organizationRequired'
 const DEFAULT_ORGANIZATION_SCOPE_REQUIRED_MESSAGE =
-  'Select an organization to access this resource'
+  'Organization context is required'
 
 const uuidSchema = z.string().uuid()
 
@@ -39,7 +38,7 @@ export type WmsSalesResolvedScope = {
 }
 
 export type WmsSalesAuthorizedContext = {
-  container: Awaited<ReturnType<typeof createRequestContainer>>
+  container: AwilixContainer
   auth: NonNullable<AuthContext>
   ctx: CommandRuntimeContext
   scope: WmsSalesResolvedScope
@@ -173,23 +172,18 @@ async function resolveSuperAdminDefaultOrganizationId(
   return homeOrgId
 }
 
-export async function resolveAuthorizedWmsSalesContext(options: {
+export async function resolveAuthorizedWmsSalesScope(options: {
+  container: AwilixContainer
+  auth: AuthContext | null | undefined
+  organizationScope: OrganizationScope | null | undefined
   request: Request
   requestedOrganizationId?: string | null
 }): Promise<WmsSalesAuthorizedContext> {
-  const { request, requestedOrganizationId } = options
-  const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(request)
+  const { container, auth, organizationScope, request, requestedOrganizationId } = options
   const authTenantId = normalizeScopeId(auth?.tenantId)
   if (!auth || !normalizeScopeId(auth.sub) || !authTenantId) {
     throw new CrudHttpError(401, { error: 'Unauthorized' })
   }
-
-  const organizationScope = await resolveOrganizationScopeForRequest({
-    container,
-    auth,
-    request,
-  })
 
   if (!organizationScope || isUnresolvedScopeSentinel(organizationScope)) {
     throw forbidden()

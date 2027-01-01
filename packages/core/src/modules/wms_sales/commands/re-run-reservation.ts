@@ -49,7 +49,7 @@ async function resolveRerunReservationFeatureScope(
       if (!organizationId) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(400, {
-          error: translate('api.errors.organizationScopeRequired', 'Select an organization to access this resource'),
+          error: translate('api.errors.organizationRequired', 'Organization context is required'),
           code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
         })
       }

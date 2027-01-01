@@ -19,8 +19,8 @@ import {
   buildWmsSalesCrudErrorResponse,
   extractValidBodyOrganizationId,
   readJsonObjectBody,
-  resolveAuthorizedWmsSalesContext,
 } from '../../../../lib/authorizedOrgScope'
+import { resolveAuthorizedWmsSalesContext } from '../../authorizedContext'
 
 const logger = createLogger('wms')
 
