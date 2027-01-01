@@ -50,13 +50,21 @@ jest.mock('@open-mercato/ui/backend/conflicts', () => ({
   surfaceRecordConflict: (...args: unknown[]) => surfaceRecordConflictMock(...args),
 }))
 
+jest.mock('@open-mercato/ui/backend/RowActions', () => ({
+  RowActions: ({ items }: { items: Array<{ id: string; label: string; onSelect: () => void }> }) => (
+    <>{items.map((item) => <button key={item.id} onClick={item.onSelect}>{item.label}</button>)}</>
+  ),
+}))
+
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   DataTable: ({
     columns,
     data,
+    rowActions,
   }: {
     columns: Array<{ id?: string; header?: string; cell?: (ctx: { row: { original: BackupRunDto } }) => React.ReactNode }>
     data: BackupRunDto[]
+    rowActions?: (run: BackupRunDto) => React.ReactNode
   }) => (
     <table>
       <thead>
@@ -72,6 +80,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
             {columns.map((col, idx) => (
               <td key={col.id ?? idx}>{col.cell ? col.cell({ row: { original: row } }) : null}</td>
             ))}
+            <td>{rowActions?.(row)}</td>
           </tr>
         ))}
       </tbody>
@@ -294,6 +303,33 @@ beforeEach(() => {
 })
 
 describe('BackupDestinationCard and BackupHistoryTable provider display', () => {
+  it('only offers a replacement verification when the server confirms the lease expired', () => {
+    const onVerify = jest.fn()
+    const stale = sampleRun({ id: 'stale', verifyStatus: 'running', verificationStale: true })
+    render(
+      <BackupHistoryTable
+        runs={[
+          sampleRun({ id: 'live', verifyStatus: 'running', verificationStale: false }),
+          sampleRun({ id: 'legacy', verifyStatus: 'running' }),
+          sampleRun({ ...stale, id: 'foreign', matchesActiveTarget: false }),
+          stale,
+        ]}
+        loading={false}
+        hasMore={false}
+        loadingMore={false}
+        canManage
+        busyRunId={null}
+        onLoadMore={jest.fn()}
+        onVerify={onVerify}
+        onResume={jest.fn()}
+        onDownloadManifest={jest.fn()}
+        onDelete={jest.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Verify again' }))
+    expect(onVerify).toHaveBeenCalledWith(stale)
+  })
+
   it('renders Cloudflare R2 provider badge, bucket, jurisdiction region, and endpoint host without credentials', () => {
     render(<BackupDestinationCard status={baseStatus()} />)
     expect(screen.getByTestId('backups-destination-provider-badge')).toHaveTextContent('open-mercato/cloudflare-r2')
@@ -387,6 +423,47 @@ describe('BackupDestinationCard and BackupHistoryTable provider display', () => 
 })
 
 describe('Multi-destination UI components (Phase 4 Steps 4.1-4.3)', () => {
+  it.each([
+    ['weekly', '0 3 * * 1'],
+    ['twice_daily', '0 2,17 * * *'],
+  ] as const)('preserves the original cron when editing a label on a legacy %s schedule', async (preset, cron) => {
+    const schedule: BackupScheduleDto = {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+      destinationId: 'offsite-ssh',
+      destinationLabel: 'EU Offsite SSH',
+      destinationProviderId: 'open-mercato/ssh',
+      destinationConfigured: true,
+      destinationMissing: false,
+      label: 'Nightly',
+      enabled: true,
+      preset,
+      cron,
+      timezone: 'UTC',
+      verifyAfter: false,
+      nextRunAt: null,
+      updatedAt: '2026-12-08T10:00:00.000Z',
+    }
+    const onSaved = jest.fn()
+    apiCallMock.mockResolvedValue({ ok: true, result: { schedulerAvailable: true, schedules: [schedule] } })
+    render(
+      <BackupSchedulesPanel
+        configured
+        schedulerAvailable
+        schedules={[schedule]}
+        destinations={sampleDestinations()}
+        defaultDestinationId="offsite-ssh"
+        canEdit
+        onSaved={onSaved}
+      />,
+    )
+    fireEvent.click(screen.getByTestId(`backups-schedule-edit-${schedule.id}`))
+    expect(screen.getByTestId('backups-schedule-cron-input')).toHaveValue(cron)
+    fireEvent.change(screen.getByTestId('backups-schedule-label-input'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByTestId('backups-schedule-dialog-save'))
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect(JSON.parse(apiCallMock.mock.calls[0][1].body).schedules[0]).toMatchObject({ label: 'Renamed', cron, preset: 'custom' })
+  })
+
   it('renders BackupDestinationsGrid with status, missing hints, selection state, and per-card actions', () => {
     const onRunNow = jest.fn()
     const onFilter = jest.fn()

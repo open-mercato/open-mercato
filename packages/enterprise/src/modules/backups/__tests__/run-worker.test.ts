@@ -611,6 +611,21 @@ describe('backups run worker', () => {
     expect(snap.entitiesQueued).toBe(1)
   })
 
+  it('exposes an interrupted verification only when the server lease has expired', async () => {
+    const config = await resolveBackupConfig({}, { describeOnly: true })
+    const run = createInMemoryEm().create(BackupRun, {
+      status: 'completed',
+      verifyStatus: 'running',
+      verifyHeartbeatAt: new Date(),
+    })
+    expect(serializeBackupRun(run, { config }).verificationStale).toBe(false)
+    run.verifyHeartbeatAt = new Date(Date.now() - config.heartbeatStaleMs - 1)
+    expect(serializeBackupRun(run, { config }).verificationStale).toBe(true)
+    expect(serializeBackupRun(run).verificationStale).toBeUndefined()
+    run.verifyStatus = 'passed'
+    expect(serializeBackupRun(run, { config }).verificationStale).toBeUndefined()
+  })
+
   it('serializes MikroORM v7 native bigint sizeBytes safely to JSON string', () => {
     const row = Object.assign(new BackupRun(), {
       id: '99999999-9999-4999-8999-999999999999',
