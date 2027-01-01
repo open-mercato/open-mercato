@@ -1428,6 +1428,8 @@
   "sales.paymentMethods.defaults.card": "Karta kredytowa",
   "sales.paymentMethods.defaults.cod": "Płatność przy odbiorze",
   "sales.payments.currency_mismatch": "Waluta płatności nie zgadza się z walutą zamówienia.",
+  "sales.payments.allocation_currency_mismatch": "Waluta alokacji płatności musi być zgodna z walutą płatności oraz przypisanego zamówienia lub faktury.",
+  "sales.payments.allocations_exceed_amount": "Suma alokacji płatności nie może przekraczać kwoty płatności.",
   "sales.payments.not_found": "Nie znaleziono płatności.",
   "sales.payments.operation_key_conflict": "Ten klucz operacji został już użyty dla płatności z inną kwotą lub walutą.",
   "sales.payments.operation_key_currency_unresolved": "Waluta płatności nie jest skonfigurowana dla tej organizacji.",

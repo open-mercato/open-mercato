@@ -1428,6 +1428,8 @@
   "sales.paymentMethods.defaults.card": "Credit Card",
   "sales.paymentMethods.defaults.cod": "Cash on Delivery",
   "sales.payments.currency_mismatch": "Payment currency does not match the order currency.",
+  "sales.payments.allocation_currency_mismatch": "Payment allocation currency must match the payment and allocated order or invoice currency.",
+  "sales.payments.allocations_exceed_amount": "Total payment allocations cannot exceed the payment amount.",
   "sales.payments.not_found": "Payment not found.",
   "sales.payments.operation_key_conflict": "This operation key was already used for a payment with a different amount or currency.",
   "sales.payments.operation_key_currency_unresolved": "The payment currency is not configured for this organization.",

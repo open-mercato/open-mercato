@@ -1428,6 +1428,8 @@
   "sales.paymentMethods.defaults.card": "신용카드",
   "sales.paymentMethods.defaults.cod": "착불 결제",
   "sales.payments.currency_mismatch": "결제 통화가 주문 통화와 일치하지 않습니다.",
+  "sales.payments.allocation_currency_mismatch": "결제 할당 통화는 결제 및 연결된 주문 또는 송장의 통화와 일치해야 합니다.",
+  "sales.payments.allocations_exceed_amount": "결제 할당 총액은 결제 금액을 초과할 수 없습니다.",
   "sales.payments.not_found": "결제를 찾을 수 없습니다.",
   "sales.payments.operation_key_conflict": "이 작업 키는 이미 금액 또는 통화가 다른 결제에 사용되었습니다.",
   "sales.payments.operation_key_currency_unresolved": "결제 통화가 이 조직에 설정되어 있지 않습니다.",
