@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
   apiRequestWithSelectedOrg,
@@ -18,6 +18,26 @@ export const integrationMeta = {
 }
 
 const ALL_ORGS = '__all__'
+
+type IsolatedJsonResult<T = Record<string, unknown>> = {
+  status: number
+  headers: Record<string, string>
+  body: T | null
+}
+
+async function isolatedApiCall<T = Record<string, unknown>>(
+  fn: (isolated: APIRequestContext) => Promise<APIResponse>,
+): Promise<IsolatedJsonResult<T>> {
+  return withCredentialIsolatedRequest(async (isolated) => {
+    const response = await fn(isolated)
+    const body = await readJsonSafe<T>(response)
+    return {
+      status: response.status(),
+      headers: response.headers(),
+      body,
+    }
+  })
+}
 
 type CleanupState = {
   superadminToken: string | null
@@ -255,118 +275,118 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
       // 1. Registrations, troubleshooting-guides, and vendor-policies must fail closed under __all__
       //    and missing cookie (never writing to home Org A), reject Org A selection, and reject foreign body orgId.
       for (const actorToken of [scopedToken, dualToken]) {
-        const regNoCookieRes = await withCredentialIsolatedRequest((isolated) =>
+        const regNoCookieRes = await isolatedApiCall((isolated) =>
           apiRequest(isolated, 'POST', '/api/warranty_claims/registrations', {
             token: actorToken,
             data: { serialNumber: `SN-NOCOOKIE-${randomUUID().slice(0, 8)}`, productName: `Leak Probe ${stamp}` },
           }),
         )
-        expect([400, 403], 'POST registrations without om_selected_org must fail closed').toContain(regNoCookieRes.status())
+        expect([400, 403], 'POST registrations without om_selected_org must fail closed').toContain(regNoCookieRes.status)
 
-        const regAllRes = await withCredentialIsolatedRequest((isolated) =>
+        const regAllRes = await isolatedApiCall((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/registrations', {
             token: actorToken,
             selectedOrgId: ALL_ORGS,
             data: { serialNumber: `SN-LEAK-REG-${randomUUID().slice(0, 8)}`, productName: `Leak Probe ${stamp}` },
           }),
         )
-        expect([400, 403], 'POST registrations under __all__ must fail closed').toContain(regAllRes.status())
+        expect([400, 403], 'POST registrations under __all__ must fail closed').toContain(regAllRes.status)
 
-        const regPutAllRes = await withCredentialIsolatedRequest((isolated) =>
+        const regPutAllRes = await isolatedApiCall((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'PUT', '/api/warranty_claims/registrations', {
             token: actorToken,
             selectedOrgId: ALL_ORGS,
             data: { id: regAId, productName: 'Tampered Org A Reg' },
           }),
         )
-        expect([400, 403, 404], 'PUT registrations under __all__ must fail closed').toContain(regPutAllRes.status())
+        expect([400, 403, 404], 'PUT registrations under __all__ must fail closed').toContain(regPutAllRes.status)
 
-        const regDeleteOrgARes = await withCredentialIsolatedRequest((isolated) =>
+        const regDeleteOrgARes = await isolatedApiCall((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'DELETE', `/api/warranty_claims/registrations?id=${encodeURIComponent(regAId)}`, {
             token: actorToken,
             selectedOrgId: orgB,
           }),
         )
-        expect([403, 404], 'DELETE Org A registration while scoped to Org B must fail').toContain(regDeleteOrgARes.status())
+        expect([403, 404], 'DELETE Org A registration while scoped to Org B must fail').toContain(regDeleteOrgARes.status)
 
-        const regOrgARes = await withCredentialIsolatedRequest((isolated) =>
+        const regOrgARes = await isolatedApiCall((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/registrations', {
             token: actorToken,
             selectedOrgId: orgA,
             data: { serialNumber: `SN-ORGA-REG-${randomUUID().slice(0, 8)}`, productName: 'Org A Probe' },
           }),
         )
-        expect([403, 422], 'POST registrations with unauthorized Org A must be denied').toContain(regOrgARes.status())
+        expect([403, 422], 'POST registrations with unauthorized Org A must be denied').toContain(regOrgARes.status)
 
-        const guideAllRes = await withCredentialIsolatedRequest((isolated) =>
+        const guideAllRes = await isolatedApiCall((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/troubleshooting-guides', {
             token: actorToken,
             selectedOrgId: ALL_ORGS,
             data: { title: `Leak Guide ${randomUUID().slice(0, 8)}` },
           }),
         )
-        expect([400, 403], 'POST troubleshooting-guides under __all__ must fail closed').toContain(guideAllRes.status())
+        expect([400, 403], 'POST troubleshooting-guides under __all__ must fail closed').toContain(guideAllRes.status)
 
-        const guidePutAllRes = await withCredentialIsolatedRequest((isolated) =>
+        const guidePutAllRes = await isolatedApiCall((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'PUT', '/api/warranty_claims/troubleshooting-guides', {
             token: actorToken,
             selectedOrgId: ALL_ORGS,
             data: { id: guideAId, title: 'Tampered Org A Guide' },
           }),
         )
-        expect([400, 403, 404], 'PUT troubleshooting-guides under __all__ must fail closed').toContain(guidePutAllRes.status())
+        expect([400, 403, 404], 'PUT troubleshooting-guides under __all__ must fail closed').toContain(guidePutAllRes.status)
 
-        const policyAllRes = await withCredentialIsolatedRequest((isolated) =>
+        const policyAllRes = await isolatedApiCall((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/vendor-policies', {
             token: actorToken,
             selectedOrgId: ALL_ORGS,
             data: { vendorName: `Leak Vendor ${randomUUID().slice(0, 8)}` },
           }),
         )
-        expect([400, 403], 'POST vendor-policies under __all__ must fail closed').toContain(policyAllRes.status())
+        expect([400, 403], 'POST vendor-policies under __all__ must fail closed').toContain(policyAllRes.status)
 
-        const policyPutAllRes = await withCredentialIsolatedRequest((isolated) =>
+        const policyPutAllRes = await isolatedApiCall((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'PUT', '/api/warranty_claims/vendor-policies', {
             token: actorToken,
             selectedOrgId: ALL_ORGS,
             data: { id: policyAId, vendorName: 'Tampered Org A Vendor' },
           }),
         )
-        expect([400, 403, 404], 'PUT vendor-policies under __all__ must fail closed').toContain(policyPutAllRes.status())
+        expect([400, 403, 404], 'PUT vendor-policies under __all__ must fail closed').toContain(policyPutAllRes.status)
       }
 
       // Foreign body organizationId must be rejected with 403 even when Org B is selected.
-      const foreignBodyOrgRes = await withCredentialIsolatedRequest((isolated) =>
+      const foreignBodyOrgRes = await isolatedApiCall((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/registrations', {
           token: scopedToken,
           selectedOrgId: orgB,
           data: { serialNumber: `SN-FOREIGN-BODY-${stamp}`, productName: 'Foreign Body Probe', organizationId: orgA },
         }),
       )
-      expect(foreignBodyOrgRes.status(), 'POST registrations with mismatched body organizationId must return 403').toBe(403)
+      expect(foreignBodyOrgRes.status, 'POST registrations with mismatched body organizationId must return 403').toBe(403)
 
       // Authorized Org B creates succeed and land strictly in Org B.
       const regOrgBSerial = `SN-OK-REG-${stamp}`
-      const regOrgBRes = await withCredentialIsolatedRequest((isolated) =>
+      const regOrgBRes = await isolatedApiCall<{ id?: string }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/registrations', {
           token: scopedToken,
           selectedOrgId: orgB,
           data: { serialNumber: regOrgBSerial, productName: 'Org B Product' },
         }),
       )
-      expect(regOrgBRes.status(), 'POST registrations in authorized Org B should return 201').toBe(201)
-      const createdRegId = expectId((await readJsonSafe<{ id?: string }>(regOrgBRes))?.id, 'Created registration id')
+      expect(regOrgBRes.status, 'POST registrations in authorized Org B should return 201').toBe(201)
+      const createdRegId = expectId(regOrgBRes.body?.id, 'Created registration id')
       cleanup.registrationIds.push({ id: createdRegId, organizationId: orgB })
 
-      const guideOrgBRes = await withCredentialIsolatedRequest((isolated) =>
+      const guideOrgBRes = await isolatedApiCall<{ id?: string }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/troubleshooting-guides', {
           token: scopedToken,
           selectedOrgId: orgB,
           data: { title: `Org B Guide ${stamp}` },
         }),
       )
-      expect(guideOrgBRes.status(), 'POST troubleshooting-guides in authorized Org B should return 201').toBe(201)
-      const createdGuideId = expectId((await readJsonSafe<{ id?: string }>(guideOrgBRes))?.id, 'Created guide id')
+      expect(guideOrgBRes.status, 'POST troubleshooting-guides in authorized Org B should return 201').toBe(201)
+      const createdGuideId = expectId(guideOrgBRes.body?.id, 'Created guide id')
       cleanup.guideIds.push({ id: createdGuideId, organizationId: orgB })
 
       // Confirm nothing leaked into Org A registrations.
@@ -379,147 +399,140 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
       expect(orgARegsBody?.items ?? [], 'No probe registrations should have been written to Org A').toHaveLength(0)
 
       // 2. Vendor policy detail hydration under __all__: Org B contactEmail is hydrated, Org A is hidden.
-      const policyBDetailRes = await withCredentialIsolatedRequest((isolated) =>
+      const policyBDetailRes = await isolatedApiCall<{ items?: Array<{ id?: string; contactEmail?: string | null }> }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', `/api/warranty_claims/vendor-policies?id=${encodeURIComponent(policyBId)}`, {
           token: scopedToken,
           selectedOrgId: ALL_ORGS,
         }),
       )
-      expect(policyBDetailRes.status()).toBe(200)
-      const policyBDetail = await readJsonSafe<{ items?: Array<{ id?: string; contactEmail?: string | null }> }>(policyBDetailRes)
-      expect(policyBDetail?.items).toHaveLength(1)
-      expect(policyBDetail?.items?.[0]?.id).toBe(policyBId)
-      expect(policyBDetail?.items?.[0]?.contactEmail).toBe(orgBPolicyEmail)
+      expect(policyBDetailRes.status).toBe(200)
+      expect(policyBDetailRes.body?.items).toHaveLength(1)
+      expect(policyBDetailRes.body?.items?.[0]?.id).toBe(policyBId)
+      expect(policyBDetailRes.body?.items?.[0]?.contactEmail).toBe(orgBPolicyEmail)
 
-      const policyADetailRes = await withCredentialIsolatedRequest((isolated) =>
+      const policyADetailRes = await isolatedApiCall<{ items?: Array<{ id?: string }> }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', `/api/warranty_claims/vendor-policies?id=${encodeURIComponent(policyAId)}`, {
           token: scopedToken,
           selectedOrgId: ALL_ORGS,
         }),
       )
-      expect(policyADetailRes.status()).toBe(200)
-      const policyADetail = await readJsonSafe<{ items?: Array<{ id?: string }> }>(policyADetailRes)
-      expect(policyADetail?.items ?? [], 'Org A vendor policy must not be visible under __all__').toHaveLength(0)
+      expect(policyADetailRes.status).toBe(200)
+      expect(policyADetailRes.body?.items ?? [], 'Org A vendor policy must not be visible under __all__').toHaveLength(0)
 
       // 3. Claims line search under __all__: finds Org B claim by line serial, never leaks Org A claim.
-      const searchOrgBRes = await withCredentialIsolatedRequest((isolated) =>
+      const searchOrgBRes = await isolatedApiCall<{ items?: Array<{ id?: string }> }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', `/api/warranty_claims?search=${encodeURIComponent(orgBSerial)}`, {
           token: scopedToken,
           selectedOrgId: ALL_ORGS,
         }),
       )
-      expect(searchOrgBRes.status()).toBe(200)
-      const searchOrgBBody = await readJsonSafe<{ items?: Array<{ id?: string }> }>(searchOrgBRes)
-      expect(searchOrgBBody?.items?.map((item) => item.id)).toContain(claimBId)
+      expect(searchOrgBRes.status).toBe(200)
+      expect(searchOrgBRes.body?.items?.map((item) => item.id)).toContain(claimBId)
 
-      const searchOrgARes = await withCredentialIsolatedRequest((isolated) =>
+      const searchOrgARes = await isolatedApiCall<{ items?: Array<{ id?: string }> }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', `/api/warranty_claims?search=${encodeURIComponent(orgASerial)}`, {
           token: scopedToken,
           selectedOrgId: ALL_ORGS,
         }),
       )
-      expect(searchOrgARes.status()).toBe(200)
-      const searchOrgABody = await readJsonSafe<{ items?: Array<{ id?: string }> }>(searchOrgARes)
-      expect(searchOrgABody?.items ?? [], 'Org A claim line search must not leak under __all__').toHaveLength(0)
+      expect(searchOrgARes.status).toBe(200)
+      expect(searchOrgARes.body?.items ?? [], 'Org A claim line search must not leak under __all__').toHaveLength(0)
 
       // 4. Multi-org reads (stats & assignees) under __all__ stay strictly scoped to Org B.
-      const statsAllRes = await withCredentialIsolatedRequest((isolated) =>
+      const statsAllRes = await isolatedApiCall((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', '/api/warranty_claims/stats', {
           token: scopedToken,
           selectedOrgId: ALL_ORGS,
         }),
       )
-      expect(statsAllRes.status(), 'GET stats under __all__ for Org-B-scoped user should return 200').toBe(200)
+      expect(statsAllRes.status, 'GET stats under __all__ for Org-B-scoped user should return 200').toBe(200)
 
-      const assigneesAllRes = await withCredentialIsolatedRequest((isolated) =>
+      const assigneesAllRes = await isolatedApiCall<{ items?: Array<{ id?: string }> }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', `/api/warranty_claims/assignees?ids=${encodeURIComponent(scopedUserId)}`, {
           token: scopedToken,
           selectedOrgId: ALL_ORGS,
         }),
       )
-      expect(assigneesAllRes.status(), 'GET assignees under __all__ should return 200').toBe(200)
-      const assigneesAllBody = await readJsonSafe<{ items?: Array<{ id?: string }> }>(assigneesAllRes)
+      expect(assigneesAllRes.status, 'GET assignees under __all__ should return 200').toBe(200)
       expect(
-        assigneesAllBody?.items?.some((item) => item.id === scopedUserId),
+        assigneesAllRes.body?.items?.some((item) => item.id === scopedUserId),
         'Org A home user must not leak through Org-B-scoped assignees lookup under __all__',
       ).toBe(false)
 
       // 5. Single-org custom routes fail closed under __all__ and missing selection (never targeting home Org A),
       //    succeed under Org B, and fail closed with 422 on stale nonexistent org selection.
-      const settingsNoCookieRes = await withCredentialIsolatedRequest((isolated) =>
+      const settingsNoCookieRes = await isolatedApiCall((isolated) =>
         apiRequest(isolated, 'GET', '/api/warranty_claims/settings-general', {
           token: scopedToken,
         }),
       )
-      expect(settingsNoCookieRes.status(), 'GET settings-general without om_selected_org must fail closed with 400').toBe(400)
+      expect(settingsNoCookieRes.status, 'GET settings-general without om_selected_org must fail closed with 400').toBe(400)
 
-      const settingsAllRes = await withCredentialIsolatedRequest((isolated) =>
+      const settingsAllRes = await isolatedApiCall((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', '/api/warranty_claims/settings-general', {
           token: scopedToken,
           selectedOrgId: ALL_ORGS,
         }),
       )
-      expect(settingsAllRes.status(), 'GET settings-general under __all__ must fail closed with 400').toBe(400)
+      expect(settingsAllRes.status, 'GET settings-general under __all__ must fail closed with 400').toBe(400)
 
-      const settingsOrgBRes = await withCredentialIsolatedRequest((isolated) =>
+      const settingsOrgBRes = await isolatedApiCall((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', '/api/warranty_claims/settings-general', {
           token: scopedToken,
           selectedOrgId: orgB,
         }),
       )
-      expect(settingsOrgBRes.status(), 'GET settings-general in authorized Org B should return 200').toBe(200)
+      expect(settingsOrgBRes.status, 'GET settings-general in authorized Org B should return 200').toBe(200)
 
-      const entitlementAllRes = await withCredentialIsolatedRequest((isolated) =>
+      const entitlementAllRes = await isolatedApiCall((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', `/api/warranty_claims/entitlement?serialNumber=${encodeURIComponent(orgASerial)}`, {
           token: scopedToken,
           selectedOrgId: ALL_ORGS,
         }),
       )
-      expect(entitlementAllRes.status(), 'GET entitlement under __all__ must fail closed with 400').toBe(400)
+      expect(entitlementAllRes.status, 'GET entitlement under __all__ must fail closed with 400').toBe(400)
 
-      const transitionAllRes = await withCredentialIsolatedRequest((isolated) =>
+      const transitionAllRes = await isolatedApiCall((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/transition', {
           token: scopedToken,
           selectedOrgId: ALL_ORGS,
           data: { id: claimAId, toStatus: 'submitted' },
         }),
       )
-      expect(transitionAllRes.status(), 'POST transition under __all__ must fail closed with 400').toBe(400)
+      expect(transitionAllRes.status, 'POST transition under __all__ must fail closed with 400').toBe(400)
 
       // Stale/nonexistent selected org fails closed with 422 for admin (unrestricted) instead of falling back to home org A.
       // GET clears the stale cookie; POST does not.
       const staleOrgId = randomUUID()
-      const staleStatsRes = await withCredentialIsolatedRequest((isolated) =>
+      const staleStatsRes = await isolatedApiCall<{ code?: string }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', '/api/warranty_claims/stats', {
           token: adminToken,
           selectedOrgId: staleOrgId,
         }),
       )
-      expect(staleStatsRes.status(), 'GET stats with nonexistent org selection must return 422').toBe(422)
-      expect(staleStatsRes.headers()['set-cookie'] ?? '', 'GET 422 must clear stale om_selected_org cookie').toContain('om_selected_org=;')
-      const staleStatsBody = await readJsonSafe<{ code?: string }>(staleStatsRes)
-      expect(staleStatsBody?.code).toBe('organization_selection_invalid')
+      expect(staleStatsRes.status, 'GET stats with nonexistent org selection must return 422').toBe(422)
+      expect(staleStatsRes.headers['set-cookie'] ?? '', 'GET 422 must clear stale om_selected_org cookie').toContain('om_selected_org=;')
+      expect(staleStatsRes.body?.code).toBe('organization_selection_invalid')
 
-      const staleSettingsRes = await withCredentialIsolatedRequest((isolated) =>
+      const staleSettingsRes = await isolatedApiCall<{ code?: string }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', '/api/warranty_claims/settings-general', {
           token: adminToken,
           selectedOrgId: staleOrgId,
         }),
       )
-      expect(staleSettingsRes.status(), 'GET settings-general with nonexistent org selection must return 422').toBe(422)
-      expect(staleSettingsRes.headers()['set-cookie'] ?? '', 'GET settings-general 422 must clear stale om_selected_org cookie').toContain('om_selected_org=;')
-      const staleSettingsBody = await readJsonSafe<{ code?: string }>(staleSettingsRes)
-      expect(staleSettingsBody?.code).toBe('organization_selection_invalid')
+      expect(staleSettingsRes.status, 'GET settings-general with nonexistent org selection must return 422').toBe(422)
+      expect(staleSettingsRes.headers['set-cookie'] ?? '', 'GET settings-general 422 must clear stale om_selected_org cookie').toContain('om_selected_org=;')
+      expect(staleSettingsRes.body?.code).toBe('organization_selection_invalid')
 
-      const staleTransitionRes = await withCredentialIsolatedRequest((isolated) =>
+      const staleTransitionRes = await isolatedApiCall((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/transition', {
           token: adminToken,
           selectedOrgId: staleOrgId,
           data: { id: claimAId, toStatus: 'submitted' },
         }),
       )
-      expect(staleTransitionRes.status(), 'POST transition with nonexistent org selection must return 422').toBe(422)
-      expect(staleTransitionRes.headers()['set-cookie'] ?? '', 'POST 422 must not clear om_selected_org cookie').not.toContain('om_selected_org=;')
+      expect(staleTransitionRes.status, 'POST transition with nonexistent org selection must return 422').toBe(422)
+      expect(staleTransitionRes.headers['set-cookie'] ?? '', 'POST 422 must not clear om_selected_org cookie').not.toContain('om_selected_org=;')
     } finally {
       await runCleanup(request, cleanup)
     }
