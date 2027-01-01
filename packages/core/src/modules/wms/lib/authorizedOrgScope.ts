@@ -233,6 +233,9 @@ export function resolveAuthorizedOrganizationIdsForSelected(
 ): string[] {
   const filterIds = normalizeScopeIds(scope.filterIds)
   const allowedIds = normalizeScopeIds(scope.allowedIds)
+  if (allowedIds !== null && !allowedIds.includes(selectedId)) {
+    throw forbidden(translate ? translate('wms.errors.forbidden', 'Forbidden') : 'Forbidden')
+  }
   const effectiveIds = filterIds !== null
     ? (intersectOrganizationIds(filterIds, allowedIds) ?? [])
     : [selectedId]
@@ -304,13 +307,22 @@ export async function verifyUnrestrictedTargetOrganizationBelongsToTenant(option
   tenantId: string
   targetOrganizationId: string
   sessionOrganizationId: string | null
+  translate?: WmsScopeTranslateFn
 }): Promise<void> {
-  const { container, scope, tenantId, targetOrganizationId, sessionOrganizationId } = options
-  if (scope.allowedIds !== null) return
-  if (sessionOrganizationId && targetOrganizationId === sessionOrganizationId) return
+  const { container, scope, tenantId, targetOrganizationId, sessionOrganizationId, translate } = options
+  if (Array.isArray(scope.allowedIds)) return
+  if (
+    sessionOrganizationId
+    && normalizeScopeId(scope.selectedId) === sessionOrganizationId
+    && targetOrganizationId === sessionOrganizationId
+  ) {
+    return
+  }
   if (Array.isArray(scope.filterIds) && scope.filterIds.includes(targetOrganizationId)) return
   const em = tryResolve<EntityManager>(container, 'em')
-  if (!em || typeof em.findOne !== 'function') return
+  if (!em || typeof em.findOne !== 'function') {
+    throw forbidden(translate ? translate('wms.errors.forbidden', 'Forbidden') : 'Forbidden')
+  }
   await ensureOrganizationBelongsToTenant(em, {
     tenantId,
     organizationId: targetOrganizationId,

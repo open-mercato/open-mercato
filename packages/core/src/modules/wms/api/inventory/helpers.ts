@@ -168,6 +168,7 @@ export async function executeWmsCustomPostRoute<TInput, TResult>(
         tenantId,
         targetOrganizationId: bodyOrganizationId,
         sessionOrganizationId,
+        translate,
       })
     }
 

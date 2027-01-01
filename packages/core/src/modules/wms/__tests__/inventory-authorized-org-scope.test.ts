@@ -657,7 +657,80 @@ describe('WMS inventory helpers authorized organization scope (GHSA-gc7f-6wj9-ch
 
       const res = await callCustomPost({ warehouseId, organizationId: orgC })
       expect(res.status).toBe(403)
+      expect(runRouteMutationGuardsMock).not.toHaveBeenCalled()
       expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    })
+
+    it('fails closed before guards and dispatch when em is unavailable for unrestricted target org verification', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId: tenantA,
+        selectedId: orgB,
+        filterIds: [orgB],
+        allowedIds: null,
+      })
+      container.resolve.mockImplementationOnce((name: string) => {
+        if (name === 'em') {
+          const err = new Error("Could not resolve 'em'.")
+          err.name = 'AwilixResolutionError'
+          throw err
+        }
+        return undefined
+      })
+
+      const res = await callCustomPost(
+        { warehouseId, organizationId: orgC },
+        { requiredFeatureSets: [['wms.adjust_inventory']] },
+      )
+      expect(res.status).toBe(403)
+      expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
+      expect(runRouteMutationGuardsMock).not.toHaveBeenCalled()
+      expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    })
+
+    it('fails closed before guards and dispatch when em lacks findOne for unrestricted target org verification', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId: tenantA,
+        selectedId: orgB,
+        filterIds: [orgB],
+        allowedIds: null,
+      })
+      container.resolve.mockImplementationOnce((name: string) => {
+        if (name === 'em') return { fork: jest.fn() }
+        return undefined
+      })
+
+      const res = await callCustomPost(
+        { warehouseId, organizationId: orgC },
+        { requiredFeatureSets: [['wms.adjust_inventory']] },
+      )
+      expect(res.status).toBe(403)
+      expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
+      expect(runRouteMutationGuardsMock).not.toHaveBeenCalled()
+      expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    })
+
+    it('allows unrestricted caller targeting another org in the same tenant once DB membership is verified', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId: tenantA,
+        selectedId: orgB,
+        filterIds: [orgB],
+        allowedIds: null,
+      })
+      emFindOneMock.mockResolvedValueOnce({ id: orgC })
+
+      const res = await callCustomPost({ warehouseId, organizationId: orgC })
+      expect(res.status).toBe(200)
+      expect(emFindOneMock).toHaveBeenCalledTimes(1)
+      expect(commandBusExecuteMock).toHaveBeenCalledWith(
+        'wms.inventory.adjust',
+        expect.objectContaining({
+          input: expect.objectContaining({ organizationId: orgC, tenantId: tenantA }),
+          ctx: expect.objectContaining({
+            selectedOrganizationId: orgC,
+            organizationIds: [orgC],
+          }),
+        }),
+      )
     })
 
     it('rejects mismatched body organizationId/tenantId on import validate (JSON & multipart) and apply with 403', async () => {
