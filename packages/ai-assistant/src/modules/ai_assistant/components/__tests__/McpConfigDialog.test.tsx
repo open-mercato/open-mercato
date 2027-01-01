@@ -145,7 +145,9 @@ it('cancels the step-up without issuing a key and ignores a late completion', as
 })
 
 it('fails closed when the optional step-up UI is unavailable', async () => {
+  unmountDialog()
   registerComponentOverrides([])
+  unmountDialog = renderWithProviders(<McpConfigDialog open onOpenChange={jest.fn()} mcpUrl="https://example.test" />, { dict }).unmount
   const apiCallMock = jest.mocked(apiCall)
   apiCallMock
     .mockResolvedValueOnce({ ok: false, status: 403, result: { error: 'sudo_required', targetIdentifier: 'api_keys.create' } } as never)

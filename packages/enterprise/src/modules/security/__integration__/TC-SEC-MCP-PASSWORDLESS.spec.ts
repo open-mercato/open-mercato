@@ -14,6 +14,14 @@ import {
   loginViaApi,
 } from './helpers/securityFixtures'
 
+async function readResponseJson<T>(response: { json(): Promise<unknown> }): Promise<T | null> {
+  try {
+    return (await response.json()) as T
+  } catch {
+    return null
+  }
+}
+
 export const integrationMeta = { dependsOnModules: ['security', 'ai_assistant', 'api_keys', 'auth'] }
 
 test('TC-SEC-MCP-PASSWORDLESS: a passwordless user completes the real provider-backed step-up before MCP issuance', async ({ page, request }) => {
@@ -46,7 +54,7 @@ test('TC-SEC-MCP-PASSWORDLESS: a passwordless user completes the real provider-b
     await configDialog.getByRole('button', { name: /Generate API Key/i }).click()
     const initiated = await initiatedPromise
     expect(initiated.status()).toBe(200)
-    const challenge = await readJsonSafe<{ required: boolean; sessionId: string; method: string; availableMfaMethods: Array<{ type: string; label: string }> }>(initiated)
+    const challenge = await readResponseJson<{ required: boolean; sessionId: string; method: string; availableMfaMethods: Array<{ type: string; label: string }> }>(initiated)
     expect(challenge).toMatchObject({ required: true, method: 'mfa' })
     const sudoDialog = page.getByRole('dialog', { name: /Confirm sensitive action/i })
     await expect(sudoDialog).toBeVisible()
@@ -68,7 +76,7 @@ test('TC-SEC-MCP-PASSWORDLESS: a passwordless user completes the real provider-b
     expect(verified.request().postDataJSON()).toMatchObject({ sessionId: challenge!.sessionId, targetIdentifier: 'api_keys.create', methodType: 'totp' })
     const issued = await issuedPromise
     expect(issued.request().headers()['x-sudo-token']).toBeTruthy()
-    const key = await readJsonSafe<{ id?: string; secret?: string }>(issued)
+    const key = await readResponseJson<{ id?: string; secret?: string }>(issued)
     expect(key?.id).toBeTruthy()
     expect(key?.secret).toMatch(/^omk_/)
     await expect(page.getByRole('dialog', { name: /MCP Configuration/i })).toBeVisible()

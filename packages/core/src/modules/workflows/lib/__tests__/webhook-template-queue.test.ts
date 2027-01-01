@@ -67,7 +67,6 @@ describe('CALL_WEBHOOK template queue boundary', () => {
       transitionId: 'transition-1',
       activityConfig: {
         url: 'https://example.com/record-1',
-        method: 'POST',
         headers: {
           Authorization: 'Bearer queued-context-token',
           'X-Api-Key': '{{secret.my_crm.apiKey}}',

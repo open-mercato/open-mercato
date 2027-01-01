@@ -334,7 +334,7 @@ async function repairStoredRows(
           complete = true
           break
         }
-        const refreshed = await conn.execute<StoredRow[]>(
+        const refreshed: StoredRow[] = await conn.execute<StoredRow[]>(
           `select ${selected} from ${qualified} where id = ? and tenant_id = ?`,
           [row.id, tenantId],
         )

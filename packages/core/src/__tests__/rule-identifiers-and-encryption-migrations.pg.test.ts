@@ -398,8 +398,8 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
         [customValueId, tenant, org, nested('Legacy nickname')],
       )
       await client.query(
-        'insert into custom_entities_storage (id, tenant_id, organization_id, entity_type, entity_id, doc) values ($1,$2,$3,$4,$1::text,$5::jsonb)',
-        [customDocumentId, tenant, org, customType, JSON.stringify({ name: nested('Custom document'), 'cf:tags': [nested('First tag'), 'plaintext tag'] })],
+        'insert into custom_entities_storage (id, tenant_id, organization_id, entity_type, entity_id, doc) values ($1,$2,$3,$4,$5,$6::jsonb)',
+        [customDocumentId, tenant, org, customType, customDocumentId, JSON.stringify({ name: nested('Custom document'), 'cf:tags': [nested('First tag'), 'plaintext tag'] })],
       )
       await client.query(
         `insert into entity_indexes (id, entity_type, entity_id, tenant_id, organization_id, doc, created_at, updated_at) values (gen_random_uuid(),'customers:customer_entity',$1,$2,$3,$4::jsonb,now(),now())`,

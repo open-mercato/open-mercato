@@ -82,8 +82,10 @@ function guardDecodedMethods(
   })
 }
 
+type NextStreamingRequestInit = NonNullable<ConstructorParameters<typeof NextRequest>[1]> & { duplex: 'half' }
+
 function guardedStreamingRequest(request: NextRequest, body: ReadableStream<Uint8Array>, reject: (failure: CiphertextInputFailure) => never): NextRequest {
-  const requestInit: RequestInit & { duplex: 'half' } = { body, duplex: 'half' }
+  const requestInit: NextStreamingRequestInit = { body, duplex: 'half' }
   const guarded = new NextRequest(request, requestInit)
   guardDecodedMethods(guarded, guarded, reject, false)
   return guarded
