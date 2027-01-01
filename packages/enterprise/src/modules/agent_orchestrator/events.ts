@@ -13,11 +13,40 @@ const events = [
   // clientBroadcast so the Traces list and an open "Running" trace detail
   // live-update on completion (UX consistency pass, Area 1). Org-scoped by the
   // DOM Event Bridge; every subscriber coalesces (5 s), bounding refetch rate.
-  { id: 'agent_orchestrator.run.completed', label: 'Agent Run Completed', entity: 'run', category: 'lifecycle', clientBroadcast: true },
+  // clientPayloadFields omits encrypted `errorMessage` from browser SSE frames;
+  // server-side subscribers continue receiving the full payload.
+  {
+    id: 'agent_orchestrator.run.completed',
+    label: 'Agent Run Completed',
+    entity: 'run',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: ['id', 'agentId', 'status', 'resultKind', 'tenantId', 'organizationId'],
+  },
   { id: 'agent_orchestrator.run.review_requested', label: 'Agent Run Review Requested', entity: 'run', category: 'lifecycle' },
   { id: 'agent_orchestrator.run.review_acknowledged', label: 'Agent Run Review Acknowledged', entity: 'run', category: 'lifecycle', clientBroadcast: true },
   { id: 'agent_orchestrator.run.failure_detected', label: 'Agent Run Failure Detected', entity: 'run', category: 'lifecycle' },
-  { id: 'agent_orchestrator.proposal.created', label: 'Agent Proposal Created', entity: 'proposal', category: 'lifecycle', clientBroadcast: true },
+  // clientPayloadFields omits `subject` (record names, titles, facets, amounts)
+  // from browser SSE frames; server-side subscribers (e.g. process projection)
+  // continue receiving the full payload.
+  {
+    id: 'agent_orchestrator.proposal.created',
+    label: 'Agent Proposal Created',
+    entity: 'proposal',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: [
+      'id',
+      'runId',
+      'agentId',
+      'source',
+      'optionCount',
+      'workflowInstanceId',
+      'stepId',
+      'tenantId',
+      'organizationId',
+    ],
+  },
   { id: 'agent_orchestrator.proposal.disposed', label: 'Agent Proposal Disposed', entity: 'proposal', category: 'lifecycle', clientBroadcast: true },
   { id: 'agent_orchestrator.proposal.ready', label: 'Agent Proposal Ready', entity: 'proposal', category: 'lifecycle', clientBroadcast: true },
   // Trace + eval overlay. run.ingested is clientBroadcast for the same
@@ -63,23 +92,72 @@ const events = [
   // (clientBroadcast) so the open Executions list refetches the changed row.
   // excludeFromTriggers: it is a derived read-model echo, not a domain fact.
   { id: 'agent_orchestrator.process.updated', label: 'Process Execution Projection Updated', entity: 'process_execution', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
-  // Live run progress (per tool call). clientBroadcast so a UI trigger can show
-  // step-by-step progress while a synchronous run is in flight (the run POST does
-  // not return until the run finishes). Payload: { runId, agentId, tenantId,
-  // organizationId, sequence, callId, tool, phase: 'started'|'finished', status,
-  // label }. A native run started with `clientRunId` emits { runId, agentId,
-  // tenantId, organizationId, recipientUserId, clientRunId, sequence, stage,
-  // stepIndex, maxSteps, toolNames? } to that user only.
-  // excludeFromTriggers: it is a transient per-step echo, not a domain
-  // fact — like process.updated it must never drive workflow triggers.
-  { id: 'agent_orchestrator.run.progress', label: 'Agent Run Progress', entity: 'run', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
+  // Live run progress (per tool call / native step). clientBroadcast so a UI
+  // trigger can show step-by-step progress while a synchronous run is in flight
+  // (the run POST does not return until the run finishes). A native run started
+  // with `clientRunId` emits { runId, agentId, tenantId, organizationId,
+  // recipientUserId, clientRunId, sequence, stage, stepIndex, maxSteps,
+  // toolNames? } to that user only (`recipientUserId` is consumed by audience
+  // routing before projection). Browser SSE projection keeps structural progress
+  // fields only and omits free-text `label` (search query / URL) as well as
+  // unallowlisted external runner fields. excludeFromTriggers: it is a transient
+  // per-step echo, not a domain fact — like process.updated it must never drive
+  // workflow triggers.
+  {
+    id: 'agent_orchestrator.run.progress',
+    label: 'Agent Run Progress',
+    entity: 'run',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: [
+      'id',
+      'runId',
+      'agentId',
+      'tenantId',
+      'organizationId',
+      'sequence',
+      'callId',
+      'tool',
+      'phase',
+      'status',
+      'external',
+      'channel',
+      'clientRunId',
+      'stage',
+      'stepIndex',
+      'maxSteps',
+      'toolNames',
+    ],
+    excludeFromTriggers: true,
+  },
   // Per-adapter web-search narration, one level below run.progress: which source
-  // was queried, whether it answered, was blocked, or was cancelled, and why.
-  // Emitted from the MCP process, which reaches the browser over pg NOTIFY -> SSE.
-  // Payload is summary-only: the SSE route caps a frame at 4KB, so result lists
-  // never travel here. excludeFromTriggers for the same reason as run.progress —
-  // a transient echo must never drive a workflow.
-  { id: 'agent_orchestrator.web_search.progress', label: 'Agent Web Search Progress', entity: 'run', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
+  // was queried, whether it answered, was blocked, or was cancelled. Emitted from
+  // the MCP process, which reaches the browser over pg NOTIFY -> SSE. Browser SSE
+  // projection keeps adapter status and metrics only and omits `query` and
+  // `detail` so search text and adapter error text never reach unprivileged staff.
+  // excludeFromTriggers for the same reason as run.progress — a transient echo
+  // must never drive a workflow.
+  {
+    id: 'agent_orchestrator.web_search.progress',
+    label: 'Agent Web Search Progress',
+    entity: 'run',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: [
+      'id',
+      'runId',
+      'agentId',
+      'tenantId',
+      'organizationId',
+      'sequence',
+      'phase',
+      'event',
+      'adapterId',
+      'latencyMs',
+      'resultCount',
+    ],
+    excludeFromTriggers: true,
+  },
   // File plane overlay (spec 2026-06-26). `artifact.captured` fires after a
   // run's artifact outputs are hashed + stored (clientBroadcast so
   // the run-detail Artifacts panel live-updates). `artifact.promoted` fires when
