@@ -53,7 +53,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  crudHttpErrorToResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../lib/timesheetsAuthorizedOrgScope'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -229,15 +233,16 @@ export async function POST(req: Request) {
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-    if (!tenantId || !organizationId) {
-      throw new CrudHttpError(400, {
-        error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
-      })
-    }
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      translate,
+    })
+    const { tenantId, organizationId } = resolved
 
-    const actorId = auth.sub ?? ''
+    const actorId = resolved.scopedAuth.sub
     // Both decisions come from the module's single RBAC authority, which asks the
     // service and fails closed on every path. The nullable grant array they were
     // matched against could not say whether an empty answer meant "no grants" or
@@ -252,16 +257,24 @@ export async function POST(req: Request) {
       await resolveFeatureAccess(container, actorId, [MANAGE_ALL_FEATURE], { tenantId, organizationId })
     ).allowed
 
+    const rawBody = assertExplicitBodyScopeMatches(
+      await readJsonSafe<Record<string, unknown>>(req, {}),
+      { tenantId, organizationId },
+      translate,
+    ) as Record<string, unknown>
+
     const interceptors = await runTimesheetInterceptors({
       request: req,
       method: 'POST',
       scope: { container, userId: actorId, tenantId, organizationId, userFeatures: grantedFeatures },
-      body: await readJsonSafe<Record<string, unknown>>(req, {}),
+      body: rawBody,
     })
     if (!interceptors.ok) return interceptors.response
     const { session } = interceptors
 
-    const parsed = copyDayRequestSchema.parse(session.body)
+    const parsed = copyDayRequestSchema.parse(
+      assertExplicitBodyScopeMatches(session.body, { tenantId, organizationId }, translate),
+    )
     const fromDay = dayKey(parsed.fromDate)
     const toDay = dayKey(parsed.toDate)
     if (fromDay === toDay) {
@@ -378,10 +391,10 @@ export async function POST(req: Request) {
 
     const ctx: CommandRuntimeContext = {
       container,
-      auth,
-      organizationScope: scope,
-      selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      auth: resolved.scopedAuth,
+      organizationScope: resolved.organizationScope,
+      selectedOrganizationId: organizationId,
+      organizationIds: resolved.organizationIds,
       request: req,
     }
     const commandBus = container.resolve('commandBus') as CommandBus
@@ -488,7 +501,7 @@ export async function POST(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorToResponse(err)
     }
     const { translate } = await resolveTranslations()
     if (err instanceof z.ZodError) {

@@ -4,8 +4,12 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  assertExplicitBodyScopeMatches,
+  crudHttpErrorToResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../../lib/timesheetsAuthorizedOrgScope'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -52,11 +56,14 @@ export async function POST(req: Request) {
     if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-    if (!tenantId || !organizationId) {
-      throw new CrudHttpError(400, { error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.') })
-    }
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      translate,
+    })
+    const { tenantId, organizationId } = resolved
 
     const em = (container.resolve('em') as EntityManager).fork()
     const scopeCtx = { tenantId, organizationId }
@@ -65,6 +72,12 @@ export async function POST(req: Request) {
     if (!entryId) {
       throw new CrudHttpError(400, { error: translate('staff.timesheets.errors.missingEntryId', 'Missing entry ID.') })
     }
+
+    const rawBody = assertExplicitBodyScopeMatches(
+      await readJsonSafe<Record<string, unknown>>(req, {}),
+      { tenantId, organizationId },
+      translate,
+    ) as Record<string, unknown>
 
     const entry = await findOneWithDecryption(
       em,
@@ -77,7 +90,7 @@ export async function POST(req: Request) {
       throw new CrudHttpError(404, { error: translate('staff.timesheets.errors.entryNotFound', 'Time entry not found.') })
     }
 
-    const ownStaffMemberIds = await getOwnStaffMemberIds(em, auth.sub, tenantId, organizationId)
+    const ownStaffMemberIds = await getOwnStaffMemberIds(em, resolved.scopedAuth.sub, tenantId, organizationId)
     if (!ownStaffMemberIds.includes(entry.staffMemberId)) {
       throw new CrudHttpError(403, { error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.') })
     }
@@ -85,21 +98,26 @@ export async function POST(req: Request) {
     const interceptors = await runTimesheetInterceptors({
       request: req,
       method: 'POST',
-      scope: { container, userId: auth.sub, tenantId, organizationId },
-      body: await readJsonSafe<Record<string, unknown>>(req, {}),
+      scope: { container, userId: resolved.scopedAuth.sub, tenantId, organizationId },
+      body: rawBody,
     })
     if (!interceptors.ok) return interceptors.response
     const { session } = interceptors
 
+    const verifiedBody = assertExplicitBodyScopeMatches(
+      session.body,
+      { tenantId, organizationId },
+      translate,
+    ) as Record<string, unknown>
     const input = parseScopedCommandInput(
       staffTimeEntrySegmentCreateSchema,
-      { ...session.body, timeEntryId: entryId },
+      { ...verifiedBody, timeEntryId: entryId },
       {
         container,
-        auth,
-        organizationScope: scope,
+        auth: resolved.scopedAuth,
+        organizationScope: resolved.organizationScope,
         selectedOrganizationId: organizationId,
-        organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+        organizationIds: resolved.organizationIds,
         request: req,
       },
       translate,
@@ -111,7 +129,7 @@ export async function POST(req: Request) {
       {
         tenantId,
         organizationId,
-        userId: auth.sub ?? '',
+        userId: resolved.scopedAuth.sub,
         resourceKind: STAFF_TIME_TRACKING_RESOURCE_KINDS.timeEntrySegment,
         resourceId: entry.id,
         operation: 'create',
@@ -163,7 +181,7 @@ export async function POST(req: Request) {
       await runStaffMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {
         tenantId,
         organizationId,
-        userId: auth.sub ?? '',
+        userId: resolved.scopedAuth.sub,
         resourceKind: STAFF_TIME_TRACKING_RESOURCE_KINDS.timeEntrySegment,
         resourceId: segment.id,
         operation: 'create',
@@ -190,8 +208,8 @@ export async function POST(req: Request) {
       createdAt: segment.createdAt,
     })
   } catch (err) {
-    if (err instanceof CrudHttpError) {
-      return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      return crudHttpErrorToResponse(err)
     }
     const { translate } = await resolveTranslations()
     logger.error('staff.timesheets.time-entries.segments.create failed', { err })

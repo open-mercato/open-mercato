@@ -35,7 +35,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  crudHttpErrorToResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../../lib/timesheetsAuthorizedOrgScope'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -149,13 +153,14 @@ export async function POST(req: Request) {
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-    if (!tenantId || !organizationId) {
-      throw new CrudHttpError(400, {
-        error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
-      })
-    }
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      translate,
+    })
+    const { tenantId, organizationId } = resolved
 
     const timeEntryId = extractEntryIdFromUrl(req)
     if (!timeEntryId) {
@@ -164,7 +169,7 @@ export async function POST(req: Request) {
       })
     }
 
-    const actorId = auth.sub ?? ''
+    const actorId = resolved.scopedAuth.sub
     // One lookup through the module's single RBAC authority: the decision is
     // checked unconditionally and fails closed, and the grant list the plumbing
     // takes comes from the same answer instead of a second, nullable read.
@@ -174,16 +179,24 @@ export async function POST(req: Request) {
     }
     const grantedFeatures = manageOwn.grantedFeatures
 
+    const rawBody = assertExplicitBodyScopeMatches(
+      await readJsonSafe<Record<string, unknown>>(req, {}),
+      { tenantId, organizationId },
+      translate,
+    ) as Record<string, unknown>
+
     const interceptors = await runTimesheetInterceptors({
       request: req,
       method: 'POST',
       scope: { container, userId: actorId, tenantId, organizationId, userFeatures: grantedFeatures },
-      body: await readJsonSafe<Record<string, unknown>>(req, {}),
+      body: rawBody,
     })
     if (!interceptors.ok) return interceptors.response
     const { session } = interceptors
 
-    const parsed = duplicateRequestSchema.parse(session.body)
+    const parsed = duplicateRequestSchema.parse(
+      assertExplicitBodyScopeMatches(session.body, { tenantId, organizationId }, translate),
+    )
 
     // The source is resolved here, before the command, purely so an entry the
     // caller cannot see answers 404 instead of the command's 403 — which would
@@ -227,10 +240,10 @@ export async function POST(req: Request) {
 
     const ctx: CommandRuntimeContext = {
       container,
-      auth,
-      organizationScope: scope,
-      selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      auth: resolved.scopedAuth,
+      organizationScope: resolved.organizationScope,
+      selectedOrganizationId: organizationId,
+      organizationIds: resolved.organizationIds,
       request: req,
     }
 
@@ -256,7 +269,7 @@ export async function POST(req: Request) {
     return session.respond(201, { id: result?.timeEntryId ?? null, sourceId: timeEntryId })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorToResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

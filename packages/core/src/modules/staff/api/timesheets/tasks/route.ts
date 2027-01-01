@@ -37,6 +37,10 @@ import { StaffSupportTicket, StaffTimeTask, StaffTimeTaskStatus, StaffTimeTaskTa
 import { staffTimeTaskCreateSchema, staffTimeTaskUpdateSchema } from '../../../data/validators'
 import { staffTimeTaskCommandIds } from '../../../commands/timesheets-tasks'
 import { resolveListProjectAccess } from '../../../lib/time-tracking/listProjectAccess'
+import {
+  resolveAuthorizedCrudCtxScope,
+  withAuthorizedCrudCtxScope,
+} from '../../../lib/timesheetsAuthorizedOrgScope'
 import { sanitizeSearchTerm, parseBooleanFlag } from '../../helpers'
 import { createStaffCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../../openapi'
 
@@ -156,9 +160,8 @@ function splitIdList(value: unknown): string[] | null {
  * applied must not silently widen the page back to every task.
  */
 async function resolveTaskIdsForTags(ctx: CrudCtx, tagIds: string[]): Promise<string[]> {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) return []
+  const { tenantId, organizationId, isEmpty } = resolveAuthorizedCrudCtxScope(ctx)
+  if (isEmpty || !tenantId || !organizationId) return []
   try {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const rows = await em.find(
@@ -194,9 +197,8 @@ type SupportFilterCriteria = {
  * tag lookup, a failed lookup narrows to nothing rather than widening the page.
  */
 async function resolveTaskIdsForSupport(ctx: CrudCtx, criteria: SupportFilterCriteria): Promise<string[]> {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) return []
+  const { tenantId, organizationId, isEmpty } = resolveAuthorizedCrudCtxScope(ctx)
+  if (isEmpty || !tenantId || !organizationId) return []
   try {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const where: Record<string, unknown> = { tenantId, organizationId, deletedAt: null }
@@ -224,9 +226,8 @@ async function resolveStatusIdsForPortalStatus(
   ctx: CrudCtx,
   portalStatus: 'received' | 'in_progress' | 'resolved',
 ): Promise<string[]> {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) return []
+  const { tenantId, organizationId, isEmpty } = resolveAuthorizedCrudCtxScope(ctx)
+  if (isEmpty || !tenantId || !organizationId) return []
   try {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const where: Record<string, unknown> = { tenantId, organizationId, deletedAt: null }
@@ -251,6 +252,12 @@ export async function buildTaskListFilters(
   ctx: CrudCtx,
 ): Promise<Record<string, unknown>> {
   const filters: Record<string, unknown> = {}
+  const authorizedScope = resolveAuthorizedCrudCtxScope(ctx)
+  if (authorizedScope.isEmpty) {
+    filters[F.time_project_id] = { $in: [IMPOSSIBLE_ID] }
+    return filters
+  }
+  const scopedCtx = withAuthorizedCrudCtxScope(ctx, authorizedScope)
 
   let narrowIds: string[] | null = null
   for (const raw of [query.ids, query.id]) {
@@ -261,7 +268,7 @@ export async function buildTaskListFilters(
 
   const requestedTagIds = splitIdList(query.tagIds)
   if (requestedTagIds !== null) {
-    const tagged = requestedTagIds.length === 0 ? [] : await resolveTaskIdsForTags(ctx, requestedTagIds)
+    const tagged = requestedTagIds.length === 0 ? [] : await resolveTaskIdsForTags(scopedCtx, requestedTagIds)
     narrowIds = intersectIds(narrowIds, tagged)
   }
 
@@ -269,7 +276,7 @@ export async function buildTaskListFilters(
   const supportReference = sanitizeSearchTerm(query.supportReference) ?? ''
   const supportUnnotified = parseBooleanFlag(query.supportUnnotified)
   if (supportCategory || supportReference || supportUnnotified) {
-    const supportTaskIds = await resolveTaskIdsForSupport(ctx, {
+    const supportTaskIds = await resolveTaskIdsForSupport(scopedCtx, {
       supportCategory: supportCategory || undefined,
       supportReference: supportReference || undefined,
       supportUnnotified,
@@ -277,7 +284,9 @@ export async function buildTaskListFilters(
     narrowIds = intersectIds(narrowIds, supportTaskIds)
   }
 
-  const access = await resolveListProjectAccess(ctx)
+  const access = authorizedScope.tenantId && authorizedScope.organizationId
+    ? await resolveListProjectAccess(scopedCtx)
+    : { canManageAll: false, projectIds: [], staffMemberId: null }
   let projectIds: string[] | null = null
   if (!access.canManageAll) {
     projectIds = [...access.projectIds]
@@ -307,7 +316,7 @@ export async function buildTaskListFilters(
   if (typeof query.taskStatusId === 'string' && query.taskStatusId.trim().length > 0) {
     filters[F.task_status_id] = query.taskStatusId.trim()
   } else if (query.portalStatus) {
-    const statusIds = await resolveStatusIdsForPortalStatus(ctx, query.portalStatus)
+    const statusIds = await resolveStatusIdsForPortalStatus(scopedCtx, query.portalStatus)
     filters[F.task_status_id] = { $in: statusIds.length > 0 ? statusIds : [IMPOSSIBLE_ID] }
   }
   if (typeof query.assigneeStaffMemberId === 'string' && query.assigneeStaffMemberId.trim().length > 0) {

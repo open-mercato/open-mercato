@@ -5,7 +5,11 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  crudHttpErrorToResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../../lib/timesheetsAuthorizedOrgScope'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -62,13 +66,14 @@ export async function POST(req: Request) {
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-    if (!tenantId || !organizationId) {
-      throw new CrudHttpError(400, {
-        error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
-      })
-    }
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      translate,
+    })
+    const { tenantId, organizationId } = resolved
 
     const timeProjectId = extractProjectIdFromUrl(req)
     if (!timeProjectId) {
@@ -77,7 +82,7 @@ export async function POST(req: Request) {
       })
     }
 
-    const actorId = auth.sub ?? ''
+    const actorId = resolved.scopedAuth.sub
     // One lookup through the module's single RBAC authority, answering both
     // questions this route asks: may the caller manage projects, and what grant
     // list do the interceptors and the mutation-guard registry gate on. The
@@ -89,16 +94,24 @@ export async function POST(req: Request) {
     }
     const grantedFeatures = access.grantedFeatures
 
+    const rawBody = assertExplicitBodyScopeMatches(
+      await readJsonSafe<Record<string, unknown>>(req, {}),
+      { tenantId, organizationId },
+      translate,
+    ) as Record<string, unknown>
+
     const interceptors = await runTimesheetInterceptors({
       request: req,
       method: 'POST',
       scope: { container, userId: actorId, tenantId, organizationId, userFeatures: grantedFeatures },
-      body: await readJsonSafe<Record<string, unknown>>(req, {}),
+      body: rawBody,
     })
     if (!interceptors.ok) return interceptors.response
     const { session } = interceptors
 
-    const parsed = staffTimeProjectChangeCurrencySchema.parse(session.body)
+    const parsed = staffTimeProjectChangeCurrencySchema.parse(
+      assertExplicitBodyScopeMatches(session.body, { tenantId, organizationId }, translate),
+    )
 
     const guardResult = await runRouteMutationGuards({
       container,
@@ -124,10 +137,10 @@ export async function POST(req: Request) {
 
     const ctx: CommandRuntimeContext = {
       container,
-      auth,
-      organizationScope: scope,
-      selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      auth: resolved.scopedAuth,
+      organizationScope: resolved.organizationScope,
+      selectedOrganizationId: organizationId,
+      organizationIds: resolved.organizationIds,
       request: req,
     }
 
@@ -176,7 +189,7 @@ export async function POST(req: Request) {
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorToResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

@@ -124,8 +124,11 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => authValue),
 }))
 
+let scopeValue: Record<string, unknown> | null = null
+
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => null),
+  resolveOrganizationScopeForRequest: jest.fn(async () => scopeValue),
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -176,6 +179,12 @@ describe('time-project employees route project access scoping (#8885)', () => {
     rbacThrows = false
     grantedFeatures = ['staff.timesheets.projects.view']
     authValue = { sub: userId, tenantId: tenantA, orgId: organizationId }
+    scopeValue = {
+      tenantId: tenantA,
+      selectedId: organizationId,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+    }
     memberRows = [{ id: staffMemberId, userId, tenantId: tenantA, organizationId, deletedAt: null }]
     projectMemberRows = [
       {
@@ -261,10 +270,58 @@ describe('time-project employees route project access scoping (#8885)', () => {
 
     it('does not leak another tenant membership into the caller scope', async () => {
       authValue = { sub: userId, tenantId: tenantB, orgId: organizationId }
+      scopeValue = {
+        tenantId: tenantB,
+        selectedId: organizationId,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+      }
 
       const response = await GET(employeesRequest(memberProjectId))
 
       expect(response.status).toBe(404)
+    })
+
+    it('rejects a stale selected organization with 422 and clears om_selected_org on GET', async () => {
+      scopeValue = {
+        tenantId: tenantA,
+        selectedId: null,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+        selectionRejected: true,
+      }
+
+      const response = await GET(employeesRequest(memberProjectId))
+
+      expect(response.status).toBe(422)
+      expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+      expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+      expect(response.headers.get('set-cookie')).toContain('Max-Age=0')
+      expect(crudGet).not.toHaveBeenCalled()
+    })
+
+    it('rejects an unresolved null organization scope with 400 instead of falling back to auth.orgId', async () => {
+      scopeValue = null
+
+      const response = await GET(employeesRequest(memberProjectId))
+
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({ code: 'organization_scope_required' })
+      expect(crudGet).not.toHaveBeenCalled()
+    })
+
+    it('rejects an explicitly empty organization scope with 403', async () => {
+      scopeValue = {
+        tenantId: tenantA,
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+      }
+
+      const response = await GET(employeesRequest(memberProjectId))
+
+      expect(response.status).toBe(403)
+      expect(crudGet).not.toHaveBeenCalled()
     })
 
     it('fails closed to denial when the access decision cannot be made at all', async () => {

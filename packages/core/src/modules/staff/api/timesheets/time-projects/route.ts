@@ -13,7 +13,15 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  buildSelectionRejectedError,
+  crudHttpErrorToResponse,
+  isOrganizationAllowedByScope,
+  isUnresolvedScopeSentinel,
+  normalizeScopeId,
+  resolveAuthorizedCrudCtxScope,
+} from '../../../lib/timesheetsAuthorizedOrgScope'
 import { isIdsParamProvided, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -181,10 +189,9 @@ function resolveRequestProjectAccess(
 }
 
 function resolveCtxScope(ctx: CrudCtx): { tenantId: string | null; organizationId: string | null } {
-  return {
-    tenantId: ctx.auth?.tenantId ?? null,
-    organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-  }
+  const { tenantId, organizationId, isEmpty } = resolveAuthorizedCrudCtxScope(ctx)
+  if (isEmpty) return { tenantId: null, organizationId: null }
+  return { tenantId, organizationId }
 }
 
 async function resolveListProjectAccess(ctx: CrudCtx): Promise<ProjectAccess> {
@@ -366,6 +373,11 @@ const crud = makeCrudRoute({
     },
     buildFilters: async (query, ctx) => {
       const filters: Record<string, unknown> = {}
+      const authorizedScope = resolveAuthorizedCrudCtxScope(ctx)
+      if (authorizedScope.isEmpty) {
+        filters[F.id] = { $in: [IMPOSSIBLE_PROJECT_ID] }
+        return filters
+      }
       let narrowIds: string[] | null = null
       if (typeof query.ids === 'string' && query.ids.trim().length > 0) {
         narrowIds = query.ids
@@ -374,8 +386,7 @@ const crud = makeCrudRoute({
           .filter((value) => value.length > 0)
       }
       if (parseBooleanFlag(query.mine) && ctx.auth) {
-        const tenantId = ctx.auth.tenantId ?? null
-        const organizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
+        const { tenantId, organizationId } = authorizedScope
         const staffUserId = resolveTimesheetStaffUserId(ctx.auth)
         if (!tenantId || !organizationId || !staffUserId) {
           filters[F.id] = { $in: [IMPOSSIBLE_PROJECT_ID] }
@@ -432,10 +443,9 @@ const crud = makeCrudRoute({
   hooks: {
     async beforeList(query, ctx) {
       const { auth, container, request } = ctx
-      const tenantId = auth?.tenantId ?? null
-      const organizationId = ctx.selectedOrganizationId ?? auth?.orgId ?? null
+      const { tenantId, organizationId, isEmpty } = resolveAuthorizedCrudCtxScope(ctx)
       const canSeeMoney = Boolean(
-        auth && tenantId && organizationId &&
+        auth && !isEmpty && tenantId && organizationId &&
         await resolveMoneyVisibility(
           container,
           typeof auth.sub === 'string' ? auth.sub : null,
@@ -459,9 +469,8 @@ const crud = makeCrudRoute({
           stripProjectMoneyFields(item as Record<string, unknown>)
         }
       }
-      const tenantId = ctx.auth?.tenantId ?? null
-      const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-      if (!tenantId || !organizationId) return
+      const { tenantId, organizationId, isEmpty } = resolveAuthorizedCrudCtxScope(ctx)
+      if (isEmpty || !tenantId || !organizationId) return
       const em = ctx.container.resolve('em') as EntityManager
       await decorateProjectCurrencyLock(items, em.fork(), { tenantId, organizationId })
     },
@@ -483,10 +492,9 @@ const crud = makeCrudRoute({
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
         const input = parseWithLocalizedIssues(() => parseScopedCommandInput(staffTimeProjectUpdateSchema, raw ?? {}, ctx, translate), translate)
-        const tenantId = ctx.auth?.tenantId ?? null
-        const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+        const { tenantId, organizationId, isEmpty } = resolveAuthorizedCrudCtxScope(ctx)
         const canSeeMoney = Boolean(
-          ctx.auth && tenantId && organizationId &&
+          ctx.auth && !isEmpty && tenantId && organizationId &&
           await resolveMoneyVisibility(
             ctx.container,
             typeof ctx.auth.sub === 'string' ? ctx.auth.sub : null,
@@ -553,13 +561,25 @@ async function resolveProjectAccessDenial(req: Request): Promise<{ denial: Respo
     // Unauthenticated and unscoped requests are the factory's to reject.
     if (!auth) return unresolved
     const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const tenantId = orgScope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(orgScope, auth) ?? null
+    if (orgScope?.selectionRejected === true) {
+      const { translate } = await resolveTranslations()
+      return {
+        denial: crudHttpErrorToResponse(buildSelectionRejectedError(orgScope, req, translate)),
+        scope: null,
+      }
+    }
+    if (!orgScope || isUnresolvedScopeSentinel(orgScope) || isExplicitlyEmptyOrganizationScope(orgScope)) {
+      return { denial: await buildAccessDenialResponse(), scope: null }
+    }
+    const tenantId = normalizeScopeId(orgScope.tenantId)
+    const selectedOrgId = normalizeScopeId(orgScope.selectedId)
+    if (selectedOrgId && !isOrganizationAllowedByScope(orgScope, selectedOrgId)) {
+      return { denial: await buildAccessDenialResponse(), scope: null }
+    }
+    const organizationId = selectedOrgId
     if (!tenantId || !organizationId) return unresolved
 
-    const scope = orgScope?.tenantId && orgScope.selectedId && orgScope.selectionRejected !== true
-      ? { tenantId: orgScope.tenantId, organizationId: orgScope.selectedId }
-      : null
+    const scope = { tenantId, organizationId }
     const access = await resolveRequestProjectAccess(req, () =>
       loadProjectAccess(
         container,

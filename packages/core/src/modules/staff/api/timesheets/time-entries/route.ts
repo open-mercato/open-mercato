@@ -48,6 +48,7 @@ import { buildTimeEntryListFilters, isParseableDateFilter } from '../../../lib/t
 import { staffTimeEntryCommandIds, staffTimeEntryCrudEvents } from '../../../lib/crud'
 import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess, type ProjectAccess } from '../../../lib/time-tracking/access'
+import { resolveAuthorizedCrudCtxScope } from '../../../lib/timesheetsAuthorizedOrgScope'
 import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
 import { decorateTimeEntryRows } from '../../../lib/timesheets/timeEntryDecoration'
 import { parseWithLocalizedIssues } from '../../../lib/validationIssues'
@@ -231,10 +232,9 @@ async function loadProjectAccess(
 }
 
 function resolveCtxScope(ctx: CrudCtx): { tenantId: string | null; organizationId: string | null } {
-  return {
-    tenantId: ctx.auth?.tenantId ?? null,
-    organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-  }
+  const { tenantId, organizationId, isEmpty } = resolveAuthorizedCrudCtxScope(ctx)
+  if (isEmpty) return { tenantId: null, organizationId: null }
+  return { tenantId, organizationId }
 }
 
 export async function resolveListProjectAccess(ctx: CrudCtx): Promise<ProjectAccess> {
@@ -296,6 +296,11 @@ export async function buildScopedTimeEntryListFilters(
 ): Promise<Record<string, unknown>> {
   await assertTimeEntryRateQuery(query, ctx)
   const filters = buildTimeEntryListFilters(query)
+  const authorizedScope = resolveAuthorizedCrudCtxScope(ctx)
+  if (authorizedScope.isEmpty) {
+    filters[F.id] = { $in: [IMPOSSIBLE_ID] }
+    return filters
+  }
 
   // The task narrowing is applied before the access branches and never instead of
   // them: asking for a task the caller may not see must return nothing, not the
@@ -324,30 +329,36 @@ export async function buildScopedTimeEntryListFilters(
   // the entry is a denormalised convenience that older rows may not carry — so
   // the question is answered by resolving the customer's projects first.
   if (typeof query.customerId === 'string' && query.customerId.trim().length > 0) {
-    const em = ctx.container.resolve('em') as EntityManager
     const { tenantId, organizationId } = resolveCtxScope(ctx)
-    const projects = await em.fork().find(
-      StaffTimeProject,
-      { customerId: query.customerId.trim(), tenantId, organizationId, deletedAt: null },
-      { fields: ['id'] },
-    )
-    const ids = projects.map((project) => project.id)
-    filters[F.time_project_id] = { $in: ids.length > 0 ? ids : [IMPOSSIBLE_ID] }
+    if (!tenantId || !organizationId) {
+      filters[F.time_project_id] = { $in: [IMPOSSIBLE_ID] }
+    } else {
+      const em = ctx.container.resolve('em') as EntityManager
+      const projects = await em.fork().find(
+        StaffTimeProject,
+        { customerId: query.customerId.trim(), tenantId, organizationId, deletedAt: null },
+        { fields: ['id'] },
+      )
+      const ids = projects.map((project) => project.id)
+      filters[F.time_project_id] = { $in: ids.length > 0 ? ids : [IMPOSSIBLE_ID] }
+    }
   }
 
   const tagIds = splitTaskIdList(query.tagIds)
   if (tagIds !== null) {
-    const em = ctx.container.resolve('em') as EntityManager
     const { tenantId, organizationId } = resolveCtxScope(ctx)
-    const assignments = tagIds.length === 0
-      ? []
-      : await em.fork().find(
-          StaffTimeEntryTag,
-          { tagId: { $in: tagIds }, tenantId, organizationId },
-          { fields: ['timeEntryId'] },
-        )
-    const entryIds = Array.from(new Set(assignments.map((row) => row.timeEntryId)))
-    filters[F.id] = { $in: entryIds.length > 0 ? entryIds : [IMPOSSIBLE_ID] }
+    if (!tenantId || !organizationId || tagIds.length === 0) {
+      filters[F.id] = { $in: [IMPOSSIBLE_ID] }
+    } else {
+      const em = ctx.container.resolve('em') as EntityManager
+      const assignments = await em.fork().find(
+        StaffTimeEntryTag,
+        { tagId: { $in: tagIds }, tenantId, organizationId },
+        { fields: ['timeEntryId'] },
+      )
+      const entryIds = Array.from(new Set(assignments.map((row) => row.timeEntryId)))
+      filters[F.id] = { $in: entryIds.length > 0 ? entryIds : [IMPOSSIBLE_ID] }
+    }
   }
 
   const advancedFilter = takeAdvancedFilter(query as Record<string, unknown>)
@@ -416,6 +427,7 @@ export type { TimeEntryTagSummary } from '../../../lib/timesheets/timeEntryDecor
 
 async function callerHasRatesView(ctx: CrudCtx): Promise<boolean> {
   const { tenantId, organizationId } = resolveCtxScope(ctx)
+  if (!tenantId || !organizationId) return false
   const access = await resolveFeatureAccess(ctx.container, ctx.auth?.sub ?? null, [RATES_FEATURE], {
     tenantId,
     organizationId,
@@ -468,9 +480,9 @@ export function mapTimeEntryWriteInput<T extends object>(parsed: T, raw: unknown
 }
 
 function resolveListOrganizationIds(ctx: CrudCtx): string[] {
-  if (Array.isArray(ctx.organizationIds)) return Array.from(new Set(ctx.organizationIds))
-  const fallback = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  return fallback ? [fallback] : []
+  const { organizationIds, isEmpty } = resolveAuthorizedCrudCtxScope(ctx)
+  if (isEmpty || !Array.isArray(organizationIds)) return []
+  return organizationIds
 }
 
 /**
@@ -488,19 +500,21 @@ export async function attachTimeEntryTotals(
   if (parseBooleanToken(ctx.query?.includeTotals ?? null) !== true) return
   if (!payload || typeof payload !== 'object' || !Array.isArray((payload as { items?: unknown }).items)) return
   delete (payload as Record<string, unknown>).totals
-  const tenantId = ctx.auth?.tenantId ?? null
-  if (!tenantId) return
+  const authorizedScope = resolveAuthorizedCrudCtxScope(ctx)
+  const { tenantId, organizationId, isEmpty } = authorizedScope
+  if (isEmpty || !tenantId) return
   try {
-    const { organizationId } = resolveCtxScope(ctx)
     const ids = ctx.query.ids ?? (ctx.request ? new URL(ctx.request.url).searchParams.getAll('ids') : undefined)
     const scopedFilters = await buildScopedTimeEntryListFilters(ctx.query, ctx)
     const filters = mergeIdFilter(scopedFilters, parseIdsParam(ids), {
       idsParamProvided: isIdsParamProvided(ids),
     }) as Record<string, unknown>
-    const rates = await resolveFeatureAccess(ctx.container, ctx.auth?.sub ?? null, [RATES_FEATURE], {
-      tenantId,
-      organizationId,
-    })
+    const rates = organizationId
+      ? await resolveFeatureAccess(ctx.container, ctx.auth?.sub ?? null, [RATES_FEATURE], {
+          tenantId,
+          organizationId,
+        })
+      : { allowed: false }
     const em = ctx.container.resolve('em') as EntityManager
     ;(payload as Record<string, unknown>).totals = await computeTimeEntryTotals(em.getKysely(), filters, {
       tenantId,
