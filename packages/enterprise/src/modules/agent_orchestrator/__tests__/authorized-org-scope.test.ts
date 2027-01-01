@@ -651,6 +651,8 @@ describe('custom routes fail closed on selectionRejected, explicit __all__, and 
       { params: Promise.resolve({ id: RESOURCE_ID }) },
     )
     expect(procRes.status).toBe(200)
+    const procWhere = findOneWithDecryption.mock.calls[0][2] as Record<string, unknown>
+    expect('organizationId' in procWhere).toBe(false)
 
     const artifactRes = await getArtifactFile(
       new Request(`http://localhost/api/agent_orchestrator/artifacts/file/${RESOURCE_ID}`, {
@@ -659,6 +661,8 @@ describe('custom routes fail closed on selectionRejected, explicit __all__, and 
       { params: Promise.resolve({ id: RESOURCE_ID }) },
     )
     expect(artifactRes.status).toBe(200)
+    const artifactWhere = emFindOne.mock.calls[0][1] as Record<string, unknown>
+    expect('organizationId' in artifactWhere).toBe(false)
     expect(getArtifactBytes).toHaveBeenCalledWith(
       expect.anything(),
       { tenantId: TENANT, organizationId: AUTHORIZED_ORG_B },

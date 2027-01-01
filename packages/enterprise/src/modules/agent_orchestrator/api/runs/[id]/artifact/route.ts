@@ -149,7 +149,9 @@ export async function GET(req: Request, ctx: RouteContext) {
   if (!organizationId && !isSuperAdminAuth(auth)) {
     return organizationScopeRequiredResponse()
   }
-  const scope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
+  const scope = organizationId
+    ? { tenantId: auth.tenantId, organizationId }
+    : { tenantId: auth.tenantId }
 
   if (isContentKind(kind) && !(await hasTraceViewContentAccess(container, auth, auth.tenantId, organizationId))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

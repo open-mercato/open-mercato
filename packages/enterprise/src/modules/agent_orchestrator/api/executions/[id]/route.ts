@@ -49,7 +49,9 @@ export async function GET(req: Request, ctx: RouteContext) {
   if (!organizationId && !isSuperAdminAuth(auth)) {
     return organizationScopeRequiredResponse()
   }
-  const scope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
+  const scope = organizationId
+    ? { tenantId: auth.tenantId, organizationId }
+    : { tenantId: auth.tenantId }
   const decryptionScope = { tenantId: auth.tenantId, organizationId }
   const em = (container.resolve('em') as EntityManager).fork()
 

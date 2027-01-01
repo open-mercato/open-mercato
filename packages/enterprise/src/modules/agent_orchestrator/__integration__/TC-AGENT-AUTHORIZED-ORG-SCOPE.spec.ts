@@ -271,7 +271,7 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
       expect(orgBAssertionBody?.items).toHaveLength(1)
       expect(orgBAssertionBody?.items?.[0]?.organization_id).toBe(orgB)
 
-      // 2. POST /eval-cases under __all__ -> 400 organization_scope_required; orgA -> 403; stale -> 403/422; orgB -> 201.
+      // 2. POST /eval-cases under __all__ -> 400 organization_scope_required; orgA & stale -> 422 organization_selection_invalid; orgB -> 201.
       const caseNameBlocked = `Blocked Case ${stamp}`
       const caseAllRes = await apiRequest(request, 'POST', EVAL_CASES_PATH, {
         token: orgBOnlyToken,
@@ -343,7 +343,7 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
       })
       expect(caseDetailInOrgB.status()).toBe(200)
 
-      // 3. POST /processes under __all__ -> 400 organization_scope_required; orgA -> 403; stale -> 403/422; orgB -> 201.
+      // 3. POST /processes under __all__ -> 400 organization_scope_required; orgA & stale -> 422 organization_selection_invalid; orgB -> 201.
       const blockedProcessName = `Blocked Process ${stamp}`
       const processAllRes = await apiRequest(request, 'POST', PROCESSES_PATH, {
         token: orgBOnlyToken,

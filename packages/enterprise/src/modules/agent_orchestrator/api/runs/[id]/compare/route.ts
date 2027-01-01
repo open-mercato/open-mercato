@@ -194,7 +194,7 @@ async function loadRun(
   return findOneWithDecryption(
     em,
     AgentRun,
-    { id: runId, tenantId: auth.tenantId, organizationId: organizationId ?? undefined, deletedAt: null },
+    { id: runId, tenantId: auth.tenantId, ...(organizationId ? { organizationId } : {}), deletedAt: null },
     undefined,
     { tenantId: auth.tenantId, organizationId },
   )
