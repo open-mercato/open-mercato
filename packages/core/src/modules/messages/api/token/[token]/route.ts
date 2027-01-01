@@ -5,6 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Message, MessageAccessToken, MessageObject, MessageRecipient } from '../../../data/entities'
+import { User } from '../../../../auth/data/entities'
 import { MAX_TOKEN_USE_COUNT } from '../../../commands/tokens'
 import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../../lib/objectPresentation'
 import { messageTokenResponseSchema } from '../../openapi'
@@ -72,6 +73,22 @@ async function resolveTokenAccess(em: EntityManager, token: string): Promise<Tok
     tenantScope,
   )
   if (!recipient) {
+    throw new Error('Invalid or expired link')
+  }
+
+  const recipientUser = await findOneWithDecryption(
+    em,
+    User,
+    {
+      id: accessToken.recipientUserId,
+      tenantId: message.tenantId,
+      deletedAt: null,
+      isConfirmed: true,
+    },
+    undefined,
+    tenantScope,
+  )
+  if (!recipientUser || recipientUser.isConfirmed === false) {
     throw new Error('Invalid or expired link')
   }
 
