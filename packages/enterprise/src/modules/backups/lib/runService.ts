@@ -30,8 +30,21 @@ import { manifestSchema, type Manifest } from './engine/schemas'
 import type { BackupSource, NativeOptions, ProgressEvent } from './engine/types'
 import { backupEntityLabels } from './labels'
 import { acquireSealedBackupLock, resolveBackupWorkspaceId } from './workspace'
+<<<<<<< HEAD
 import { backupTargetFingerprint, getBackupTargetProviderId, isRemoteBackupTarget } from './storageTarget'
 import { reserveBackupVerification } from './verifyAttempt'
+=======
+import {
+  backupTargetFingerprint,
+  findDestinationByFingerprint,
+  findDestinationById,
+  getBackupTargetProviderId,
+  isRemoteBackupTarget,
+  resolveRunDestination,
+  withDestinationConfig,
+} from './storageTarget'
+import { hasLiveBackupVerification, reserveBackupVerification } from './verifyAttempt'
+>>>>>>> 79bad88cf7 (fix(enterprise): preserve queued workflows, recovery and admin settings (#14515) (#14518))
 import {
   BackupStorageError,
   createBackupArtifactStorage,
@@ -1187,6 +1200,7 @@ export interface SerializedBackupRun {
   deletionPending: boolean
   resumeUnavailableReason: string | null
   verifyStatus: string
+  verificationStale?: boolean
   verifiedAt: string | null
   retentionExpiresAt: string | null
   errorCode: string | null
@@ -1251,6 +1265,9 @@ export function serializeBackupRun(
     deletionPending: Boolean(run.deletionClaim),
     resumeUnavailableReason: run.resumable && !canResume && !run.deletionClaim ? 'workspace_unavailable' : null,
     verifyStatus: run.verifyStatus,
+    verificationStale: run.verifyStatus === 'running' && options.config
+      ? !hasLiveBackupVerification(run, options.config.heartbeatStaleMs, new Date())
+      : undefined,
     verifiedAt: run.verifiedAt ? run.verifiedAt.toISOString() : null,
     retentionExpiresAt: run.retentionExpiresAt ? run.retentionExpiresAt.toISOString() : null,
     errorCode: run.errorCode ?? null,

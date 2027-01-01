@@ -18,6 +18,7 @@ import {
   type DataExitSubjectCapabilities,
   type DataExitSubjectPreviewResult,
   type DataExitSubjectResolveResult,
+  type DataExitSubjectRunState,
   type DataExitSubjectRunSummary,
   type DataExitSubjectScope,
   type DataExitSubjectService,
@@ -112,6 +113,31 @@ function isActionPermittedForRight(right: PrivacyRequestedRight, action: DataExi
 
 function isDestructiveAction(action: DataExitSubjectAction): boolean {
   return action === 'anonymize' || action === 'hard_delete'
+}
+
+type LinkedRequest = Pick<PrivacyRequest, 'id' | 'tenantId' | 'organizationId' | 'linkedRunId' | 'linkedRunAction'>
+
+function canRetryLinkedRun(actor: DataExitSubjectActor, request: PrivacyRequest): boolean {
+  if (!request.linkedRunId || !request.linkedRunAction) return false
+  return request.state === 'attention_required' && request.linkedRunStatus === 'incomplete' &&
+    actorHasFeature(actor, 'privacy.requests.execute') &&
+    actorHasFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[request.linkedRunAction]) &&
+    (request.organizationId != null || actorHasFeature(actor, 'data_exit.export_tenant'))
+}
+
+function projectionActor(tenantId: string, rows: Pick<LinkedRequest, 'organizationId' | 'linkedRunAction'>[]): DataExitSubjectActor {
+  const organizations = new Set(rows.map((row) => row.organizationId ?? null))
+  const features = new Set(rows.flatMap((row) => row.linkedRunAction ? [DATA_EXIT_ACTION_REQUIRED_FEATURE[row.linkedRunAction]] : []))
+  if (organizations.has(null)) features.add('data_exit.export_tenant')
+  return {
+    userId: null,
+    tenantId,
+    organizationId: rows.length === 1 ? rows[0].organizationId ?? null : null,
+    isSuperAdmin: false,
+    features: [...features],
+    allowedOrganizationIds: organizations.has(null) ? null : [...organizations].filter((id) => id !== null),
+    isApiKey: false,
+  }
 }
 
 function mapRunStatusToRequestState(run: DataExitSubjectRunSummary): PrivacyRequestState {
@@ -422,6 +448,7 @@ export interface PrivacyRequestService {
     terminalErrorCode?: PrivacyErrorCode | null
     terminalErrorMessage?: string | null
   }>
+  reconcileLinkedRun?(scope: DataExitSubjectScope, runId: string): Promise<void>
   recoverPendingDispatches(): Promise<{ processed: number }>
   approveLinkedRun(input: {
     actor: DataExitSubjectActor
@@ -530,7 +557,7 @@ export function createPrivacyRequestService(deps: {
 
   const readRunProjection = async (
     actor: DataExitSubjectActor,
-    request: PrivacyRequest,
+    request: LinkedRequest,
     action: PrivacyRequestAction | null,
   ): Promise<DataExitSubjectRunSummary | null> => {
     const subjectService = getSubjectService()
@@ -621,6 +648,93 @@ export function createPrivacyRequestService(deps: {
       })
       request.updatedAt = nextRequestVersion(request)
       await em.flush()
+    }
+  }
+
+  const readRunStates = async (rows: LinkedRequest[], actor?: DataExitSubjectActor) => {
+    const subjectService = getSubjectService()
+    const states = new Map<string, DataExitSubjectRunState>()
+    if (!subjectService) return states
+    const tenants = new Map<string, LinkedRequest[]>()
+    for (const row of rows) {
+      if (!row.linkedRunId || !row.linkedRunAction) continue
+      const group = tenants.get(row.tenantId) ?? []
+      group.push(row)
+      tenants.set(row.tenantId, group)
+    }
+    for (const [tenantId, requests] of tenants) {
+      const byId = new Map<string, DataExitSubjectRunState>()
+      if (subjectService.getRunStates) {
+        try {
+          const snapshots = await subjectService.getRunStates(
+            actor ?? projectionActor(tenantId, requests),
+            requests.map((row) => ({ tenantId, organizationId: row.organizationId ?? null, runId: row.linkedRunId! })),
+          )
+          for (const snapshot of snapshots) byId.set(snapshot.runId, snapshot)
+        } catch (error) {
+          reportOperationalError(error, 'privacy.linked_run_status_failed')
+        }
+      } else {
+        for (const row of requests) {
+          const summary = await readRunProjection(actor ?? projectionActor(tenantId, [row]), row, null)
+          if (summary) byId.set(summary.runId, summary)
+        }
+      }
+      for (const row of requests) {
+        const state = byId.get(row.linkedRunId!)
+        if (state && state.tenantId === tenantId && state.organizationId === (row.organizationId ?? null) && state.action === row.linkedRunAction) {
+          states.set(row.id, state)
+        }
+      }
+    }
+    return states
+  }
+
+  const reconcileLinkedRuns = async (where: Record<string, unknown>) => {
+    if (!getSubjectService()) return
+    const limit = 100
+    let afterId: string | undefined
+    while (true) {
+      const rows = await findWithDecryption<PrivacyRequest>(deps.em.fork(), PrivacyRequest, {
+        $or: [
+          { state: { $in: ['processing', 'pending_approval'] } },
+          { state: 'ready_for_response', linkedRunAction: 'export' },
+          { state: 'attention_required', linkedRunStatus: { $in: ['incomplete', 'failed', 'cancelled'] } },
+        ],
+        linkedRunId: { $ne: null },
+        deletedAt: null,
+        ...(afterId ? { id: { $gt: afterId } } : {}),
+        ...where,
+      }, {
+        fields: ['id', 'tenantId', 'organizationId', 'linkedRunId', 'linkedRunStatus', 'linkedRunAction', 'updatedAt'],
+        limit,
+        orderBy: { id: 'asc' },
+      }, { tenantId: typeof where.tenantId === 'string' ? where.tenantId : undefined })
+      const states = await readRunStates(rows)
+      for (const snapshot of rows) {
+        const state = states.get(snapshot.id)
+        if (!state || state.status === snapshot.linkedRunStatus) continue
+        const actor = projectionActor(snapshot.tenantId, [snapshot])
+        const summary = await readRunProjection(actor, snapshot, null)
+        if (!summary || summary.runId !== state.runId || summary.tenantId !== state.tenantId ||
+          summary.organizationId !== state.organizationId || summary.action !== state.action) continue
+        await deps.em.fork().transactional(async (tx) => {
+          await lockRequest(tx, snapshot.id)
+          const request = await loadScopedRequest(actor, snapshot.id, tx)
+          if (request.updatedAt.getTime() !== snapshot.updatedAt.getTime() || request.linkedRunId !== summary.runId) return
+          const action = await findOneWithDecryption(
+            tx,
+            PrivacyRequestAction,
+            { tenantId: request.tenantId, requestId: request.id, linkedRunId: summary.runId },
+            undefined,
+            { tenantId: request.tenantId, organizationId: request.organizationId ?? undefined },
+          )
+          if (request.activeActionId && request.activeActionId !== action?.id) return
+          await syncRunProjection(tx, request, action, summary)
+        })
+      }
+      if (rows.length < limit) return
+      afterId = rows[rows.length - 1].id
     }
   }
 
@@ -927,8 +1041,13 @@ export function createPrivacyRequestService(deps: {
         },
         { tenantId },
       )
+      const retryCandidates = rows.filter((row) => canRetryLinkedRun(input.actor, row))
+      const states = await readRunStates(retryCandidates, input.actor)
       return {
-        items: rows.map(serializeRequestListRow),
+        items: rows.map((row) => {
+          const run = states.get(row.id)
+          return serializeRequestListRow(row, run?.status === 'incomplete' && run.retryable)
+        }),
         total,
         page: input.page,
         pageSize: input.pageSize,
@@ -951,7 +1070,10 @@ export function createPrivacyRequestService(deps: {
           return serializeRequestDetail(request, actions, events)
         }
         await syncRunProjection(tx, request, getProjectedAction(request, actions), summary)
-        return serializeRequestDetail(request, actions, events, summary)
+        return serializeRequestDetail(request, actions, events, {
+          ...summary,
+          retryable: summary.retryable && canRetryLinkedRun(actor, request),
+        })
       })
     },
 
@@ -1625,15 +1747,7 @@ export function createPrivacyRequestService(deps: {
 
       // Step 1 on retry: reconcile any already-admitted run for this origin key BEFORE checking expiry/revocation.
       // Always use a scoped service lookup actor so post-admission permission revocation never hides an admitted run.
-      const reconcileActor: DataExitSubjectActor = {
-        userId: null,
-        tenantId: request.tenantId,
-        organizationId: request.organizationId ?? null,
-        isSuperAdmin: true,
-        features: ['privacy.*', 'data_exit.*'],
-        allowedOrganizationIds: null,
-        isApiKey: false,
-      }
+      const reconcileActor = projectionActor(request.tenantId, [{ organizationId: request.organizationId, linkedRunAction: action.action }])
       try {
         const existingRun = await subjectService.findRunByOriginKey(reconcileActor, scope, originKey)
         if (existingRun) {
@@ -1724,6 +1838,10 @@ export function createPrivacyRequestService(deps: {
       }
     },
 
+    async reconcileLinkedRun(scope, runId) {
+      await reconcileLinkedRuns({ tenantId: scope.tenantId, organizationId: scope.organizationId, linkedRunId: runId })
+    },
+
     async recoverPendingDispatches() {
       const now = new Date()
       const pending = await deps.em.fork().find(
@@ -1739,6 +1857,7 @@ export function createPrivacyRequestService(deps: {
         await service.dispatchActionById(action.id)
         processed += 1
       }
+      await reconcileLinkedRuns({})
       return { processed }
     },
 

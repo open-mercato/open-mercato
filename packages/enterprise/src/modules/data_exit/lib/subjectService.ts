@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import {
   DATA_EXIT_ACTION_REQUIRED_FEATURE,
@@ -14,13 +15,13 @@ import {
   type DataExitSubjectErasureDelegate,
   type DataExitSubjectPreviewResult,
   type DataExitSubjectResolveResult,
-  type DataExitSubjectRunStatus,
+  type DataExitSubjectRunState,
   type DataExitSubjectRunSummary,
   type DataExitSubjectScope,
   type DataExitSubjectService,
   type DataExitSubjectTarget,
 } from '../../../lib/data-exit-subject-contract'
-import type { DataExitRun } from '../data/entities'
+import { DataExitRun } from '../data/entities'
 import { DATA_EXIT_DEFAULT_PART_SIZE_BYTES } from './constants'
 import { emitRunEvent } from './runHooks'
 import { enqueueDataExitRun } from './runService'
@@ -168,20 +169,31 @@ function sanitizeMaskedLabel(raw: string | undefined): string | undefined {
   return redactedEmails.includes('*') ? redactedEmails : maskGeneric(redactedEmails)
 }
 
+export function subjectRunState(
+  run: Pick<DataExitRun, 'id' | 'tenantId' | 'organizationId' | 'kind' | 'status' | 'resumable'>,
+): DataExitSubjectRunState {
+  return {
+    runId: run.id,
+    tenantId: run.tenantId,
+    organizationId: run.organizationId ?? null,
+    action: run.kind === 'subject' ? 'export' : run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize',
+    status: run.status,
+    retryable: run.kind === 'subject'
+      ? run.status === 'incomplete' && Boolean(run.resumable)
+      : run.status === 'incomplete' || run.status === 'failed',
+  }
+}
+
 function summarizeRun(run: DataExitRun, now: Date = new Date()): DataExitSubjectRunSummary {
-  const status = run.status as DataExitSubjectRunStatus
+  const { status } = run
   const retentionExpiresAt = run.retentionExpiresAt ?? null
   const archiveExpired =
     status === 'expired' ||
     (status === 'completed' && retentionExpiresAt !== null && retentionExpiresAt.getTime() <= now.getTime())
   const appliedEffects = status === 'completed' || status === 'incomplete'
   return {
-    runId: run.id,
+    ...subjectRunState(run),
     kind: run.kind,
-    action: 'export',
-    status,
-    tenantId: run.tenantId,
-    organizationId: run.organizationId ?? null,
     originKey: run.originKey ?? null,
     progressJobId: run.progressJobId ?? null,
     requiresIndependentApproval: false,
@@ -191,7 +203,6 @@ function summarizeRun(run: DataExitRun, now: Date = new Date()): DataExitSubject
     createdAt: run.createdAt.toISOString(),
     finishedAt: run.finishedAt ? run.finishedAt.toISOString() : null,
     errorCode: run.errorCode ?? null,
-    retryable: status === 'incomplete' && Boolean(run.resumable),
   }
 }
 
@@ -668,6 +679,34 @@ export function createDataExitSubjectService(deps: {
       if (!run || run.kind !== 'subject') return null
       if ((run.organizationId ?? null) !== (scope.organizationId ?? null)) return null
       return summarizeRun(run)
+    },
+
+    async getRunStates(actor, runs) {
+      if (!runs.length) return []
+      const tenantId = runs[0].tenantId
+      if (runs.length > 100 || runs.some((run) => run.tenantId !== tenantId)) {
+        throw new DataExitSubjectError('scope_forbidden')
+      }
+      for (const run of runs) assertActorScope(actor, run)
+      const rows = await findWithDecryption<DataExitRun>(
+        deps.em.fork(),
+        DataExitRun,
+        {
+          tenantId,
+          deletedAt: null,
+          kind: { $in: ['subject', 'subject_anonymize', 'subject_delete'] },
+          $or: runs.map(({ runId, organizationId }) => ({ id: runId, organizationId })),
+        },
+        { fields: ['id', 'tenantId', 'organizationId', 'kind', 'status', 'resumable'] },
+        { tenantId },
+      )
+      const erasureAvailable = Boolean(getErasureDelegate())
+      return rows.map(subjectRunState).filter(({ action }) =>
+        (action === 'export' || erasureAvailable) &&
+        authorizeFeatures([DATA_EXIT_ACTION_REQUIRED_FEATURE[action]], {
+          grantedFeatures: actor.features, unrestricted: actor.isSuperAdmin && !actor.isApiKey,
+        }),
+      )
     },
 
     async getRunStatus(actor, scope, runId): Promise<DataExitSubjectRunSummary | null> {

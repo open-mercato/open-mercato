@@ -1,4 +1,5 @@
 {
+  "encryption_keys.cli.discardConflict": "Use --discard separately from --dry-run or --resume.",
   "encryption_keys.cli.discarded": "Discarded checkpoint {checkpointId} ({count} staged envelopes removed).",
   "encryption_keys.cli.noBinding": "none",
   "encryption_keys.cli.rewrap": "[encryption_keys] {mode} {kind} ({sourceProfile} → {targetProfile}): {status}, scopes={scopes}, epoch={baseEpoch}→{targetEpoch}{run}",

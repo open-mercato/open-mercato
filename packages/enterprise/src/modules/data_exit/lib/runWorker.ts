@@ -289,7 +289,12 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
       status,
       items: result.items,
       parts: result.parts.length,
+<<<<<<< HEAD
       resumable: status === 'cancelled',
+=======
+      files: result.totals.files,
+      resumable: status === 'cancelled' || (run.kind === 'subject' && status === 'incomplete' && !run.archiveEncrypted),
+>>>>>>> 79bad88cf7 (fix(enterprise): preserve queued workflows, recovery and admin settings (#14515) (#14518))
       retentionExpiresAt: retentionExpiry(run, config, finishedAt),
       leaseId,
     })
@@ -306,8 +311,8 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
       const failed = await ports.finalize(run.id, {
         status: 'failed',
         errorCode: code,
-        resumable: true,
-        retentionExpiresAt: retentionExpiry(run, config, now()),
+        resumable: !isErasureRunKind(run.kind),
+        retentionExpiresAt: isErasureRunKind(run.kind) ? null : retentionExpiry(run, config, now()),
         leaseId,
       })
       await hooks?.onFinished?.(failed, 'failed', code)

@@ -12,6 +12,7 @@ import { tryPublishProcessStart } from '../lib/processes/startPublication'
 import { jsonSchemaToZod, type JsonSchemaNode } from '../lib/sdk/outcomeSchema'
 import { processRunTriggeredBySchema } from '../data/validators'
 import { allowsManualEntry } from '../lib/tasks/triggers'
+import { activeProcessSchedules } from '../lib/tasks/schedule'
 import { isWorkflowExecutorAvailable, WORKFLOWS_UNAVAILABLE_CODE } from '../lib/processes/workflowsAvailability'
 
 const logger = createLogger('agent_orchestrator').child({ command: 'processes' })
@@ -22,6 +23,7 @@ const startProcessExecutionSchema = z.object({
   processDefinitionId: z.string().uuid(),
   input: z.record(z.string(), z.unknown()).optional(),
   idempotencyKey: z.string().min(1).max(200).nullable().optional(),
+  scheduleRevision: z.string().min(1).max(64).optional(),
   sourceEntityType: z.string().min(1).max(100).nullable().optional(),
   sourceEntityId: z.string().uuid().nullable().optional(),
   /** WHICH declared trigger fired: `{ kind, ref? }` (see `processRunTriggeredBySchema`). */
@@ -102,6 +104,12 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
     )
     if (!definition) throw new CrudHttpError(404, { error: 'Process definition not found' })
     if (!definition.enabled) throw new CrudHttpError(409, { error: 'Process definition is disabled' })
+    if (input.triggeredBy.kind === 'schedule' && input.scheduleRevision !== undefined &&
+      !activeProcessSchedules(definition).some(schedule =>
+        schedule.scheduleId === input.triggeredBy.ref && schedule.scheduleRevision === input.scheduleRevision,
+      )) {
+      throw new CrudHttpError(409, { code: 'stale_process_schedule' })
+    }
     // Manual entry is a DECLARED capability, not an ambient one. Checked here
     // rather than only in the route so every hand-start path converges on one gate.
     if (input.triggeredBy.kind === 'manual' && !allowsManualEntry(definition.triggers)) {

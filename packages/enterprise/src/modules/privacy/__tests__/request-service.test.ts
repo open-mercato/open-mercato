@@ -6,6 +6,7 @@ import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { User, UserRole, RoleAcl } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { createEventBus, type SubscriberHandler } from '@open-mercato/events'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
@@ -21,6 +22,7 @@ import {
 import { PrivacyRequest, PrivacyRequestAction, PrivacyRequestEvent } from '../data/entities'
 import { resolveScopedOrganizations } from '../lib/access'
 import { matchesConfirmationPhrase } from '../lib/phrases'
+import reconcileLinkedRun, { metadata as reconciliation } from '../subscribers/reconcile-linked-run'
 import { createPrivacyRequestService } from '../lib/requestService'
 import { GET as listPrivacyRequests, POST as createPrivacyRequest } from '../api/requests/route'
 import PrivacyRequestsInboxPage from '../backend/config/privacy/requests/page'
@@ -59,6 +61,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock('@open-mercato/queue', () => ({
+  createQueue: jest.fn(() => ({ enqueue: jest.fn(async () => {}) })),
   createModuleQueue: jest.fn(() => ({ enqueue: jest.fn(async () => {}) })),
 }))
 
@@ -81,6 +84,7 @@ function createInMemoryEm() {
       } else if (typeof cond === 'object' && cond !== null && !(cond instanceof Date)) {
         const obj = cond as Record<string, unknown>
         if ('$ne' in obj && val === obj.$ne) return false
+        if ('$gt' in obj && String(val) <= String(obj.$gt)) return false
         if ('$in' in obj && Array.isArray(obj.$in) && !obj.$in.includes(val)) return false
         if ('$lte' in obj && (!(val instanceof Date) || val.getTime() > (obj.$lte as Date).getTime())) return false
         if ('$gte' in obj && (!(val instanceof Date) || val.getTime() < (obj.$gte as Date).getTime())) return false
@@ -127,9 +131,10 @@ function createInMemoryEm() {
       const list = tables.get(EntityClass) ?? []
       return list.find((row) => matchesWhere(row, where)) ?? null
     }),
-    find: jest.fn(async (EntityClass: unknown, where: Record<string, unknown>) => {
-      const list = tables.get(EntityClass) ?? []
-      return list.filter((row) => matchesWhere(row, where))
+    find: jest.fn(async (EntityClass: unknown, where: Record<string, unknown>, options?: { limit?: number; orderBy?: { id?: string } }) => {
+      const list = (tables.get(EntityClass) ?? []).filter((row) => matchesWhere(row, where))
+      if (options?.orderBy?.id === 'asc') list.sort((left, right) => String(left.id).localeCompare(String(right.id)))
+      return options?.limit ? list.slice(0, options.limit) : list
     }),
     findAndCount: jest.fn(async (EntityClass: unknown, where: Record<string, unknown>, options: { limit: number; offset: number }) => {
       const list = (tables.get(EntityClass) ?? []).filter((row) => matchesWhere(row, where))
@@ -939,6 +944,159 @@ describe('PrivacyRequestService', () => {
     expect(request.sourceIpAttribution).toBe('scrubbed')
     void em
     void runsById
+  })
+
+  describe('linked run inbox projection', () => {
+    function linkedExport(harness: ReturnType<typeof makeHarness>, index: number, status: DataExitSubjectRunSummary['status']) {
+      const requestId = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+      const runId = crypto.randomUUID()
+      const now = new Date()
+      const request = Object.assign(new PrivacyRequest(), {
+        id: requestId, tenantId, organizationId: orgId, receipt: `PRV-${index}`, receivedAt: now, reviewTargetAt: now,
+        linkedRunId: runId, linkedRunAction: 'export' as const, linkedRunStatus: 'queued', state: 'processing' as const,
+      })
+      harness.em.persist(request)
+      const run: DataExitSubjectRunSummary = {
+        runId, tenantId, organizationId: orgId, kind: 'subject', action: 'export', status,
+        retryable: false, appliedEffects: false, archiveExpired: false, retentionExpiresAt: null, errorCode: null,
+        requiresIndependentApproval: false, createdAt: now.toISOString(), finishedAt: null, originKey: null, progressJobId: null,
+      }
+      harness.runsById.set(runId, run)
+      return { request, run }
+    }
+
+    it('recovers missed events across batches and filters the stored outcomes without rescanning runs', async () => {
+      const harness = makeHarness()
+      const readBatch = jest.fn(async (...[_actor, runs]: Parameters<NonNullable<DataExitSubjectService['getRunStates']>>) =>
+        runs.map(({ runId }) => harness.runsById.get(runId)!),
+      )
+      harness.subjectService!.getRunStates = readBatch
+      for (let index = 1; index <= 100; index++) linkedExport(harness, index, 'queued')
+      const first = linkedExport(harness, 101, 'completed')
+      const second = linkedExport(harness, 102, 'completed')
+      const refused = linkedExport(harness, 103, 'refused')
+      const foreign = linkedExport(harness, 104, 'completed')
+      foreign.run.organizationId = crypto.randomUUID()
+      const input = { actor: staffActor, page: 2, pageSize: 1, state: 'ready_for_response' as const }
+      await harness.service.recoverPendingDispatches()
+      expect(await harness.service.listStaffRequests(input)).toMatchObject({
+        total: 2, totalPages: 2, items: [{ id: second.request.id, nextAction: 'record_response' }],
+      })
+      expect(readBatch.mock.calls.map(([, runs]) => runs.length)).toEqual([100, 4])
+      expect(readBatch.mock.calls[0][0]).toMatchObject({
+        tenantId, allowedOrganizationIds: [orgId], features: ['data_exit.subject_export'], isSuperAdmin: false,
+      })
+      expect(foreign.request.state).toBe('processing')
+      first.run.status = 'expired'
+      await harness.service.recoverPendingDispatches()
+      readBatch.mockClear()
+      jest.mocked(harness.em.find).mockClear()
+      expect(await harness.service.listStaffRequests({ ...input, page: 1, pageSize: 10, state: 'attention_required' }))
+        .toMatchObject({ total: 2, items: [{ id: first.request.id }, { id: refused.request.id }] })
+      expect(await harness.service.listStaffRequests({ ...input, page: 1 }))
+        .toMatchObject({ total: 1, totalPages: 1, items: [{ id: second.request.id }] })
+      expect(harness.em.find).not.toHaveBeenCalled()
+      expect(readBatch).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['data_exit.run.queued', 'queued', 'processing'],
+      ['data_exit.run.started', 'running', 'processing'],
+      ['data_exit.run.completed', 'completed', 'ready_for_response'],
+      ['data_exit.run.completed', 'incomplete', 'attention_required'],
+      ['data_exit.run.failed', 'failed', 'attention_required'],
+      ['data_exit.run.failed', 'refused', 'attention_required'],
+      ['data_exit.run.cancelled', 'cancelled', 'attention_required'],
+    ] as const)('projects %s (%s) once into filtered inbox results using trusted scope', async (event, status, state) => {
+      const harness = makeHarness()
+      const { request, run } = linkedExport(harness, 1, status)
+      if (status === 'queued') Object.assign(request, { state: 'attention_required', linkedRunStatus: 'incomplete' })
+      const previousStatus = request.linkedRunStatus
+      const bus = createEventBus({
+        queueStrategy: 'local',
+        resolve: <Service,>(name: string) => {
+          expect(name).toBe('privacyRequestService')
+          return harness.service as Service
+        },
+      })
+      bus.on(reconciliation.event, reconcileLinkedRun as SubscriberHandler, reconciliation)
+      const options = { tenantId, organizationId: orgId, persistent: true, rethrowHandlerErrors: true }
+      const payload = { tenantId, organizationId: orgId, runId: run.runId, status }
+      await bus.emit(event, payload, { ...options, tenantId: crypto.randomUUID() })
+      await bus.emit(event, payload, { ...options, organizationId: crypto.randomUUID() })
+      expect(request.linkedRunStatus).toBe(previousStatus)
+      await bus.emit(event, payload, options)
+      await bus.emit(event, payload, options)
+      expect(await harness.service.listStaffRequests({ actor: staffActor, page: 1, pageSize: 1, state }))
+        .toMatchObject({ total: 1, items: [{ id: request.id, linkedRunStatus: status }] })
+      expect(harness.em.tables.get(PrivacyRequestEvent)).toHaveLength(1)
+    })
+
+    it('checks retry only for runs on the requested page with the actual operator grants', async () => {
+      const harness = makeHarness()
+      const first = linkedExport(harness, 1, 'incomplete')
+      const second = linkedExport(harness, 2, 'incomplete')
+      first.run.retryable = true
+      second.run.retryable = true
+      await harness.service.recoverPendingDispatches()
+      const readBatch = jest.fn(async () => [second.run])
+      harness.subjectService!.getRunStates = readBatch
+      const actor = { ...staffActor, features: ['privacy.requests.*', 'data_exit.*'] }
+      const result = await harness.service.listStaffRequests({ actor, page: 2, pageSize: 1, state: 'attention_required' })
+      expect(result).toMatchObject({ total: 2, items: [{ id: second.request.id, nextAction: 'retry_run' }] })
+      expect(readBatch).toHaveBeenCalledTimes(1)
+      expect(readBatch).toHaveBeenCalledWith(actor, [{ tenantId, organizationId: orgId, runId: second.run.runId }])
+    })
+
+    it.each([true, false])('uses runner retryability (%s) for incomplete exports in both views', async (retryable) => {
+      const harness = makeHarness()
+      const { request, run } = linkedExport(harness, 1, 'incomplete')
+      run.retryable = retryable
+      await harness.service.recoverPendingDispatches()
+      const nextAction = retryable ? 'retry_run' : 'review_action'
+      const input = { actor: staffActor, page: 1, pageSize: 10 }
+      expect((await harness.service.listStaffRequests(input)).items[0].nextAction).toBe(nextAction)
+      expect(await harness.service.getStaffRequestDetail(staffActor, request.id))
+        .toMatchObject({ nextAction, linkedRun: { retryable } })
+    })
+
+    it.each([
+      ['with read access only', ['privacy.requests.view']],
+      ['missing the mode grant', ['privacy.requests.view', 'privacy.requests.execute']],
+      ['missing the execution grant', ['privacy.requests.view', 'data_exit.subject_export']],
+    ] as const)('hides retry in both views for an operator %s', async (_role, features) => {
+      const harness = makeHarness({ actorFeatures: [...features] })
+      const { request, run } = linkedExport(harness, 1, 'incomplete')
+      run.retryable = true
+      await harness.service.recoverPendingDispatches()
+      const actor = { ...staffActor, features: [...features] }
+      expect(await harness.service.listStaffRequests({ actor, page: 1, pageSize: 10, state: 'attention_required' }))
+        .toMatchObject({ items: [{ nextAction: 'review_action' }] })
+      expect(await harness.service.getStaffRequestDetail(actor, request.id))
+        .toMatchObject({ nextAction: 'review_action', linkedRun: { retryable: false } })
+      await expect(harness.service.retryLinkedRun({ actor, requestId: request.id })).rejects.toMatchObject({ code: 'forbidden' })
+      expect(harness.subjectService!.retryRun).not.toHaveBeenCalled()
+      expect(run.retryable).toBe(true)
+    })
+
+    it('rechecks the export grant in the request organization when retrying from a stale inbox', async () => {
+      const harness = makeHarness()
+      const { request, run } = linkedExport(harness, 1, 'incomplete')
+      run.retryable = true
+      await harness.service.recoverPendingDispatches()
+      expect(await harness.service.getStaffRequestDetail(staffActor, request.id))
+        .toMatchObject({ nextAction: 'retry_run' })
+      harness.rbacService.loadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ['privacy.requests.view', 'privacy.requests.execute'],
+        organizations: [orgId],
+      })
+      await expect(harness.service.retryLinkedRun({ actor: staffActor, requestId: request.id }))
+        .rejects.toMatchObject({ code: 'forbidden' })
+      expect(harness.rbacService.loadAcl).toHaveBeenCalledWith(staffUserId, { tenantId, organizationId: orgId })
+      expect(harness.subjectService!.retryRun).not.toHaveBeenCalled()
+      expect(run.retryable).toBe(true)
+    })
   })
 
   it('reopens expired completed export via delivery_expired while preserving prior run reference and blocking premature duplicate exports', async () => {

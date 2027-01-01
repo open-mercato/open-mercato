@@ -10,7 +10,7 @@ import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato
 import { Alert } from '@open-mercato/ui/primitives/alert'
 import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { dismissRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { dismissRecordConflict, showRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -106,6 +106,46 @@ function joinAssuranceValues(values: string[] | undefined): string {
   return (values ?? []).join(', ')
 }
 
+function generalFields(config?: SsoConfigDetail) {
+  return {
+    name: config?.name ?? '',
+    issuer: config?.issuer ?? '',
+    clientId: config?.clientId ?? '',
+    jitEnabled: config?.jitEnabled ?? true,
+    autoLinkByEmail: config?.autoLinkByEmail ?? true,
+    mfaAcrInput: joinAssuranceValues(config?.mfaAssuranceAcrValues),
+    mfaAmrInput: joinAssuranceValues(config?.mfaAssuranceAmrValues),
+  }
+}
+
+type GeneralFields = ReturnType<typeof generalFields>
+type GeneralDraft = GeneralFields & { newClientSecret: string; conflict: boolean }
+
+function refreshGeneralDraft(draft: GeneralDraft, previous: SsoConfigDetail | undefined, next: SsoConfigDetail): GeneralDraft {
+  const incoming = generalFields(next)
+  if (!previous) return { ...incoming, newClientSecret: '', conflict: false }
+
+  const base = generalFields(previous)
+  const merged: GeneralFields = { ...draft }
+  const normalized = {
+    ...draft,
+    mfaAcrInput: joinAssuranceValues(splitAssuranceValues(draft.mfaAcrInput)),
+    mfaAmrInput: joinAssuranceValues(splitAssuranceValues(draft.mfaAmrInput)),
+  }
+  let conflict = draft.conflict
+  function mergeField<Field extends keyof GeneralFields>(field: Field) {
+    const local = normalized[field]
+    if (local === base[field]) merged[field] = incoming[field]
+    else if (incoming[field] !== base[field] && incoming[field] !== local) conflict = true
+  }
+  for (const field of Object.keys(incoming) as Array<keyof GeneralFields>) mergeField(field)
+  const identityChanged = base.issuer !== incoming.issuer
+    || base.clientId !== incoming.clientId
+    || previous.hasClientSecret !== next.hasClientSecret
+  if (draft.newClientSecret && (identityChanged || previous.updatedAt !== next.updatedAt)) conflict = true
+  return { ...merged, newClientSecret: draft.newClientSecret, conflict }
+}
+
 export default function SsoConfigDetailPage({ params }: { params?: { id?: string } }) {
   const configId = params?.id ?? ''
   const router = useRouter()
@@ -144,15 +184,11 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     )
 
   // General tab form state
-  const [name, setName] = React.useState('')
-  const [issuer, setIssuer] = React.useState('')
-  const [clientId, setClientId] = React.useState('')
-  const [newClientSecret, setNewClientSecret] = React.useState('')
+  const [draft, setDraft] = React.useState<GeneralDraft>(() => ({ ...generalFields(), newClientSecret: '', conflict: false }))
+  const { name, issuer, clientId, newClientSecret, jitEnabled, autoLinkByEmail, mfaAcrInput, mfaAmrInput } = draft
+  const editDraft = (patch: Partial<Omit<GeneralDraft, 'conflict'>>) =>
+    setDraft((current) => ({ ...current, ...patch }))
   const [showSecretField, setShowSecretField] = React.useState(false)
-  const [jitEnabled, setJitEnabled] = React.useState(true)
-  const [autoLinkByEmail, setAutoLinkByEmail] = React.useState(true)
-  const [mfaAcrInput, setMfaAcrInput] = React.useState('')
-  const [mfaAmrInput, setMfaAmrInput] = React.useState('')
   const [isSaving, setIsSaving] = React.useState(false)
   const [saveError, setSaveError] = React.useState<string | null>(null)
 
@@ -162,23 +198,18 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   const [domainVerification, setDomainVerification] = React.useState<DomainVerificationState | null>(null)
   const [domainBusy, setDomainBusy] = React.useState<string | null>(null)
 
-  const fetchConfig = React.useCallback(async () => {
+  const fetchConfig = React.useCallback(async (previous?: SsoConfigDetail) => {
     setIsLoading(true)
     setIsNotFound(false)
     const call = await apiCall<SsoConfigDetail>(`/api/sso/config/${configId}`)
     if (call.ok && call.result) {
-      const c = call.result
-      setConfig(c)
-      setName(c.name ?? '')
-      setIssuer(c.issuer ?? '')
-      setClientId(c.clientId ?? '')
-      setNewClientSecret('')
-      setShowSecretField(false)
-      setJitEnabled(c.jitEnabled)
-      setAutoLinkByEmail(c.autoLinkByEmail)
-      setMfaAcrInput(joinAssuranceValues(c.mfaAssuranceAcrValues))
-      setMfaAmrInput(joinAssuranceValues(c.mfaAssuranceAmrValues))
-      setSaveError(null)
+      const next = call.result
+      setConfig(next)
+      setDraft((current) => refreshGeneralDraft(current, previous, next))
+      if (!previous) {
+        setShowSecretField(false)
+        setSaveError(null)
+      }
       setActivationError(null)
       setDomainError('')
       setError(null)
@@ -190,6 +221,17 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     setIsLoading(false)
   }, [configId, t])
 
+  const refreshConfig = React.useCallback(() => fetchConfig(config ?? undefined), [config, fetchConfig])
+  const showDraftConflict = React.useCallback(() => {
+    showRecordConflict({
+      message: t('ui.forms.flash.recordModified', 'This record was modified by someone else. Refresh and try again.'),
+      currentUpdatedAt: config?.updatedAt,
+      onRefresh: fetchConfig,
+    })
+  }, [config?.updatedAt, fetchConfig, t])
+  React.useEffect(() => {
+    if (draft.conflict) showDraftConflict()
+  }, [draft.conflict, showDraftConflict])
   React.useEffect(() => { fetchConfig() }, [fetchConfig])
   React.useEffect(() => () => { dismissRecordConflict() }, [])
 
@@ -255,7 +297,33 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   }
 
   const handleSave = async () => {
+<<<<<<< HEAD
     if (isSaving) return
+=======
+    if (isSaving || !config) return
+    if (draft.conflict) return showDraftConflict()
+    const needsSecretReentry = requiresClientSecretReentry({
+      hasStoredSecret: config.hasClientSecret,
+      currentIssuer: config.issuer,
+      currentClientId: config.clientId,
+      nextIssuer: issuer,
+      nextClientId: clientId,
+    })
+    const trimmedSecret = newClientSecret.trim()
+    if (needsSecretReentry && trimmedSecret.length === 0) {
+      setSaveError(
+        t(
+          'sso.errors.clientSecretRequiredOnIdentityChange',
+          'Re-enter the client secret when changing the issuer URL or client ID.',
+        ),
+      )
+      return
+    }
+    if (newClientSecret.length > 0 && trimmedSecret.length === 0) {
+      setSaveError(t('sso.errors.clientSecretEmpty', 'Client secret cannot be blank.'))
+      return
+    }
+>>>>>>> 79bad88cf7 (fix(enterprise): preserve queued workflows, recovery and admin settings (#14515) (#14518))
     setIsSaving(true)
     setSaveError(null)
     try {
@@ -317,7 +385,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         'success',
       )
       setShowActivationBanner(false)
-      await fetchConfig()
+      await refreshConfig()
     } catch (err) {
       const message = err instanceof Error ? err.message : ''
       const isNoDomains = message.toLowerCase().includes('no allowed domains')
@@ -415,7 +483,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       setDomainInput('')
       setDomainError('')
       await handleIssueChallenge(normalized)
-      await fetchConfig()
+      await refreshConfig()
     } catch (err) {
       surfaceSsoAdminError(err, t, t('sso.admin.error.domainAddFailed', 'Failed to add domain'), { onRefresh: fetchConfig })
     } finally {
@@ -443,7 +511,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         { domain },
       )
       dismissRecordConflict()
-      await fetchConfig()
+      await refreshConfig()
     } catch (err) {
       surfaceSsoAdminError(err, t, t('sso.admin.error.domainRemoveFailed', 'Failed to remove domain'), { onRefresh: fetchConfig })
     } finally {
@@ -591,7 +659,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                     type="text"
                     className="w-full rounded-md border px-3 py-2 text-sm"
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(event) => editDraft({ name: event.target.value })}
                   />
                 </div>
                 <div>
@@ -604,7 +672,14 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                     type="url"
                     className="w-full rounded-md border px-3 py-2 text-sm"
                     value={issuer}
+<<<<<<< HEAD
                     onChange={(e) => setIssuer(e.target.value)}
+=======
+                    onChange={(event) => {
+                      editDraft({ issuer: event.target.value })
+                      setSaveError(null)
+                    }}
+>>>>>>> 79bad88cf7 (fix(enterprise): preserve queued workflows, recovery and admin settings (#14515) (#14518))
                   />
                 </div>
                 <div>
@@ -614,7 +689,14 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                     type="text"
                     className="w-full rounded-md border px-3 py-2 text-sm"
                     value={clientId}
+<<<<<<< HEAD
                     onChange={(e) => setClientId(e.target.value)}
+=======
+                    onChange={(event) => {
+                      editDraft({ clientId: event.target.value })
+                      setSaveError(null)
+                    }}
+>>>>>>> 79bad88cf7 (fix(enterprise): preserve queued workflows, recovery and admin settings (#14515) (#14518))
                   />
                 </div>
                 <div>
@@ -629,10 +711,25 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                   ) : (
                     <PasswordInput
                       value={newClientSecret}
+<<<<<<< HEAD
                       onChange={(e) => setNewClientSecret(e.target.value)}
                       placeholder={config.hasClientSecret
                         ? t('sso.admin.field.secretPlaceholder', 'Enter new secret to replace existing')
                         : t('sso.admin.field.secretRequired', 'Enter client secret')}
+=======
+                      onChange={(event) => {
+                        editDraft({ newClientSecret: event.target.value })
+                        setSaveError(null)
+                      }}
+                      required={requiresSecretReentry}
+                      aria-invalid={Boolean(saveError) && newClientSecret.trim().length === 0 && (requiresSecretReentry || newClientSecret.length > 0)}
+                      aria-describedby={requiresSecretReentry ? 'sso-client-secret-reentry-notice' : (config.hasClientSecret ? 'sso-client-secret-hint' : undefined)}
+                      placeholder={requiresSecretReentry
+                        ? t('sso.admin.field.secretReentryPlaceholder', 'Re-enter client secret to save issuer or client ID changes')
+                        : config.hasClientSecret
+                          ? t('sso.admin.field.secretPlaceholder', 'Enter new secret to replace existing')
+                          : t('sso.admin.field.secretRequired', 'Enter client secret')}
+>>>>>>> 79bad88cf7 (fix(enterprise): preserve queued workflows, recovery and admin settings (#14515) (#14518))
                     />
                   )}
                 </div>
@@ -641,7 +738,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                     <input
                       type="checkbox"
                       checked={jitEnabled}
-                      onChange={(e) => setJitEnabled(e.target.checked)}
+                      onChange={(event) => editDraft({ jitEnabled: event.target.checked })}
                       disabled={config.hasActiveScimTokens}
                       className="accent-primary"
                     />
@@ -658,7 +755,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                     <input
                       type="checkbox"
                       checked={autoLinkByEmail}
-                      onChange={(e) => setAutoLinkByEmail(e.target.checked)}
+                      onChange={(event) => editDraft({ autoLinkByEmail: event.target.checked })}
                       className="accent-primary"
                     />
                     <div>
@@ -683,7 +780,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                       type="text"
                       className="w-full rounded-md border px-3 py-2 text-sm"
                       value={mfaAcrInput}
-                      onChange={(e) => setMfaAcrInput(e.target.value)}
+                      onChange={(event) => editDraft({ mfaAcrInput: event.target.value })}
                       placeholder={t('sso.admin.field.mfaAssuranceAcrPlaceholder', 'e.g. urn:example:mfa (comma separated)')}
                     />
                   </div>
@@ -694,7 +791,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                       type="text"
                       className="w-full rounded-md border px-3 py-2 text-sm"
                       value={mfaAmrInput}
-                      onChange={(e) => setMfaAmrInput(e.target.value)}
+                      onChange={(event) => editDraft({ mfaAmrInput: event.target.value })}
                       placeholder={t('sso.admin.field.mfaAssuranceAmrPlaceholder', 'e.g. mfa (comma separated, all must be present)')}
                     />
                   </div>
@@ -823,7 +920,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
               <RoleMappingsTab
                 configId={configId}
                 appRoleMappings={config.appRoleMappings ?? {}}
-                onSaved={fetchConfig}
+                onSaved={refreshConfig}
                 runConfigMutation={runConfigMutation}
               />
             </div>
@@ -831,7 +928,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
 
           {activeTab === 'scim' && (
             <div className="rounded-lg border bg-card p-4">
-              <ScimProvisioningTab configId={configId} jitEnabled={config.jitEnabled} issuer={config.issuer ?? undefined} onProvisioningChange={fetchConfig} runMutationWithContext={runMutationWithContext} />
+              <ScimProvisioningTab configId={configId} jitEnabled={config.jitEnabled} issuer={config.issuer ?? undefined} onProvisioningChange={refreshConfig} runMutationWithContext={runMutationWithContext} />
             </div>
           )}
 

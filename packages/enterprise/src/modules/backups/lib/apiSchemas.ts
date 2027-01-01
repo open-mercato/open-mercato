@@ -90,6 +90,7 @@ export const backupRunDtoSchema = z.object({
   deletionPending: z.boolean().optional(),
   resumeUnavailableReason: z.string().nullable(),
   verifyStatus: backupVerifyStatusSchema,
+  verificationStale: z.boolean().optional(),
   verifiedAt: z.string().nullable(),
   retentionExpiresAt: z.string().nullable(),
   errorCode: z.string().nullable(),
