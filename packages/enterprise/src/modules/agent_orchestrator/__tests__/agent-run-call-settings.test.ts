@@ -235,6 +235,20 @@ describe('POST /runs/:id/rerun — call-time overrides', () => {
   })
 })
 
+describe('unknown agent thrown by a duplicated module copy', () => {
+  it.each([
+    ['run', () => callRun({ input: {} })],
+    ['rerun', () => callRerun()],
+  ])('maps to 404 on the %s door', async (_door, callDoor) => {
+    runtimeFailure = Object.assign(new Error('[internal] unknown agent id'), {
+      name: 'AgentNotFoundError',
+      code: 'agent_not_found',
+    })
+    const { status } = await callDoor()
+    expect(status).toBe(404)
+  })
+})
+
 describe('workflow bridge — INVOKE_AGENT callSettings', () => {
   function bridgeWith(runtime: { run: jest.Mock }) {
     return new AgentWorkflowBridgeService({

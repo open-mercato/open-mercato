@@ -9,9 +9,15 @@ type MappingScope = {
 
 export function createExternalIdMappingService(em: EntityManager) {
   return {
-    async lookupLocalId(integrationId: string, entityType: string, externalId: string, scope: MappingScope): Promise<string | null> {
+    async lookupLocalId(
+      integrationId: string,
+      entityType: string,
+      externalId: string,
+      scope: MappingScope,
+      readEm: EntityManager = em,
+    ): Promise<string | null> {
       const row = await findOneWithDecryption(
-        em,
+        readEm,
         SyncExternalIdMapping,
         {
         integrationId,
@@ -21,7 +27,7 @@ export function createExternalIdMappingService(em: EntityManager) {
         tenantId: scope.tenantId,
         deletedAt: null,
         },
-        undefined,
+        { disableIdentityMap: true },
         scope,
       )
       return row?.internalEntityId ?? null
@@ -51,9 +57,10 @@ export function createExternalIdMappingService(em: EntityManager) {
       localId: string,
       externalId: string,
       scope: MappingScope,
+      writeEm: EntityManager = em,
     ): Promise<SyncExternalIdMapping> {
       const existingByLocalId = await findOneWithDecryption(
-        em,
+        writeEm,
         SyncExternalIdMapping,
         {
         integrationId,
@@ -68,7 +75,7 @@ export function createExternalIdMappingService(em: EntityManager) {
       )
 
       const existingByExternalId = await findOneWithDecryption(
-        em,
+        writeEm,
         SyncExternalIdMapping,
         {
         integrationId,
@@ -101,11 +108,11 @@ export function createExternalIdMappingService(em: EntityManager) {
             : existingByExternalId
           duplicate.deletedAt = now
         }
-        await em.flush()
+        await writeEm.flush()
         return existing
       }
 
-      const created = em.create(SyncExternalIdMapping, {
+      const created = writeEm.create(SyncExternalIdMapping, {
         integrationId,
         internalEntityType: entityType,
         internalEntityId: localId,
@@ -116,7 +123,7 @@ export function createExternalIdMappingService(em: EntityManager) {
         tenantId: scope.tenantId,
       })
 
-      await em.persist(created).flush()
+      await writeEm.persist(created).flush()
       return created
     },
 
@@ -177,6 +184,20 @@ export function createExternalIdMappingService(em: EntityManager) {
       return rows.length
     },
   }
+}
+
+export async function pruneScopedIdMappings(
+  tx: EntityManager,
+  integrationId: string,
+  entityType: string,
+  scope: MappingScope,
+) {
+  return tx.nativeDelete(SyncExternalIdMapping, {
+    integrationId,
+    internalEntityType: entityType,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
 }
 
 export type ExternalIdMappingService = ReturnType<typeof createExternalIdMappingService>

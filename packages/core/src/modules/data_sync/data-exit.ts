@@ -20,9 +20,8 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  *   pagination tokens, or opaque JSON payloads without a reviewed projection.
  * - `data_sync:sync_run.last_error`: unredacted runtime error text written by
  *   third-party sync adapters and execution workers.
- * - `data_sync:sync_run.parameters`: opaque adapter-declared
- *   `Record<string, unknown>` run parameters without a fixed reviewed leaf
- *   schema.
+ * - `data_sync:sync_run.parameters`: opaque adapter-declared parameters
+ *   and provider input snapshots without a fixed reviewed leaf schema.
  * - `data_sync:sync_mapping.mapping`: opaque adapter-specific
  *   `Record<string, unknown>` field-mapping payload (including dynamic keys and
  *   nested field-rule object arrays) without a fixed reviewed leaf schema.

@@ -185,7 +185,7 @@ export async function incrementReindexProgress(params: {
       userId: null,
     },
   )
-  if (params.type === 'fulltext' && updated.status === 'cancelled') return false
+  if (updated.status === 'cancelled' || updated.status === 'failed') return false
   if (updated.totalCount && updated.processedCount >= updated.totalCount) {
     await params.progressService.completeJob(
       updated.id,
@@ -284,9 +284,5 @@ export async function cancelReindexProgress(params: {
     organizationId: params.organizationId ?? null,
     userId: params.userId ?? null,
   }
-  if (params.type === 'fulltext') {
-    await params.progressService.markCancelled(jobId, scope)
-  } else {
-    await params.progressService.cancelJob(jobId, scope)
-  }
+  await params.progressService.markCancelled(jobId, scope)
 }

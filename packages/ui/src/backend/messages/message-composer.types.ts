@@ -19,6 +19,7 @@ export type UserListItem = {
   id: string
   email?: string | null
   name?: string | null
+  isConfirmed?: boolean | null
 }
 
 export type AttachmentListResponse = {

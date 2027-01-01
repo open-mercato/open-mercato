@@ -43,6 +43,17 @@ export function processScheduleUuid(processDefinitionId: string, slot = 0): stri
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
+export function activeProcessSchedules(definition: ProcessDefinition) {
+  if (definition.deletedAt || !definition.enabled) return []
+  return scheduleTriggers(parseProcessTriggers(definition.triggers))
+    .filter((trigger) => trigger.enabled)
+    .map((trigger, slot) => ({
+      ...trigger,
+      scheduleId: processScheduleUuid(definition.id, slot),
+      scheduleRevision: createHash('sha256').update(JSON.stringify([trigger.cron, trigger.timezone])).digest('hex'),
+    }))
+}
+
 function resolveScheduler(container: AwilixContainer): SchedulerServiceLike | null {
   const cradle = container as unknown as { hasRegistration?: (name: string) => boolean }
   if (typeof cradle.hasRegistration !== 'function' || !cradle.hasRegistration('schedulerService')) {
@@ -63,15 +74,12 @@ function resolveScheduler(container: AwilixContainer): SchedulerServiceLike | nu
 export async function syncProcessSchedule(container: AwilixContainer, definition: ProcessDefinition): Promise<void> {
   const scheduler = resolveScheduler(container)
   if (!scheduler) return
-  const live = !definition.deletedAt && definition.enabled
-  const schedules = live
-    ? scheduleTriggers(parseProcessTriggers(definition.triggers)).filter((trigger) => trigger.enabled)
-    : []
+  const schedules = activeProcessSchedules(definition)
   try {
     for (let slot = 0; slot < schedules.length; slot += 1) {
       const trigger = schedules[slot]
       await scheduler.register({
-        id: processScheduleUuid(definition.id, slot),
+        id: trigger.scheduleId,
         name: schedules.length > 1
           ? `Process definition: ${definition.name} (${slot + 1})`
           : `Process definition: ${definition.name}`,
@@ -87,7 +95,11 @@ export async function syncProcessSchedule(container: AwilixContainer, definition
         // The scheduler enqueues this payload directly; the worker recognizes
         // the schedule shape and starts the execution through the same command
         // every other trigger source uses.
-        targetPayload: { scheduledProcessDefinitionId: definition.id, scheduleId: processScheduleUuid(definition.id, slot) },
+        targetPayload: {
+          scheduledProcessDefinitionId: definition.id,
+          scheduleId: trigger.scheduleId,
+          scheduleRevision: trigger.scheduleRevision,
+        },
         sourceType: 'module',
         sourceModule: 'agent_orchestrator',
         isEnabled: true,

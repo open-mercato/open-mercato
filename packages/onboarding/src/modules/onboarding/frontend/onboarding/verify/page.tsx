@@ -68,7 +68,10 @@ export default async function OnboardingVerifyPage({ searchParams }: Props) {
       if (request.status === 'processing') {
         const processingStartedAt = request.processingStartedAt?.getTime() ?? 0
         const processingFresh = processingStartedAt > Date.now() - ONBOARDING_PROCESSING_LOCK_MS
-        if (processingFresh || request.tenantId) {
+        if (processingFresh && !request.tenantId) {
+          return { kind: 'processing' as const }
+        }
+        if (request.tenantId) {
           return { kind: 'redirect-api' as const }
         }
         return {
@@ -96,6 +99,9 @@ export default async function OnboardingVerifyPage({ searchParams }: Props) {
 
   if (pageState.kind === 'redirect-api') {
     redirect(`/api/onboarding/onboarding/verify?token=${encodeURIComponent(parsed.data.token)}`)
+  }
+  if (pageState.kind === 'processing') {
+    return <VerifyPageClient onboardingEnabled={true} status="processing" token={parsed.data.token} />
   }
   if (pageState.kind === 'invalid') {
     return <VerifyPageClient onboardingEnabled={true} status="invalid" />

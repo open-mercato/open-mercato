@@ -9,7 +9,14 @@ import {
   resolveSpreadsheetMaxUncompressedBytes,
   resolveSpreadsheetMaxWaitQueue,
 } from './ocrLimits'
-import { assertXlsxArchiveWithinLimit, readXlsxSheetNames, SPREADSHEET_ENCRYPTED, SPREADSHEET_ENTRY_TOO_LARGE } from './xlsxSheetNames'
+import {
+  assertXlsxArchiveWithinLimit,
+  readXlsxSheetNames,
+  resolveXlsxSheetRowLimit,
+  resolveXlsxWorksheetPaths,
+  SPREADSHEET_ENCRYPTED,
+  SPREADSHEET_ENTRY_TOO_LARGE,
+} from './xlsxSheetNames'
 
 const logger = createLogger('attachments').child({ component: 'spreadsheet-text' })
 
@@ -159,13 +166,29 @@ async function readSpreadsheetText(filePath: string, limits: SpreadsheetTextLimi
     await assertXlsxArchiveWithinLimit(data, limits.maxUncompressedBytes)
     const { streamXlsxRows } = await import('hucre/xlsx')
     const sheetNames = readXlsxSheetNames(data, limits.maxUncompressedBytes)
+    const worksheetPaths = resolveXlsxWorksheetPaths(data, limits.maxUncompressedBytes)
     let truncatedBy: SpreadsheetCap | null = sheetNames.length > limits.maxSheets ? 'sheets' : null
     const sheetCount = Math.min(sheetNames.length, limits.maxSheets)
     for (let sheetIndex = 0; sheetIndex < sheetCount; sheetIndex += 1) {
-      const rows = streamXlsxRows(data, { sheet: sheetIndex, maxDecompressedBytes: limits.maxUncompressedBytes })
+      const worksheetPath = worksheetPaths[sheetIndex] ?? null
+      const remainingCells = Math.max(0, limits.maxCells - state.scannedCells)
+      const maxRows = worksheetPath
+        ? resolveXlsxSheetRowLimit(data, worksheetPath, remainingCells, limits.maxUncompressedBytes)
+        : undefined
+      const rows = streamXlsxRows(data, {
+        sheet: sheetIndex,
+        maxDecompressedBytes: limits.maxUncompressedBytes,
+        ...(maxRows !== undefined ? { maxRows } : {}),
+      })
       const heading = `## ${sheetNames[sheetIndex]}`
       const cap = await appendSheet(rows, heading, state, limits)
-      if (cap === null) continue
+      if (cap === null) {
+        if (maxRows !== undefined) {
+          truncatedBy = 'cells'
+          break
+        }
+        continue
+      }
       truncatedBy = cap
       if (cap !== 'entry') break
     }

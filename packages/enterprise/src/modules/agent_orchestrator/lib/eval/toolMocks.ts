@@ -3,41 +3,15 @@ import {
   type ToolReplayCall,
   type ToolReplayFixture,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-adapters/tool-replay-context'
+import { normalizeCaseMocks, type EvalCaseMocksInput, type EvalToolMockMatch } from './caseMocks'
 
-export const EVAL_CASE_MAX_TOOL_MOCKS = 100
+export { EVAL_CASE_MAX_TOOL_MOCKS, normalizeCaseMocks } from './caseMocks'
+export type { EvalCaseMocksInput, EvalToolMockInput, EvalToolMockMatch, NormalizedToolMock } from './caseMocks'
+
 export const EVAL_MOCK_UNMATCHED_JOURNAL_MAX = 50
 export const EVAL_MOCK_SUMMARY_MAX_BYTES = 1048576
 export const MOCK_REQUIRED_UNUSED = 'mock_required_unused' as const
 export const MOCK_USAGE_TRUNCATED = 'mock_usage_truncated' as const
-
-export type EvalToolMockMatch = 'strict' | 'ordered' | 'any'
-
-/** One hand-authored mock as an eval-set file or a frozen manifest declares it. */
-export type EvalToolMockInput = {
-  id?: string
-  tool: string
-  match?: EvalToolMockMatch
-  args?: unknown
-  output?: unknown
-  error?: string
-  required?: boolean
-}
-
-export type EvalCaseMocksInput = {
-  match?: EvalToolMockMatch
-  tools: ReadonlyArray<EvalToolMockInput>
-}
-
-/** The frozen form: case default applied, ids filled in, `required` explicit. */
-export type NormalizedToolMock = {
-  id: string
-  tool: string
-  match: EvalToolMockMatch
-  args?: unknown
-  output?: unknown
-  error?: string
-  required: boolean
-}
 
 export type CompiledToolMock = {
   id: string
@@ -84,31 +58,6 @@ export type EvalRunMockSummary = {
   byCaseRun?: Record<string, EvalCaseMockUsage>
   totals: EvalRunMockTotals
   truncated?: true
-}
-
-/**
- * Applies the case default match mode and fills in missing ids
- * (`<tool>#<n>`, `n` = the mock's 0-based index among this case's mocks for
- * that tool). File order is kept: it is meaningful for `ordered` mocks and for
- * repeated `strict` mocks.
- */
-export function normalizeCaseMocks(mocks: EvalCaseMocksInput): NormalizedToolMock[] {
-  const caseDefault = mocks.match ?? 'strict'
-  const perTool = new Map<string, number>()
-  return mocks.tools.map((mock) => {
-    const index = perTool.get(mock.tool) ?? 0
-    perTool.set(mock.tool, index + 1)
-    const normalized: NormalizedToolMock = {
-      id: mock.id ?? `${mock.tool}#${index}`,
-      tool: mock.tool,
-      match: mock.match ?? caseDefault,
-      required: mock.required === true,
-    }
-    if (mock.args !== undefined) normalized.args = mock.args
-    if (mock.output !== undefined) normalized.output = mock.output
-    if (mock.error !== undefined) normalized.error = mock.error
-    return normalized
-  })
 }
 
 export function compileCaseMocks(
