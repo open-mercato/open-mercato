@@ -43,12 +43,16 @@ const consumeTokenCommand: CommandHandler<unknown, { messageId: string; recipien
       throw new Error('Invalid or expired link')
     }
 
-    const recipientUser = await em.findOne(User, {
-      id: accessToken.recipientUserId,
-      tenantId: message.tenantId,
-      deletedAt: null,
-      isConfirmed: true,
-    })
+    const recipientUser = await em.findOne(
+      User,
+      {
+        id: accessToken.recipientUserId,
+        tenantId: message.tenantId,
+        deletedAt: null,
+        isConfirmed: true,
+      },
+      { fields: ['id', 'isConfirmed'] },
+    )
     if (!recipientUser || recipientUser.isConfirmed === false) {
       throw new Error('Invalid or expired link')
     }

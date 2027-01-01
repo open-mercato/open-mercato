@@ -60,7 +60,10 @@ describe('useMessageCompose recipient suggestions', () => {
       wrapper: createWrapper(),
     })
 
-    const suggestions = await result.current.loadRecipientSuggestions()
+    let suggestions: Awaited<ReturnType<typeof result.current.loadRecipientSuggestions>> = []
+    await act(async () => {
+      suggestions = await result.current.loadRecipientSuggestions()
+    })
 
     const authUsersCall = (apiCall as jest.Mock).mock.calls.find(
       ([url]) => typeof url === 'string' && url.startsWith('/api/auth/users'),
