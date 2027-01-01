@@ -24,7 +24,13 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => null,
+  isSelectionRejectedByFeatureScope: () => false,
+  resolveOrganizationScopeForRequest: async () => ({
+    tenantId,
+    selectedId: organizationId,
+    filterIds: [organizationId],
+    allowedIds: [organizationId],
+  }),
 }))
 
 jest.mock('../../../../lib/inventoryImportService', () => ({

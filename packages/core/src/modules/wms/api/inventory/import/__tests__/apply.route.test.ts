@@ -31,7 +31,13 @@ jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => null,
+  isSelectionRejectedByFeatureScope: () => false,
+  resolveOrganizationScopeForRequest: async () => ({
+    tenantId,
+    selectedId: organizationId,
+    filterIds: [organizationId],
+    allowedIds: [organizationId],
+  }),
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/custom-route-interceptor', () => ({

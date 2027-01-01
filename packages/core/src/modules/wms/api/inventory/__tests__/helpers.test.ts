@@ -234,7 +234,7 @@ describe('WMS custom POST routes', () => {
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
-  it('still overwrites body tenantId with the authenticated tenant', async () => {
+  it('rejects a mismatched body tenantId with 403 instead of silently overwriting it', async () => {
     const foreignTenantId = '77777777-7777-4777-8777-777777777777'
     const response = await runRoute({
       warehouseId,
@@ -242,16 +242,9 @@ describe('WMS custom POST routes', () => {
       organizationId: selectedOrganizationId,
     })
 
-    expect(response.status).toBe(200)
-    expect(commandBusExecuteMock).toHaveBeenCalledWith(
-      'wms.inventory.receive',
-      expect.objectContaining({
-        input: expect.objectContaining({
-          tenantId,
-          organizationId: selectedOrganizationId,
-        }),
-      }),
-    )
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
   it.each(actorRoutes)('$route attributes a user-bound API key write to the key', async (route) => {
