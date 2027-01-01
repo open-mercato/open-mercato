@@ -634,6 +634,8 @@
   "security.signIns.detail.title": "Anmeldedetails",
   "security.signIns.detail.userAgent": "User-Agent",
   "security.signIns.deviceLabel": "{browser} unter {os}",
+  "security.signIns.durableEventsDisabled.description": "Neue Anmeldeversuche werden nicht aufgezeichnet, solange OM_AUTH_SIGN_IN_DURABLE_EVENTS deaktiviert ist. Setzen Sie OM_AUTH_SIGN_IN_DURABLE_EVENTS=true im Anwendungsdienst und starten Sie den Event-Worker, um die Anmeldeaktivität aufzuzeichnen.",
+  "security.signIns.durableEventsDisabled.title": "Aufzeichnung von Anmeldeereignissen ist deaktiviert",
   "security.signIns.empty": "Keine Anmeldungen erfasst",
   "security.signIns.errors.detail": "Die Anmeldedetails konnten nicht geladen werden.",
   "security.signIns.errors.list": "Die Anmeldeaktivität konnte nicht geladen werden.",

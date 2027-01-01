@@ -2,7 +2,6 @@ import type { ApiInterceptor } from '@open-mercato/shared/lib/crud/api-intercept
 import { resolveVerifiedDeviceId } from '@open-mercato/core/modules/auth/lib/deviceCookie'
 import { verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { z } from 'zod'
-import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveMfaEnrollmentRedirect } from '../lib/enforcement-redirect'
@@ -29,7 +28,8 @@ function readStaffLoginIdentity(token: string): StaffSessionIdentity | null {
 const signInIdentitySchema = z.object({ tenantId: z.string().uuid(), userId: z.string().uuid(), attemptId: z.string().uuid() })
 
 function readSignInIdentity(identity: StaffSessionIdentity): SignInMfaIdentity | undefined {
-  if (!readSignInActivityConfig().enabled || parseBooleanToken(process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS) !== true) return undefined
+  const config = readSignInActivityConfig()
+  if (!config.enabled || !config.durableEventsEnabled) return undefined
   const parsed = signInIdentitySchema.safeParse({
     tenantId: identity.tenantId, userId: identity.subject, attemptId: identity.sessionId,
   })

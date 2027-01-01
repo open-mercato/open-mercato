@@ -113,3 +113,45 @@ test('TC-SEC-019: defaults to seven days and includes older rows when expanded',
   await page.getByRole('button', { name: 'Apply', exact: true }).first().click()
   await expect(page.getByRole('row').filter({ hasText: historyActor.email })).toHaveCount(1)
 })
+
+test('TC-SEC-019: shows localized durable-events hint when durable sign-in events are disabled', async ({ page, baseURL }) => {
+  if (!baseURL) throw new Error('[internal] Browser integration tests require a base URL')
+  await page.context().addCookies([{ name: 'om_selected_org', value: actor.organizationId, url: baseURL }])
+  await setAuthCookie(page, fixture.adminToken)
+
+  const liveResponsePromise = page.waitForResponse((response) =>
+    response.url().includes('/api/security/sign-ins') && response.request().method() === 'GET',
+  )
+  await page.goto(`/backend/security/sign-ins?userId=${actor.userId}`)
+  const livePayload = await (await liveResponsePromise).json() as { durableEventsEnabled?: unknown }
+  expect(typeof livePayload.durableEventsEnabled).toBe('boolean')
+  if (livePayload.durableEventsEnabled === true) {
+    await expect(page.getByTestId('sign-ins-durable-events-hint')).toHaveCount(0)
+  } else {
+    await expect(page.getByTestId('sign-ins-durable-events-hint')).toBeVisible()
+  }
+
+  const handleSignInsRoute = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
+    if (new URL(route.request().url()).pathname !== '/api/security/sign-ins') {
+      await route.continue()
+      return
+    }
+    const upstream = await route.fetch()
+    const body = await upstream.json() as Record<string, unknown>
+    await route.fulfill({
+      response: upstream,
+      json: { ...body, items: [], total: 0, totalPages: 0, durableEventsEnabled: false },
+    })
+  }
+  await page.route('**/api/security/sign-ins*', handleSignInsRoute)
+  try {
+    await page.goto(`/backend/security/sign-ins?userId=${actor.userId}`)
+    const hint = page.getByTestId('sign-ins-durable-events-hint')
+    await expect(hint).toBeVisible()
+    await expect(hint).toContainText('Sign-in event recording is disabled')
+    await expect(hint).toContainText('OM_AUTH_SIGN_IN_DURABLE_EVENTS=true')
+    await expect(page.getByText('No sign-ins recorded', { exact: true })).toBeVisible()
+  } finally {
+    await page.unroute('**/api/security/sign-ins*', handleSignInsRoute)
+  }
+})

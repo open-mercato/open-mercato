@@ -37,6 +37,7 @@ export async function GET(request: Request) {
     page,
     pageSize,
     totalPages: Math.ceil(total / pageSize),
+    durableEventsEnabled: context.config.durableEventsEnabled,
   })
 }
 
@@ -55,6 +56,7 @@ export const openApi = buildSecurityOpenApi({
           page: z.number().int(),
           pageSize: z.number().int(),
           totalPages: z.number().int(),
+          durableEventsEnabled: z.boolean(),
         }),
       }],
       errors: [

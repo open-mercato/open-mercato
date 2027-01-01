@@ -634,6 +634,8 @@
   "security.signIns.detail.title": "Sign-in details",
   "security.signIns.detail.userAgent": "User agent",
   "security.signIns.deviceLabel": "{browser} on {os}",
+  "security.signIns.durableEventsDisabled.description": "New sign-in attempts are not recorded while OM_AUTH_SIGN_IN_DURABLE_EVENTS is disabled. Set OM_AUTH_SIGN_IN_DURABLE_EVENTS=true on the app service and run the events worker to record sign-in activity.",
+  "security.signIns.durableEventsDisabled.title": "Sign-in event recording is disabled",
   "security.signIns.empty": "No sign-ins recorded",
   "security.signIns.errors.detail": "Could not load sign-in details.",
   "security.signIns.errors.list": "Could not load sign-in activity.",

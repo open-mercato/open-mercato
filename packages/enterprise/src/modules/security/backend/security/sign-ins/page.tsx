@@ -10,6 +10,7 @@ import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { extensionPoints } from '../../../extension-points'
@@ -21,7 +22,13 @@ const defaultPeriod = '7d'
 const periodHours = { '24h': 24, '7d': 168, '30d': 720 } as const
 const allowedListParams = ['userId', 'result', 'ip', 'from', 'to', 'page', 'sort']
 
-type SignInList = { items: AdminSignIn[]; total: number; totalPages: number; page: number }
+type SignInList = {
+  items: AdminSignIn[]
+  total: number
+  totalPages: number
+  page: number
+  durableEventsEnabled?: boolean
+}
 type UserOptions = { items: Array<{ id: string; email: string; name?: string | null }> }
 
 function filterDate(value: unknown, endOfDay = false): string | null {
@@ -222,6 +229,19 @@ export default function SignInActivityPage() {
   return (
     <Page>
       <PageBody>
+        {data?.durableEventsEnabled === false ? (
+          <Alert
+            status="information"
+            style="lighter"
+            size="default"
+            data-testid="sign-ins-durable-events-hint"
+          >
+            <p className="mb-1 text-sm font-medium leading-5">
+              {t('security.signIns.durableEventsDisabled.title')}
+            </p>
+            <AlertDescription>{t('security.signIns.durableEventsDisabled.description')}</AlertDescription>
+          </Alert>
+        ) : null}
         <DataTable<AdminSignIn>
           title={t('security.signIns.title')}
           titleHeadingLevel={1}

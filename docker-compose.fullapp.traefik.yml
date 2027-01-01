@@ -77,6 +77,10 @@ services:
 
   app:
     ports: !reset []
+    environment:
+      # Bundled Traefik sits as a single trusted reverse-proxy hop in front of app.
+      # Override in .env when additional trusted proxies sit in front of Traefik.
+      RATE_LIMIT_TRUST_PROXY_DEPTH: ${RATE_LIMIT_TRUST_PROXY_DEPTH:-1}
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=mercato-network-${DEPLOY_ENV:-local}-v2"
