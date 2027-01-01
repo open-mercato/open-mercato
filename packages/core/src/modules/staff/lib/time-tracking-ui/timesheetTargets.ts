@@ -87,7 +87,7 @@ export function buildLogTargets(
   return targets
 }
 
-/** `Nordvik — migracja B2B · Mapowanie cen` — one line for a picker or a row header. */
+/** `Nordvik — migracja B2B, Mapowanie cen` — one line for a picker or a row header. */
 export function targetLabel(target: TimesheetLogTarget): string {
-  return target.taskTitle ? `${target.projectName} · ${target.taskTitle}` : target.projectName
+  return target.taskTitle ? `${target.projectName}, ${target.taskTitle}` : target.projectName
 }

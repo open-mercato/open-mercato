@@ -3,7 +3,14 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
-import { calendarSyncSettingsUpdateSchema } from '../../data/validators'
+import {
+  calendarConnectionRunSchema,
+  calendarConnectionUpdateSchema,
+  calendarEventLinkUpdateSchema,
+  calendarExternalEventPromoteSchema,
+  calendarSetupRetrySchema,
+  calendarSyncSettingsUpdateSchema,
+} from '../../data/validators'
 import { CalendarConnection, CalendarSyncSettings } from '../../data/entities'
 import '../connection'
 import '../settings'
@@ -86,6 +93,19 @@ function makeCtx(
       : undefined,
   }
 }
+
+it.each([
+  [calendarConnectionUpdateSchema, { id: CONN_ID, shareEventDetails: true }],
+  [calendarConnectionRunSchema, { id: CONN_ID, mode: 'incremental' }],
+  [calendarSetupRetrySchema, { channelId: CONN_ID }],
+  [calendarSyncSettingsUpdateSchema, { autoCreateEnabled: true, autoCreateExcludedDomains: [], autoCreateMaxAttendees: 20 }],
+  [calendarExternalEventPromoteSchema, { externalEventId: CONN_ID }],
+  [calendarEventLinkUpdateSchema, { interactionId: CONN_ID, connectionId: CONN_ID, pushEnabled: true }],
+])('accepts legacy extra fields and strips them before mutation (%#)', (schema, payload) => {
+  expect(schema.parse({
+    ...payload, clientRequestId: 'legacy', tenantId: CONN_ID, organizationId: CONN_ID, userId: CONN_ID,
+  })).toEqual(payload)
+})
 
 describe('calendarSyncSettingsUpdateSchema', () => {
   it('normalizes and deduplicates domains', () => {

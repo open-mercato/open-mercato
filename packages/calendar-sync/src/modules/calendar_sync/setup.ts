@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isAutomaticSyncAvailable, stableScheduleUuid } from '@open-mercato/core/modules/communication_channels/lib/automatic-sync'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
@@ -96,6 +97,7 @@ async function ensureCalendarSyncSchedules(ctx: {
       description: 'Removes calendar_sync_interaction_statuses rows whose interactions are hard-deleted.',
     })
   } catch (err) {
+    reportTelemetryError(err, { module: 'calendar_sync', code: 'calendar_sync.schedule_registration_failed' })
     logger.warn('Failed to register calendar_sync schedules', {
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,

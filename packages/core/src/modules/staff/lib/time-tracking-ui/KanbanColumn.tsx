@@ -161,7 +161,7 @@ function KanbanColumnImpl({
         />
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="truncate text-sm font-bold uppercase leading-normal text-foreground">
+            <span className="truncate text-sm font-bold leading-normal text-foreground">
               {status.name}
             </span>
             <Badge variant={countBadgeVariant} size="sm" data-testid={`kanban-count-${status.id}`}>

@@ -1,10 +1,10 @@
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { E } from '#generated/entities.ids.generated'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { slugifyTagLabel } from '@open-mercato/shared/lib/utils'
-import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
+import { parseScopedCommandInput, resolveCrudRecordId } from '@open-mercato/shared/lib/api/scoped'
 import { ResourcesResourceTag } from '../data/entities'
 import { resourcesResourceTagCreateSchema, resourcesResourceTagUpdateSchema } from '../data/validators'
 import { createResourcesCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from './openapi'
@@ -42,11 +42,14 @@ const crud = makeCrudRoute({
     tenantField: 'tenantId',
     softDeleteField: null,
   },
+  indexer: { entityType: E.resources.resources_resource_tag },
   list: {
+    entityId: E.resources.resources_resource_tag,
     schema: listSchema,
+    sortFieldMap: { slug: 'slug', label: 'label', createdAt: 'created_at', updatedAt: 'updated_at' },
     fields: ['id', 'slug', 'label', 'color', 'description', 'organization_id', 'tenant_id'],
-    buildFilters: async (query: any) => {
-      const filters: Record<string, any> = {}
+    buildFilters: async (query) => {
+      const filters: Record<string, unknown> = {}
       if (query.search) {
         const pattern = `%${escapeLikePattern(query.search)}%`
         filters.$or = [
@@ -80,11 +83,7 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        try {
-          return resourcesResourceTagUpdateSchema.parse(raw ?? {})
-        } catch {
-          throw new CrudHttpError(400, { error: translate('resources.resources.tags.errors.invalid', 'Invalid tag payload') })
-        }
+        return parseScopedCommandInput(resourcesResourceTagUpdateSchema, raw ?? {}, ctx, translate)
       },
       response: () => ({ ok: true }),
     },
@@ -93,15 +92,7 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
-        const id =
-          parsed?.body?.id ??
-          parsed?.id ??
-          parsed?.query?.id ??
-          (ctx.request ? new URL(ctx.request.url).searchParams.get('id') : null)
-        if (!id) {
-          throw new CrudHttpError(400, { error: translate('resources.resources.tags.errors.required', 'Tag id is required') })
-        }
-        return { id }
+        return { id: z.string().uuid().parse(resolveCrudRecordId(parsed, ctx, translate)) }
       },
       response: () => ({ ok: true }),
     },
@@ -129,7 +120,7 @@ export const openApi = createResourcesCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(tagListItemSchema),
   create: {
-    schema: createInputSchema,
+    schema: createInputSchema.omit({ tenantId: true, organizationId: true }),
     description: 'Creates a tag for resources resources and services.',
   },
   update: {

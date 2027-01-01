@@ -6,13 +6,14 @@
  * both filter through `resolveProjectAccess` before the entry is even loaded. An
  * entry frozen in a closed report is refused by the command with `409`.
  */
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -86,8 +87,8 @@ async function buildContext(
     container,
     auth,
     organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    selectedOrganizationId: resolveTimesheetOrganizationId(scope, auth) ?? null,
+    organizationIds: scope?.filterIds ?? null,
     request: req,
   }
   return { ctx, translate }
@@ -145,6 +146,7 @@ async function handle(req: Request, commandId: string, operation: 'create' | 'de
       requestHeaders: req.headers,
       mutationPayload: input,
     },
+    [], ctx.organizationScope,
   )
   if (!guardResult.ok) {
     return NextResponse.json(guardResult.errorBody ?? { error: 'Operation blocked by guard' }, {
@@ -179,6 +181,7 @@ async function handle(req: Request, commandId: string, operation: 'create' | 'de
     organizationId: scope.organizationId,
   }, { persistent: true, ...organizationEventScope(scope) }).catch((err) => {
     logger.error('staff.timesheets emit time_entry.updated failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_entry_updated_failed' })
   })
 
   const assignment = result as AssignmentResult | undefined
@@ -228,6 +231,7 @@ async function errorResponse(err: unknown, message: string): Promise<Response> {
     )
   }
   logger.error(message, { err })
+  getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.tags_entry_assignments_failed' })
   return NextResponse.json({ error: translate('staff.errors.internal', 'Internal server error') }, { status: 500 })
 }
 

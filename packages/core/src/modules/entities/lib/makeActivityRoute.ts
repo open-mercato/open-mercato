@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -15,8 +16,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('entities').child({ component: 'activity-route' })
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- MikroORM entity class constructor
-type EntityClass = new (...args: any[]) => unknown
+type EntityClass = new (...args: never[]) => unknown
 
 interface ActivityRouteConfig {
   entity: EntityClass
@@ -32,6 +32,7 @@ interface ActivityRouteConfig {
   openApi: {
     resourceName: string
     createDescription: string
+    createSchema?: ZodTypeAny
     updateDescription: string
     deleteDescription: string
   }
@@ -173,6 +174,7 @@ export function makeActivityRoute(config: ActivityRouteConfig) {
           body,
           occurredAt: toIsoString(record['occurred_at'] ?? record['occurredAt']),
           createdAt: toIsoString(record['created_at'] ?? record['createdAt']),
+          updatedAt: toIsoString(record['updated_at'] ?? record['updatedAt']),
           authorUserId,
           organizationId,
           tenantId,
@@ -239,15 +241,16 @@ export function makeActivityRoute(config: ActivityRouteConfig) {
                 : null
           if (userId) userIds.add(userId)
         })
-        if (!userIds.size) return
+        const tenantId = ctx.auth?.tenantId ?? ctx.organizationScope?.tenantId
+        if (!userIds.size || !tenantId) return
         try {
           const em = (ctx.container.resolve('em') as EntityManager).fork()
           const users = await findWithDecryption(
             em,
             User,
-            { id: { $in: Array.from(userIds) } },
+            { id: { $in: Array.from(userIds) }, tenantId, deletedAt: null },
             undefined,
-            { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null },
+            { tenantId, organizationId: ctx.selectedOrganizationId ?? null },
           )
           const map = new Map<string, { name: string | null; email: string | null }>()
           users.forEach((user) => {
@@ -274,6 +277,7 @@ export function makeActivityRoute(config: ActivityRouteConfig) {
             if (!('author_email' in record)) record.author_email = meta.email
           })
         } catch (err) {
+          reportTelemetryError(err, { module: 'entities', code: 'entities.author_lookup_failed' })
           logger.warn('Failed to enrich author metadata', { logPrefix, err })
         }
       },
@@ -295,6 +299,7 @@ export function makeActivityRoute(config: ActivityRouteConfig) {
       tenant_id: z.string().uuid().nullable().optional(),
       created_at: z.string().nullable(),
       updated_at: z.string().nullable().optional(),
+      updatedAt: z.string().nullable().optional(),
     })
     .passthrough()
 
@@ -303,7 +308,7 @@ export function makeActivityRoute(config: ActivityRouteConfig) {
     querySchema: listSchema,
     listResponseSchema: createPagedListResponseSchema(activityListItemSchema),
     create: {
-      schema: createSchema,
+      schema: openApiConfig.createSchema ?? createSchema,
       responseSchema: activityCreateResponseSchema,
       description: openApiConfig.createDescription,
     },

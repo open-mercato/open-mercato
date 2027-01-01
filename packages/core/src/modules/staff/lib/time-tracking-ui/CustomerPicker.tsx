@@ -1,5 +1,8 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
+import { customerReferenceRoutes, type CustomerReferenceKind } from '@open-mercato/core/helpers/customerReferences'
 import * as React from 'react'
 import { Building2, Plus, UserRound } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -19,7 +22,7 @@ import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 
-export type CustomerKind = 'person' | 'company'
+export type CustomerKind = CustomerReferenceKind
 
 /**
  * D-9: the project points at `customers.customer_entities`, the supertype, so a
@@ -78,13 +81,13 @@ function toSelection(row: CustomerRow, kind: CustomerKind): CustomerSelection | 
 }
 
 async function fetchCustomerPage(
-  resource: 'people' | 'companies',
+  kind: CustomerKind,
   params: Record<string, string>,
 ): Promise<CustomerSelection[]> {
-  const kind: CustomerKind = resource === 'people' ? 'person' : 'company'
+  if (isClientModuleEnabled('customers') === false) return []
   const search = new URLSearchParams({ page: '1', pageSize: String(PAGE_SIZE), ...params })
   try {
-    const res = await apiCall<{ items?: CustomerRow[] }>(`/api/customers/${resource}?${search.toString()}`)
+    const res = await apiCall<{ items?: CustomerRow[] }>(customerReferenceRoutes(kind).list(search))
     const items = Array.isArray(res.result?.items) ? res.result.items : []
     return items
       .map((row) => toSelection(row, kind))
@@ -100,16 +103,16 @@ export async function searchCustomers(query: string): Promise<CustomerSelection[
   const trimmed = query.trim()
   const params: Record<string, string> = trimmed.length > 0 ? { search: trimmed } : {}
   const [people, companies] = await Promise.all([
-    fetchCustomerPage('people', params),
-    fetchCustomerPage('companies', params),
+    fetchCustomerPage('person', params),
+    fetchCustomerPage('company', params),
   ])
   return [...companies, ...people]
 }
 
 export async function resolveCustomerById(customerId: string): Promise<CustomerSelection | null> {
   const [people, companies] = await Promise.all([
-    fetchCustomerPage('people', { id: customerId, pageSize: '1' }),
-    fetchCustomerPage('companies', { id: customerId, pageSize: '1' }),
+    fetchCustomerPage('person', { id: customerId, pageSize: '1' }),
+    fetchCustomerPage('company', { id: customerId, pageSize: '1' }),
   ])
   return companies[0] ?? people[0] ?? null
 }
@@ -143,9 +146,8 @@ function NewCustomerDialog({ open, onOpenChange, onCreated }: NewCustomerDialogP
   }, [open])
 
   const submit = React.useCallback(async () => {
-    if (saving) return
+    if (saving || isClientModuleEnabled('customers') === false) return
     const trimmedEmail = email.trim()
-    const resource = kind === 'company' ? 'companies' : 'people'
     const name =
       kind === 'company'
         ? displayName.trim()
@@ -172,7 +174,7 @@ function NewCustomerDialog({ open, onOpenChange, onCreated }: NewCustomerDialogP
     setError(null)
     try {
       const { result } = await createCrud<{ id?: string; entityId?: string }>(
-        `customers/${resource}`,
+        customerReferenceRoutes(kind).resource,
         payload,
         { errorMessage: t('staff.time_tracking.projects.customer.new.error', 'Failed to create the customer.') },
       )
@@ -298,6 +300,7 @@ export type CustomerPickerProps = {
 
 export function CustomerPicker({ value, snapshot, disabled, onChange }: CustomerPickerProps) {
   const t = useT()
+  const customersEnabled = useModuleEnabled('customers') !== false
   const [known, setKnown] = React.useState<Map<string, CustomerSelection>>(() => {
     const initial = new Map<string, CustomerSelection>()
     if (snapshot?.id) initial.set(snapshot.id, snapshot)
@@ -306,16 +309,17 @@ export function CustomerPicker({ value, snapshot, disabled, onChange }: Customer
   const [dialogOpen, setDialogOpen] = React.useState(false)
 
   React.useEffect(() => {
-    if (!value || known.has(value)) return
+    if (!customersEnabled || !value || known.has(value)) return
     let cancelled = false
     void resolveCustomerById(value).then((resolved) => {
       if (cancelled || !resolved) return
       setKnown((prev) => new Map(prev).set(resolved.id, resolved))
     })
     return () => { cancelled = true }
-  }, [value, known])
+  }, [customersEnabled, value, known])
 
   const fetchItems = React.useCallback(async (query: string): Promise<LookupSelectItem[]> => {
+    if (!customersEnabled) return []
     const results = await searchCustomers(query)
     setKnown((prev) => {
       const next = new Map(prev)
@@ -333,7 +337,7 @@ export function CustomerPicker({ value, snapshot, disabled, onChange }: Customer
         ? t('staff.time_tracking.projects.customer.kind.company', 'Company')
         : t('staff.time_tracking.projects.customer.kind.person', 'Sole trader'),
     }))
-  }, [t])
+  }, [customersEnabled, t])
 
   const handleChange = React.useCallback(
     (next: string | null) => {
@@ -360,19 +364,21 @@ export function CustomerPicker({ value, snapshot, disabled, onChange }: Customer
         value={value}
         onChange={handleChange}
         fetchItems={fetchItems}
-        disabled={disabled}
+        disabled={disabled || !customersEnabled}
         defaultOpen={false}
         minQuery={2}
         placeholder={t('staff.time_tracking.projects.customer.placeholder', 'Search customers…')}
         selectedHintLabel={(id) => known.get(id)?.name ?? id}
-        actionSlot={(
+        actionSlot={customersEnabled && !disabled ? (
           <Button type="button" variant="outline" size="sm" onClick={() => setDialogOpen(true)}>
             <Plus className="h-4 w-4" aria-hidden />
             {t('staff.time_tracking.projects.customer.new.trigger', 'New customer')}
           </Button>
-        )}
+        ) : null}
       />
-      <NewCustomerDialog open={dialogOpen} onOpenChange={setDialogOpen} onCreated={handleCreated} />
+      {customersEnabled && !disabled && (
+        <NewCustomerDialog open={dialogOpen} onOpenChange={setDialogOpen} onCreated={handleCreated} />
+      )}
     </div>
   )
 }

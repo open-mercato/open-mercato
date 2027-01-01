@@ -128,12 +128,28 @@ describe('resources without the dictionaries and planner modules', () => {
     expect(fake.created).toContain(ResourcesResourceTag)
   })
 
+  it('leaves existing customer resources untouched even on a seed name match', async () => {
+    registerRegistry(false)
+    const fake = createFakeEm(false)
+    const existing = Object.freeze({ id: RESOURCE_ID, name: 'Meeting Room A' })
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => entity === ResourcesResource ? [existing] : [])
+    await setup.seedExamples!(setupContext(fake.em))
+    const reads = findWithDecryptionMock.mock.calls.filter(([, entity]) => entity === ResourcesResource)
+    expect(reads).toHaveLength(1)
+    expect(reads[0][2]).toMatchObject({ name: { $in: expect.arrayContaining([existing.name]) } })
+    expect(fake.em.persist).not.toHaveBeenCalledWith(existing)
+    expect(fake.em.getReference).not.toHaveBeenCalledWith(ResourcesResource, RESOURCE_ID)
+  })
+
   it('keeps seeding dictionaries when the module is enabled', async () => {
     registerRegistry(true)
     const fake = createFakeEm(true)
     await setup.seedDefaults!(setupContext(fake.em))
     expect(fake.created).toContain(Dictionary)
     expect(fake.created).toContain(DictionaryEntry)
+    for (const key of ['resources.capacity_unit', 'resources.activity-types']) {
+      expect(fake.em.create).toHaveBeenCalledWith(Dictionary, expect.objectContaining({ key }))
+    }
     const createdBeforeExamples = fake.created.length
     await setup.seedExamples!(setupContext(fake.em))
     const dictionariesCreatedByExamples = fake.created.slice(createdBeforeExamples).filter((entity) => entity === Dictionary)

@@ -113,6 +113,7 @@ describe('plannerPrivacyHandler', () => {
     expect(applied.deleted).toBe(1)
     expect(nativeDelete).toHaveBeenCalledWith(PlannerAvailabilityRule, {
       id: { $in: ['rule-1'] },
+      organizationId: orgId,
       subjectType: 'member',
       subjectId: memberId,
       tenantId,

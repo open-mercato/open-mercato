@@ -2,18 +2,18 @@ import { asValue, createContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { getOwnStaffMemberIds, getStaffMembersByUserId } from '../../staffMemberResolver'
+import { getStaffMembersByUserId } from '../../staffMemberResolver'
 import { scopeStaffProjectWidget } from '../dashboardProjectScope'
-import { resolveStaffProjectAccess } from '../listProjectAccess'
+import { MANAGE_PROJECTS_FEATURE } from '../access'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
-jest.mock('../listProjectAccess', () => ({ resolveStaffProjectAccess: jest.fn() }))
-jest.mock('../../staffMemberResolver', () => ({ getOwnStaffMemberIds: jest.fn(), getStaffMembersByUserId: jest.fn() }))
+jest.mock('../../staffMemberResolver', () => ({ getStaffMembersByUserId: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 
-const resolveProjectAccess = jest.mocked(resolveStaffProjectAccess)
+const execute = jest.fn()
+const managers = new Set<string>()
 const loadRows = jest.mocked(findWithDecryption)
 const tenantId = 'tenant'
 const organizationId = 'organization'
@@ -25,20 +25,23 @@ function context(
   decideFeatures: (required: string[], org: string) => boolean = () => true,
 ) {
   const rbacService = {
-    userHasAllFeatures: jest.fn(async (_userId: string, required: string[], scope: { organizationId: string }) => decideFeatures(required, scope.organizationId)),
+    userHasAllFeatures: jest.fn(async (_userId: string, required: string[], scope: { organizationId: string }) =>
+      required.includes(MANAGE_PROJECTS_FEATURE) ? managers.has(scope.organizationId) : decideFeatures(required, scope.organizationId)),
     getGrantedFeatures: jest.fn(async () => []),
   }
   return {
     userId, tenantId, organizationId, organizationIds,
-    em: {} as EntityManager,
+    em: { getConnection: () => ({ execute }) } as unknown as EntityManager,
     container: createContainer().register('rbacService', asValue(rbacService)),
   }
 }
 
 beforeEach(() => {
   jest.clearAllMocks()
-  jest.mocked(getOwnStaffMemberIds).mockResolvedValue(['own-staff'])
-  resolveProjectAccess.mockResolvedValue({ canManageAll: false, projectIds: ['visible-project'], staffMemberId: 'member' })
+  managers.clear()
+  execute.mockResolvedValue([organizationId, otherOrganizationId].map((organization_id) => ({
+    organization_id, member_ids: ['own-staff'], project_ids: ['visible-project'],
+  })))
 })
 
 it.each([
@@ -69,7 +72,7 @@ it('filters mixed-project reports before aggregation', async () => {
 })
 
 it('does not widen the second organization when the actor manages only the first', async () => {
-  resolveProjectAccess.mockResolvedValueOnce({ canManageAll: true, projectIds: [], staffMemberId: null })
+  managers.add(organizationId)
   const entityType = 'staff:staff_time_projects'
   await expect(scopeStaffProjectWidget({ entityType }, context([organizationId, otherOrganizationId]))).resolves.toEqual({
     ok: true,
@@ -78,12 +81,13 @@ it('does not widen the second organization when the actor manages only the first
       params: [organizationId, otherOrganizationId, '{visible-project}'],
     } },
   })
-  expect(resolveProjectAccess).toHaveBeenNthCalledWith(2, expect.anything(), userId, tenantId, otherOrganizationId)
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(execute.mock.calls[0][1].slice(2)).toEqual([tenantId, userId, '{another-organization}'])
   expect(loadRows).not.toHaveBeenCalled()
 })
 
 it('adds an empty scope when a caller has no project memberships', async () => {
-  resolveProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [], staffMemberId: null })
+  execute.mockResolvedValueOnce([])
   const entityType = 'staff:staff_time_projects'
   await expect(scopeStaffProjectWidget({ entityType }, context())).resolves.toEqual({
     ok: true,
@@ -94,7 +98,7 @@ it('adds an empty scope when a caller has no project memberships', async () => {
 
 it('separately scopes entry ownership, active projects and timesheet view in each organization', async () => {
   const thirdOrganizationId = 'yet-another-organization'
-  resolveProjectAccess.mockResolvedValueOnce({ canManageAll: true, projectIds: [], staffMemberId: null })
+  managers.add(organizationId)
   const state = context([organizationId, otherOrganizationId, thirdOrganizationId], (required, org) => {
     if (org === thirdOrganizationId) return false
     if (required.includes('staff.timesheets.manage_all')) return org === organizationId
@@ -107,9 +111,9 @@ it('separately scopes entry ownership, active projects and timesheet view in eac
       params: [organizationId, otherOrganizationId, '{visible-project}', '{own-staff}', '{own-staff}'],
     } },
   })
-  expect(resolveProjectAccess).toHaveBeenCalledTimes(2)
-  expect(getOwnStaffMemberIds).toHaveBeenCalledWith(state.em, userId, tenantId, otherOrganizationId)
-  expect(getOwnStaffMemberIds).not.toHaveBeenCalledWith(state.em, userId, tenantId, thirdOrganizationId)
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(execute.mock.calls[0][1].slice(2)).toEqual([tenantId, userId, '{another-organization}'])
+  expect(state.container.resolve('rbacService').getGrantedFeatures).not.toHaveBeenCalled()
 })
 
 it('limits entry managers without project management to their visible projects and own project-less entries', async () => {
@@ -122,7 +126,7 @@ it('limits entry managers without project management to their visible projects a
 })
 
 it('refuses time-entry self-scope for a caller without a linked staff member', async () => {
-  jest.mocked(getOwnStaffMemberIds).mockResolvedValue([])
+  execute.mockResolvedValueOnce([])
   jest.mocked(getStaffMembersByUserId).mockResolvedValue([])
   const state = context([organizationId], (required) => !required.includes('staff.timesheets.manage_all'))
 
@@ -147,4 +151,15 @@ it('replaces client-supplied staff member filters with server-side ownership for
       params: [organizationId, '{visible-project}', '{own-staff}', '{own-staff}'],
     } },
   })
+})
+
+it('batches active memberships once for all authorized organizations', async () => {
+  const state = context([organizationId, otherOrganizationId])
+  await scopeStaffProjectWidget({ entityType: 'staff:staff_time_projects' }, state)
+  expect(execute).toHaveBeenCalledTimes(1)
+  const [sql, params] = execute.mock.calls[0]
+  expect(sql).toContain('m.tenant_id = s.tenant_id AND m.organization_id = s.organization_id')
+  expect(sql).toContain('m.assigned_end_date >= ?::date')
+  expect(params.slice(2)).toEqual([tenantId, userId, '{another-organization,organization}'])
+  expect(state.container.resolve('rbacService').getGrantedFeatures).not.toHaveBeenCalled()
 })

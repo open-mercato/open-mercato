@@ -1,10 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveRequestContext } from './helpers'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -15,6 +14,8 @@ import {
   PLANNER_DATE_SPECIFIC_MAX_RULES,
   PLANNER_DATE_SPECIFIC_MAX_WINDOWS,
   isDateSpecificReplacementLimitError,
+  dateSpecificBodySchema,
+  resolveDateSet,
   plannerAvailabilityDateSpecificReplaceSchema,
 } from '../data/validators'
 import { zonedDateKey } from '../lib/availabilityTimezone'
@@ -30,38 +31,6 @@ const logger = createLogger('planner').child({ component: 'availability' })
 export const metadata = {
   POST: { requireAuth: true },
 }
-type RequestContext = {
-  ctx: CommandRuntimeContext
-}
-async function resolveRequestContext(req: Request): Promise<RequestContext> {
-  const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(req)
-  const { translate } = await resolveTranslations()
-
-  if (!auth || !auth.tenantId) {
-    throw new CrudHttpError(401, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
-  }
-
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, {
-      error: translate('planner.availability.errors.organizationRequired', 'Organization context is required'),
-    })
-  }
-
-  const ctx: CommandRuntimeContext = {
-    container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
-    request: req,
-  }
-
-  return { ctx }
-}
-
 async function assertNoProtectedDates(
   ctx: CommandRuntimeContext,
   input: z.infer<typeof plannerAvailabilityDateSpecificReplaceSchema>,
@@ -94,10 +63,10 @@ async function assertNoProtectedDates(
   }
 }
 
-export async function POST(req: Request) {
+export async function POST(req: Request, context?: { auth?: AuthContext }) {
+  const { translate } = await resolveTranslations()
   try {
-    const { ctx } = await resolveRequestContext(req)
-    const { translate } = await resolveTranslations()
+    const ctx = await resolveRequestContext(req, context, translate)
     const payload = await req.json().catch(() => ({}))
     const normalized = normalizeDateSpecificPayload(payload)
     let input = parseScopedCommandInput(plannerAvailabilityDateSpecificReplaceSchema, normalized, ctx, translate)
@@ -133,6 +102,7 @@ export async function POST(req: Request) {
     if (!guardResult.ok) return guardResult.response
     if (guardResult.modifiedPayload) {
       input = parseScopedCommandInput(plannerAvailabilityDateSpecificReplaceSchema, {
+        ...input,
         ...guardResult.modifiedPayload,
         subjectId: input.subjectId,
         subjectType: input.subjectType,
@@ -164,7 +134,6 @@ export async function POST(req: Request) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }
-    const { translate } = await resolveTranslations()
     if (err instanceof z.ZodError && isDateSpecificReplacementLimitError(err)) {
       return NextResponse.json(
         {
@@ -181,10 +150,14 @@ export async function POST(req: Request) {
         { status: 400 },
       )
     }
-    logger.error('Date-specific availability replace failed', { err })
+    const invalid = err instanceof z.ZodError
+    if (!invalid) {
+      getTelemetryRuntime()?.reportError(err, { module: 'planner', code: 'planner.availability.date-specific.replace_failed' })
+      logger.error('Date-specific availability replace failed', { err })
+    }
     return NextResponse.json(
       { error: translate('planner.availability.errors.updateDateSpecific', 'Failed to save date-specific availability.') },
-      { status: 400 },
+      { status: invalid ? 400 : 500 },
     )
   }
 }
@@ -198,12 +171,13 @@ export const openApi = {
       description: 'Replaces date-specific availability rules for the subject in a single request.',
       requestBody: {
         contentType: 'application/json',
-        schema: plannerAvailabilityDateSpecificReplaceSchema,
+        schema: dateSpecificBodySchema.partial({ tenantId: true, organizationId: true }).strict(),
       },
       responses: [
         { status: 200, description: 'Date-specific availability updated', schema: z.object({ ok: z.literal(true) }) },
         { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
+        { status: 500, description: 'Unexpected error', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
         {
           status: 409,
@@ -239,19 +213,4 @@ function normalizeDateSpecificPayload(payload: unknown): DateSpecificPayload {
     data.isAvailable = data.kind !== 'unavailability'
   }
   return data
-}
-
-function resolveDateSet(input: { date?: string; dates?: string[] }): Set<string> {
-  const dates = new Set<string>()
-  if (typeof input.date === 'string' && input.date.length > 0) {
-    dates.add(input.date)
-  }
-  if (Array.isArray(input.dates)) {
-    input.dates.forEach((value) => {
-      if (typeof value === 'string' && value.length > 0) {
-        dates.add(value)
-      }
-    })
-  }
-  return dates
 }

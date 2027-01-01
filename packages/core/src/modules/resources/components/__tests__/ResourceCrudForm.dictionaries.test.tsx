@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { render, renderHook, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import type { CrudField, CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 
 const mockUseModuleEnabled = jest.fn()
@@ -65,6 +65,35 @@ beforeEach(() => {
     }
     return { ok: true, result: { items: [] } }
   })
+})
+
+it('preserves the saved type and fieldset during native select synchronization', async () => {
+  mockUseModuleEnabled.mockReturnValue(false)
+  mockApiCall.mockResolvedValue({
+    ok: true,
+    result: { items: [{ id: 'laptop', name: 'Laptop' }, { id: 'room', name: 'Room' }] },
+  })
+  const { result } = renderHook(() => useResourcesResourceFormConfig())
+  const setValue = jest.fn()
+  const setFormValue = jest.fn()
+  function renderType(value: string) {
+    const field = result.current.fields.find(({ id }) => id === 'resourceTypeId')
+    if (!field || field.type !== 'custom') throw new Error('resource type field missing')
+    const Component = field.component
+    return <form><Component id="resourceTypeId" value={value} setValue={setValue} setFormValue={setFormValue} /></form>
+  }
+  const { container, rerender } = render(renderType(''))
+  rerender(renderType('laptop'))
+  await waitFor(() => expect(result.current.resourceTypesLoaded).toBe(true))
+  rerender(renderType('laptop'))
+  expect(screen.getByRole('combobox').textContent).toContain('Laptop')
+  const native = container.querySelector('select')
+  if (!native) throw new Error('native form control missing')
+  expect(setValue).not.toHaveBeenCalled()
+  expect(setFormValue).not.toHaveBeenCalled()
+  fireEvent.change(native, { target: { value: 'room' } })
+  expect(setValue).toHaveBeenCalledWith('room')
+  expect(setFormValue).toHaveBeenCalledWith('customFieldsetCode', 'resources_resource_room')
 })
 
 describe('useResourcesResourceFormConfig capacity unit', () => {

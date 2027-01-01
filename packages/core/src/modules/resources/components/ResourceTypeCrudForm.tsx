@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { normalizeCustomFieldValues } from '@open-mercato/shared/lib/custom-fields/normalize'
@@ -62,6 +63,7 @@ export function ResourceTypeCrudForm({
   deleteVisible,
 }: ResourceTypeCrudFormProps) {
   const t = useT()
+  const dictionariesEnabled = useModuleEnabled('dictionaries')
 
   const appearanceLabels = React.useMemo(() => ({
     colorLabel: t('resources.resourceTypes.form.appearance.colorLabel', 'Color'),
@@ -85,6 +87,7 @@ export function ResourceTypeCrudForm({
       label: t('resources.resourceTypes.form.appearance.label', 'Appearance'),
       type: 'custom',
       component: ({ value, setValue }) => {
+        if (dictionariesEnabled === false) return null
         const current = value && typeof value === 'object' ? (value as { icon?: string | null; color?: string | null }) : {}
         return (
           <AppearanceSelector
@@ -97,12 +100,12 @@ export function ResourceTypeCrudForm({
         )
       },
     },
-  ], [appearanceLabels, t])
+  ], [appearanceLabels, dictionariesEnabled, t])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => [
-    { id: 'details', fields: ['name', 'description', 'appearance'] },
+    { id: 'details', fields: dictionariesEnabled === false ? ['name', 'description'] : ['name', 'description', 'appearance'] },
     { id: 'custom', title: t('entities.customFields.title', 'Custom Attributes'), column: 2, kind: 'customFields' },
-  ], [t])
+  ], [dictionariesEnabled, t])
 
   return (
     <CrudForm<ResourceTypeFormValues>

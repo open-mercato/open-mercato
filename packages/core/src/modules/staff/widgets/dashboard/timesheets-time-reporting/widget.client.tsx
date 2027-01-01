@@ -1,8 +1,11 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
-import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -40,7 +43,12 @@ function formatElapsed(startedAt: string): string {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
 }
 
-const TimeReportingWidget: React.FC<DashboardWidgetComponentProps<TimeReportingSettings>> = ({
+const TimeReportingWidget: React.FC<DashboardWidgetComponentProps<TimeReportingSettings>> = props => {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedTimeReportingWidget key={scopeVersion} {...props} />
+}
+
+const ScopedTimeReportingWidget: React.FC<DashboardWidgetComponentProps<TimeReportingSettings>> = ({
   mode,
   settings = DEFAULT_SETTINGS,
   onSettingsChange,
@@ -260,7 +268,9 @@ const TimeReportingWidget: React.FC<DashboardWidgetComponentProps<TimeReportingS
       }
       await runMutation({
         operation: () =>
-          apiCall(`/api/staff/timesheets/time-entries/${activeEntryId}/timer-stop`, { method: 'POST' }),
+          withScopedApiRequestHeaders(buildOptimisticLockHeader(activeTimer.updatedAt), () =>
+            apiCallOrThrow(`/api/staff/timesheets/time-entries/${activeEntryId}/timer-stop`, { method: 'POST' }),
+          ),
         context: {
           formId: TIMER_WIDGET_MUTATION_CONTEXT_ID,
           staffMemberId,
@@ -271,12 +281,13 @@ const TimeReportingWidget: React.FC<DashboardWidgetComponentProps<TimeReportingS
       })
       await refreshActiveTimer()
     } catch (err) {
+      if (surfaceRecordConflict(err, t)) return
       logger.error('staff.timesheets.timeReporting.stop', { err })
       setError(resolveTimerActionError(err, t('staff.timesheets.widgets.timeReporting.stopError', 'Failed to stop timer')))
     } finally {
       setActionLoading(false)
     }
-  }, [activeEntryId, staffMemberId, runMutation, retryLastMutation, refreshActiveTimer, t])
+  }, [activeEntryId, activeTimer.updatedAt, staffMemberId, runMutation, retryLastMutation, refreshActiveTimer, t])
 
   if (mode === 'settings') {
     return (
@@ -306,7 +317,7 @@ const TimeReportingWidget: React.FC<DashboardWidgetComponentProps<TimeReportingS
     )
   }
 
-  if (projects.length === 0) {
+  if (!timerRunning && projects.length === 0) {
     return (
       <div className="flex h-full items-center justify-center py-8">
         <p className="text-sm text-muted-foreground">

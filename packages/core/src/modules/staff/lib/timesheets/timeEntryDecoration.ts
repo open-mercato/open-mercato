@@ -24,8 +24,10 @@
  */
 
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AwilixContainer } from 'awilix'
+import { localizedStaffNames } from '../time-tracking/localizedNames'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { StaffTeamMember, StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject, StaffTimeTag } from '../../data/entities'
+import { StaffTeamMember, StaffTimeEntry, StaffTimeReportEntry, StaffTimeEntryTag, StaffTimeProject, StaffTimeTag } from '../../data/entities'
 import { DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES, entryAmountExact } from '../time-tracking/cost'
 import { decimalToNumber } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
@@ -47,6 +49,10 @@ export type TimeEntryDecorationScope = {
   container?: Parameters<typeof resolveCurrencyDecimalPlaces>[0]
   /** Called with a decoration failure; the rows themselves are already correct and scoped. */
   onError?: (err: unknown) => void
+}
+
+function isOverlayContainer(container: TimeEntryDecorationScope['container']): container is AwilixContainer {
+  return Boolean(container && 'createScope' in container)
 }
 
 type EntryRow = Record<string, unknown>
@@ -91,6 +97,7 @@ async function loadEntryTags(
   entryIds: string[],
   tenantId: string,
   organizationId: string,
+  container?: AwilixContainer,
 ): Promise<Map<string, TimeEntryTagSummary[]>> {
   const byEntryId = new Map<string, TimeEntryTagSummary[]>()
   if (entryIds.length === 0) return byEntryId
@@ -106,12 +113,13 @@ async function loadEntryTags(
     organizationId,
     deletedAt: null,
   })
+  const labels = await localizedStaffNames({ tenantId, organizationId, container }, 'staff_time_tag', tags.map((tag) => [tag.id, tag.label]))
   const tagById = new Map(tags.map((tag) => [tag.id, tag]))
   for (const assignment of assignments) {
     const tag = tagById.get(assignment.tagId)
     if (!tag) continue
     const list = byEntryId.get(assignment.timeEntryId) ?? []
-    list.push({ id: tag.id, slug: tag.slug, label: tag.label, color: tag.color ?? null })
+    list.push({ id: tag.id, slug: tag.slug, label: labels.get(tag.id) ?? tag.label, color: tag.color ?? null })
     byEntryId.set(assignment.timeEntryId, list)
   }
   return byEntryId
@@ -123,7 +131,7 @@ async function loadEntryTags(
  * MikroORM hands back, so the wire format of `rate_override_amount` is the one the
  * published response schema always documented.
  */
-type EntryMoney = { rateOverrideAmount: string | number | null; rateCurrencyCode: string | null }
+type EntryMoney = { frozen?: StaffTimeReportEntry; rateOverrideAmount: string | number | null; rateCurrencyCode: string | null }
 
 async function loadEntryMoney(
   em: EntityManager,
@@ -138,8 +146,14 @@ async function loadEntryMoney(
     tenantId,
     organizationId,
   })
+  const locked = entries.filter((entry) => entry.lockedReportId)
+  const snapshots = locked.length ? await em.find(StaffTimeReportEntry, {
+    tenantId, organizationId, timeEntryId: { $in: locked.map((entry) => entry.id) },
+  }) : []
+  const byEntryReport = new Map(snapshots.map((row) => [row.timeEntryId + ':' + row.reportId, row]))
   for (const entry of entries) {
     byId.set(entry.id, {
+      frozen: byEntryReport.get(entry.id + ':' + entry.lockedReportId),
       rateOverrideAmount: entry.rateOverrideAmount ?? null,
       rateCurrencyCode: entry.rateCurrencyCode ?? null,
     })
@@ -194,6 +208,7 @@ async function loadStaffMemberNames(
   staffMemberIds: string[],
   tenantId: string,
   organizationId: string,
+  container?: AwilixContainer,
 ): Promise<Map<string, string>> {
   const byId = new Map<string, string>()
   if (staffMemberIds.length === 0) return byId
@@ -210,8 +225,9 @@ async function loadStaffMemberNames(
     undefined,
     scope,
   )
+  const names = await localizedStaffNames({ ...scope, container }, 'staff_team_member', members.map((member) => [member.id, member.displayName]))
   for (const member of members) {
-    const displayName = toNullableString(member.displayName)?.trim()
+    const displayName = toNullableString(names.get(member.id))?.trim()
     if (displayName) byId.set(member.id, displayName)
   }
   return byId
@@ -228,6 +244,7 @@ export async function decorateTimeEntryRows(
   if (rows.length === 0) return
 
   const { tenantId, organizationId, canSeeRates } = scope
+  const overlayContainer = isOverlayContainer(scope.container) ? scope.container : undefined
   let tagsByEntryId = new Map<string, TimeEntryTagSummary[]>()
   let memberNamesById = new Map<string, string>()
   let moneyByEntryId = new Map<string, EntryMoney>()
@@ -247,7 +264,7 @@ export async function decorateTimeEntryRows(
     )
     if (staffMemberIds.length > 0) {
       try {
-        memberNamesById = await loadStaffMemberNames(em, staffMemberIds, tenantId, organizationId)
+        memberNamesById = await loadStaffMemberNames(em, staffMemberIds, tenantId, organizationId, overlayContainer)
       } catch (err) {
         getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entry_member_names_failed' })
         scope.onError?.(err)
@@ -257,7 +274,7 @@ export async function decorateTimeEntryRows(
       const entryIds = rows
         .map((row) => readValue(row, FIELD.id))
         .filter((value): value is string => typeof value === 'string')
-      tagsByEntryId = await loadEntryTags(em, entryIds, tenantId, organizationId)
+      tagsByEntryId = await loadEntryTags(em, entryIds, tenantId, organizationId, overlayContainer)
       if (canSeeRates) {
         moneyByEntryId = await loadEntryMoney(em, entryIds, tenantId, organizationId)
         const projectIds = Array.from(
@@ -326,18 +343,18 @@ export async function decorateTimeEntryRows(
 
     row[FIELD.rateOverrideAmount[0]] = rateOverrideAmount
     row[FIELD.rateCurrencyCode[0]] = rateCurrencyCode
-    const currencyCode = toNullableString(rateCurrencyCode) ?? money?.currencyCode ?? null
+    const currencyCode = stored?.frozen?.frozenCurrencyCode ?? toNullableString(rateCurrencyCode) ?? money?.currencyCode ?? null
     row.currencyCode = currencyCode
     // A non-billable entry has no price at all — `null`, never `0`, which would
     // read as free work rather than work that is out of scope.
-    const cost = entryAmountExact(
+    const cost = lockedReportId ? stored?.frozen?.frozenAmount ?? null : entryAmountExact(
       {
         isBillable,
-        roundedMinutes: roundedMinutes ?? 0,
+        roundedMinutes: roundedMinutes ?? toNullableNumber(row.duration_minutes ?? row.durationMinutes) ?? 0,
         rateOverrideAmount,
       },
       { hourlyRate: money?.hourlyRate ?? null },
-      null,
+      tenantId && organizationId ? { tenantId, organizationId } : null,
       (currencyCode ? decimalPlacesByCurrency[currencyCode] : undefined) ?? DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES,
     )
     row.cost = cost === null ? null : decimalToNumber(cost)

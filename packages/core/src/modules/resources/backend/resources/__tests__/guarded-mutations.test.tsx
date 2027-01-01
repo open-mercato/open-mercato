@@ -8,6 +8,10 @@ import ResourcesResourcesPage from '../resources/page'
 import ResourcesResourceDetailPage from '../resources/[id]/page'
 
 const mockPush = jest.fn()
+const mockSurfaceRecordConflict = jest.fn()
+jest.mock('@open-mercato/ui/backend/conflicts', () => ({
+  surfaceRecordConflict: (...args: unknown[]) => mockSurfaceRecordConflict(...args),
+}))
 const mockReplace = jest.fn()
 const mockRefresh = jest.fn()
 let mockSearchParams = new URLSearchParams()
@@ -372,6 +376,7 @@ it('wraps resource list deletes in the guarded mutation path', async () => {
   fireEvent.click(await screen.findByTestId('row-action-delete'))
 
   await waitFor(() => {
+    expect(mockApiCall.mock.calls.filter(([url]) => url.startsWith('/api/resources/resources?')).length).toBeGreaterThan(1)
     expect(mockDeleteCrud).toHaveBeenCalledWith('resources/resources', 'resource-1', expect.any(Object))
   })
   expect(mockRunMutation).toHaveBeenCalledWith(expect.objectContaining({
@@ -406,6 +411,7 @@ it('wraps resource type list deletes in the guarded mutation path', async () => 
 
 it('wraps resource detail tag writes and delete in the guarded mutation path', async () => {
   render(<ResourcesResourceDetailPage params={{ id: 'resource-1' }} />)
+  await screen.findByRole('heading', { name: 'Room 1' })
 
   fireEvent.click(await screen.findByTestId('create-tag'))
   fireEvent.click(await screen.findByTestId('save-tags'))
@@ -429,7 +435,9 @@ it('wraps resource detail tag writes and delete in the guarded mutation path', a
 
 it('wraps resource availability ruleset updates in the guarded mutation path', async () => {
   render(<ResourcesResourceDetailPage params={{ id: 'resource-1' }} />)
+  await screen.findByRole('heading', { name: 'Room 1' })
 
+  mockUpdateCrud.mockResolvedValue({ result: { updatedAt: '2026-06-19T10:01:00.000Z' } })
   fireEvent.click(await screen.findByRole('tab', { name: 'Availability' }))
   fireEvent.click(await screen.findByTestId('change-ruleset'))
 
@@ -453,10 +461,23 @@ it('wraps resource availability ruleset updates in the guarded mutation path', a
       availabilityRuleSetId: 'ruleset-2',
     }),
   }))
+  fireEvent.click(await screen.findByTestId('change-ruleset'))
+  await waitFor(() => {
+    expect(mockWithScopedApiRequestHeaders).toHaveBeenLastCalledWith({
+      'x-om-ext-optimistic-lock-expected-updated-at': '2026-06-19T10:01:00.000Z',
+    }, expect.any(Function))
+  })
+  fireEvent.click(screen.getByRole('tab', { name: 'Details' }))
+  fireEvent.click(await screen.findByTestId('detail-delete'))
+  await waitFor(() => expect(mockDeleteCrud).toHaveBeenCalled())
+  expect(mockWithScopedApiRequestHeaders).toHaveBeenLastCalledWith({
+    'x-om-ext-optimistic-lock-expected-updated-at': '2026-06-19T10:01:00.000Z',
+  }, expect.any(Function))
 })
 
 it('wraps resource notes and activities adapter writes in the guarded mutation path', async () => {
   render(<ResourcesResourceDetailPage params={{ id: 'resource-1' }} />)
+  await screen.findByRole('heading', { name: 'Room 1' })
 
   fireEvent.click(await screen.findByTestId('note-create'))
   fireEvent.click(await screen.findByTestId('note-update'))
@@ -477,4 +498,13 @@ it('wraps resource notes and activities adapter writes in the guarded mutation p
       }))
     }
   })
+})
+
+it.each([ResourcesResourcesPage, ResourcesResourceTypesPage])('surfaces stale list deletes', async (ListPage) => {
+  const conflict = { status: 409 }
+  mockDeleteCrud.mockRejectedValueOnce(conflict)
+  mockSurfaceRecordConflict.mockReturnValueOnce(true)
+  render(<ListPage />)
+  fireEvent.click(await screen.findByTestId('row-action-delete'))
+  await waitFor(() => expect(mockSurfaceRecordConflict).toHaveBeenCalledWith(conflict, expect.any(Function)))
 })

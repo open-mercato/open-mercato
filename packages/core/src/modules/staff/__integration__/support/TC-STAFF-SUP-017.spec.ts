@@ -10,6 +10,7 @@
  * "Ticket files" through `staff.support_ticket.activity_recorded`, without a reload.
  */
 import { expect, test } from '@playwright/test'
+import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { portalCookieHeaders } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import {
@@ -17,6 +18,8 @@ import {
   PORTAL_MANAGE,
   PORTAL_VIEW,
   adminToken,
+  addProjectMember,
+  createStaffPerson,
   createCategory,
   createPortalCustomer,
   createProject,
@@ -34,6 +37,8 @@ import {
   listTaskAttachments,
 } from './backofficeFixtures'
 
+export const integrationMeta = { dependsOnModules: ['events'] }
+
 async function uploadAsCustomer(
   request: import('@playwright/test').APIRequestContext,
   customer: PortalCustomer,
@@ -49,6 +54,35 @@ async function uploadAsCustomer(
 }
 
 test.describe('TC-STAFF-SUP-017: drawer upload shared with the customer', () => {
+  test('project membership controls listing and downloading a customer upload', async ({ request }) => {
+    test.setTimeout(180_000)
+    const cleanup = new Cleanup()
+    try {
+      const admin = await adminToken(request)
+      const project = await createProject(request, admin, cleanup, 'file-scope')
+      const category = await createCategory(request, admin, cleanup, 'file-scope')
+      await createRoutingRule(request, admin, cleanup, { categoryValue: category.value, timeProjectId: project.id })
+      const customer = await createPortalCustomer(request, admin, cleanup, {
+        features: [PORTAL_VIEW, PORTAL_MANAGE], label: 'file-scope',
+      })
+      const employee = await createStaffPerson(request, admin, cleanup, 'file-scope')
+      const ticket = await fileTicket(request, customer, { categoryValue: category.value })
+      cleanup.add(() => deleteTask(request, admin, ticket.id))
+      cleanup.add(() => deleteTaskAttachments(request, admin, ticket.id))
+      await uploadAsCustomer(request, customer, ticket.id, 'receipt.txt')
+      const [file] = await listTaskAttachments(request, admin, ticket.id)
+      expect(file).toBeDefined()
+      const download = () => apiRequest(request, 'GET', '/api/attachments/file/' + file.id, { token: employee.token })
+      expect(await listTaskAttachments(request, employee.token, ticket.id)).toEqual([])
+      expect([403, 404]).toContain((await download()).status())
+      await addProjectMember(request, admin, project.id, employee.staffMemberId)
+      expect(await listTaskAttachments(request, employee.token, ticket.id)).toEqual([expect.objectContaining({ id: file.id })])
+      expect((await download()).status()).toBe(200)
+    } finally {
+      await cleanup.run()
+    }
+  })
+
   test('only a file uploaded with "Share with customer" reaches the portal', async ({ page, request }) => {
     test.setTimeout(180_000)
     const cleanup = new Cleanup()

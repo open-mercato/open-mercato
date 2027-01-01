@@ -1,5 +1,5 @@
+import { activeAssignmentBounds } from '../time-tracking/projectAssignment'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { StaffTimeProject, StaffTimeProjectMember } from '../../data/entities'
 import {
   addUtcDays,
   getFirstDayOfMonthUtc,
@@ -15,6 +15,7 @@ export type KpiScope = {
   em: EntityManager
   organizationId: string
   tenantId: string
+  assignmentGraceDays?: number | null
   now?: Date
 }
 
@@ -40,30 +41,40 @@ export type ProjectKpisCollabResult = {
   myHoursMonth: KpiDelta
 }
 
+async function countProjects(scope: KpiScope, now: Date, memberId?: string) {
+  const { latestStart, earliestEnd } = activeAssignmentBounds(now, scope.assignmentGraceDays)
+  const rows = await scope.em.getConnection().execute(`
+    SELECT COUNT(*) AS total,
+      COUNT(*) FILTER (WHERE p.status = 'active') AS active,
+      COUNT(*) FILTER (WHERE p.status = 'on_hold') AS on_hold,
+      COUNT(*) FILTER (WHERE p.status = 'completed') AS completed
+    FROM staff_time_projects p
+    WHERE p.tenant_id = ? AND p.organization_id = ? AND p.deleted_at IS NULL
+      ${memberId ? `AND EXISTS (
+        SELECT 1 FROM staff_time_project_members m
+        WHERE m.time_project_id = p.id AND m.tenant_id = p.tenant_id AND m.organization_id = p.organization_id
+          AND m.staff_member_id = ? AND m.status = 'active' AND m.deleted_at IS NULL
+          AND m.assigned_start_date <= ?::date AND (m.assigned_end_date IS NULL OR m.assigned_end_date >= ?::date)
+      )` : ''}
+  `, [scope.tenantId, scope.organizationId,
+    ...(memberId ? [memberId, toDateOnlyString(latestStart), toDateOnlyString(earliestEnd)] : []),
+  ]) as Array<Record<string, number | string>>
+  const row = rows[0]
+  return {
+    total: Number(row?.total ?? 0),
+    active: Number(row?.active ?? 0),
+    onHold: Number(row?.on_hold ?? 0),
+    completed: Number(row?.completed ?? 0),
+  }
+}
+
 export async function computePmProjectsKpis(
   scope: KpiScope & { callerStaffMemberId?: string | null },
 ): Promise<ProjectKpisPmResult> {
   const em = scope.em.fork()
   const now = scope.now ?? new Date()
 
-  const projects = await em.find(StaffTimeProject, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    deletedAt: null,
-  })
-
-  const totals = {
-    total: projects.length,
-    active: 0,
-    onHold: 0,
-    completed: 0,
-  }
-  for (const p of projects) {
-    if (p.status === 'active') totals.active += 1
-    else if (p.status === 'on_hold') totals.onHold += 1
-    else if (p.status === 'completed') totals.completed += 1
-  }
-
+  const totals = await countProjects({ ...scope, em }, now)
   const monthStart = getFirstDayOfMonthUtc(now)
   const nextMonthStart = getFirstDayOfNextMonthUtc(now)
   const prevMonthStart = getFirstDayOfMonthUtc(addUtcDays(monthStart, -1))
@@ -170,20 +181,10 @@ export async function computePmProjectsKpis(
   )) as Array<{ count: string | number }>
   const teamCount = teamRows.length ? Number(teamRows[0].count) : 0
 
-  const assignedToMe = { total: 0, active: 0 }
-  if (scope.callerStaffMemberId) {
-    const memberships = await em.find(StaffTimeProjectMember, {
-      staffMemberId: scope.callerStaffMemberId,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      status: 'active',
-      deletedAt: null,
-    })
-    const assignedProjectIds = memberships.map((m) => m.timeProjectId)
-    const assignedProjects = projects.filter((p) => assignedProjectIds.includes(p.id))
-    assignedToMe.total = assignedProjects.length
-    assignedToMe.active = assignedProjects.filter((p) => p.status === 'active').length
-  }
+  const personal = scope.callerStaffMemberId
+    ? await countProjects({ ...scope, em }, now, scope.callerStaffMemberId)
+    : { total: 0, active: 0 }
+  const assignedToMe = { total: personal.total, active: personal.active }
 
   return {
     role: 'pm',
@@ -209,27 +210,8 @@ export async function computeCollabProjectsKpis(
   const em = scope.em.fork()
   const now = scope.now ?? new Date()
 
-  const memberships = await em.find(StaffTimeProjectMember, {
-    staffMemberId: scope.staffMemberId,
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    status: 'active',
-    deletedAt: null,
-  })
-
-  const projectIds = memberships.map((m) => m.timeProjectId)
-  const myProjects = { total: projectIds.length, active: 0 }
-
-  if (projectIds.length > 0) {
-    const projects = await em.find(StaffTimeProject, {
-      id: { $in: projectIds },
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      status: 'active',
-      deletedAt: null,
-    })
-    myProjects.active = projects.length
-  }
+  const { total, active } = await countProjects({ ...scope, em }, now, scope.staffMemberId)
+  const myProjects = { total, active }
 
   const weekMonday = getMondayUtc(now)
   const nextMonday = addUtcDays(weekMonday, 7)
@@ -244,12 +226,12 @@ export async function computeCollabProjectsKpis(
       SELECT bucket, COALESCE(SUM(duration_minutes), 0)::bigint AS total_minutes
       FROM (
         SELECT
-          CASE
-            WHEN date >= ?::date AND date < ?::date THEN 'week_current'
-            WHEN date >= ?::date AND date < ?::date THEN 'week_previous'
-            WHEN date >= ?::date AND date < ?::date THEN 'month_current'
-            WHEN date >= ?::date AND date < ?::date THEN 'month_previous'
-          END AS bucket,
+          unnest(ARRAY[
+            CASE WHEN date >= ?::date AND date < ?::date THEN 'week_current' END,
+            CASE WHEN date >= ?::date AND date < ?::date THEN 'week_previous' END,
+            CASE WHEN date >= ?::date AND date < ?::date THEN 'month_current' END,
+            CASE WHEN date >= ?::date AND date < ?::date THEN 'month_previous' END
+          ]) AS bucket,
           duration_minutes
         FROM staff_time_entries
         WHERE organization_id = ?

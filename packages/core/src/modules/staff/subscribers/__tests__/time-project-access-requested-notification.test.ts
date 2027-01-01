@@ -104,12 +104,12 @@ describe('staff time project access requested notification subscriber', () => {
     await expect(handle(basePayload, ctx)).resolves.toBeUndefined()
   })
 
-  it('swallows a notification service failure instead of failing the subscriber', async () => {
+  it('rethrows a delivery failure so the persistent subscriber retries', async () => {
     createForFeature.mockImplementation(async () => {
       throw new Error('[internal] notification service down')
     })
 
-    await expect(handle(basePayload, ctx)).resolves.toBeUndefined()
+    await expect(handle(basePayload, ctx)).rejects.toThrow('notification service down')
   })
 
   it('ignores a payload without a tenant or requester', async () => {

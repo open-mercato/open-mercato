@@ -5,6 +5,7 @@
 // only that author (or a `staff.timesheets.manage_all` holder) may rewrite or
 // remove what they wrote. Delete is soft, so the row — and the undo payload that
 // points at it — survives.
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { AwilixContainer } from 'awilix'
 
 const mockEmitCrudSideEffects = jest.fn()
@@ -182,7 +183,11 @@ function ctxFor(
         if (name === 'em') return em
         if (name === 'dataEngine') return { markOrmEntityChange: jest.fn() }
         if (name === 'rbacService') {
-          return { getGrantedFeatures: jest.fn(async () => options.grantedFeatures ?? []) }
+          return {
+            getGrantedFeatures: jest.fn(async () => options.grantedFeatures ?? []),
+            userHasAllFeatures: jest.fn(async (_userId: string, required: string[]) =>
+              authorizeFeatures(required, { grantedFeatures: options.grantedFeatures ?? [] })),
+          }
         }
         throw new Error(`[internal] unexpected resolve ${name}`)
       },
@@ -323,6 +328,10 @@ describe(UPDATE_ID, () => {
     })) as { payload?: Record<string, unknown> } | null
 
     await command.undo?.({ logEntry, ctx })
+    const { emitCrudUndoSideEffects } = await import('@open-mercato/shared/lib/commands/helpers')
+    const { events, entity, identifiers } = jest.mocked(emitCrudUndoSideEffects).mock.calls[0][0]
+    const payload = events?.buildPayload?.({ entity, identifiers, action: 'updated' } as never)
+    expect(payload).toMatchObject({ portalVisible: false })
 
     expect(tables.comments[0].body).toBe('Klient prosi o rabaty od ceny netto.')
   })

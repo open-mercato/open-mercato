@@ -1,5 +1,6 @@
 "use client"
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import * as React from 'react'
 import { z } from 'zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -137,7 +138,7 @@ export type TimeEntryDialogProps = {
   entryId?: string | null
   /** Seed values for a new entry: a stopped timer, a grid cell, a board card. */
   defaults?: TimeEntryDialogDefaults
-  /** Sub-title line, e.g. "Created from a stopped timer · 01:14:02". */
+  /** Sub-title line, e.g. "Created from a stopped timer, 01:14:02". */
   headerHint?: string | null
   /** Fired after every successful write, including "save and add another". */
   onSaved?: (result: { id: string | null; keptOpen: boolean }) => void
@@ -192,6 +193,7 @@ function readSettings(payload: unknown): SettingsPayload {
  * code is not configured.
  */
 async function loadConfiguredCurrencyDecimalPlaces(code: string): Promise<number | null> {
+  if (isClientModuleEnabled('currencies') === false) return null
   const call = await apiCall<{ items?: Array<{ code?: unknown; decimalPlaces?: unknown }> }>(
     `/api/currencies/currencies?code=${encodeURIComponent(code)}&pageSize=1`,
     { headers: { 'x-om-forbidden-redirect': '0' } },
@@ -361,7 +363,7 @@ function readErrorCode(error: unknown): string | null {
 function DefaultTimeEntryDialog({
   open,
   onOpenChange,
-  entryId,
+  entryId: requestedEntryId,
   defaults,
   headerHint,
   onSaved,
@@ -376,6 +378,9 @@ function DefaultTimeEntryDialog({
   const queryClient = useQueryClient()
   const canSeeMoney = hasFeature(payload?.grantedFeatures, RATES_FEATURE)
   const canViewReports = hasFeature(payload?.grantedFeatures, 'staff.timesheets.reports.view')
+  const [chainedFrom, setChainedFrom] = React.useState<string | null>(null)
+  React.useEffect(() => { if (!open) setChainedFrom(null) }, [open])
+  const entryId = chainedFrom && chainedFrom === requestedEntryId ? null : requestedEntryId
   const isEdit = typeof entryId === 'string' && entryId.length > 0
 
   const [taskId, setTaskId] = React.useState<string | null>(null)
@@ -624,6 +629,8 @@ function DefaultTimeEntryDialog({
   const entryQuery = useQuery<TimeEntryRecord | null>({
     queryKey: [...DIALOG_QUERY_ROOT, 'entry', `scope:${scopeVersion}`, entryId ?? 'new'],
     enabled: open && isEdit,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     staleTime: 0,
     queryFn: async () => {
       // `ids`, not `id`: the list schema declares the plural and is `.passthrough()`,
@@ -858,6 +865,7 @@ function DefaultTimeEntryDialog({
     const params = new URLSearchParams({
       date,
       startedAt: startClock,
+      timezoneOffset: String(new Date(`${date}T${startClock}`).getTimezoneOffset()),
       durationMinutes: String(durationMinutes),
     })
     if (parseClock(endClock) !== null) params.set('endedAt', endClock)
@@ -1415,6 +1423,7 @@ function DefaultTimeEntryDialog({
           const chain = settings.defaults.chainStartFromPreviousEnd
           const nextDate = interval.crossesMidnight && midnightEndDate ? midnightEndDate : date
           const nextStart = chain ? endClock || null : null
+          if (entryId) setChainedFrom(entryId)
           seedKeyRef.current = 'create'
           setDescription('')
           setDate(nextDate)
@@ -1810,7 +1819,7 @@ function DefaultTimeEntryDialog({
             <AlertDescription>
               {t(
                 'staff.time_tracking.entryDialog.overlap.body',
-                '{start} – {end} · „{task}” · {project} ({duration}). Overlapping is allowed — if it is intentional, just save.',
+                '{start} – {end}, „{task}”, {project} ({duration}). Overlapping is allowed — if it is intentional, just save.',
                 {
                   start: overlap.startText,
                   end: overlap.endText,

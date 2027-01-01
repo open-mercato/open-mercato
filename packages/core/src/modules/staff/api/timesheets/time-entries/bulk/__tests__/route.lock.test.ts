@@ -347,7 +347,7 @@ describe('POST /api/staff/timesheets/time-entries/bulk lock gate (T4.2 / TC-TT-0
     const parentReadIndex = reads.findIndex((read) => read.where.staffMemberId === STAFF_MEMBER_ID)
     const segmentReadIndex = reads.findIndex((read) => 'timeEntryId' in read.where)
     expect(parentReadIndex).toBeGreaterThanOrEqual(0)
-    expect(reads[parentReadIndex].options).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } })
+    expect(reads[parentReadIndex].options).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } })
     expect(reads[parentReadIndex].where).toMatchObject({ deletedAt: null })
     expect(segmentReadIndex).toBeGreaterThan(parentReadIndex)
     expect(existing.deletedAt).toBeInstanceOf(Date)

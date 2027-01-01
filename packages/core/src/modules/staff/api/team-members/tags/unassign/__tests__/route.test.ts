@@ -8,6 +8,7 @@ const mockRunStaffMutationGuards = jest.fn()
 const mockRunStaffMutationGuardAfterSuccess = jest.fn()
 
 const mockContainer = {
+  dispose: jest.fn(),
   resolve: jest.fn((token: string) => {
     if (token === 'commandBus') return { execute: mockExecute }
     return undefined

@@ -1,10 +1,11 @@
+import { readSearchParamsRecord, runTimesheetInterceptors } from '../../_shared/withTimesheetInterceptors'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -83,10 +84,18 @@ export async function GET(req: Request): Promise<Response> {
     if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth)
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, { error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.') })
     }
+    const interceptors = await runTimesheetInterceptors({
+      request: req,
+      method: 'GET',
+      scope: { container, userId: auth.sub, tenantId, organizationId },
+      query: readSearchParamsRecord(req.url),
+    })
+    if (!interceptors.ok) return interceptors.response
+    const { session } = interceptors
     const supportScope = { tenantId, organizationId }
     const em = (container.resolve('em') as EntityManager).fork()
     const [categories, rules] = await Promise.all([
@@ -165,7 +174,7 @@ export async function GET(req: Request): Promise<Response> {
       }
     })
 
-    return NextResponse.json({
+    return session.respond(200, {
       fallback: fallbackRule
         ? { ruleId: fallbackRule.id, project: describeProject(fallbackRule.timeProjectId), updatedAt: ruleVersion(fallbackRule) }
         : null,

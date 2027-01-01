@@ -246,7 +246,7 @@ describe('time tracking settings page', () => {
     renderPage()
 
     await waitFor(() => expect(screen.getByTestId('rounding-examples')).toBeInTheDocument())
-    expect(examples()).toBe('1:02 → 1:15 · 1:16 → 1:30 · 0:03 → 0:15 · 2:00 → 2:00')
+    expect(examples()).toBe('1:02 → 1:15, 1:16 → 1:30, 0:03 → 0:15, 2:00 → 2:00')
   })
 
   it('recomputes the examples live when the unit changes, before anything is saved', async () => {
@@ -255,7 +255,7 @@ describe('time tracking settings page', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: '5 min' }))
 
-    await waitFor(() => expect(examples()).toBe('1:02 → 1:05 · 1:16 → 1:20 · 0:03 → 0:05 · 2:00 → 2:00'))
+    await waitFor(() => expect(examples()).toBe('1:02 → 1:05, 1:16 → 1:20, 0:03 → 0:05, 2:00 → 2:00'))
     expect(putBodies).toHaveLength(0)
   })
 
@@ -265,7 +265,7 @@ describe('time tracking settings page', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'To nearest' }))
 
-    await waitFor(() => expect(examples()).toBe('1:02 → 1:00 · 1:16 → 1:15 · 0:03 → 0:00 · 2:00 → 2:00'))
+    await waitFor(() => expect(examples()).toBe('1:02 → 1:00, 1:16 → 1:15, 0:03 → 0:00, 2:00 → 2:00'))
   })
 
   it('shows the 90 day impact for the candidate rule', async () => {

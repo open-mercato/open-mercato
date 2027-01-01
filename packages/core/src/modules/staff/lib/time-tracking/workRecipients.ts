@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { NotificationTypeDefinition } from '@open-mercato/shared/modules/notifications/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -155,21 +156,22 @@ export async function notifyProjectWork(
   scope: ProjectAssignmentScope,
   options: NotifyProjectWorkOptions,
 ): Promise<NotifyProjectWorkResult> {
-  const notificationService = resolveNotificationService(container)
   const context = { tenantId: scope.tenantId, organizationId: scope.organizationId }
   const { typeDef, recipients, build } = options
-  if (recipients.step === 4) {
-    const created = await notificationService.createForFeature(
-      {
-        ...buildFeatureNotificationFromType(typeDef, { ...build, requiredFeature: PROJECT_MANAGERS_FEATURE }),
-        restrictRecipientsToOrganization: true,
-      },
-      context,
-    )
-    return { step: 4, notifiedCount: created.length }
-  }
-  if (recipients.userIds.length === 0) return { step: recipients.step, notifiedCount: 0 }
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('notifications')) return { step: recipients.step, notifiedCount: 0 }
+  if (recipients.step !== 4 && recipients.userIds.length === 0) return { step: recipients.step, notifiedCount: 0 }
   try {
+    const notificationService = resolveNotificationService(container)
+    if (recipients.step === 4) {
+      const created = await notificationService.createForFeature(
+        {
+          ...buildFeatureNotificationFromType(typeDef, { ...build, requiredFeature: PROJECT_MANAGERS_FEATURE }),
+          restrictRecipientsToOrganization: true,
+        },
+        context,
+      )
+      return { step: 4, notifiedCount: created.length }
+    }
     const created = await notificationService.createBatch(
       buildBatchNotificationFromType(typeDef, { ...build, recipientUserIds: recipients.userIds }),
       context,

@@ -73,6 +73,25 @@ describe('StaffLeaveRequestDetailPage stale decision', () => {
     expect(mockFlash).not.toHaveBeenCalledWith(expect.any(String), 'success')
   })
 
+  it('locks both buttons during the request and preserves the decision draft on conflict', async () => {
+    mockReadApiResultOrThrow.mockResolvedValueOnce({ items: [buildRecord('pending')] } as never)
+    let reject!: (err: Error) => void
+    mockApiCallOrThrow.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+
+    render(<StaffLeaveRequestDetailPage params={{ id: REQUEST_ID }} />)
+    const approve = await screen.findByRole('button', { name: 'Approve' }) as HTMLButtonElement
+    const decline = screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement
+    const comment = screen.getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.change(comment, { target: { value: 'Save this draft' } })
+    fireEvent.click(approve)
+    expect(approve.disabled).toBe(true)
+    expect(decline.disabled).toBe(true)
+    reject(Object.assign(new Error('Conflict'), { status: 409 }))
+    await waitFor(() => expect(approve.disabled).toBe(false))
+    expect(comment.value).toBe('Save this draft')
+    expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(1)
+  })
+
   it('reloads the record after a successful decision', async () => {
     mockReadApiResultOrThrow
       .mockResolvedValueOnce({ items: [buildRecord('pending')] } as never)

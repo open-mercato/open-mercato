@@ -1,3 +1,4 @@
+import { staffListScope } from './helpers'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
@@ -148,14 +149,15 @@ const crud = makeCrudRoute({
         if (teamId) teamIds.add(teamId)
       })
       const em = (ctx.container.resolve('em') as EntityManager).fork()
+      const { where, decryption } = staffListScope(ctx)
       const roleById = new Map<string, string>()
       if (roleIds.size) {
         const roles = await findWithDecryption(
           em,
           StaffTeamRole,
-          { id: { $in: Array.from(roleIds) } },
+          { id: { $in: Array.from(roleIds) }, ...where },
           undefined,
-          { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null },
+          decryption,
         )
         roles.forEach((role) => {
           roleById.set(role.id, role.name)
@@ -166,9 +168,9 @@ const crud = makeCrudRoute({
         const users = await findWithDecryption(
           em,
           User,
-          { id: { $in: Array.from(userIds) }, deletedAt: null },
+          { id: { $in: Array.from(userIds) }, tenantId: where.tenantId, deletedAt: null },
           undefined,
-          { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null },
+          decryption,
         )
         users.forEach((user) => {
           userById.set(user.id, { id: user.id, email: user.email ?? null })
@@ -179,9 +181,9 @@ const crud = makeCrudRoute({
         const teams = await findWithDecryption(
           em,
           StaffTeam,
-          { id: { $in: Array.from(teamIds) }, deletedAt: null },
+          { id: { $in: Array.from(teamIds) }, ...where },
           undefined,
-          { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null },
+          decryption,
         )
         teams.forEach((team) => {
           teamById.set(team.id, { id: team.id, name: team.name })
@@ -288,7 +290,7 @@ export const openApi = createStaffCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(teamMemberListItemSchema),
   create: {
-    schema: staffTeamMemberCreateSchema,
+    schema: staffTeamMemberCreateSchema.omit({ tenantId: true, organizationId: true }),
     description: 'Creates a team member for staff assignments.',
   },
   update: {

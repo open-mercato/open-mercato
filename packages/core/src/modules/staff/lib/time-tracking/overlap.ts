@@ -66,7 +66,11 @@ function toAbsoluteSpan(span: OverlapSpan): { start: number; end: number } | nul
   if (startOfDay === null) return null
   const duration = derived.durationMinutes
   if (duration === null || duration <= 0) return null
-  const start = epochDay * MINUTES_PER_DAY + startOfDay
+  // With an end clock alone, the specified date belongs to the end of the span.
+  const endOfDay = parseClock(span.end)
+  const start = epochDay * MINUTES_PER_DAY + (
+    parseClock(span.start) === null && endOfDay !== null ? endOfDay - duration : startOfDay
+  )
   return { start, end: start + duration }
 }
 

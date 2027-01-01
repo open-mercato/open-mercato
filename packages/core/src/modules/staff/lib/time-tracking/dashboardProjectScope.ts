@@ -2,9 +2,10 @@ import type { InterceptorBeforeResult, InterceptorContext } from '@open-mercato/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import { analyticsConfig } from '../../analytics'
-import { getOwnStaffMemberIds, getStaffMembersByUserId } from '../staffMemberResolver'
+import { getStaffMembersByUserId } from '../staffMemberResolver'
 import { resolveFeatureAccess } from './featureAccess'
-import { resolveStaffProjectAccess } from './listProjectAccess'
+import { MANAGE_PROJECTS_FEATURE } from './access'
+import { activeAssignmentBounds, resolveAssignmentGraceDaysFromContainer } from './projectAssignment'
 
 type OrganizationScopedRow = { organization_id: string; tenant_id: string; deleted_at: Date | null }
 type ProjectDatabase = {
@@ -23,6 +24,37 @@ const scopedWidgetFilters = new Map([
 
 function toUuidArray(ids: readonly string[]): string {
   return `{${[...new Set(ids)].sort((left, right) => left.localeCompare(right)).join(',')}}`
+}
+
+type WidgetMemberships = {
+  organization_id: string
+  member_ids: string[]
+  project_ids: string[] | null
+}
+
+/** One ID-only lookup across the already authorized organizations. The left
+ * join keeps the caller's project-less entries visible without an assignment. */
+async function loadWidgetMemberships(context: InterceptorContext, organizationIds: string[]) {
+  const { em, container, userId, tenantId } = context
+  if (!organizationIds.length || !tenantId || !userId || context.auth?.isApiKey || userId.startsWith('api_key:')) {
+    return new Map<string, WidgetMemberships>()
+  }
+  const { latestStart, earliestEnd } = activeAssignmentBounds(
+    new Date(), await resolveAssignmentGraceDaysFromContainer(container, tenantId),
+  )
+  const rows = await em.getConnection().execute(`
+    SELECT s.organization_id, array_agg(DISTINCT s.id) AS member_ids,
+      array_agg(DISTINCT m.time_project_id) FILTER (WHERE m.time_project_id IS NOT NULL) AS project_ids
+    FROM staff_team_members s
+    LEFT JOIN staff_time_project_members m
+      ON m.staff_member_id = s.id AND m.tenant_id = s.tenant_id AND m.organization_id = s.organization_id
+      AND m.status = 'active' AND m.deleted_at IS NULL
+      AND m.assigned_start_date <= ?::date AND (m.assigned_end_date IS NULL OR m.assigned_end_date >= ?::date)
+    WHERE s.tenant_id = ? AND s.user_id = ? AND s.organization_id = ANY(?::uuid[]) AND s.deleted_at IS NULL
+    GROUP BY s.organization_id
+  `, [latestStart.toISOString().slice(0, 10), earliestEnd.toISOString().slice(0, 10),
+    tenantId, userId, toUuidArray(organizationIds)]) as WidgetMemberships[]
+  return new Map(rows.map((row) => [row.organization_id, row]))
 }
 
 export async function denyMissingStaffMember() {
@@ -62,21 +94,24 @@ export async function scopeStaffProjectWidget(
   const scopes = []
   for (const organizationId of organizations) {
     const scope = { tenantId, organizationId }
-    if (!(await resolveFeatureAccess(container, userId, required, scope)).allowed) continue
-    const access = await resolveStaffProjectAccess(container, userId, tenantId, organizationId)
-    const canManageAllEntries = isEntry && (await resolveFeatureAccess(container, userId, ['staff.timesheets.manage_all'], scope)).allowed
-    scopes.push({ scope, access, canManageAllEntries })
+    const can = async (features: readonly string[]) =>
+      (await resolveFeatureAccess(container, userId, features, scope, { decisionOnly: true })).allowed
+    if (!await can(required)) continue
+    const canManageAll = await can([MANAGE_PROJECTS_FEATURE])
+    const canManageAllEntries = isEntry && await can(['staff.timesheets.manage_all'])
+    scopes.push({ scope, canManageAll, canManageAllEntries })
   }
-  if (context.organizationIds !== null && scopes.length === organizations.length
-    && scopes.every(({ access, canManageAllEntries }) => access.canManageAll && (!isEntry || canManageAllEntries))) return { ok: true }
+  const limited = scopes.filter(({ canManageAll, canManageAllEntries }) => !canManageAll || (isEntry && !canManageAllEntries))
+  if (context.organizationIds !== null && scopes.length === organizations.length && !limited.length) return { ok: true }
 
+  const memberships = await loadWidgetMemberships(context, limited.map(({ scope }) => scope.organizationId))
   const predicates: string[] = []
   const params: string[] = []
-  for (const { scope, access, canManageAllEntries } of scopes) {
+  for (const { scope, canManageAll, canManageAllEntries } of scopes) {
+    const membership = memberships.get(scope.organizationId)
+    const access = { canManageAll, projectIds: membership?.project_ids ?? [] }
     if (isEntry) {
-      const ownIds = !access.canManageAll || !canManageAllEntries
-        ? await getOwnStaffMemberIds(em, userId, tenantId, scope.organizationId)
-        : []
+      const ownIds = membership?.member_ids ?? []
       if (!canManageAllEntries && ownIds.length === 0) continue
       if (!access.canManageAll && access.projectIds.length === 0 && ownIds.length === 0) continue
 

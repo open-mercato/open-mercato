@@ -108,7 +108,9 @@ for (const { action, button, status, statusLabel } of [
       expect(fresh.status()).toBe(200)
       await expect(page.getByText(statusLabel, { exact: true })).toBeVisible()
       await expect(decision).toBeHidden()
-      await expect(note).toHaveValue('Updated by the second manager')
+      // Decided requests display the saved note as read-only text.
+      await expect(note).toBeHidden()
+      await expect(page.getByText('Updated by the second manager', { exact: true })).toBeVisible()
       expect((await readLeave(leaveId)).status).toBe(status)
     } finally {
       await editorContext.close()

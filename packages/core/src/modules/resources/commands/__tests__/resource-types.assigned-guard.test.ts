@@ -19,7 +19,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn().mockResolvedValue(null),
-  findWithDecryption: jest.fn().mockResolvedValue([]),
+  findWithDecryption: jest.fn((em, entity, where) => em.find(entity, where)),
 }))
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => {
@@ -110,7 +110,7 @@ describe('resource type "has assigned resources" guard', () => {
   })
 
   beforeEach(() => {
-    ;(findOneWithDecryption as jest.Mock).mockReset().mockResolvedValue(null)
+    ;(findOneWithDecryption as jest.Mock).mockReset().mockImplementation((em, entity, where) => em.findOne(entity, where))
     ;(emitCrudUndoSideEffects as jest.Mock).mockClear()
   })
 

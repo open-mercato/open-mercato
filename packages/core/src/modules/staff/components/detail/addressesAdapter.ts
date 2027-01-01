@@ -1,5 +1,6 @@
 "use client"
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import type { AddressDataAdapter } from '@open-mercato/ui/backend/detail'
@@ -154,6 +155,6 @@ export function createStaffAddressTypesAdapter(translator: Translator): AddressT
       if (!entry) return null
       return { value: entry.value, label: entry.label }
     },
-    manageHref: '/backend/config/dictionaries',
+    manageHref: isClientModuleEnabled('dictionaries') === false ? undefined : '/backend/config/dictionaries',
   }
 }

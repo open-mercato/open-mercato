@@ -1,3 +1,4 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges, requireId } from '@open-mercato/shared/lib/commands/helpers'
@@ -13,7 +14,7 @@ import {
 import { staffTeamMemberJobHistoryCrudEvents } from '../lib/crud'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -21,6 +22,8 @@ import {
   extractUndoPayload,
   requireTeamMember,
   scopedStaffSnapshotWhere,
+  scopeForDecryption,
+  staffSnapshotDecryptionScope,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
   type StaffSnapshotScope,
@@ -64,7 +67,7 @@ async function loadJobHistorySnapshot(
   id: string,
   scope?: StaffSnapshotScope | null,
 ): Promise<JobHistorySnapshot | null> {
-  const record = await em.findOne(StaffTeamMemberJobHistory, scopedStaffSnapshotWhere(id, scope))
+  const record = await findOneWithDecryption(em, StaffTeamMemberJobHistory, scopedStaffSnapshotWhere(id, scope), undefined, staffSnapshotDecryptionScope(scope))
   if (!record) return null
   return {
     id: record.id,
@@ -170,13 +173,19 @@ const createJobHistoryCommand: CommandHandler<StaffTeamMemberJobHistoryCreateInp
     const jobHistoryId = after?.id ?? logEntry?.resourceId ?? null
     if (!jobHistoryId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(
-      StaffTeamMemberJobHistory,
-      scopedStaffSnapshotWhere(jobHistoryId, staffSnapshotScopeFromSnapshot(after)),
-    )
+    const scope = staffSnapshotScopeFromSnapshot(after) ?? staffSnapshotScopeFromContext(ctx)
+    const record = await findOneWithDecryption(em, StaffTeamMemberJobHistory, scopedStaffSnapshotWhere(jobHistoryId, scope), undefined, staffSnapshotDecryptionScope(scope))
     if (record) {
       em.remove(record)
       await em.flush()
+      await emitCrudUndoSideEffects({
+        dataEngine: ctx.container.resolve<DataEngine>('dataEngine'),
+        action: 'deleted',
+        entity: record,
+        identifiers: { id: record.id, tenantId: record.tenantId, organizationId: record.organizationId },
+        events: staffTeamMemberJobHistoryCrudEvents,
+        indexer: jobHistoryCrudIndexer,
+      })
     }
   },
   redo: async ({ logEntry, ctx }) => {
@@ -191,7 +200,7 @@ const createJobHistoryCommand: CommandHandler<StaffTeamMemberJobHistoryCreateInp
       after.memberId,
       explicitStaffCommandScope(after.tenantId, after.organizationId),
     )
-    let record = await em.findOne(StaffTeamMemberJobHistory, scopedStaffSnapshotWhere(after.id, snapshotScope))
+    let record = await findOneWithDecryption(em, StaffTeamMemberJobHistory, scopedStaffSnapshotWhere(after.id, snapshotScope), undefined, staffSnapshotDecryptionScope(snapshotScope))
     if (!record) {
       record = em.create(StaffTeamMemberJobHistory, {
         id: after.id,
@@ -247,11 +256,8 @@ const updateJobHistoryCommand: CommandHandler<StaffTeamMemberJobHistoryUpdateInp
   async execute(rawInput, ctx) {
     const parsed = staffTeamMemberJobHistoryUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
-    const record = await em.findOne(
-      StaffTeamMemberJobHistory,
-      applyScopeToWhere<StaffTeamMemberJobHistory>({ id: parsed.id }, scope),
-    )
+    const scope = await resolveCommandActorScope(ctx)
+    const record = await findOneWithDecryption(em, StaffTeamMemberJobHistory, applyScopeToWhere<StaffTeamMemberJobHistory>({ id: parsed.id }, scope), undefined, scopeForDecryption(scope))
     if (!record) {
       enforceRecordGoneIsConflict({
         resourceKind: JOB_HISTORY_LOCK_RESOURCE_KIND,
@@ -346,7 +352,7 @@ const updateJobHistoryCommand: CommandHandler<StaffTeamMemberJobHistoryUpdateInp
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshotScope = staffSnapshotScopeFromSnapshot(before)
-    let record = await em.findOne(StaffTeamMemberJobHistory, scopedStaffSnapshotWhere(before.id, snapshotScope))
+    let record = await findOneWithDecryption(em, StaffTeamMemberJobHistory, scopedStaffSnapshotWhere(before.id, snapshotScope), undefined, staffSnapshotDecryptionScope(snapshotScope))
     const member = await requireTeamMember(
       em,
       before.memberId,
@@ -408,11 +414,8 @@ const deleteJobHistoryCommand: CommandHandler<{ id?: string; updatedAt?: string;
       const id = requireId(input, 'Job history id required')
       const expectedUpdatedAt = typeof input.updatedAt === 'string' ? input.updatedAt : undefined
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const scope = commandActorScope(ctx)
-      const record = await em.findOne(
-        StaffTeamMemberJobHistory,
-        applyScopeToWhere<StaffTeamMemberJobHistory>({ id }, scope),
-      )
+      const scope = await resolveCommandActorScope(ctx)
+      const record = await findOneWithDecryption(em, StaffTeamMemberJobHistory, applyScopeToWhere<StaffTeamMemberJobHistory>({ id }, scope), undefined, scopeForDecryption(scope))
       if (!record) {
         enforceRecordGoneIsConflict({
           resourceKind: JOB_HISTORY_LOCK_RESOURCE_KIND,
@@ -480,7 +483,7 @@ const deleteJobHistoryCommand: CommandHandler<{ id?: string; updatedAt?: string;
         before.memberId,
         explicitStaffCommandScope(before.tenantId, before.organizationId),
       )
-      let record = await em.findOne(StaffTeamMemberJobHistory, scopedStaffSnapshotWhere(before.id, snapshotScope))
+      let record = await findOneWithDecryption(em, StaffTeamMemberJobHistory, scopedStaffSnapshotWhere(before.id, snapshotScope), undefined, staffSnapshotDecryptionScope(snapshotScope))
       if (!record) {
         record = em.create(StaffTeamMemberJobHistory, {
           id: before.id,

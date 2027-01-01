@@ -16,7 +16,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { usePortalContext } from '@open-mercato/ui/portal/PortalContext'
 import { PortalPageHeader } from '@open-mercato/ui/portal/components/PortalPageHeader'
 import { PortalCard } from '@open-mercato/ui/portal/components/PortalCard'
-import { usePortalAppEvent } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
+import { usePortalLiveRefetch } from '@open-mercato/ui/portal/hooks/usePortalLiveRefetch'
 import {
   PORTAL_SUPPORT_STATUS_VARIANTS,
   PORTAL_SUPPORT_UPDATED_EVENT,
@@ -101,9 +101,9 @@ export default function PortalSupportTicketsPage({ params }: Props) {
     void load()
   }, [load])
 
-  usePortalAppEvent(PORTAL_SUPPORT_UPDATED_EVENT, () => {
+  usePortalLiveRefetch(PORTAL_SUPPORT_UPDATED_EVENT, () => {
     void load({ silent: true })
-  }, [load])
+  }, { deps: [load] })
 
   if (loading) {
     return (

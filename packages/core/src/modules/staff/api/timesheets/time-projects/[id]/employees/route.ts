@@ -14,7 +14,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../../lib/time-tracking/organizationScope'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { StaffTimeProjectMember } from '../../../../../data/entities'
 import { staffTimeProjectMemberAssignSchema, staffTimeProjectMemberUpdateSchema } from '../../../../../data/validators'
@@ -166,7 +166,7 @@ async function resolveEmployeesAccessDenial(req: Request): Promise<Response | nu
     if (!auth) return null
     const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = orgScope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(orgScope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(orgScope, auth) ?? null
     // Fail closed: a caller the scope resolver cannot place gets the denial,
     // not an unscoped read.
     if (!tenantId || !organizationId) return await buildAccessDenialResponse()
@@ -249,7 +249,7 @@ const crud = makeCrudRoute({
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
         const projectId = extractProjectIdFromUrl(ctx?.request) ?? null
-        const body = { ...raw, timeProjectId: raw?.timeProjectId ?? projectId }
+        const body = { ...raw, timeProjectId: projectId }
         return parseScopedCommandInput(staffTimeProjectMemberAssignSchema, body, ctx, translate)
       },
       // The assignment IS the grant: `timeTrackingAccessResolver` reads exactly this
@@ -264,6 +264,7 @@ const crud = makeCrudRoute({
             organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
           }, { persistent: true, ...organizationEventScope({ tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null }) }).catch((err) => {
             logger.error('staff.timesheets emit time_project_access.granted failed', { err })
+            getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_project_access_granted_failed' })
           })
         }
         return { id: timeProjectMemberId }
@@ -311,7 +312,7 @@ const crud = makeCrudRoute({
             error: translate('staff.timesheets.errors.memberRequired', 'Time project member id is required.'),
           })
         }
-        return { id }
+        return { id, timeProjectId: z.string().uuid().parse(extractProjectIdFromUrl(ctx.request)) }
       },
       response: () => ({ ok: true }),
     },

@@ -9,7 +9,7 @@ import {
   CalendarEventLink,
   CalendarExternalEvent,
 } from '../data/entities'
-import { resolvePersonLinks } from './person-links'
+import { resolveCustomerLinks, resolvePersonLinks } from './person-links'
 import { executeInteractionUpdateWithWatermark, type ApplyEventDeps } from './apply-normalized-event'
 import { computeSyncedFieldsHash } from './content-hash'
 import {
@@ -115,7 +115,8 @@ export async function promoteExternalEvent(
       throw await createDetailsHiddenError()
     }
   }
-  const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, input.personIds)
+  const resolve = input.trigger === 'link_existing' ? resolveCustomerLinks : resolvePersonLinks
+  const people = await resolve(deps.interactions, input.tenantId, input.organizationId, input.personIds)
   const result = await promoteWithPeople(deps, input, people)
   if (!result) {
     throw new Error('[internal] Cannot auto-promote hidden or private calendar event')
@@ -142,7 +143,7 @@ export async function promoteMatchedExternalEvent(
 async function promoteWithPeople(
   deps: ApplyEventDeps,
   input: PromoteExternalEventInput,
-  people: Awaited<ReturnType<typeof resolvePersonLinks>>,
+  people: Awaited<ReturnType<typeof resolveCustomerLinks>>,
 ): Promise<PromoteExternalEventResult | null> {
   const now = (deps.now ?? (() => new Date()))()
   const { tenantId, organizationId, externalEvent, link, connection, trigger } = input
@@ -485,9 +486,9 @@ async function promoteWithPeople(
           organizationId,
           interactionId: reservedInteractionId,
           deletedAt: null,
-          state: { $nin: ['unlinked', 'deleting'] },
+          state: { $in: ['promoting', 'linked'] },
         },
-        { populate: ['connection'] },
+        { populate: ['connection'], refresh: true },
       )
       for (const pending of pendingLinks) {
         if (pending.id === link.id && pending.state !== 'promoting') continue
@@ -557,7 +558,7 @@ async function promoteWithPeople(
     if (!primary) return
     primary.state = 'linked'
     primary.stateChangedAt = now
-    primary.managedPersonIds = [...personIds]
+    primary.managedPersonIds = people.filter(person => person.type === 'person').map(person => person.id)
     primary.syncedInteractionUpdatedAt = createdUpdatedAt
     if (primary.pendingWriteHash === pendingHash) {
       primary.pendingWriteHash = null

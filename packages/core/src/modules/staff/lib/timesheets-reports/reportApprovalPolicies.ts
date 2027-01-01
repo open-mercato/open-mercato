@@ -39,8 +39,8 @@ export type ReportApprovalVerdict = ReportApprovalRefusal | null | undefined
 export type ReportApprovalPolicy = {
   id: string
   priority?: number
-  canClose?(ctx: ReportApprovalContext): ReportApprovalVerdict
-  canUnlock?(ctx: ReportApprovalContext): ReportApprovalVerdict
+  canClose?(ctx: ReportApprovalContext): ReportApprovalVerdict | Promise<ReportApprovalVerdict>
+  canUnlock?(ctx: ReportApprovalContext): ReportApprovalVerdict | Promise<ReportApprovalVerdict>
   onClosed?(ctx: ReportApprovalContext): void | Promise<void>
 }
 
@@ -88,7 +88,7 @@ function refusalOnFailure(): ReportApprovalRefusal {
 
 function evaluatePolicyVerdict(
   ctx: ReportApprovalContext,
-  read: (policy: ReportApprovalPolicy) => ReportApprovalVerdict,
+  read: (policy: ReportApprovalPolicy) => ReportApprovalVerdict | Promise<ReportApprovalVerdict>,
 ): ReportApprovalRefusal | null {
   for (const policy of applicablePolicies(ctx)) {
     const verdict = runStrategy(
@@ -97,6 +97,11 @@ function evaluatePolicyVerdict(
       () => read(policy),
       () => refusalOnFailure(),
     )
+    if (verdict && 'then' in verdict) {
+      // Synchronous callers cannot wait for a decision.
+      void verdict.catch(() => undefined)
+      return refusalOnFailure()
+    }
     if (verdict) return verdict
   }
   return null
@@ -109,6 +114,23 @@ export function evaluateReportClosePolicies(ctx: ReportApprovalContext): ReportA
 
 export function evaluateReportUnlockPolicies(ctx: ReportApprovalContext): ReportApprovalRefusal | null {
   return evaluatePolicyVerdict(ctx, (policy) => policy.canUnlock?.(ctx))
+}
+
+/** Command-side gate evaluated against the current, locked report. */
+export async function evaluateReportTransition(
+  ctx: ReportApprovalContext,
+  action: 'close' | 'unlock',
+): Promise<ReportApprovalRefusal | null> {
+  for (const policy of applicablePolicies(ctx)) {
+    const verdict = await Promise.resolve(runStrategy(
+      REPORT_APPROVAL_POLICY_REGISTRY_ID,
+      policy.id,
+      () => action === 'close' ? policy.canClose?.(ctx) : policy.canUnlock?.(ctx),
+      refusalOnFailure,
+    )).catch(refusalOnFailure)
+    if (verdict) return verdict
+  }
+  return null
 }
 
 export type ReportApprovalNotificationFailure = {

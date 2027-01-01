@@ -10,7 +10,7 @@ import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { runCrudCommandWrite } from '@open-mercato/shared/lib/commands/runCrudCommandWrite'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
-import { StaffTeam, StaffTeamMember } from '../data/entities'
+import { StaffTeam, StaffTeamMember, StaffTeamRole } from '../data/entities'
 import {
   staffTeamCreateSchema,
   staffTeamUpdateSchema,
@@ -20,7 +20,7 @@ import {
 import { staffTeamCrudEvents } from '../lib/crud'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -202,7 +202,7 @@ const createTeamCommand: CommandHandler<StaffTeamCreateInput, { teamId: string }
   },
 }
 
-const updateTeamCommand: CommandHandler<StaffTeamUpdateInput, { teamId: string }> = {
+const updateTeamCommand: CommandHandler<StaffTeamUpdateInput, { teamId: string; updatedAt: string }> = {
   id: 'staff.teams.update',
   replayAuthorization: { features: ['staff.manage_team'] },
   async prepare(rawInput, ctx) {
@@ -216,7 +216,7 @@ const updateTeamCommand: CommandHandler<StaffTeamUpdateInput, { teamId: string }
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(staffTeamUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const team = await findOneWithDecryption(
       em,
       StaffTeam,
@@ -250,7 +250,7 @@ const updateTeamCommand: CommandHandler<StaffTeamUpdateInput, { teamId: string }
       }),
     })
 
-    return { teamId: team.id }
+    return { teamId: team.id, updatedAt: team.updatedAt.toISOString() }
   },
   buildLog: async ({ snapshots, ctx }) => {
     const before = snapshots.before as TeamSnapshot | undefined
@@ -348,7 +348,7 @@ const deleteTeamCommand: CommandHandler<{ id?: string }, { teamId: string }> = {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Team id is required.' })
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const team = await findOneWithDecryption(
       em,
       StaffTeam,
@@ -370,6 +370,18 @@ const deleteTeamCommand: CommandHandler<{ id?: string }, { teamId: string }> = {
       const { t } = await resolveTranslations()
       throw new CrudHttpError(409, {
         error: t('staff.teams.errors.deleteAssigned', 'Team has assigned members and cannot be deleted.'),
+      })
+    }
+    const assignedRoles = await em.count(StaffTeamRole, {
+      tenantId: team.tenantId,
+      organizationId: team.organizationId,
+      teamId: team.id,
+      deletedAt: null,
+    })
+    if (assignedRoles > 0) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate('staff.teams.errors.deleteRoles', 'Move or remove the team roles before deleting this team.'),
       })
     }
 

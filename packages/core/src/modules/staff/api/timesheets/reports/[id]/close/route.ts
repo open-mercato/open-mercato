@@ -12,6 +12,7 @@
  * bodies the screen can act on.
  */
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
 import { resolveFeatureAccess } from '../../../../../lib/time-tracking/featureAccess'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
@@ -33,7 +34,6 @@ import {
 } from '../../../../../commands/timesheets-reports'
 import { resolveReportRequestContext } from '../../shared'
 import {
-  evaluateReportClosePolicies,
   notifyReportClosed,
 } from '../../../../../lib/timesheets-reports/reportApprovalPolicies'
 
@@ -82,8 +82,6 @@ export async function POST(req: Request) {
       throw forbidden(translate('staff.errors.forbidden', 'Forbidden'))
     }
 
-    // EP-41 runs strictly AFTER the ACL gate above and can only refuse. A policy
-    // never grants, so nothing here can open a report a caller has no feature for.
     const approvalContext = {
       tenantId,
       organizationId,
@@ -91,10 +89,6 @@ export async function POST(req: Request) {
       actorUserId: typeof auth.sub === 'string' ? auth.sub : null,
       actorFeatures: grantedFeatures,
       status: 'draft',
-    }
-    const refusal = evaluateReportClosePolicies(approvalContext)
-    if (refusal) {
-      throw forbidden(translate(refusal.messageKey, translate('staff.errors.forbidden', 'Forbidden')))
     }
 
     const interceptors = await runTimesheetInterceptors({
@@ -141,6 +135,7 @@ export async function POST(req: Request) {
     await guardResult.runAfterSuccess()
 
     for (const failure of await notifyReportClosed({ ...approvalContext, status: 'closed' })) {
+      getTelemetryRuntime()?.reportError(failure.error, { module: 'staff', code: 'staff.report_close_approval_hook_failed' })
       logger.error('staff.timesheets.reports.close approval hook failed', {
         policyId: failure.policyId,
         err: failure.error,
@@ -151,7 +146,7 @@ export async function POST(req: Request) {
       id: result?.reportId ?? reportId,
       status: 'closed',
       lockedEntryCount: result?.lockedEntryCount ?? 0,
-      totalAmount: canSeeMoney ? (result?.totalAmount ?? 0) : 0,
+      totalAmount: canSeeMoney ? (result?.totalAmount ?? 0) : null,
       totalBillableMinutes: result?.totalBillableMinutes ?? 0,
       totalNonbillableMinutes: result?.totalNonbillableMinutes ?? 0,
     })
@@ -192,6 +187,7 @@ export async function POST(req: Request) {
       )
     }
     logger.error('staff.timesheets.reports.close failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.reports_close_failed' })
     return NextResponse.json(
       { error: translate('staff.errors.internal', 'Internal server error') },
       { status: 500 },
@@ -203,7 +199,7 @@ const closeResponseSchema = z.object({
   id: z.string().uuid(),
   status: z.literal('closed'),
   lockedEntryCount: z.number().int(),
-  totalAmount: z.number(),
+  totalAmount: z.number().nullable(),
   totalBillableMinutes: z.number().int(),
   totalNonbillableMinutes: z.number().int(),
 })

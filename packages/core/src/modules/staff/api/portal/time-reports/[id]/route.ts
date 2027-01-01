@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 /**
  * `GET /api/staff/portal/time-reports/{id}` — EP-50.
@@ -161,6 +162,7 @@ export async function GET(req: Request) {
     })
   } catch (err) {
     logger.error('staff portal time-report detail failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_time_report_detail_failed' })
     return NextResponse.json({ ok: false, error: 'staff.errors.internal' }, { status: 500 })
   }
 }

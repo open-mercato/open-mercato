@@ -23,6 +23,7 @@ export type AvailabilityRuleSetFormProps = {
   initialValues: AvailabilityRuleSetFormValues
   onSubmit: (values: AvailabilityRuleSetFormValues) => Promise<void>
   onDelete?: () => Promise<void>
+  readOnly?: boolean
   isLoading?: boolean
   loadingMessage?: string
 }
@@ -37,9 +38,7 @@ export const buildAvailabilityRuleSetPayload = (
   options: { id?: string; timezone?: string } = {},
 ): Record<string, unknown> => {
   const customFields = collectCustomFieldValues(values, { transform: normalizeCustomFieldSubmitValue })
-  const timezone = typeof options.timezone === 'string' && options.timezone.trim().length
-    ? options.timezone.trim()
-    : 'UTC'
+  const timezone = values.timezone?.trim() || options.timezone?.trim() || 'UTC'
   return {
     ...(options.id ? { id: options.id } : {}),
     name: typeof values.name === 'string' ? values.name : '',
@@ -71,15 +70,23 @@ export function AvailabilityRuleSetForm(props: AvailabilityRuleSetFormProps) {
       required: true,
     },
     {
+      id: 'timezone',
+      label: translate('planner.availabilityRuleSets.form.fields.timezone', 'Timezone'),
+      type: 'select',
+      required: true,
+      options: Array.from(new Set(['UTC', initialValues.timezone ?? 'UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? [])]))
+        .map((zone) => ({ value: zone, label: zone })),
+    },
+    {
       id: 'description',
       label: translate('planner.availabilityRuleSets.form.fields.description', 'Description'),
       type: 'richtext',
       editor: 'uiw',
     },
-  ], [translate])
+  ], [initialValues.timezone, translate])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => ([
-    { id: 'details', fields: ['name', 'description'] },
+    { id: 'details', fields: ['name', 'timezone', 'description'] },
     { id: 'customFields', title: translate('entities.customFields.title', 'Custom Attributes'), column: 2, kind: 'customFields' },
   ]), [translate])
 
@@ -98,6 +105,8 @@ export function AvailabilityRuleSetForm(props: AvailabilityRuleSetFormProps) {
       optimisticLockUpdatedAt={initialValues.updatedAt}
       onSubmit={onSubmit}
       onDelete={onDelete}
+      readOnly={props.readOnly}
+      readOnlyDisplay="fields"
       isLoading={isLoading}
       loadingMessage={loadingMessage}
     />

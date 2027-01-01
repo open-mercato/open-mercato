@@ -1,3 +1,5 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveNotificationService } from '../../notifications/lib/notificationService'
 import { buildFeatureNotificationFromType } from '../../notifications/lib/notificationBuilder'
@@ -52,6 +54,7 @@ export function buildProjectAccessRequestGroupKey(input: {
 }
 
 export default async function handle(payload: ProjectAccessRequestedPayload, ctx: ResolverContext) {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('notifications')) return
   try {
     if (!payload?.tenantId || !payload?.requesterUserId) return
     const typeDef = notificationTypes.find((type) => type.type === NOTIFICATION_TYPE)
@@ -91,5 +94,7 @@ export default async function handle(payload: ProjectAccessRequestedPayload, ctx
       subscriber: metadata.id,
       err,
     })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_project_access_requested_notification_failed' })
+    throw err
   }
 }

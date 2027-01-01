@@ -120,7 +120,7 @@ test.describe('TC-STAFF-027: Timesheets grid decimal edit save', () => {
     }
   })
 
-  test('should not mark an unchanged multi-entry cell dirty on focus blur', async ({ page, request }) => {
+  test('opens a multi-entry total in the list without changing either entry', async ({ page, request }) => {
     test.setTimeout(90_000)
 
     const stamp = Date.now()
@@ -178,16 +178,16 @@ test.describe('TC-STAFF-027: Timesheets grid decimal edit save', () => {
 
       const row = page.getByRole('row').filter({ hasText: projectName })
       await expect(row).toBeVisible()
-      const firstWeekdayInput = row.getByRole('textbox').first()
-      await expect(firstWeekdayInput).toHaveValue('1.25')
-
+      const total = row.getByRole('button', { name: '1.25', exact: true })
+      await expect(total).toBeEnabled()
       const saveButton = page.getByRole('button', { name: /save changes/i })
       await expect(saveButton).toBeDisabled()
-      await firstWeekdayInput.click()
-      await firstWeekdayInput.blur()
-      await page.waitForTimeout(750)
-      await expect(firstWeekdayInput).toHaveValue('1.25')
+      await total.focus()
+      await total.blur()
       await expect(saveButton).toBeDisabled()
+      await total.click()
+      await expect(page).toHaveURL(/[?&]view=list(?:&|$)/)
+      await expect(page.getByRole('row').filter({ hasText: projectName })).toHaveCount(2)
 
       const listEntriesResponse = await apiRequest(
         request,

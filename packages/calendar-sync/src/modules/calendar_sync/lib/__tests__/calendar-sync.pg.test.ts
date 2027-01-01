@@ -1,4 +1,5 @@
 import { Migration20261216154000_calendar_sync_encryption } from '../../migrations/Migration20261216154000_calendar_sync_encryption'
+import { Migration20261226145500_calendar_sync_scope_indexes } from '../../migrations/Migration20261226145500_calendar_sync_scope_indexes'
 import { defaultEncryptionMaps } from '../../encryption'
 import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/postgresql'
@@ -68,6 +69,38 @@ describePostgres('calendar sync on PostgreSQL', () => {
         for (const statement of migration.getQueries()) await transaction.execute(statement)
         expect(await tables()).toHaveLength(direction === 'up' ? 7 : 0)
       }
+    })
+  })
+
+  it('adds, rolls back and reapplies just the tenant and organization indexes', async () => {
+    await orm.em.fork().transactional(async transaction => {
+      await transaction.execute(`set local search_path to "${schema}"`)
+      const tables = new Migration20261215123000_calendar_sync(transaction.getDriver(), orm.config)
+      tables.up()
+      for (const statement of tables.getQueries()) await transaction.execute(statement)
+      const indexes = () => transaction.execute<Array<{ indexname: string; tablename: string; indexdef: string }>>(
+        'select indexname, tablename, indexdef from pg_indexes where schemaname = ? order by indexname', [schema],
+      )
+      const original = await indexes()
+      const baseline = new Set(original.map(row => row.indexname))
+      const expected = ['calendar_sync_channel_setups', 'calendar_sync_interaction_statuses', 'calendar_sync_series_identities']
+      for (const direction of ['up', 'down', 'up'] as const) {
+        const migration = new Migration20261226145500_calendar_sync_scope_indexes(transaction.getDriver(), orm.config)
+        migration[direction]()
+        for (const statement of migration.getQueries()) await transaction.execute(statement)
+        const current = await indexes()
+        expect(current.filter(row => baseline.has(row.indexname))).toEqual(original)
+        expect(current.filter(row => !baseline.has(row.indexname))).toEqual(
+          direction === 'down' ? [] : expected.map(tablename => ({
+            tablename,
+            indexname: tablename + '_scope_idx',
+            indexdef: expect.stringContaining('(tenant_id, organization_id)'),
+          })),
+        )
+      }
+      const cleanup = new Migration20261215123000_calendar_sync(transaction.getDriver(), orm.config)
+      cleanup.down()
+      for (const statement of cleanup.getQueries()) await transaction.execute(statement)
     })
   })
 

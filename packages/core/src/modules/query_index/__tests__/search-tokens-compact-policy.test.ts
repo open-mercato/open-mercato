@@ -9,6 +9,7 @@ import {
   resolveSearchTokenWriteKeySet,
 } from '@open-mercato/shared/lib/search/tokenKey'
 import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import staffSearchConfig from '../../staff/search'
 import customersSearchConfig from '../../customers/search'
 import queryIndexCli from '../cli'
 import {
@@ -32,7 +33,9 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
 
   beforeAll(() => {
     previousConfigs = getSearchModuleConfigs()
-    registerSearchModuleConfigs([customersSearchConfig])
+    registerSearchModuleConfigs([customersSearchConfig, staffSearchConfig, {
+      entities: [{ entityId: 'example:todo', fieldPolicy: { excluded: ['notes'] } }],
+    }])
     clearSearchFieldPolicyCache()
   })
 
@@ -46,6 +49,29 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
     process.env = originalEnv
     registerSearchModuleConfigs(previousConfigs)
     clearSearchFieldPolicyCache()
+  })
+
+  it.each([
+    ['staff:staff_time_project', ['hourlyRate', 'budget_value', 'budget_kind', 'budgetWarnAtPercent', 'currency_code', 'customer_snapshot']],
+    ['staff:staff_time_entry', ['rate_override_amount', 'rateCurrencyCode']],
+    ['staff:staff_time_report', ['totalAmount', 'customerSnapshot', 'currency_code']],
+  ] as const)('never indexes restricted fields on %s, including encrypted columns', (entityType, fields) => {
+    const tokens = collectNormalizedSearchTokens({
+      entityType, recordId: RECORD_UUID, tenantId: TENANT_ID, organizationId: ORG_ID,
+      doc: { name: 'Visible', ...Object.fromEntries(fields.map((field) => [field, 'restricted'])) },
+      encryptedFields: null,
+      guardCiphertext: false,
+    })
+    expect(tokens.some((row) => row.token === 'visible')).toBe(true)
+    expect(tokens.some((row) => row.token === 'restricted')).toBe(false)
+  })
+
+  it('preserves hashed lookups when notes are excluded only from plaintext providers', () => {
+    const tokens = collectNormalizedSearchTokens({
+      entityType: 'example:todo', recordId: RECORD_UUID, tenantId: TENANT_ID, organizationId: ORG_ID,
+      doc: { notes: 'searchable' }, encryptedFields: new Set(['notes']), guardCiphertext: false,
+    })
+    expect(tokens.some((row) => row.token === 'searchable')).toBe(true)
   })
 
   it('drops search_text unconditionally even when doc provides it', () => {

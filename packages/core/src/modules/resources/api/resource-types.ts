@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isUuidListParam } from '@open-mercato/shared/lib/crud/ids'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
@@ -43,7 +44,7 @@ const listSchema = z
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(50),
     search: z.string().optional(),
-    ids: z.string().optional(),
+    ids: z.string().optional().refine(isUuidListParam),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
     withResourceCounts: z.string().optional(),
@@ -125,7 +126,7 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
-        const id = resolveCrudRecordId(parsed, ctx, translate)
+        const id = z.string().uuid().parse(resolveCrudRecordId(parsed, ctx, translate))
         return { id }
       },
       response: () => ({ ok: true }),
@@ -160,7 +161,7 @@ export const openApi = createResourcesCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(resourceTypeListItemSchema),
   create: {
-    schema: resourcesResourceTypeCreateSchema,
+    schema: resourcesResourceTypeCreateSchema.omit({ tenantId: true, organizationId: true }),
     description: 'Creates a resource type for resources resources.',
   },
   update: {

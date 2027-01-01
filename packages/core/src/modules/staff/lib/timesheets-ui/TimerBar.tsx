@@ -10,6 +10,7 @@ import { SearchInput } from '@open-mercato/ui/primitives/search-input'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { dismissRecordConflict, surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -608,7 +609,7 @@ function DefaultTimerBar({
   ): Promise<NoteSaveOutcome> => {
     try {
       const notesPayload = { id: entryId, notes: normalizedDescription || null }
-      await runMutation({
+      const call = await runMutation({
         operation: () =>
           withScopedApiRequestHeaders(buildOptimisticLockHeader(expectedUpdatedAt), () =>
             apiCallOrThrow('/api/staff/timesheets/time-entries', {
@@ -625,6 +626,12 @@ function DefaultTimerBar({
         },
         mutationPayload: notesPayload,
       })
+      // Stop can run before the background refresh finishes. Use this save's
+      // version only while the same entry and edit version are still current.
+      const savedVersion = call?.response?.headers?.get(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME)?.trim()
+      if (savedVersion && noteEntryIdRef.current === entryId && noteBaseVersionRef.current === expectedUpdatedAt) {
+        setNoteBaseVersion(savedVersion)
+      }
     } catch (error) {
       return { ok: false, error }
     }
@@ -634,7 +641,7 @@ function DefaultTimerBar({
     })
     noteVersionSyncRef.current = versionSync
     return NOTE_SAVED
-  }, [runMutation, staffMemberId, retryLastMutation, setPersistedDescription, syncNoteVersionAfterSave])
+  }, [runMutation, staffMemberId, retryLastMutation, setNoteBaseVersion, setPersistedDescription, syncNoteVersionAfterSave])
 
   const saveRunningDescriptionRef = useRef<() => Promise<NoteSaveOutcome>>(() => Promise.resolve(NOTE_SAVED))
 
@@ -694,6 +701,15 @@ function DefaultTimerBar({
     setIsStopping(true)
     try {
       const noteOutcome = await saveRunningDescription()
+      // The note keeps its original edit version. A stop is a distinct mutation
+      // and may use a fresh version only for the same running interval.
+      let stopVersion = noteBaseVersionRef.current ?? activeTimer.updatedAt
+      if (!noteOutcome.ok && isConflictError(noteOutcome.error)) {
+        const latest = await resolveWithin(activeTimer.refresh(), REQUEST_TIMEOUT_MS)
+        if (latest?.running && latest.entryId === entryId && latest.startedAt === activeTimer.startedAt) {
+          stopVersion = latest.updatedAt ?? stopVersion
+        }
+      }
       const stopPayload = {
         id: entryId,
         action: 'timer-stop',
@@ -705,9 +721,11 @@ function DefaultTimerBar({
       try {
         await runMutation({
           operation: () =>
-            apiCallOrThrow(
-              `/api/staff/timesheets/time-entries/${entryId}/timer-stop`,
-              { method: 'POST' },
+            withScopedApiRequestHeaders(buildOptimisticLockHeader(stopVersion), () =>
+              apiCallOrThrow(
+                `/api/staff/timesheets/time-entries/${entryId}/timer-stop`,
+                { method: 'POST' },
+              ),
             ),
           context: {
             formId: TIMER_MUTATION_CONTEXT_ID,
@@ -737,6 +755,7 @@ function DefaultTimerBar({
             return
           }
         }
+        if (surfaceRecordConflict(err, t)) return
         if (!noteOutcome.ok) surfaceNoteSaveError(noteOutcome.error, entryId)
         flash(
           isRecordLockedError(err)

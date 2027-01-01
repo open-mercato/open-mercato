@@ -2,11 +2,11 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveStaffRouteContext, type StaffRouteContext } from '../../../lib/hrRoute'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
-import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
@@ -16,7 +16,7 @@ import { StaffTeamMember } from '../../../data/entities'
 import {
   staffTeamMemberSelfCreateSchema,
   type StaffTeamMemberSelfCreateInput,
-  type StaffTeamMemberCreateInput,
+  type StaffTeamMemberCreateCommandInput,
 } from '../../../data/validators'
 import {
   runStaffMutationGuardAfterSuccess,
@@ -28,27 +28,8 @@ import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/com
 const logger = createLogger('staff')
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['staff.leave_requests.send'] },
-  POST: { requireAuth: true, requireFeatures: ['staff.leave_requests.send'] },
-}
-
-async function buildContext(
-  req: Request
-): Promise<{ ctx: CommandRuntimeContext; translate: (key: string, fallback?: string) => string }> {
-  const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(req)
-  const { translate } = await resolveTranslations()
-  if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const ctx: CommandRuntimeContext = {
-    container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
-    request: req,
-  }
-  return { ctx, translate }
+  GET: { requireAuth: true },
+  POST: { requireAuth: true },
 }
 
 const selfMemberResponseSchema = z.object({
@@ -64,9 +45,10 @@ const selfMemberResponseSchema = z.object({
     .nullable(),
 })
 
-export async function GET(req: Request) {
+export async function GET(req: Request, context?: StaffRouteContext) {
+  const container = await createRequestContainer()
   try {
-    const { ctx } = await buildContext(req)
+    const { ctx } = await resolveStaffRouteContext(req, container, context, 'self')
     const auth = ctx.auth
     const organizationScope = ctx.organizationScope
     const tenantId = organizationScope?.tenantId
@@ -107,23 +89,32 @@ export async function GET(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    reportTelemetryError(err, { module: 'staff', code: 'staff.self_profile_load_failed' })
     logger.error('staff.teamMembers.self.load failed', { err })
-    return NextResponse.json({ member: null })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('staff.teamMembers.form.errors.load', 'Failed to load team member.') }, { status: 500 })
+  } finally {
+    await container.dispose()
   }
 }
 
-export async function POST(req: Request) {
+export async function POST(req: Request, context?: StaffRouteContext) {
+  const container = await createRequestContainer()
   try {
-    const { ctx, translate } = await buildContext(req)
+    const { ctx, translate } = await resolveStaffRouteContext(req, container, context, 'self')
     const auth = ctx.auth
     if (!auth?.sub) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
-    const body = await req.json().catch(() => ({}))
-    const parsed = parseScopedCommandInput(staffTeamMemberSelfCreateSchema, body, ctx, translate)
-    const em = (ctx.container.resolve('em') as any)
+    const body = await readJsonSafe<Record<string, unknown>>(req, {})
+    const parsed = parseScopedCommandInput(staffTeamMemberSelfCreateSchema, {
+      ...body,
+      tenantId: ctx.auth?.tenantId,
+      organizationId: ctx.selectedOrganizationId,
+    }, ctx, translate)
+    const em = ctx.container.resolve<EntityManager>('em')
     const existing = await findOneWithDecryption(
       em,
       StaffTeamMember,
-      { userId: auth.sub, deletedAt: null },
+      { userId: auth.sub, tenantId: auth.tenantId, organizationId: ctx.selectedOrganizationId, deletedAt: null },
       undefined,
       { tenantId: auth.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null },
     )
@@ -155,8 +146,9 @@ export async function POST(req: Request) {
     }
 
     const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
-    const selfInput: StaffTeamMemberCreateInput = {
+    const selfInput: StaffTeamMemberCreateCommandInput = {
       ...parsed,
+      selfServiceProfile: true,
       userId: auth.sub,
       teamId: null,
       roleIds: [],
@@ -164,7 +156,7 @@ export async function POST(req: Request) {
       availabilityRuleSetId: null,
       isActive: true,
     }
-    const { result, logEntry } = await commandBus.execute<StaffTeamMemberCreateInput, { memberId: string }>(
+    const { result, logEntry } = await commandBus.execute<StaffTeamMemberCreateCommandInput, { memberId: string }>(
       'staff.team-members.create',
       {
         input: selfInput,
@@ -210,8 +202,12 @@ export async function POST(req: Request) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     }
     const { translate } = await resolveTranslations()
+    if (err instanceof z.ZodError) return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+    reportTelemetryError(err, { module: 'staff', code: 'staff.self_write_failed' })
     logger.error('staff.teamMembers.self.create failed', { err })
-    return NextResponse.json({ error: translate('staff.teamMembers.form.errors.create', 'Failed to create team member.') }, { status: 400 })
+    return NextResponse.json({ error: translate('staff.teamMembers.form.errors.create', 'Failed to create team member.') }, { status: 500 })
+  } finally {
+    await container.dispose()
   }
 }
 
@@ -232,7 +228,7 @@ export const openApi: OpenApiRouteDoc = {
       description: 'Creates a team member profile for the signed-in user.',
       requestBody: {
         contentType: 'application/json',
-        schema: staffTeamMemberSelfCreateSchema,
+        schema: staffTeamMemberSelfCreateSchema.omit({ tenantId: true, organizationId: true }),
       },
       responses: [
         { status: 201, description: 'Team member created', schema: z.object({ id: z.string().uuid().nullable() }) },

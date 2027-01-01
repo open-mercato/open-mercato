@@ -20,6 +20,7 @@ const route = makeActivityRoute({
   openApiFactory: createResourcesCrudOpenApi,
   openApi: {
     resourceName: 'ResourceActivity',
+    createSchema: resourcesResourceActivityCreateSchema.omit({ tenantId: true, organizationId: true }),
     createDescription: 'Adds an activity to a resource timeline.',
     updateDescription: 'Updates a resource activity.',
     deleteDescription: 'Deletes a resource activity.',

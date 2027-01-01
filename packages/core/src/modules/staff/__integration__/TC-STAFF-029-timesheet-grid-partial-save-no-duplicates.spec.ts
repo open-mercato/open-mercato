@@ -149,11 +149,11 @@ test.describe('TC-STAFF-029: Timesheets grid partial save never duplicates store
       await openGridWeek(page, today, pastGrace)
       await page.getByRole('radio', { name: 'Projects + tasks' }).click()
       await page.getByRole('combobox', { name: 'Add a task row' }).click()
-      await page.getByRole('option', { name: `${boundedName} · ${taskTitle}` }).click()
+      await page.getByRole('option', { name: `${boundedName}, ${taskTitle}` }).click()
 
-      const openCell = page.getByRole('textbox', { name: `${openName} · ${formatDateKey(openDay)}`, exact: true })
+      const openCell = page.getByRole('textbox', { name: `${openName}, ${formatDateKey(openDay)}`, exact: true })
       const taskCell = page.getByRole('textbox', {
-        name: `${boundedName} · ${taskTitle} · ${formatDateKey(pastGrace)}`,
+        name: `${boundedName}, ${taskTitle}, ${formatDateKey(pastGrace)}`,
         exact: true,
       })
       await expect(openCell).toBeVisible({ timeout: 30_000 })
@@ -175,7 +175,7 @@ test.describe('TC-STAFF-029: Timesheets grid partial save never duplicates store
 
       await openGridWeek(page, today, pastGrace)
       await expect(
-        page.getByRole('textbox', { name: `${openName} · ${formatDateKey(openDay)}`, exact: true }),
+        page.getByRole('textbox', { name: `${openName}, ${formatDateKey(openDay)}`, exact: true }),
       ).toHaveValue('1', { timeout: 30_000 })
     } finally {
       if (staffMemberId) {

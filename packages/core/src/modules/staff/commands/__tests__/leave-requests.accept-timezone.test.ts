@@ -8,6 +8,7 @@ jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(async () => []),
   findOneWithDecryption: jest.fn((...args: unknown[]) => mockFindOneWithDecryption(...args)),
   findWithDecryption: jest.fn().mockResolvedValue([]),
 }))

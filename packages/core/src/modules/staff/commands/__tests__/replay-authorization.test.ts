@@ -260,10 +260,23 @@ describe('staff commands replay authorization', () => {
         const handler = commandRegistry.get(id)
         return Boolean(handler && handler.isUndoable !== false && (typeof handler.undo === 'function' || typeof handler.redo === 'function'))
       })
-      expect(undoable.length).toBe(70)
+      expect(undoable.length).toBe(72)
       for (const id of undoable) {
         const handler = commandRegistry.get(id)
         expect(handler?.replayAuthorization).toBeDefined()
+      }
+    })
+
+    it.each([
+      'staff.timesheets.time_entry_segments.save',
+      'staff.timesheets.time_project_members.update_visibility',
+    ])('requires the current manage_own grant for %s', async (commandId) => {
+      const logEntry: CommandUndoLogEntry = { commandId, tenantId: TENANT_ID, organizationId: ORG_ID }
+      const owner = buildCtx({ userId: USER_OWNER, featuresByUser: { [USER_OWNER]: ['staff.timesheets.manage_own'] } })
+      const revoked = buildCtx({ userId: USER_OWNER })
+      for (const operation of ['undo', 'redo'] as const) {
+        await expectAuthorized({ ...owner, commandId, operation, logEntry })
+        await expectDenied({ ...revoked, commandId, operation, logEntry })
       }
     })
 

@@ -117,7 +117,7 @@ jest.mock('../TaskPicker', () => {
               {
                 key: item.id,
                 value: item.id,
-                'data-project': [item.projectName, item.customerName].filter(Boolean).join(' · '),
+                'data-project': [item.projectName, item.customerName].filter(Boolean).join(', '),
               },
               item.title,
             ),
@@ -2092,7 +2092,7 @@ describe('TimeEntryDialog — project mode (#6989)', () => {
     await pickTask()
     await waitFor(() =>
       expect(taskSelect().querySelector(`option[value="${TASK_ID}"]`)?.getAttribute('data-project')).toBe(
-        'migracja B2B · Nordvik',
+        'migracja B2B, Nordvik',
       ),
     )
     expect(screen.getByTestId('entry-dialog-task-hint').textContent).toBe(

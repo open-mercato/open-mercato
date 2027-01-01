@@ -14,33 +14,14 @@
  * values and removes an entire index that could go out of sync.
  */
 
-import { deflateRawSync } from 'node:zlib'
+import { pipeline } from 'node:stream/promises'
+import { crc32, createDeflateRaw } from 'node:zlib'
 
 export type XlsxCell = string | number | null | undefined
 
 export type XlsxSheet = {
   name: string
   rows: XlsxCell[][]
-}
-
-const CRC_TABLE = (() => {
-  const table = new Int32Array(256)
-  for (let index = 0; index < 256; index += 1) {
-    let value = index
-    for (let bit = 0; bit < 8; bit += 1) {
-      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
-    }
-    table[index] = value
-  }
-  return table
-})()
-
-function crc32(data: Buffer): number {
-  let crc = -1
-  for (let index = 0; index < data.length; index += 1) {
-    crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ data[index]) & 0xff]
-  }
-  return (crc ^ -1) >>> 0
 }
 
 function escapeXml(value: string): string {
@@ -74,17 +55,23 @@ function cellXml(value: XlsxCell, reference: string): string {
   return `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(String(value))}</t></is></c>`
 }
 
-export function buildSheetXml(sheet: XlsxSheet): string {
-  const rows = sheet.rows
-    .map((row, rowIndex) => {
-      const cells = row.map((value, columnIndex) => cellXml(value, `${columnName(columnIndex)}${rowIndex + 1}`)).join('')
-      return `<row r="${rowIndex + 1}">${cells}</row>`
-    })
-    .join('')
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows}</sheetData></worksheet>`
+function* worksheetXml(sheet: XlsxSheet): Generator<string> {
+  yield '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+  for (const [rowIndex, row] of sheet.rows.entries()) {
+    const cells = row.map((value, columnIndex) => cellXml(value, `${columnName(columnIndex)}${rowIndex + 1}`)).join('')
+    yield `<row r="${rowIndex + 1}">${cells}</row>`
+  }
+  yield '</sheetData></worksheet>'
 }
 
-type ZipEntry = { name: string; data: Buffer }
+export function buildSheetXml(sheet: XlsxSheet): string {
+  return Array.from(worksheetXml(sheet)).join('')
+}
+
+type WorkbookPart = { name: string; data: Buffer }
+type ZipEntry = WorkbookPart & { deflated?: { size: number; crc: number } }
+const WORKSHEET_PATH = 'xl/worksheets/sheet1.xml'
+
 
 function zipEntries(entries: readonly ZipEntry[]): Buffer {
   const locals: Buffer[] = []
@@ -93,8 +80,9 @@ function zipEntries(entries: readonly ZipEntry[]): Buffer {
 
   for (const entry of entries) {
     const nameBuffer = Buffer.from(entry.name, 'utf8')
-    const compressed = deflateRawSync(entry.data)
-    const crc = crc32(entry.data)
+    const method = entry.deflated ? 8 : 0
+    const crc = entry.deflated?.crc ?? crc32(entry.data)
+    const size = entry.deflated?.size ?? entry.data.length
 
     const local = Buffer.alloc(30 + nameBuffer.length)
     local.writeUInt32LE(0x04034b50, 0)
@@ -102,12 +90,12 @@ function zipEntries(entries: readonly ZipEntry[]): Buffer {
     // Bit 11 marks the filename as UTF-8; all names here are ASCII, but the flag
     // costs nothing and keeps the file honest if one ever is not.
     local.writeUInt16LE(0x0800, 6)
-    local.writeUInt16LE(8, 8)
+    local.writeUInt16LE(method, 8)
     local.writeUInt16LE(0, 10)
     local.writeUInt16LE(0, 12)
     local.writeUInt32LE(crc, 14)
-    local.writeUInt32LE(compressed.length, 18)
-    local.writeUInt32LE(entry.data.length, 22)
+    local.writeUInt32LE(entry.data.length, 18)
+    local.writeUInt32LE(size, 22)
     local.writeUInt16LE(nameBuffer.length, 26)
     local.writeUInt16LE(0, 28)
     nameBuffer.copy(local, 30)
@@ -117,12 +105,12 @@ function zipEntries(entries: readonly ZipEntry[]): Buffer {
     central.writeUInt16LE(20, 4)
     central.writeUInt16LE(20, 6)
     central.writeUInt16LE(0x0800, 8)
-    central.writeUInt16LE(8, 10)
+    central.writeUInt16LE(method, 10)
     central.writeUInt16LE(0, 12)
     central.writeUInt16LE(0, 14)
     central.writeUInt32LE(crc, 16)
-    central.writeUInt32LE(compressed.length, 20)
-    central.writeUInt32LE(entry.data.length, 24)
+    central.writeUInt32LE(entry.data.length, 20)
+    central.writeUInt32LE(size, 24)
     central.writeUInt16LE(nameBuffer.length, 28)
     central.writeUInt16LE(0, 30)
     central.writeUInt16LE(0, 32)
@@ -132,9 +120,9 @@ function zipEntries(entries: readonly ZipEntry[]): Buffer {
     central.writeUInt32LE(offset, 42)
     nameBuffer.copy(central, 46)
 
-    locals.push(local, compressed)
+    locals.push(local, entry.data)
     centrals.push(central)
-    offset += local.length + compressed.length
+    offset += local.length + entry.data.length
   }
 
   const centralDirectory = Buffer.concat(centrals)
@@ -154,9 +142,16 @@ function zipEntries(entries: readonly ZipEntry[]): Buffer {
 export const XLSX_CONTENT_TYPE =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
-export function buildXlsx(sheet: XlsxSheet): Buffer {
-  const safeName = escapeXml(sheet.name.slice(0, 31) || 'Sheet1')
-  const parts: ZipEntry[] = [
+export function worksheetName(value: string): string {
+  const clean = value.replace(/[\[\]*?\/\\:\u0000-\u001f]/g, '').trim().replace(/^'+|'+$/g, '')
+  // Honor Excel's 31 UTF-16 code-unit limit without splitting a surrogate pair.
+  const clipped = clean.slice(0, 31).replace(/[\uD800-\uDBFF]$/, '').trim().replace(/'+$/, '')
+  return clipped || 'Sheet1'
+}
+
+function workbookMetadata(sheet: XlsxSheet): WorkbookPart[] {
+  const safeName = escapeXml(worksheetName(sheet.name))
+  return [
     {
       name: '[Content_Types].xml',
       data: Buffer.from(
@@ -200,8 +195,51 @@ export function buildXlsx(sheet: XlsxSheet): Buffer {
         'utf8',
       ),
     },
-    { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(buildSheetXml(sheet), 'utf8') },
   ]
+}
 
-  return zipEntries(parts)
+// EP-35 synchronous serializers keep a valid ZIP using the stored method.
+// HTTP requests use the asynchronous compressed path below.
+export function buildXlsx(sheet: XlsxSheet): Buffer {
+  return zipEntries([
+    ...workbookMetadata(sheet),
+    { name: WORKSHEET_PATH, data: Buffer.from(buildSheetXml(sheet), 'utf8') },
+  ])
+}
+
+// Yield complete rows so even multibyte text is encoded exactly once. The
+// asynchronous serializer only keeps the compressed worksheet in memory.
+function* worksheetChunks(sheet: XlsxSheet): Generator<Buffer> {
+  let batch = ''
+  for (const part of worksheetXml(sheet)) {
+    batch += part
+    if (batch.length >= 64 * 1024) {
+      yield Buffer.from(batch, 'utf8')
+      batch = ''
+    }
+  }
+  if (batch) yield Buffer.from(batch, 'utf8')
+}
+
+async function compressPart(name: string, chunks: Iterable<Buffer>): Promise<ZipEntry> {
+  let size = 0
+  let crc = 0
+  function* input() {
+    for (const chunk of chunks) {
+      size += chunk.length
+      crc = crc32(chunk, crc)
+      yield chunk
+    }
+  }
+  const output: Buffer[] = []
+  await pipeline(input(), createDeflateRaw(), async (source: AsyncIterable<Buffer>) => {
+    for await (const chunk of source) output.push(chunk)
+  })
+  return { name, data: Buffer.concat(output), deflated: { size, crc } }
+}
+
+export async function buildXlsxAsync(sheet: XlsxSheet): Promise<Buffer> {
+  const parts = workbookMetadata(sheet).map(({ name, data }) => compressPart(name, [data]))
+  parts.push(compressPart(WORKSHEET_PATH, worksheetChunks(sheet)))
+  return zipEntries(await Promise.all(parts))
 }

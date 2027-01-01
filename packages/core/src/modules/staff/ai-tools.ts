@@ -1,4 +1,4 @@
-import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
+import type { AiToolDefinition } from '@open-mercato/shared/lib/ai/tool-types'
 import timeTrackingAiTools from './ai-tools/time-tracking-pack'
 
 /**

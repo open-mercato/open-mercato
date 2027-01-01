@@ -43,6 +43,9 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  if (scope.selectionRejected || (scope.tenantId && scope.tenantId !== auth.tenantId)) {
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') }, { status: 400 })
+  }
   const organizationId = calendarOrganizationId(scope, auth)
   if (!organizationId) {
     return NextResponse.json({ items: [], nextCursor: null, truncated: false })
@@ -61,6 +64,9 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
   const fromDate = new Date(from)
   const toDate = new Date(to)
   const decodedCursor = decodeCursor(cursor)
+  if (cursor && !decodedCursor) {
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.invalidQuery') }, { status: 400 })
+  }
 
   const em = (container.resolve('em') as EntityManager).fork()
   const where: Record<string, unknown> = {

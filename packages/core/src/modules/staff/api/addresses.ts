@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
+import { readAddressCoordinates } from '../lib/addressCoordinates'
 import { StaffTeamMemberAddress } from '../data/entities'
 import {
   staffTeamMemberAddressCreateSchema,
@@ -58,6 +59,7 @@ const crud = makeCrudRoute({
       'region',
       'postal_code',
       'country',
+      'coordinates',
       'latitude',
       'longitude',
       'is_primary',
@@ -74,6 +76,14 @@ const crud = makeCrudRoute({
       const filters: Record<string, unknown> = {}
       if (query.entityId) filters.member_id = { $eq: query.entityId }
       return filters
+    },
+  },
+  hooks: {
+    afterList(payload) {
+      for (const row of payload.items as Record<string, unknown>[]) {
+        Object.assign(row, readAddressCoordinates(row))
+        delete row.coordinates
+      }
     },
   },
   actions: {
@@ -144,12 +154,12 @@ export const openApi = createStaffCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(addressListItemSchema),
   create: {
-    schema: staffTeamMemberAddressCreateSchema,
+    schema: staffTeamMemberAddressCreateSchema.omit({ tenantId: true, organizationId: true }),
     responseSchema: z.object({ id: z.string().uuid().nullable() }),
     description: 'Adds a team member address.',
   },
   update: {
-    schema: staffTeamMemberAddressUpdateSchema,
+    schema: staffTeamMemberAddressUpdateSchema.omit({ tenantId: true, organizationId: true }),
     responseSchema: defaultOkResponseSchema,
     description: 'Updates a team member address.',
   },

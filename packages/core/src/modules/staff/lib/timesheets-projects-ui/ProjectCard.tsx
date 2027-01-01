@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { z } from 'zod'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
@@ -44,14 +45,13 @@ export type ProjectCardProps = {
   href: string
 }
 
-const STATUS_BADGE_CLASSES: Record<string, string> = {
-  active: 'bg-lime-100 text-lime-800 dark:bg-lime-900/30 dark:text-lime-300',
-  on_hold: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300',
-  completed: 'bg-muted text-muted-foreground',
+const STATUS_VARIANTS: Record<string, StatusBadgeVariant> = {
+  active: 'success',
+  on_hold: 'warning',
+  completed: 'neutral',
 }
 
 function DefaultProjectCard({ data, labels, showTeam, href }: ProjectCardProps) {
-  const badgeClass = STATUS_BADGE_CLASSES[data.status] ?? 'bg-muted text-muted-foreground'
   const statusLabel = labels.statuses[data.status] ?? data.status
   const stripeColor = resolveProjectColorHex(data.color, data.name)
   const hoursPanelLabel = showTeam ? labels.hoursPanelPm : labels.hoursPanelCollab
@@ -64,24 +64,20 @@ function DefaultProjectCard({ data, labels, showTeam, href }: ProjectCardProps) 
       <div className="h-[3px] w-full" style={{ backgroundColor: stripeColor }} aria-hidden="true" />
       <div className="flex flex-1 flex-col gap-3 p-4">
         <div className="flex items-center justify-between gap-2">
-          <span
-            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${badgeClass}`}
-          >
-            {statusLabel}
-          </span>
+          <StatusBadge variant={STATUS_VARIANTS[data.status] ?? 'neutral'}>{statusLabel}</StatusBadge>
           <ProjectColorDot colorKey={data.color} projectName={data.name} size="sm" />
         </div>
         <div className="flex flex-col gap-0.5">
           <h3 className="truncate text-sm font-semibold text-foreground" title={data.name}>
             {data.name}
           </h3>
-          <p className="truncate font-mono text-[11px] text-muted-foreground">
+          <p className="truncate font-mono text-xs text-muted-foreground">
             {data.code ?? '—'}
-            {data.customerName ? ` · ${data.customerName}` : ''}
+            {data.customerName ? <span className="ml-2 font-sans">{data.customerName}</span> : null}
           </p>
         </div>
-        <div className="rounded-md border border-border/50 bg-muted/40 p-3">
-          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{hoursPanelLabel}</p>
+        <div className="rounded-md bg-muted/40 p-3">
+          <p className="text-xs font-medium text-muted-foreground">{hoursPanelLabel}</p>
           <div className="mt-1 flex items-end justify-between gap-3">
             <p className="text-xl font-semibold tabular-nums text-foreground">
               {data.hoursWeek > 0 ? `${data.hoursWeek}h` : '—'}

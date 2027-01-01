@@ -36,12 +36,15 @@ const readEventLinkIntentUpdatedAt: OptimisticLockCurrentReader = async (
   em: EntityManager,
   { resourceId, tenantId, organizationId },
 ) => {
+  if (!organizationId) return null
   const row = await em.findOne(
     CalendarEventLink,
     {
-      id: resourceId,
+      interactionId: resourceId,
       tenantId,
-      ...(organizationId ? { organizationId } : {}),
+      organizationId,
+      isPrimary: true,
+      state: { $ne: 'unlinked' },
       deletedAt: null,
     },
     { fields: ['intentUpdatedAt'] as const },
@@ -53,12 +56,12 @@ const readSyncSettingsUpdatedAt: OptimisticLockCurrentReader = async (
   em: EntityManager,
   { resourceId, tenantId, organizationId },
 ) => {
+  if (!organizationId || organizationId !== resourceId) return null
   const row = await em.findOne(
     CalendarSyncSettings,
     {
-      id: resourceId,
       tenantId,
-      ...(organizationId ? { organizationId } : {}),
+      organizationId,
       deletedAt: null,
     },
     { fields: ['updatedAt'] as const },
@@ -74,7 +77,10 @@ registerOptimisticLockReaders({
 
 export function register(container: AppContainer): void {
   container.register({
-    calendarSyncPrivacyHandler: asScopedService((scope) => createCalendarSyncPrivacyHandler(scope.resolve<EntityManager>('em'))),
+    calendarSyncPrivacyHandler: asScopedService((scope) => createCalendarSyncPrivacyHandler(
+      scope.resolve<EntityManager>('em'),
+      scope.resolve('customerPersonEmailMatcher', { allowUnregistered: true }),
+    )),
     CalendarConnection: asValue(CalendarConnection),
     CalendarEventLink: asValue(CalendarEventLink),
     CalendarExternalEvent: asValue(CalendarExternalEvent),

@@ -41,6 +41,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Sync or ignored notification acknowledged' },
         { status: 202, description: 'Change notification accepted (uniform response)' },
+        { status: 400, description: 'Malformed provider notification' },
         { status: 404, description: 'Unknown provider or provider does not support push' },
         { status: 413, description: 'Webhook payload exceeded size limit' },
       ],

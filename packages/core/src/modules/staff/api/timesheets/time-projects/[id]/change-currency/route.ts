@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { resolveFeatureAccess } from '../../../../../lib/time-tracking/featureAccess'
@@ -5,7 +6,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../../lib/time-tracking/organizationScope'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -63,7 +64,7 @@ export async function POST(req: Request) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth) ?? null
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, {
         error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
@@ -83,7 +84,7 @@ export async function POST(req: Request) {
     // list do the interceptors and the mutation-guard registry gate on. The
     // decision is checked unconditionally and fails closed; the list is plumbing
     // and is empty — never absent — when RBAC could not produce it.
-    const access = await resolveFeatureAccess(container, actorId, [MANAGE_FEATURE], { tenantId, organizationId })
+    const access = await resolveFeatureAccess(container, actorId, [MANAGE_FEATURE, 'staff.timesheets.rates.view'], { tenantId, organizationId })
     if (!access.allowed) {
       throw forbidden(translate('staff.errors.forbidden', 'Forbidden'))
     }
@@ -126,8 +127,8 @@ export async function POST(req: Request) {
       container,
       auth,
       organizationScope: scope,
-      selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      selectedOrganizationId: resolveTimesheetOrganizationId(scope, auth) ?? null,
+      organizationIds: scope?.filterIds ?? null,
       request: req,
     }
 
@@ -151,6 +152,7 @@ export async function POST(req: Request) {
       converted: false,
     }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
       logger.error('staff.timesheets emit time_project.currency_changed failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_project_currency_changed_failed' })
     })
 
     const response = await session.respond(200, {
@@ -190,6 +192,7 @@ export async function POST(req: Request) {
       )
     }
     logger.error('staff.timesheets.time-projects.change-currency failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_projects_change_currency_failed' })
     return NextResponse.json(
       { error: translate('staff.errors.internal', 'Internal server error') },
       { status: 500 },

@@ -388,7 +388,7 @@ export default function TimeTrackingEntriesPage() {
             const customerId = typeof row.customer_id === 'string' ? row.customer_id : null
             const snapshot = row.customer_snapshot as { name?: unknown } | null | undefined
             if (customerId && typeof snapshot?.name === 'string') customers.set(customerId, snapshot.name)
-            return { value: id, label: code ? `${code} · ${name}` : name }
+            return { value: id, label: code ? `${code}, ${name}` : name }
           })
           .filter((option): option is { value: string; label: string } => option !== null),
       )

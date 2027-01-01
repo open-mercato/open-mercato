@@ -1,5 +1,8 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+import { customerReferenceRoutes } from '@open-mercato/core/helpers/customerReferences'
+import { todayIso } from '../../../../../lib/time-tracking-ui/timesheetPeriod'
 import * as React from 'react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -156,7 +159,7 @@ type ProjectTaskRow = {
 function RailGroup({ label, first }: { label: string; first?: boolean }) {
   return (
     <div
-      className={`border-b pb-1.5 text-overline font-semibold uppercase tracking-widest text-muted-foreground ${
+      className={`border-b pb-1.5 text-overline font-semibold text-muted-foreground ${
         first ? '' : 'pt-4'
       }`}
     >
@@ -175,6 +178,7 @@ function RailFact({ label, value }: { label: string; value: React.ReactNode }) {
 }
 
 export default function TimesheetProjectDetailPage({ params }: { params?: { id?: string } }) {
+  const customersEnabled = useModuleEnabled('customers')
   const projectId = params?.id
   const t = useT()
   const translateRef = React.useRef(t)
@@ -611,7 +615,7 @@ export default function TimesheetProjectDetailPage({ params }: { params?: { id?:
   const openAddDialog = React.useCallback(() => {
     setAddStaffMemberId(null)
     setAddRole('')
-    setAddStartDate(new Date().toISOString().slice(0, 10))
+    setAddStartDate(todayIso())
     setStaffLookupError(null)
     setAddDialogOpen(true)
   }, [])
@@ -919,28 +923,21 @@ export default function TimesheetProjectDetailPage({ params }: { params?: { id?:
                   <span className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
                     {projectCode}
                   </span>
-                  {customerName ? (
-                    <>
-                      <span aria-hidden>·</span>
-                      {customerId ? (
-                        <Link className="underline underline-offset-2" href={`/backend/customers/companies/${customerId}`}>
-                          {customerName}
-                        </Link>
-                      ) : (
-                        <span>{customerName}</span>
-                      )}
-                    </>
-                  ) : null}
-                  {projectType ? (<><span aria-hidden>·</span><span>{projectType}</span></>) : null}
+                  {customerName && customerId && customersEnabled ? (
+                    <Link
+                      className="underline underline-offset-2"
+                      href={customerReferenceRoutes(customerSnapshot?.kind === 'person' ? 'person' : 'company').detail(customerId)}
+                    >
+                      {customerName}
+                    </Link>
+                  ) : customerName ? <span>{customerName}</span> : null}
+                  {projectType ? <span>{projectType}</span> : null}
                   {projectStartDate ? (
-                    <>
-                      <span aria-hidden>·</span>
-                      <span>
-                        {t('staff.timesheets.projects.detail.startedOn', 'Started {date}', {
-                          date: formatDateTime(projectStartDate),
-                        })}
-                      </span>
-                    </>
+                    <span>
+                      {t('staff.timesheets.projects.detail.startedOn', 'Started {date}', {
+                        date: formatDateTime(projectStartDate),
+                      })}
+                    </span>
                   ) : null}
                 </div>
               </div>

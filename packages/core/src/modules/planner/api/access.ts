@@ -44,17 +44,22 @@ export async function resolveAvailabilityWriteAccess(
   ctx: AvailabilityAccessContext,
 ): Promise<AvailabilityWriteAccess> {
   const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const organizationId = ctx.organizationId ?? ctx.selectedOrganizationId ?? null
   const resolver = ctx.container.resolve<AvailabilityAccessResolver | undefined>(
     'availabilityAccessResolver',
     { allowUnregistered: true },
   )
   if (!resolver) {
-    logger.warn('Staff module not loaded — availabilityAccessResolver unregistered; denying availability write access')
+    const rbac = ctx.container.resolve<{
+      userHasAllFeatures(id: string, features: string[], scope: { tenantId: string; organizationId: string }): Promise<boolean>
+    } | undefined>('rbacService', { allowUnregistered: true })
+    const allowed = !!(tenantId && organizationId && ctx.auth?.sub && rbac &&
+      await rbac.userHasAllFeatures(ctx.auth.sub, ['planner.manage_availability'], { tenantId, organizationId }))
+    if (!rbac) logger.warn('availabilityAccessResolver unregistered and RBAC unavailable')
     return {
-      canManageAll: false,
+      canManageAll: allowed,
       canManageSelf: false,
-      canManageUnavailability: false,
+      canManageUnavailability: allowed,
       memberId: null,
       tenantId,
       organizationId,
@@ -79,7 +84,7 @@ export async function assertAvailabilityWriteAccess(
     ? { ...ctx, organizationId: params.organizationId, selectedOrganizationId: params.organizationId }
     : ctx
   const access = await resolveAvailabilityWriteAccess(accessCtx)
-  if (access.unregistered) throw buildStaffModuleNotLoadedError()
+  if (access.unregistered && !['ruleset', 'resource'].includes(params.subjectType)) throw buildStaffModuleNotLoadedError()
   if (access.canManageAll) return access
   if (!access.canManageSelf) throw buildForbiddenError(translate)
   if (!access.memberId || params.subjectType !== 'member' || params.subjectId !== access.memberId) {

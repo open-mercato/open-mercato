@@ -1,5 +1,7 @@
 "use client"
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -16,7 +18,7 @@ import { EmptyStateIllustration } from '@open-mercato/ui/primitives/empty-state-
 
 const logger = createLogger('staff')
 
-type WidgetDataItem = { groupKey: string; groupLabel?: string; value: number | null }
+type WidgetDataItem = { groupKey: string | null; groupLabel?: string; value: number | null }
 type WidgetDataResponse = {
   value: number | null
   data: WidgetDataItem[]
@@ -50,7 +52,13 @@ async function fetchData(settings: HoursByProjectSettings): Promise<WidgetDataRe
   return res.result as WidgetDataResponse
 }
 
-const HoursByProjectWidget: React.FC<DashboardWidgetComponentProps<HoursByProjectSettings>> = ({
+const HoursByProjectWidget: React.FC<DashboardWidgetComponentProps<HoursByProjectSettings>> = props => {
+  const scopeVersion = useOrganizationScopeVersion()
+  if (isClientModuleEnabled('dashboards') === false) return null
+  return <ScopedHoursByProjectWidget key={scopeVersion} {...props} />
+}
+
+const ScopedHoursByProjectWidget: React.FC<DashboardWidgetComponentProps<HoursByProjectSettings>> = ({
   mode,
   settings = DEFAULT_SETTINGS,
   onSettingsChange,
@@ -133,9 +141,9 @@ const HoursByProjectWidget: React.FC<DashboardWidgetComponentProps<HoursByProjec
           {data.map((item) => {
             const barWidth = maxValue > 0 ? ((item.value ?? 0) / maxValue) * 100 : 0
             return (
-              <div key={item.groupKey} className="space-y-1">
+              <div key={item.groupKey ?? 'no-project'} className="space-y-1">
                 <div className="flex items-center justify-between text-sm">
-                  <span className="truncate font-medium">{item.groupLabel || item.groupKey}</span>
+                  <span className="truncate font-medium">{item.groupLabel || item.groupKey || t('staff.time_tracking.taskPicker.noProject', 'No project')}</span>
                   <span className="shrink-0 tabular-nums text-muted-foreground">{minutesToHours(item.value ?? 0)} h</span>
                 </div>
                 <div className="h-2 w-full rounded-full bg-muted">

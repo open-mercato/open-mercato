@@ -3,7 +3,7 @@ const mockComputeProjectFinancials = jest.fn()
 const mockResolveProjectAmountDecimalPlaces = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn(async () => []),
+  ...jest.requireActual('@open-mercato/shared/lib/encryption/find'),
   findOneWithDecryption: jest.fn(async () => null),
 }))
 

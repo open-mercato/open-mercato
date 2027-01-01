@@ -1,3 +1,5 @@
+import { runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AwilixContainer } from 'awilix'
 import {
   bridgeLegacyGuard,
@@ -97,6 +99,7 @@ export async function runStaffMutationGuards(
   container: AwilixContainer,
   input: MutationGuardInput,
   extraFeatures: readonly string[] = [],
+  organizationScope?: Parameters<typeof bridgeLegacyGuard>[1],
 ): Promise<{
   ok: boolean
   errorBody?: Record<string, unknown>
@@ -105,7 +108,7 @@ export async function runStaffMutationGuards(
   afterSuccessCallbacks: GuardAfterCallback[]
 }> {
   const allGuards: MutationGuard[] = [...getAllMutationGuardInstances()]
-  const legacyGuard = bridgeLegacyGuard(container)
+  const legacyGuard = bridgeLegacyGuard(container, organizationScope)
   if (legacyGuard) allGuards.push(legacyGuard)
   if (!allGuards.length) {
     return { ok: true, afterSuccessCallbacks: [] }
@@ -117,7 +120,7 @@ export async function runStaffMutationGuards(
   })
   const userFeatures = Array.from(new Set([...grantedFeatures, ...extraFeatures]))
 
-  return runMutationGuards(allGuards, input, { userFeatures })
+  return runWithRequestScopeContainer(container, () => runMutationGuards(allGuards, input, { userFeatures }))
 }
 
 export async function runStaffMutationGuardAfterSuccess(
@@ -135,9 +138,13 @@ export async function runStaffMutationGuardAfterSuccess(
 ): Promise<void> {
   for (const callback of callbacks) {
     if (!callback.guard.afterSuccess) continue
-    await callback.guard.afterSuccess({
-      ...input,
-      metadata: callback.metadata ?? null,
-    })
+    try {
+      await callback.guard.afterSuccess({
+        ...input,
+        metadata: callback.metadata ?? null,
+      })
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'staff', code: 'staff.guard_after_success_failed' })
+    }
   }
 }

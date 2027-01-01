@@ -34,9 +34,11 @@ export default async function handle(
     return
   }
 
-  const sepIdx = payload.meetingKey.lastIndexOf(':')
-  const icalUid = sepIdx >= 0 ? payload.meetingKey.slice(0, sepIdx) : payload.meetingKey
-  const instanceKey = sepIdx >= 0 ? payload.meetingKey.slice(sepIdx + 1) : ''
+  // Drain jobs queued before the separate fields were added. Both UIDs
+  // and timed instance keys can contain colons, so match the canonical suffix.
+  const legacy = payload.icalUid ? null : /:(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?)?$/.exec(payload.meetingKey)
+  const icalUid = payload.icalUid ?? payload.meetingKey.slice(0, legacy?.index)
+  const instanceKey = payload.instanceKey ?? legacy?.[1] ?? ''
 
   const em = (ctx.resolve('em') as EntityManager).fork()
   const applyDeps = createRuntimeApplyDeps(ctx, em)

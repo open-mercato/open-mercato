@@ -36,7 +36,7 @@ export default function PlannerAvailabilityRuleSetCreatePage() {
           backHref="/backend/planner/availability-rulesets"
           cancelHref="/backend/planner/availability-rulesets"
           submitLabel={translate('planner.availabilityRuleSets.form.actions.create', 'Create')}
-          initialValues={{}}
+          initialValues={{ timezone: resolveDisplayTimeZone() }}
           onSubmit={handleSubmit}
         />
       </PageBody>

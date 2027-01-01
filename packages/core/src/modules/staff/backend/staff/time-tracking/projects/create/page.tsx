@@ -1,5 +1,7 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { todayIso } from '../../../../../lib/time-tracking-ui/timesheetPeriod'
 import { extensionPoints } from '@open-mercato/core/modules/staff/extension-points'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
@@ -31,6 +33,7 @@ const INITIAL_VALUES: Partial<ProjectFormValues> = {
 }
 
 export default function TimeTrackingProjectCreatePage() {
+  const scopeVersion = useOrganizationScopeVersion()
   const t = useT()
   const router = useRouter()
 
@@ -42,6 +45,7 @@ export default function TimeTrackingProjectCreatePage() {
     <Page>
       <PageBody>
         <CrudForm<ProjectFormValues>
+          key={scopeVersion}
           title={t('staff.time_tracking.projects.form.createTitle', 'New project')}
           titleHeadingLevel={1}
           backHref={BACK_HREF}
@@ -89,7 +93,7 @@ export default function TimeTrackingProjectCreatePage() {
                 if (staffMemberId) {
                   await createCrud('staff/timesheets/time-projects/' + newId + '/employees', {
                     staffMemberId,
-                    assignedStartDate: new Date().toISOString().slice(0, 10),
+                    assignedStartDate: todayIso(),
                     status: 'active',
                   }, { errorMessage: '' })
                 }

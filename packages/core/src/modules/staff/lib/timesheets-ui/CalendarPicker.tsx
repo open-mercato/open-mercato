@@ -81,6 +81,7 @@ export function CalendarPicker({ selectedWeekStart, onWeekSelect, today: todayPr
   const [open, setOpen] = React.useState(false)
   const [viewYear, setViewYear] = React.useState(selectedWeekStart.getFullYear())
   const [viewMonth, setViewMonth] = React.useState(selectedWeekStart.getMonth())
+  const triggerRef = React.useRef<HTMLButtonElement>(null)
   const containerRef = React.useRef<HTMLDivElement>(null)
 
   const dayHeaders = React.useMemo(() => getLocalizedDayHeaders(locale), [locale])
@@ -128,8 +129,16 @@ export function CalendarPicker({ selectedWeekStart, onWeekSelect, today: todayPr
   }, [])
 
   return (
-    <div ref={containerRef} className="relative inline-block">
+    <div ref={containerRef} className="relative inline-block" onKeyDown={event => {
+      if (open && event.key === 'Escape') {
+        event.stopPropagation()
+        setOpen(false)
+        triggerRef.current?.focus()
+      }
+    }}>
       <IconButton
+        ref={triggerRef}
+        aria-expanded={open}
         variant="outline"
         size="sm"
         type="button"
@@ -140,7 +149,7 @@ export function CalendarPicker({ selectedWeekStart, onWeekSelect, today: todayPr
       </IconButton>
 
       {open && (
-        <div className="absolute left-0 z-20 mt-1 w-[280px] rounded-lg border bg-popover p-3 shadow-lg">
+        <div className="absolute left-0 z-popover mt-1 w-[280px] rounded-lg border bg-popover p-3 shadow-lg">
           {/* Quick links */}
           <div className="mb-3 flex gap-2 border-b pb-2">
             <Button

@@ -1150,7 +1150,8 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
     { path: 'packages/core/src/modules/staff/api/timesheets/support-routing-rules/fallback-project/route.ts', method: 'POST', kind: 'route' },
   ],
   'staff.team-members.create': [
-    { path: 'packages/core/src/modules/staff/api/team-members/self/route.ts', method: 'POST', kind: 'route' },
+    // resolveStaffRouteContext checks alternative self-service grants in the selected organization.
+    { path: 'packages/core/src/modules/staff/api/team-members/self/route.ts', method: 'POST', kind: 'dynamic-route' },
   ],
   'staff.team-members.tags.assign': [
     { path: 'packages/core/src/modules/staff/api/team-members/tags/assign/route.ts', method: 'POST', kind: 'route' },
@@ -1201,6 +1202,13 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
   ],
   'staff.timesheets.time_entries.stop_timer': [
     { path: 'packages/core/src/modules/staff/api/timesheets/time-entries/[id]/timer-stop/route.ts', method: 'POST', kind: 'route' },
+  ],
+  'staff.timesheets.time_entry_segments.save': [
+    { path: 'packages/core/src/modules/staff/api/timesheets/time-entries/[id]/segments/route.ts', method: 'POST', kind: 'route' },
+    { path: 'packages/core/src/modules/staff/api/timesheets/time-entries/[id]/segments/[segmentId]/route.ts', method: 'PATCH', kind: 'route' },
+  ],
+  'staff.timesheets.time_project_members.update_visibility': [
+    { path: 'packages/core/src/modules/staff/api/timesheets/my-projects/[projectId]/route.ts', method: 'PATCH', kind: 'route' },
   ],
   'staff.timesheets.time_projects.change_currency': [
     { path: 'packages/core/src/modules/staff/api/timesheets/time-projects/[id]/change-currency/route.ts', method: 'POST', kind: 'route' },

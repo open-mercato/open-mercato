@@ -58,6 +58,7 @@ export default function StaffTeamsPage() {
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'name', desc: false }])
   const [search, setSearch] = useUrlSearchState()
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
 
   const labels = React.useMemo(() => ({
@@ -159,6 +160,7 @@ export default function StaffTeamsPage() {
 
   const loadTeams = React.useCallback(async () => {
     setIsLoading(true)
+    setLoadError(null)
     try {
       const params = new URLSearchParams({
         page: String(page),
@@ -182,7 +184,7 @@ export default function StaffTeamsPage() {
       setTotalIsCapped(payload?.totalIsCapped === true)
     } catch (error) {
       logger.error('staff.teams.list', { err: error })
-      flash(labels.errors.load, 'error')
+      setLoadError(labels.errors.load)
     } finally {
       setIsLoading(false)
     }
@@ -195,7 +197,7 @@ export default function StaffTeamsPage() {
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value)
     setPage(1)
-  }, [])
+  }, [setSearch])
 
   const handleRefresh = React.useCallback(() => {
     setReloadToken((token) => token + 1)
@@ -236,6 +238,7 @@ export default function StaffTeamsPage() {
           data={rows}
           columns={columns}
           isLoading={isLoading}
+          error={loadError}
           searchValue={search}
           onSearchChange={handleSearchChange}
           searchPlaceholder={labels.table.search}

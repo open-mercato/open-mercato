@@ -47,18 +47,9 @@ export function TimeProjectAccessRequestedRenderer({
   return (
     <div
       className={cn(
-        'group relative flex gap-4 items-start rounded-xl p-3 transition-colors hover:bg-muted/40 cursor-pointer',
+        'group relative flex gap-4 items-start rounded-xl p-3 transition-colors hover:bg-muted/40',
         isUnread && 'bg-muted/20',
       )}
-      onClick={handleOpen}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          handleOpen()
-        }
-      }}
-      role="button"
-      tabIndex={0}
     >
       <div className="relative shrink-0 flex size-10 items-center justify-center rounded-full bg-status-info-bg">
         <UserPlus className="size-5 text-status-info-icon" aria-hidden="true" />
@@ -78,11 +69,10 @@ export function TimeProjectAccessRequestedRenderer({
           <p className="text-xs leading-4 text-muted-foreground">{notification.body}</p>
         ) : null}
 
-        <div className="text-xs leading-4 text-muted-foreground">
+        <div className="flex gap-2 text-xs leading-4 text-muted-foreground">
           {timeAgo ? (
             <>
               <span className="whitespace-nowrap">{timeAgo}</span>
-              <span aria-hidden="true" className="mx-1 text-text-disabled">·</span>
             </>
           ) : null}
           <span className="truncate">{scopeLabel}</span>
@@ -93,10 +83,7 @@ export function TimeProjectAccessRequestedRenderer({
             type="button"
             variant="default"
             size="sm"
-            onClick={(event) => {
-              event.stopPropagation()
-              handleOpen()
-            }}
+            onClick={handleOpen}
             disabled={executing || !notification.linkHref}
           >
             <Users className="size-3.5" aria-hidden="true" />

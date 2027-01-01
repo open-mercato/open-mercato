@@ -1,6 +1,7 @@
 "use client"
 
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import type { ActivitiesDataAdapter, ActivitySummary } from '@open-mercato/ui/backend/detail'
 
@@ -34,24 +35,28 @@ export function createStaffActivitiesAdapter(translator: Translator): Activities
         errorMessage: translator('staff.teamMembers.detail.activities.error', 'Failed to save activity'),
       })
     },
-    update: async ({ id, patch }) => {
-      await updateCrud('staff/activities', {
-        id,
-        entityId: patch.entityId,
-        activityType: patch.activityType,
-        subject: patch.subject ?? undefined,
-        body: patch.body ?? undefined,
-        occurredAt: patch.occurredAt ?? undefined,
-        ...(patch.customFields ? { customFields: patch.customFields } : {}),
-      }, {
-        errorMessage: translator('staff.teamMembers.detail.activities.error', 'Failed to save activity'),
-      })
+    update: async ({ id, patch, updatedAt }) => {
+      await withScopedApiRequestHeaders(buildOptimisticLockHeader(updatedAt ?? null), () =>
+        updateCrud('staff/activities', {
+          id,
+          entityId: patch.entityId,
+          activityType: patch.activityType,
+          subject: patch.subject ?? undefined,
+          body: patch.body ?? undefined,
+          occurredAt: patch.occurredAt ?? undefined,
+          ...(patch.customFields ? { customFields: patch.customFields } : {}),
+        }, {
+          errorMessage: translator('staff.teamMembers.detail.activities.error', 'Failed to save activity'),
+        }),
+      )
     },
-    delete: async ({ id }) => {
-      await deleteCrud('staff/activities', {
-        id,
-        errorMessage: translator('staff.teamMembers.detail.activities.deleteError', 'Failed to delete activity.'),
-      })
+    delete: async ({ id, updatedAt }) => {
+      await withScopedApiRequestHeaders(buildOptimisticLockHeader(updatedAt ?? null), () =>
+        deleteCrud('staff/activities', {
+          id,
+          errorMessage: translator('staff.teamMembers.detail.activities.deleteError', 'Failed to delete activity.'),
+        }),
+      )
     },
   }
 }

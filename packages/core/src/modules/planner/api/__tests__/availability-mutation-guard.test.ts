@@ -106,6 +106,14 @@ describe('planner availability bulk replace routes — mutation guard lifecycle'
       parseScopedCommandInputMock.mockReturnValue(weeklyInput)
     })
 
+    it('reports server failure separately from bad schedule data', async () => {
+      commandBusExecuteMock.mockRejectedValueOnce(new Error('database unavailable'))
+      const response = await replaceWeekly(makeRequest('availability-weekly', weeklyInput))
+      expect(response.status).toBe(500)
+      expect(await response.text()).not.toContain('database unavailable')
+      expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
+    })
+
     it('runs the mutation guard before and after a successful replace', async () => {
       const response = await replaceWeekly(makeRequest('availability-weekly', { subjectType: 'member', subjectId, windows: [] }))
 

@@ -118,10 +118,10 @@ describe('computeTimeEntryTotals', () => {
     const moneySql = queries[1].sql
     expect(moneySql).toContain('left join "staff_time_projects" as "p"')
     expect(moneySql).toContain('"p"."deleted_at" is null')
-    expect(moneySql).toContain('"e"."is_billable" = $')
+    expect(moneySql).toContain('coalesce(f.frozen_is_billable, e.is_billable)')
     expect(moneySql).not.toMatch(/\bround\(/)
     expect(moneySql).toContain(
-      "group by coalesce(nullif(trim(e.rate_currency_code), ''), p.currency_code), coalesce(e.rounded_minutes, 0), e.rate_override_amount, p.hourly_rate",
+      "group by coalesce(f.frozen_currency_code, nullif(trim(e.rate_currency_code), ''), p.currency_code), coalesce(e.rounded_minutes, e.duration_minutes), e.rate_override_amount, p.hourly_rate",
     )
   })
 

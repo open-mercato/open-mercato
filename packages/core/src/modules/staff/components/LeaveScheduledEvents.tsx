@@ -1,5 +1,7 @@
 'use client'
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+
 import * as React from 'react'
 import { fetchScopedCalendarAppointments } from '@open-mercato/core/helpers/calendar/interactionCandidates'
 import { resolveTimeZone } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
@@ -23,10 +25,11 @@ export function LeaveScheduledEvents({ userId, organizationId, startDate, endDat
   const t = useT()
   const locale = useLocale()
   const scopeVersion = useOrganizationScopeVersion()
-  const timeZone = resolveTimeZone(timezone)
+  const plannerEnabled = useModuleEnabled('planner') !== false
+  const timeZone = plannerEnabled ? resolveTimeZone(timezone) : 'UTC'
   const range = React.useMemo(
-    () => resolveStaffLeaveRange(new Date(startDate), new Date(endDate), timeZone),
-    [startDate, endDate, timeZone],
+    () => plannerEnabled ? resolveStaffLeaveRange(new Date(startDate), new Date(endDate), timeZone) : null,
+    [startDate, endDate, plannerEnabled, timeZone],
   )
   const requestKey = range
     ? JSON.stringify([userId, organizationId, range.start, range.end, scopeVersion])

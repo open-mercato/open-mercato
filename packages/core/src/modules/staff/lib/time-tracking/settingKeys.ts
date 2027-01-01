@@ -87,6 +87,11 @@ function registerKey(input: TimeTrackingSettingKeyInput, builtIn: boolean): () =
   if (!group || !key) {
     throw new Error('[internal] a time-tracking setting key requires a non-empty group and key')
   }
+  for (const segment of [group, key]) {
+    if (/[.\u0000-\u001f]/.test(segment) || segment === 'prototype' || Object.hasOwn(Object.prototype, segment)) {
+      throw new Error('[internal] Invalid time-tracking setting group or key')
+    }
+  }
   const id = timeTrackingSettingStorageName(group, key)
   if (!builtIn && builtInIds.has(id)) {
     throw new Error(`[internal] ${id} is a built-in time-tracking setting key and cannot be replaced`)
@@ -271,7 +276,7 @@ export function buildDefaultTimeTrackingSettings(): TimeTrackingSettingsRecord {
 }
 
 function readGroup(source: unknown, group: string): Record<string, unknown> | null {
-  if (!source || typeof source !== 'object') return null
+  if (!source || typeof source !== 'object' || !Object.hasOwn(source, group)) return null
   const value = (source as Record<string, unknown>)[group]
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   return value as Record<string, unknown>
@@ -286,7 +291,8 @@ export function normalizeTimeTrackingSettingsRecord(input: unknown): TimeTrackin
   const result: TimeTrackingSettingsRecord = {}
   for (const entry of registry.list()) {
     const group = result[entry.group] ?? {}
-    const raw = readGroup(input, entry.group)?.[entry.key]
+    const source = readGroup(input, entry.group)
+    const raw = source && Object.hasOwn(source, entry.key) ? source[entry.key] : undefined
     const parsed = entry.schema.safeParse(raw)
     group[entry.key] = parsed.success ? parsed.data : entry.default
     result[entry.group] = group

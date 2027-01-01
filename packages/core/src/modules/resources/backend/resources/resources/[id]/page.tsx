@@ -1,5 +1,6 @@
 "use client"
 
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import * as React from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -24,14 +25,19 @@ import { buildResourceScheduleItems } from '@open-mercato/core/modules/resources
 import { RESOURCES_RESOURCE_FIELDSET_DEFAULT } from '@open-mercato/core/modules/resources/lib/resourceCustomFields'
 import { normalizeCapacityInput } from '@open-mercato/core/modules/resources/lib/capacityUnits'
 import type { AvailabilityScheduleItemBuilder } from '@open-mercato/core/modules/planner/components/AvailabilityRulesEditor'
-import { AvailabilityRulesEditor } from '@open-mercato/core/modules/planner/components/AvailabilityRulesEditor'
+import { DetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
+import { useResourcePermissions } from '../../../../components/useResourcePermissions'
 import { ResourcesResourceForm, useResourcesResourceFormConfig } from '@open-mercato/core/modules/resources/components/ResourceCrudForm'
-import { usePlannerModuleEnabled } from '@open-mercato/core/modules/resources/lib/plannerModule'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { renderDictionaryColor, renderDictionaryIcon, ICON_SUGGESTIONS } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import { createResourceNotesAdapter } from '@open-mercato/core/modules/resources/components/detail/notesAdapter'
 import { createResourceActivitiesAdapter } from '@open-mercato/core/modules/resources/components/detail/activitiesAdapter'
 import { useResourceActivityTypes } from '@open-mercato/core/modules/resources/components/detail/useResourceActivityTypes'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
+
+const AvailabilityRulesEditor = React.lazy(async () => ({
+  default: (await import('@open-mercato/core/modules/planner/components/AvailabilityRulesEditor')).AvailabilityRulesEditor,
+}))
 
 type ResourceRecord = {
   id: string
@@ -117,7 +123,9 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
     icon?: string | null
   } | null>(null)
   const flashShownRef = React.useRef(false)
-  const plannerEnabled = usePlannerModuleEnabled()
+  const { canManage, userId } = useResourcePermissions()
+  const plannerEnabled = useModuleEnabled('planner') !== false
+  const showDictionarySuggestions = useModuleEnabled('dictionaries') !== false
   const visibleTab = plannerEnabled ? activeTab : 'details'
 
   const availabilityMode = 'availability'
@@ -288,7 +296,7 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
     () => ({
       loading: t('resources.resources.tags.loading', 'Loading tags...'),
       placeholder: t('resources.resources.tags.placeholder', 'Type to add tags'),
-      empty: t('resources.resources.tags.placeholder', 'No tags yet. Add labels to keep resources organized.'),
+      empty: t('resources.resources.tags.empty', 'No tags yet. Add labels to keep resources organized.'),
       loadError: t('resources.resources.tags.loadError', 'Failed to load tags.'),
       createError: t('resources.resources.tags.createError', 'Failed to create tag.'),
       updateError: t('resources.resources.tags.updateError', 'Failed to update tags.'),
@@ -399,12 +407,12 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
       const id =
         typeof payload?.id === 'string'
           ? payload.id
-          : typeof (payload as any)?.tagId === 'string'
-            ? (payload as any).tagId
+          : typeof payload?.tagId === 'string'
+            ? payload.tagId
             : ''
       if (!id) throw new Error(t('resources.resources.tags.createError', 'Failed to create tag.'))
-      const color = typeof (payload as any)?.color === 'string' && (payload as any).color.trim().length
-        ? (payload as any).color.trim()
+      const color = typeof payload?.color === 'string' && payload.color.trim().length
+        ? payload.color.trim()
         : null
       return { id, label: trimmed, color }
     },
@@ -448,10 +456,23 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
   const handleTagsSave = React.useCallback(
     async ({ next, added, removed }: { next: TagOption[]; added: TagOption[]; removed: TagOption[] }) => {
       if (!resourceId) return
-      await Promise.all([
+      const results = await Promise.allSettled([
         ...added.map((tag) => assignTag(tag.id)),
         ...removed.map((tag) => unassignTag(tag.id)),
       ])
+      const failure = results.find((result) => result.status === 'rejected')
+      if (failure?.status === 'rejected') {
+        // Keep successful changes visible even if the reconciliation read also fails.
+        setTags((current) => [
+          ...current.filter((tag) => !removed.some((removedTag, i) => removedTag.id === tag.id && results[added.length + i].status === 'fulfilled')),
+          ...added.filter((_, i) => results[i].status === 'fulfilled'),
+        ])
+        const params = new URLSearchParams({ ids: resourceId, pageSize: '1' })
+        const record = await readApiResultOrThrow<ResourceResponse>(`/api/resources/resources?${params}`)
+        const persistedTags = record?.items?.[0]?.tags
+        if (Array.isArray(persistedTags)) setTags(persistedTags)
+        throw failure.reason
+      }
       setTags(next)
       flash(t('resources.resources.tags.success', 'Tags updated.'), 'success')
     },
@@ -551,6 +572,7 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
           })
         }
       } catch (error) {
+        reportTelemetryError(error, { module: 'resources', code: 'resources.detail_failed' })
         const message = error instanceof Error ? error.message : t('resources.resources.form.errors.load', 'Failed to load resource.')
         flash(message, 'error')
       }
@@ -585,12 +607,19 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
     const resourceOptimisticLockHeader = buildOptimisticLockHeader(
       typeof initialValues?.updatedAt === 'string' ? initialValues.updatedAt : null,
     )
-    await runMutationWithContext(
+    const response = await runMutationWithContext(
       () => Object.keys(resourceOptimisticLockHeader).length > 0
         ? withScopedApiRequestHeaders(resourceOptimisticLockHeader, updateSchedule)
         : updateSchedule(),
       { operation: 'updateAvailabilityRuleSet', id: resourceId, availabilityRuleSetId: nextId },
     )
+    const updatedAt = response?.result?.updatedAt
+    if (typeof updatedAt === 'string') {
+      // Advance the token only for our own save. A background refetch could hide concurrent edits.
+      setInitialValues((current) =>
+        current?.id === resourceId && current.updatedAt === initialValues?.updatedAt ? { ...current, updatedAt } : current,
+      )
+    }
     setAvailabilityRuleSetId(nextId)
     flash(t('resources.resources.availability.ruleset.updateSuccess', 'Schedule updated.'), 'success')
   }, [initialValues?.updatedAt, resourceId, runMutationWithContext, t])
@@ -631,7 +660,8 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
   return (
     <Page>
       <PageBody>
-        <div className="space-y-6">
+        <DetailReadOnly readOnly={!canManage}>
+          <div className="space-y-6">
           <FormHeader
             mode="detail"
             backHref="/backend/resources/resources"
@@ -695,7 +725,7 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
                       ))}
                     </TabsList>
                   </Tabs>
-                  {sectionAction ? (
+                  {canManage && sectionAction ? (
                     <Button
                       type="button"
                       size="sm"
@@ -711,7 +741,7 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
                   <NotesSection
                     entityId={resourceId ?? null}
                     emptyLabel={t('resources.resources.detail.notes.empty', 'No notes yet.')}
-                    viewerUserId={null}
+                    viewerUserId={userId}
                     viewerName={null}
                     viewerEmail={null}
                     addActionLabel={t('resources.resources.detail.notes.add', 'Add note')}
@@ -726,7 +756,7 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
                     dataAdapter={notesAdapter}
                     renderIcon={renderDictionaryIcon}
                     renderColor={renderDictionaryColor}
-                    iconSuggestions={ICON_SUGGESTIONS}
+                    iconSuggestions={showDictionarySuggestions ? ICON_SUGGESTIONS : []}
                   />
                 ) : null}
                 {activeDetailTab === 'activities' ? (
@@ -755,8 +785,8 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
                 ) : null}
               </div>
 
-              <div className="rounded-lg border bg-card p-4">
-                <h2 className="mb-4 text-sm font-semibold uppercase text-muted-foreground">
+              <div>
+                <h2 className="mb-4 text-sm font-semibold text-muted-foreground">
                   {t('resources.resources.detail.formTitle', 'Resource settings')}
                 </h2>
                 <ResourcesResourceForm
@@ -773,24 +803,29 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
                       : null
                   }
                   onSubmit={handleSubmit}
-                  onDelete={handleDelete}
+                  readOnly={!canManage}
+                  onDelete={canManage ? handleDelete : undefined}
                   isLoading={!initialValues}
                   loadingMessage={t('resources.resources.form.loading', 'Loading resource...')}
                 />
               </div>
             </>
           ) : (
-            <AvailabilityRulesEditor
-              subjectType="resource"
-              subjectId={resourceId ?? ''}
-              labelPrefix="resources.resources"
-              mode={availabilityMode}
-              rulesetId={availabilityRuleSetId}
-              onRulesetChange={handleRulesetChange}
-              buildScheduleItems={buildScheduleItems}
-            />
+            <React.Suspense fallback={null}>
+              <AvailabilityRulesEditor
+                subjectType="resource"
+                subjectId={resourceId ?? ''}
+                labelPrefix="resources.resources"
+                mode={availabilityMode}
+                rulesetId={availabilityRuleSetId}
+                readOnly={!canManage}
+                onRulesetChange={canManage ? handleRulesetChange : undefined}
+                buildScheduleItems={buildScheduleItems}
+              />
+            </React.Suspense>
           )}
-        </div>
+          </div>
+        </DetailReadOnly>
       </PageBody>
     </Page>
   )

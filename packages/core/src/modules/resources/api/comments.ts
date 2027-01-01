@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ResourcesResourceComment } from '../data/entities'
 import {
@@ -102,7 +103,7 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
-        const id = resolveCrudRecordId(parsed, ctx, translate)
+        const id = z.string().uuid().parse(resolveCrudRecordId(parsed, ctx, translate))
         return { id }
       },
       response: () => ({ ok: true }),
@@ -124,15 +125,16 @@ const crud = makeCrudRoute({
               : null
         if (userId) userIds.add(userId)
       })
-      if (!userIds.size) return
+      const tenantId = ctx.auth?.tenantId ?? ctx.organizationScope?.tenantId
+      if (!userIds.size || !tenantId) return
       try {
         const em = (ctx.container.resolve('em') as EntityManager).fork()
         const users = await findWithDecryption(
           em,
           User,
-          { id: { $in: Array.from(userIds) } },
+          { id: { $in: Array.from(userIds) }, tenantId, deletedAt: null },
           undefined,
-          { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null },
+          { tenantId, organizationId: ctx.selectedOrganizationId ?? null },
         )
         const map = new Map<string, { name: string | null; email: string | null }>()
         users.forEach((user) => {
@@ -162,6 +164,7 @@ const crud = makeCrudRoute({
           if (!('author_email' in record)) record.author_email = meta.email
         })
       } catch (err) {
+        reportTelemetryError(err, { module: 'resources', code: 'resources.author_lookup_failed' })
         logger.warn('Failed to enrich author metadata', { err })
       }
     },
@@ -198,7 +201,7 @@ export const openApi = createResourcesCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(commentListItemSchema),
   create: {
-    schema: resourcesResourceCommentCreateSchema,
+    schema: resourcesResourceCommentCreateSchema.omit({ tenantId: true, organizationId: true }),
     responseSchema: commentCreateResponseSchema,
     description: 'Adds a note to a resource timeline.',
   },

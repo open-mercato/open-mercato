@@ -26,24 +26,30 @@ function matches(row: TaskRow, where: Record<string, unknown>): boolean {
 }
 
 const em = {
-  fork: () => em,
+  fork: jest.fn().mockReturnThis(),
   findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
     findOneCalls.push(where)
     return taskRows.find((row) => matches(row, where)) ?? null
   }),
 }
 
+const mockIsPortalEnabled = jest.fn(() => true)
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
+  hasEnabledModulesRegistry: () => true,
+  isModuleEnabled: (moduleId: string) => moduleId === 'customer_accounts' && mockIsPortalEnabled(),
+}))
+
 let grantedFeatures: string[] = ['portal.support_tickets.view']
+
+const authenticate = jest.fn(async (_request: Request) => customerAuthValue ? {
+  auth: customerAuthValue,
+  requireFeatures: mockCustomerFeatureGuard,
+} : null)
 
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
-    if (name === 'customerRbacService') {
-      return {
-        userHasAllFeatures: async (_userId: string, required: string[]) =>
-          required.every((feature) => grantedFeatures.includes(feature)),
-      }
-    }
+    if (name === 'core.customerPortalAccess') return authenticate
     throw new Error(`[internal] Unexpected container resolve: ${name}`)
   }),
 }
@@ -56,6 +62,7 @@ const ticketLookups: Array<Record<string, unknown>> = []
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
+    if ('source' in where) return em.findOne(_entity, where)
     ticketLookups.push(where)
     return { id: 'ticket-row', taskId: where.taskId, supportReference: 'SUP-1' }
   }),
@@ -64,27 +71,15 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 let customerAuthValue: Record<string, unknown> | null = null
 
-const customerFeatureGuard = jest.fn(
-  async (
-    auth: { sub: string },
-    features: string[],
-    rbac: { userHasAllFeatures: (userId: string, required: string[]) => Promise<boolean> },
-  ) => {
-    if (!(await rbac.userHasAllFeatures(auth.sub, features))) {
-      throw new Response(JSON.stringify({ ok: false, error: 'Insufficient permissions' }), { status: 403 })
-    }
-  },
-)
-
+const customerFeatureGuard = jest.fn(async (features: string[]) => {
+  if (!features.every(feature => grantedFeatures.includes(feature))) {
+    throw new Response(JSON.stringify({ ok: false, error: 'Insufficient permissions' }), { status: 403 })
+  }
+})
 let mockCustomerFeatureGuard: unknown = customerFeatureGuard
 
-jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
-  getCustomerAuthFromRequest: jest.fn(async () => customerAuthValue),
-  get requireCustomerFeature() {
-    return mockCustomerFeatureGuard
-  },
-}))
-
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runWithRequestScopeContainer, type RequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import {
   PORTAL_SUPPORT_TICKETS_VIEW_FEATURE,
   listPortalTicketPage,
@@ -111,6 +106,7 @@ function signedIn(overrides: Record<string, unknown> = {}): Record<string, unkno
 const request = () => new Request('http://localhost/api/staff/portal/support-tickets')
 
 beforeEach(() => {
+  jest.clearAllMocks()
   findOneCalls.length = 0
   ticketLookups.length = 0
   grantedFeatures = [PORTAL_SUPPORT_TICKETS_VIEW_FEATURE]
@@ -151,6 +147,15 @@ describe('loadPortalOwnedTicket', () => {
 })
 
 describe('resolveSupportPortalScope', () => {
+  it('does not resolve portal services when the module is disabled', async () => {
+    mockIsPortalEnabled.mockReturnValueOnce(false)
+    const result = await resolveSupportPortalScope(request(), PORTAL_SUPPORT_TICKETS_VIEW_FEATURE)
+    expect((result as Response).status).toBe(401)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(authenticate).not.toHaveBeenCalled()
+    expect(container.resolve).not.toHaveBeenCalled()
+  })
+
   it('answers 401 without a portal session', async () => {
     customerAuthValue = null
     const result = await resolveSupportPortalScope(request(), PORTAL_SUPPORT_TICKETS_VIEW_FEATURE)
@@ -182,17 +187,49 @@ describe('resolveSupportPortalScope', () => {
   })
 
   it('takes tenant, organization and customer from the session', async () => {
-    const result = await resolveSupportPortalScope(request(), PORTAL_SUPPORT_TICKETS_VIEW_FEATURE)
+    const req = request()
+    const result = await runWithRequestScopeContainer(container as RequestScopeContainer, () =>
+      resolveSupportPortalScope(req, PORTAL_SUPPORT_TICKETS_VIEW_FEATURE),
+    )
     expect(result).not.toBeInstanceOf(Response)
     const scope = result as Exclude<typeof result, Response>
     expect(scope.tenantId).toBe(TENANT)
     expect(scope.organizationId).toBe(ORGANIZATION)
     expect(scope.customerId).toBe(OWN_CUSTOMER)
+    expect(scope.container).toBe(container)
+    expect(scope.em).toBe(em)
+    expect(em.fork).not.toHaveBeenCalled()
     expect(await scope.hasFeature('portal.support_tickets.manage')).toBe(false)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(authenticate).toHaveBeenCalledTimes(1)
+    expect(authenticate).toHaveBeenCalledWith(req)
   })
 })
 
 describe('listPortalTicketPage', () => {
+  it('binds both the count and page to a live, same-scope support ticket', async () => {
+    const join = { on: jest.fn().mockReturnThis(), onRef: jest.fn().mockReturnThis() }
+    const query = {
+      innerJoin: jest.fn((_table: string, callback: (builder: typeof join) => void) => {
+        callback(join)
+        return query
+      }),
+      where: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), offset: jest.fn().mockReturnThis(),
+      executeTakeFirst: jest.fn(async () => ({ total: 0 })), execute: jest.fn(async () => []),
+    }
+    const getKysely = () => ({ selectFrom: () => query })
+    const page = await listPortalTicketPage({ ...scopeBase, em: { getKysely } as never }, { statusIds: null, limit: 20, offset: 0 })
+    expect(page).toEqual({ rows: [], total: 0 })
+    expect(query.innerJoin).toHaveBeenCalledWith('staff_support_tickets as ticket', expect.any(Function))
+    expect(join.onRef).toHaveBeenCalledWith('ticket.task_id', '=', 'task.id')
+    expect(join.onRef).toHaveBeenCalledWith('ticket.tenant_id', '=', 'task.tenant_id')
+    expect(join.onRef).toHaveBeenCalledWith('ticket.organization_id', '=', 'task.organization_id')
+    expect(join.on).toHaveBeenCalledWith('ticket.deleted_at', 'is', null)
+    expect(query.executeTakeFirst).toHaveBeenCalled()
+    expect(query.execute).toHaveBeenCalled()
+  })
+
   it('returns an empty page without querying when a status filter matches no column', async () => {
     const getKysely = jest.fn()
     const page = await listPortalTicketPage(

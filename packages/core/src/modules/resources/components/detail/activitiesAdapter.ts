@@ -1,6 +1,7 @@
 "use client"
 
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import type { ActivitiesDataAdapter, ActivitySummary } from '@open-mercato/ui/backend/detail'
 
@@ -60,7 +61,7 @@ export function createResourceActivitiesAdapter(
         { operation: 'createActivity', entityId, activityType },
       )
     },
-    update: async ({ id, patch }) => {
+    update: async ({ id, patch, updatedAt }) => {
       const payload = {
         id,
         entityId: patch.entityId,
@@ -71,18 +72,24 @@ export function createResourceActivitiesAdapter(
         ...(patch.customFields ? { customFields: patch.customFields } : {}),
       }
       await runWrite(
-        () => updateCrud('resources/activities', payload, {
-          errorMessage: translator('resources.resources.detail.activities.error', 'Failed to save activity'),
-        }),
+        () => withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(updatedAt ?? null),
+          () => updateCrud('resources/activities', payload, {
+            errorMessage: translator('resources.resources.detail.activities.error', 'Failed to save activity'),
+          }),
+        ),
         { operation: 'updateActivity', id },
       )
     },
-    delete: async ({ id }) => {
+    delete: async ({ id, updatedAt }) => {
       await runWrite(
-        () => deleteCrud('resources/activities', {
-          id,
-          errorMessage: translator('resources.resources.detail.activities.deleteError', 'Failed to delete activity.'),
-        }),
+        () => withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(updatedAt ?? null),
+          () => deleteCrud('resources/activities', {
+            id,
+            errorMessage: translator('resources.resources.detail.activities.deleteError', 'Failed to delete activity.'),
+          }),
+        ),
         { operation: 'deleteActivity', id },
       )
     },

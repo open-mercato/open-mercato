@@ -1,3 +1,4 @@
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getRecipientUserIdsForFeature } from '../../../notifications/lib/notificationRecipients'
 import { MANAGE_PROJECTS_FEATURE } from '../../lib/time-tracking/access'
 import type { TimeProjectBudgetState } from '../../lib/timesheets-projects/budgetThresholdState'
@@ -346,20 +347,23 @@ describe('staff time project budget threshold subscriber', () => {
     loadTimeProjectBudgetStateForEntry.mockImplementation(async () => hoursProject({ ownerUserId }))
     computeProjectFinancials.mockImplementation(async () => financials({ totalMinutes: 80 * 60, cost: null }))
     create.mockImplementation(async () => {
-      throw new Error('[internal] Notification recipient not found')
+      throw new CrudHttpError(404, { error: 'Notification recipient not found' })
     })
 
     await expect(handle(payload, ctx)).resolves.toBeUndefined()
   })
 
-  it('swallows a notification service failure instead of failing the subscriber', async () => {
+  it('rethrows a delivery failure so the persistent subscriber retries', async () => {
     loadTimeProjectBudgetStateForEntry.mockImplementation(async () => hoursProject())
     computeProjectFinancials.mockImplementation(async () => financials({ totalMinutes: 80 * 60, cost: null }))
     createForFeature.mockImplementation(async () => {
       throw new Error('[internal] notification service down')
     })
 
-    await expect(handle(payload, ctx)).resolves.toBeUndefined()
+    await expect(handle(payload, ctx)).rejects.toThrow('notification service down')
+    expect(claimBudgetThresholdAlert).toHaveBeenLastCalledWith(expect.objectContaining({
+      expectedAlertedAtPercent: 80, nextAlertedAtPercent: null,
+    }))
   })
 
   it('ignores an entry whose project was deleted or never set', async () => {

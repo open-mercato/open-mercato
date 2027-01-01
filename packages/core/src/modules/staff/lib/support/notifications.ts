@@ -47,7 +47,13 @@ export async function notifySupportTicket(
   if (!typeDef) return null
   const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
   const em = (container.resolve('em') as EntityManager).fork()
-  const task = await em.findOne(StaffTimeTask, { id: input.taskId, ...scope, source: 'portal', deletedAt: null })
+  const task = await findOneWithDecryption<StaffTimeTask>(
+    em,
+    StaffTimeTask,
+    { id: input.taskId, ...scope, source: 'portal', deletedAt: null },
+    undefined,
+    scope,
+  )
   if (!task) return null
   const ticket = await findOneWithDecryption(em, StaffSupportTicket, { taskId: task.id, ...scope, deletedAt: null }, undefined, scope)
   if (!ticket) return null

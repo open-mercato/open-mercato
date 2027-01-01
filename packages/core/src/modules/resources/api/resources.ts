@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { isUuidListParam } from '@open-mercato/shared/lib/crud/ids'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
@@ -48,10 +50,10 @@ const listSchema = z
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(50),
     search: z.string().optional(),
-    ids: z.string().optional(),
+    ids: z.string().optional().refine(isUuidListParam),
     resourceTypeId: z.string().uuid().optional(),
     isActive: z.string().optional(),
-    tagIds: z.string().optional(),
+    tagIds: z.string().optional().refine(isUuidListParam),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
   })
@@ -92,6 +94,8 @@ const crud = makeCrudRoute({
     ],
     sortFieldMap: {
       name: F.name,
+      capacity: F.capacity,
+      isActive: F.is_active,
       createdAt: F.created_at,
       updatedAt: F.updated_at,
     },
@@ -130,13 +134,17 @@ const crud = makeCrudRoute({
           const scopeTenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
           const organizationIds = ctx.organizationIds ?? ctx.organizationScope?.filterIds ?? null
           const selectedOrganizationId = ctx.selectedOrganizationId ?? ctx.organizationScope?.selectedId ?? null
-          if (scopeTenantId) assignmentFilters.tenantId = scopeTenantId
-          if (Array.isArray(organizationIds) && organizationIds.length > 0) {
+          if (!scopeTenantId) return { ...filters, [F.id]: { $in: [] } }
+          assignmentFilters.tenantId = scopeTenantId
+          if (Array.isArray(organizationIds)) {
             assignmentFilters.organizationId = { $in: organizationIds }
           } else if (selectedOrganizationId) {
             assignmentFilters.organizationId = selectedOrganizationId
           }
-          const assignments = await em.find(ResourcesResourceTagAssignment, assignmentFilters, { fields: ['resource'] })
+          const assignments = await findWithDecryption(
+            em, ResourcesResourceTagAssignment, assignmentFilters, { fields: ['resource'] },
+            { tenantId: scopeTenantId, organizationId: selectedOrganizationId },
+          )
           const resourceIds = assignments.map((assignment) => assignment.resource.id)
           filters[F.id] = { $in: resourceIds.length > 0 ? resourceIds : [] }
         }
@@ -155,15 +163,24 @@ const crud = makeCrudRoute({
         .filter((id): id is string => typeof id === 'string' && id.length > 0)
       if (resourceIds.length === 0) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const assignments = await em.find(
-        ResourcesResourceTagAssignment,
-        { resource: { $in: resourceIds } },
+      const tenantId = ctx.auth?.tenantId ?? ctx.organizationScope?.tenantId
+      if (!tenantId) return
+      const organizationIds = ctx.organizationIds ?? ctx.organizationScope?.filterIds
+      const selected = ctx.selectedOrganizationId ?? ctx.organizationScope?.selectedId ?? null
+      const assignments = await findWithDecryption(
+        em, ResourcesResourceTagAssignment,
+        {
+          resource: { $in: resourceIds },
+          tenantId,
+          ...(organizationIds ? { organizationId: { $in: organizationIds } } : selected ? { organizationId: selected } : {}),
+        },
         { populate: ['tag'] },
+        { tenantId, organizationId: selected },
       )
       const tagById = new Map<string, { id: string; label: string; color?: string | null }>()
       assignments.forEach((assignment) => {
         const tag = assignment.tag as ResourcesResourceTag
-        if (!tag || !tag.id) return
+        if (!tag?.id || tag.tenantId !== tenantId || tag.organizationId !== assignment.organizationId) return
         if (!tagById.has(tag.id)) {
           tagById.set(tag.id, { id: tag.id, label: tag.label, color: tag.color ?? null })
         }
@@ -172,7 +189,7 @@ const crud = makeCrudRoute({
       assignments.forEach((assignment) => {
         const tag = assignment.tag as ResourcesResourceTag
         const mapped = tagById.get(tag?.id ?? '')
-        if (!mapped) return
+        if (!mapped || tag?.organizationId !== assignment.organizationId) return
         const list = tagsByResource.get(assignment.resource.id) ?? []
         list.push(mapped)
         tagsByResource.set(assignment.resource.id, list)
@@ -201,14 +218,14 @@ const crud = makeCrudRoute({
         const { translate } = await resolveTranslations()
         return parseScopedCommandInput(resourcesResourceUpdateSchema, raw ?? {}, ctx, translate)
       },
-      response: () => ({ ok: true }),
+      response: ({ result }) => ({ ok: true, updatedAt: result?.updatedAt ?? null }),
     },
     delete: {
       commandId: 'resources.resources.delete',
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
-        const id = resolveCrudRecordId(parsed, ctx, translate)
+        const id = z.string().uuid().parse(resolveCrudRecordId(parsed, ctx, translate))
         return { id }
       },
       response: () => ({ ok: true }),
@@ -255,12 +272,12 @@ export const openApi = createResourcesCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(resourceListItemSchema),
   create: {
-    schema: resourcesResourceCreateSchema,
+    schema: resourcesResourceCreateSchema.omit({ tenantId: true, organizationId: true }),
     description: 'Creates a resource scoped to the selected organization.',
   },
   update: {
     schema: resourcesResourceUpdateSchema,
-    responseSchema: defaultOkResponseSchema,
+    responseSchema: defaultOkResponseSchema.extend({ updatedAt: z.string().nullable() }),
     description: 'Updates a resource by id.',
   },
   del: {

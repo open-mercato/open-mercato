@@ -120,8 +120,8 @@ test.describe('TC-STAFF-028: Timesheets grid marks the cell the server refused',
       await login(page, 'employee')
       await openGridWeek(page, today, assignmentStart)
 
-      const refusedCell = page.getByRole('textbox', { name: `${projectName} · ${formatDateKey(beforeStart)}`, exact: true })
-      const allowedCell = page.getByRole('textbox', { name: `${projectName} · ${formatDateKey(assignmentStart)}`, exact: true })
+      const refusedCell = page.getByRole('textbox', { name: `${projectName}, ${formatDateKey(beforeStart)}`, exact: true })
+      const allowedCell = page.getByRole('textbox', { name: `${projectName}, ${formatDateKey(assignmentStart)}`, exact: true })
       await expect(refusedCell).toBeVisible({ timeout: 30_000 })
       await refusedCell.fill('1')
       await allowedCell.fill('1')

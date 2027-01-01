@@ -101,7 +101,7 @@ function DefaultReportSheet({
     <section className="rounded-lg border border-border bg-card">
       <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border p-6">
         <div className="flex flex-col gap-1">
-          <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          <span className="text-xs font-medium text-muted-foreground">
             {t('staff.time_tracking.reports.sheet.overline', 'Time and cost statement')}
           </span>
           <h2 className="text-lg font-semibold">{customerName}</h2>
@@ -150,7 +150,7 @@ function DefaultReportSheet({
           <span className="text-xs text-muted-foreground">
             {t(
               'staff.time_tracking.reports.sheet.totalHint',
-              '{billable} billable · {nonbillable} non-billable · {rounding}',
+              '{billable} billable, {nonbillable} non-billable, {rounding}',
             )
               .replace('{billable}', formatReportMinutes(totals.billableMinutes))
               .replace('{nonbillable}', formatReportMinutes(totals.nonbillableMinutes))
@@ -205,7 +205,7 @@ function ReportSheetGroup({ group, showRates, money }: GroupProps) {
       <div className="overflow-x-auto">
         <Table>
           <TableHeader>
-            <TableRow className="text-xs uppercase tracking-wide text-muted-foreground">
+            <TableRow className="text-xs text-muted-foreground">
               <TableHead className="px-6 py-2 text-left">
                 {t('staff.time_tracking.reports.sheet.lineLabel', 'Line')}
               </TableHead>

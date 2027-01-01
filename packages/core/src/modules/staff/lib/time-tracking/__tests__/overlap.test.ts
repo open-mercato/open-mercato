@@ -9,6 +9,12 @@ function span(id: string, date: string, start: string, end: string): OverlapSpan
 }
 
 describe('findOverlaps', () => {
+  it('places an inferred start before midnight on the previous day', () => {
+    const candidate = { date: nextDay, end: '00:30', durationMinutes: 60 }
+    const rows = [span('prior', day, '23:30', '23:45'), span('future', nextDay, '23:30', '23:45')]
+    expect(findOverlaps(candidate, rows).map((match) => match.id)).toEqual(['prior'])
+  })
+
   it('does not treat touching edges as an overlap', () => {
     const candidate = span('new', day, '09:00', '10:00')
     const existing = [span('a', day, '10:00', '11:00'), span('b', day, '08:00', '09:00')]

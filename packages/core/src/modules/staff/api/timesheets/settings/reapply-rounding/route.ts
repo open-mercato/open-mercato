@@ -19,6 +19,7 @@
  * command excludes them again, independently.
  */
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { resolveFeatureAccess } from '../../../../lib/time-tracking/featureAccess'
@@ -27,7 +28,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
@@ -83,7 +84,7 @@ export async function POST(req: Request) {
     }
 
     const actorId = typeof auth.sub === 'string' && auth.sub.trim().length > 0 ? auth.sub : 'system'
-    const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(organizationScope, auth) ?? null
 
     // One lookup through the module's single RBAC authority: the decision is
     // checked unconditionally and fails closed, and the grant list the plumbing
@@ -133,7 +134,7 @@ export async function POST(req: Request) {
       // `filterIds === null` means the caller may act across every organization of
       // the tenant, which is what a tenant-global rule is about; anything narrower
       // restates only what the caller can already see.
-      organizationIds: organizationScope?.filterIds ?? (organizationId ? [organizationId] : null),
+      organizationIds: organizationScope?.filterIds ?? null,
       userId: actorId,
     }
 
@@ -163,8 +164,21 @@ export async function POST(req: Request) {
     ) : null
     const progressJobId = progressJob?.id ?? null
 
-    const queue = getStaffQueue(STAFF_TIME_REAPPLY_ROUNDING_QUEUE)
-    await queue.enqueue({ progressJobId, scope })
+    try {
+      const queue = getStaffQueue(STAFF_TIME_REAPPLY_ROUNDING_QUEUE)
+      await queue.enqueue({ progressJobId, scope })
+    } catch (error) {
+      if (progressJobId && progressService) {
+        await progressService.failJob(
+          progressJobId,
+          { errorMessage: translate('staff.time_tracking.settings.retro.error', 'Failed to start the recalculation.') },
+          { tenantId, organizationId, userId: actorId },
+        ).catch(progressError => {
+          getTelemetryRuntime()?.reportError(progressError, { module: 'staff', code: 'staff.reapply_rounding_progress_failed' })
+        })
+      }
+      throw error
+    }
 
     await guardResult.runAfterSuccess()
 
@@ -175,6 +189,7 @@ export async function POST(req: Request) {
         progressJobId,
         candidateCount,
       }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
+        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.reapply_rounding_emit_failed' })
         logger.error('staff.timesheets emit time_tracking.rounding_reapplied failed', { err })
       })
     }
@@ -184,6 +199,7 @@ export async function POST(req: Request) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.reapply_rounding_failed' })
     logger.error('staff.timesheets.settings.reapply-rounding failed', { err })
     const { translate } = await resolveTranslations()
     return NextResponse.json(

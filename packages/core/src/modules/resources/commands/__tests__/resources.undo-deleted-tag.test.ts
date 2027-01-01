@@ -16,7 +16,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn().mockResolvedValue(null),
-  findWithDecryption: jest.fn().mockResolvedValue([]),
+  findWithDecryption: jest.fn((em, entity, where) => em.find(entity, where)),
 }))
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => {
@@ -133,7 +133,7 @@ describe('resources commands — replaying a snapshot whose tag was deleted', ()
   })
 
   beforeEach(() => {
-    ;(findOneWithDecryption as jest.Mock).mockReset().mockResolvedValue(null)
+    ;(findOneWithDecryption as jest.Mock).mockReset().mockImplementation((em, entity, where) => em.findOne(entity, where))
   })
 
   it('update undo restores the resource and keeps the tags that still exist', async () => {
@@ -150,7 +150,7 @@ describe('resources commands — replaying a snapshot whose tag was deleted', ()
     expect(em.commit).toHaveBeenCalledTimes(1)
     expect(em.rollback).not.toHaveBeenCalled()
     expectScopedTagLookup(em)
-    expect(em.nativeDelete).toHaveBeenCalledWith(ResourcesResourceTagAssignment, { resource: TEST_RESOURCE_ID })
+    expect(em.nativeDelete).toHaveBeenCalledWith(ResourcesResourceTagAssignment, { resource: TEST_RESOURCE_ID, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID })
     expect(assignedTagIds(em)).toEqual([SURVIVING_TAG_ID])
   })
 
@@ -168,7 +168,7 @@ describe('resources commands — replaying a snapshot whose tag was deleted', ()
     expect(em.commit).toHaveBeenCalledTimes(1)
     expect(em.rollback).not.toHaveBeenCalled()
     expectScopedTagLookup(em)
-    expect(em.nativeDelete).toHaveBeenCalledWith(ResourcesResourceTagAssignment, { resource: TEST_RESOURCE_ID })
+    expect(em.nativeDelete).toHaveBeenCalledWith(ResourcesResourceTagAssignment, { resource: TEST_RESOURCE_ID, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID })
     expect(assignedTagIds(em)).toEqual([])
   })
 

@@ -24,6 +24,13 @@ describe('resolveFeatureAccess', () => {
     })
   })
 
+  it('skips the grant-list lookup for a decision-only caller', async () => {
+    const rbac = { userHasAllFeatures: jest.fn(async () => true), getGrantedFeatures: jest.fn() }
+    const result = await resolveFeatureAccess(container(rbac), 'u1', ['staff.x'], scope, { decisionOnly: true })
+    expect(result).toEqual({ allowed: true, grantedFeatures: [], resolved: false })
+    expect(rbac.getGrantedFeatures).not.toHaveBeenCalled()
+  })
+
   it('denies when the check throws, and says it could not resolve', async () => {
     // The regression: nine call sites used to swallow this into an empty array,
     // so a manager was silently demoted to their own project memberships and

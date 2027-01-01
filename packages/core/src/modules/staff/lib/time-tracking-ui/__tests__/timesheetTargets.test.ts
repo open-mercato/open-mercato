@@ -42,7 +42,7 @@ describe('buildLogTargets', () => {
   it('labels a task row with its project', () => {
     expect(targetLabel(projectTarget(PROJECT))).toBe('Nordvik — B2B')
     expect(targetLabel(taskTarget(PROJECT, { id: 't1', title: 'Cart', timeProjectId: 'p1' }))).toBe(
-      'Nordvik — B2B · Cart',
+      'Nordvik — B2B, Cart',
     )
   })
 })

@@ -27,7 +27,8 @@ import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/rou
 import { CUSTOMER_INTERACTION_ENTITY_ID } from './lib/interactionCompatibility'
 import { createCustomerInteractionAccess } from './lib/interactionAccess'
 import { customerInteractionReader } from './services/customerInteractionReader'
-import { customerReferenceReader } from './services/customerReferenceReader'
+import { customerDisplayReferencesKey } from '@open-mercato/core/helpers/customerReferences'
+import { customerReferenceReader, readCustomerDisplayReferences } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
 import { ACCESS_SCOPE_FIELD_HOOK_DI_KEY, ACCESS_SCOPE_QUERY_HOOK_DI_KEY } from '@open-mercato/shared/lib/access/types'
 import { createRecordAccessFixtureHooks, isRecordAccessFixtureEnabled } from './lib/testing/recordAccessFixture'
@@ -114,6 +115,7 @@ export function register(container: AppContainer) {
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
     'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
     customerReferenceReader: asValue(customerReferenceReader),
+    [customerDisplayReferencesKey]: asValue(readCustomerDisplayReferences),
     customerInteractionReader: asValue(customerInteractionReader),
     CustomerEntity: asValue(CustomerEntity),
     CustomerAddress: asValue(CustomerAddress),

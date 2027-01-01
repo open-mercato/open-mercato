@@ -140,7 +140,7 @@ export default function PlannerAvailabilityRuleSetsPage() {
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value)
     setPage(1)
-  }, [])
+  }, [setSearch])
 
   const handleRefresh = React.useCallback(() => {
     setReloadToken((token) => token + 1)
@@ -150,7 +150,7 @@ export default function PlannerAvailabilityRuleSetsPage() {
     const message = labels.actions.deleteConfirm.replace('{{name}}', entry.name)
     const confirmed = await confirm({
       title: message,
-      variant: 'default',
+      variant: 'destructive',
     })
     if (!confirmed) return
     try {

@@ -1,5 +1,6 @@
 "use client"
 
+import { todayIso } from '../time-tracking-ui/timesheetPeriod'
 import * as React from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -89,7 +90,7 @@ export function CreateProjectDialog({ open, onOpenChange, onProjectCreated }: Cr
               if (staffMemberId) {
                 await createCrud('staff/timesheets/time-projects/' + newId + '/employees', {
                   staffMemberId,
-                  assignedStartDate: new Date().toISOString().slice(0, 10),
+                  assignedStartDate: todayIso(),
                   status: 'active',
                 }, { errorMessage: '' })
               }

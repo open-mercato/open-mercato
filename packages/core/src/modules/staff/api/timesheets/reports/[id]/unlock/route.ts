@@ -13,6 +13,7 @@
  * dialog.
  */
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
 import { resolveFeatureAccess } from '../../../../../lib/time-tracking/featureAccess'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
@@ -35,7 +36,6 @@ import {
   type StaffTimeReportUnlockResult,
 } from '../../../../../commands/timesheets-reports'
 import { resolveReportRequestContext } from '../../shared'
-import { evaluateReportUnlockPolicies } from '../../../../../lib/timesheets-reports/reportApprovalPolicies'
 
 const logger = createLogger('staff').child({ component: 'api/timesheets/reports/unlock' })
 
@@ -95,21 +95,6 @@ export async function POST(req: Request) {
 
     const parsed = bodySchema.parse(session.body)
 
-    // EP-41 runs strictly AFTER the ACL gate above and can only refuse. A
-    // four-eyes or accounting-period policy narrows who may unlock; nothing here
-    // widens it past staff.timesheets.reports.unlock.
-    const refusal = evaluateReportUnlockPolicies({
-      tenantId,
-      organizationId,
-      reportId,
-      actorUserId: typeof auth.sub === 'string' ? auth.sub : null,
-      actorFeatures: grantedFeatures,
-      status: 'closed',
-      reason: parsed.reason,
-    })
-    if (refusal) {
-      throw forbidden(translate(refusal.messageKey, translate('staff.errors.forbidden', 'Forbidden')))
-    }
 
     const guardResult = await runRouteMutationGuards({
       container,
@@ -200,6 +185,7 @@ export async function POST(req: Request) {
       )
     }
     logger.error('staff.timesheets.reports.unlock failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.reports_unlock_failed' })
     return NextResponse.json(
       { error: translate('staff.errors.internal', 'Internal server error') },
       { status: 500 },

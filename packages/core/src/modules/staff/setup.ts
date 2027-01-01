@@ -1,6 +1,7 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { appendWidgetsToRoles } from '@open-mercato/core/modules/dashboards/lib/role-widgets'
-import { seedStaffAddressTypes, seedStaffTeamExamples } from './lib/seeds'
+import { seedStaffActivityTypes, seedStaffAddressTypes, seedStaffTeamExamples } from './lib/seeds'
 import { seedStaffTimeTrackingExamples } from './lib/timeTrackingSeeds'
 import { resolveContainerProjectCodeGenerator, seedSupportDefaults } from './lib/support/seedDefaults'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -13,9 +14,11 @@ const TIMESHEETS_DASHBOARD_WIDGET_IDS = [
 export const setup: ModuleSetupConfig = {
   seedDefaults: async (ctx) => {
     const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+    await seedStaffActivityTypes(ctx.em, scope)
     await seedStaffAddressTypes(ctx.em, scope)
     const { translate } = await resolveTranslations()
     await seedSupportDefaults(ctx.em, scope, { translate, generateCode: resolveContainerProjectCodeGenerator(ctx.container) })
+    if (hasEnabledModulesRegistry() && !isModuleEnabled('dashboards')) return
     await appendWidgetsToRoles(ctx.em, {
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
@@ -29,7 +32,7 @@ export const setup: ModuleSetupConfig = {
     await seedStaffTeamExamples(ctx.em, scope)
     // Runs after the team examples because every project it staffs, every task it
     // assigns and every hour it logs points at a staff member those seeds create.
-    await seedStaffTimeTrackingExamples(ctx.em, scope)
+    await seedStaffTimeTrackingExamples(ctx.em, scope, ctx.container)
   },
 
   defaultRoleFeatures: {

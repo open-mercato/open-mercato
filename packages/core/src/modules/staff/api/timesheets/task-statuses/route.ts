@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { resolveTaskListAccess, taskListCacheScope, taskIdListSchema } from '../../../lib/time-tracking/taskListAccess'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { staffTimeTaskStatusCrudEvents } from '../../../lib/crud'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -6,7 +7,6 @@ import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shar
 import { StaffTimeTaskStatus } from '../../../data/entities'
 import { staffTimeTaskStatusCreateSchema, staffTimeTaskStatusUpdateSchema } from '../../../data/validators'
 import { staffTimeTaskStatusCommandIds } from '../../../commands/timesheets-task-statuses'
-import { resolveListProjectAccess } from '../tasks/route'
 import { createStaffCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../../openapi'
 
 const F = {
@@ -51,7 +51,7 @@ const listSchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(50),
-    ids: z.string().optional(),
+    ids: taskIdListSchema.optional(),
     timeProjectId: z.string().uuid().optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
@@ -90,7 +90,7 @@ export async function buildTaskStatusListFilters(
       ? query.timeProjectId.trim()
       : null
 
-  const access = await resolveListProjectAccess(ctx)
+  const access = await resolveTaskListAccess(ctx)
   if (!access.canManageAll) {
     const projectIds = requestedProjectId
       ? access.projectIds.filter((id) => id === requestedProjectId)
@@ -152,6 +152,7 @@ const crud = makeCrudRoute({
       updatedAt: F.updated_at,
     },
     buildFilters: buildTaskStatusListFilters,
+    cacheScope: (_query, ctx) => taskListCacheScope(ctx),
   },
   actions: {
     create: {

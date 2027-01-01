@@ -22,7 +22,7 @@ import { findSupportTicketCategory } from '../lib/support/dictionaries'
 import { ensureFallbackProjectAndRule, resolveContainerProjectCodeGenerator } from '../lib/support/seedDefaults'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -121,7 +121,7 @@ async function requireRoutableProject(
   options: { requireDefaultStatus?: boolean } = {},
 ): Promise<void> {
   const project = await lockLiveProjectForWrite(em, timeProjectId, explicitStaffCommandScope(scope.tenantId, scope.organizationId))
-  if (!project) {
+  if (!project || project.status === 'completed') {
     const message = translate('staff.support.errors.projectNotFound', 'The selected project does not exist in this organization.')
     throw new CrudHttpError(422, { code: 'support_project_not_found', error: message, fieldErrors: { timeProjectId: message } })
   }
@@ -268,7 +268,7 @@ const updateRoutingRuleCommand: CommandHandler<StaffSupportRoutingRuleUpdateInpu
     const parsed = staffSupportRoutingRuleUpdateSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const rule = await em.findOne(
       StaffSupportRoutingRule,
       applyScopeToWhere<StaffSupportRoutingRule>({ id: parsed.id, deletedAt: null }, scope),
@@ -284,9 +284,10 @@ const updateRoutingRuleCommand: CommandHandler<StaffSupportRoutingRuleUpdateInpu
       em,
       [
         async () => {
-          if (parsed.timeProjectId !== undefined) {
-            await requireRoutableProject(em, parsed.timeProjectId, target, translate, {
-              requireDefaultStatus: parsed.timeProjectId !== rule.timeProjectId,
+          const projectId = parsed.timeProjectId ?? rule.timeProjectId
+          if (parsed.timeProjectId !== undefined || parsed.isActive === true) {
+            await requireRoutableProject(em, projectId, target, translate, {
+              requireDefaultStatus: parsed.isActive === true || projectId !== rule.timeProjectId,
             })
           }
           const locked = await em.findOne(
@@ -294,7 +295,9 @@ const updateRoutingRuleCommand: CommandHandler<StaffSupportRoutingRuleUpdateInpu
             { id: rule.id, ...target, deletedAt: null },
             { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
           )
-          if (!locked) throw notFoundError(translate)
+          if (!locked || (parsed.isActive === true && !parsed.timeProjectId && locked.timeProjectId !== projectId)) {
+            throw notFoundError(translate)
+          }
         },
         () => {
           if (parsed.timeProjectId !== undefined) rule.timeProjectId = parsed.timeProjectId
@@ -376,7 +379,7 @@ const deleteRoutingRuleCommand: CommandHandler<{ id?: string }, { ruleId: string
     const { translate } = await resolveTranslations()
     if (!rawInput?.id) throw notFoundError(translate)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const rule = await em.findOne(
       StaffSupportRoutingRule,
       applyScopeToWhere<StaffSupportRoutingRule>({ id: rawInput.id, deletedAt: null }, scope),

@@ -1,3 +1,4 @@
+import { readSearchParamsRecord, runTimesheetInterceptors } from '../../_shared/withTimesheetInterceptors'
 /**
  * `GET /api/staff/timesheets/settings/rounding-impact` — screen 16's 90-day preview (T7.2).
  *
@@ -20,6 +21,7 @@
  *    stored, so the card recomputes as the toggles move without saving anything.
  */
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -79,6 +81,7 @@ const responseSchema = z.object({
 const ROUNDING_UNITS: readonly number[] = [0, 5, 10, 15]
 
 type BucketRow = {
+  organization_id: string
   duration_minutes: string | number | null
   entry_count: string | number | null
 }
@@ -108,8 +111,15 @@ export async function GET(req: Request) {
       })
     }
 
-    const url = new URL(req.url)
-    const parsedQuery = querySchema.safeParse(Object.fromEntries(url.searchParams.entries()))
+    const interceptors = await runTimesheetInterceptors({
+      request: req,
+      method: 'GET',
+      scope: { container, userId: auth.sub, tenantId, organizationId: scope?.selectedId, tenantGlobal: true },
+      query: readSearchParamsRecord(req.url),
+    })
+    if (!interceptors.ok) return interceptors.response
+    const { session } = interceptors
+    const parsedQuery = querySchema.safeParse(session.query)
     if (!parsedQuery.success) {
       throw new CrudHttpError(400, {
         error: translate('staff.errors.invalid_request', 'Invalid request'),
@@ -148,14 +158,14 @@ export async function GET(req: Request) {
 
     const bucketRows = (await connection.execute(
       `
-        SELECT duration_minutes, COUNT(*)::bigint AS entry_count
+        SELECT organization_id, duration_minutes, COUNT(*)::bigint AS entry_count
         FROM staff_time_entries
         WHERE tenant_id = ?
           AND deleted_at IS NULL
           AND locked_report_id IS NULL
           AND date >= ?::date
           AND date <= ?::date${orgClause}
-        GROUP BY duration_minutes
+        GROUP BY organization_id, duration_minutes
       `,
       [tenantId, fromDate, toDate, ...orgParams],
     )) as BucketRow[]
@@ -174,29 +184,28 @@ export async function GET(req: Request) {
     )) as LockedRow[]
 
     const buckets: DurationBucket[] = (bucketRows ?? []).map((row) => ({
+      scope: { tenantId, organizationId: row.organization_id },
       durationMinutes: Number(row.duration_minutes ?? 0),
       entryCount: Number(row.entry_count ?? 0),
     }))
 
     const lockedRaw = Number(lockedRows?.[0]?.locked_count ?? 0)
 
-    return NextResponse.json(
-      {
-        windowDays,
-        from: fromDate,
-        to: toDate,
-        rounding: candidate,
-        projected: projectRoundingImpact(buckets, candidate),
-        current: projectRoundingImpact(buckets, stored.rounding),
-        lockedEntryCount: Number.isFinite(lockedRaw) ? lockedRaw : 0,
-      },
-      { status: 200 },
-    )
+    return session.respond(200, {
+      windowDays,
+      from: fromDate,
+      to: toDate,
+      rounding: candidate,
+      projected: projectRoundingImpact(buckets, candidate),
+      current: projectRoundingImpact(buckets, stored.rounding),
+      lockedEntryCount: Number.isFinite(lockedRaw) ? lockedRaw : 0,
+    })
   } catch (err) {
     if (err instanceof CrudHttpError) {
       return NextResponse.json(err.body, { status: err.status })
     }
     logger.error('staff.timesheets.settings.rounding-impact failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.settings_rounding_impact_failed' })
     const { translate } = await resolveTranslations()
     return NextResponse.json(
       { error: translate('staff.errors.internal', 'Internal server error') },

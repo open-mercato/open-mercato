@@ -5,12 +5,15 @@ const mockResolveOrganizationScope = jest.fn()
 const mockParseScopedCommandInput = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockExecute = jest.fn()
+const mockUserHasAllFeatures = jest.fn(async (_id: string, required: string[]) => required.includes('staff.my_availability.view'))
 const mockRunStaffMutationGuards = jest.fn()
 const mockRunStaffMutationGuardAfterSuccess = jest.fn()
 
 const mockContainer = {
+  dispose: jest.fn(),
   resolve: jest.fn((token: string) => {
     if (token === 'commandBus') return { execute: mockExecute }
+    if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
     if (token === 'em') return {}
     return undefined
   }),
@@ -62,6 +65,7 @@ const buildRequest = () =>
 describe('staff team-members self route mutation guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockUserHasAllFeatures.mockImplementation(async (_id, required) => required.includes('staff.my_availability.view'))
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
       tenantId: 'tenant-1',
@@ -73,6 +77,50 @@ describe('staff team-members self route mutation guard', () => {
     mockFindOneWithDecryption.mockResolvedValue(null)
     mockExecute.mockResolvedValue({ result: { memberId: 'member-1' }, logEntry: null })
     mockRunStaffMutationGuards.mockResolvedValue({ ok: true, afterSuccessCallbacks: [] })
+  })
+
+  it.each([
+    'staff.leave_requests.send',
+    'staff.my_availability.view',
+    'staff.my_availability.manage',
+    'staff.my_availability.unavailability',
+    'staff.my_leave_requests.view',
+    'staff.my_leave_requests.send',
+  ])('allows self-profile creation with only %s in the selected organization', async (feature) => {
+    const { metadata } = await import('../route')
+    expect(metadata.POST).toEqual({ requireAuth: true })
+    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'home' })
+    mockUserHasAllFeatures.mockImplementation(async (_id, required) => required.length === 1 && required[0] === feature)
+
+    expect((await postHandler(buildRequest())).status).toBe(201)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith('user-1', [feature], {
+      tenantId: 'tenant-1', organizationId: 'org-1',
+    })
+    expect(mockExecute).toHaveBeenCalledWith('staff.team-members.create', expect.objectContaining({
+      input: expect.objectContaining({ selfServiceProfile: true, userId: 'user-1', roleIds: [], teamId: null }),
+    }))
+  })
+
+  it.each([false, true])('rejects a caller without self-service access (API key %s)', async (isApiKey) => {
+    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1', isApiKey })
+    mockUserHasAllFeatures.mockResolvedValue(isApiKey)
+    expect((await postHandler(buildRequest())).status).toBe(403)
+    expect(mockExecute).not.toHaveBeenCalled()
+  })
+
+  it('uses the trusted actor and selected scope for the duplicate check', async () => {
+    const { POST } = await import('../route')
+    const auth = { sub: 'actor', tenantId: 'tenant-1', orgId: 'home' }
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: 'existing' })
+    const response = await POST(buildRequest(), { auth })
+    expect(response.status).toBe(409)
+    expect(mockGetAuthFromRequest).not.toHaveBeenCalled()
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(),
+      { userId: 'actor', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null },
+      undefined, { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(mockExecute).not.toHaveBeenCalled()
   })
 
   it('blocks self-profile creation when the mutation guard denies the request', async () => {
@@ -108,7 +156,9 @@ describe('staff team-members self route mutation guard', () => {
     const response = await postHandler(buildRequest())
 
     expect(response.status).toBe(201)
-    expect(mockExecute).toHaveBeenCalledWith('staff.team-members.create', expect.anything())
+    expect(mockExecute).toHaveBeenCalledWith('staff.team-members.create', expect.objectContaining({
+      input: expect.objectContaining({ selfServiceProfile: true, userId: 'user-1' }),
+    }))
     expect(mockRunStaffMutationGuardAfterSuccess).toHaveBeenCalledWith(
       [{ guard: {}, metadata: { lock: 'token' } }],
       expect.objectContaining({

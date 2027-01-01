@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { RESOURCES_CAPACITY_UNIT_DICTIONARY_KEY } from '../lib/capacityUnits'
+
+export const integrationMeta = { dependsOnModules: ['resources', 'dictionaries'] }
 
 const RESOURCES_PATH = '/api/resources/resources'
 const RESOURCE_TYPES_PATH = '/api/resources/resource-types'
@@ -59,16 +61,14 @@ test.describe('TC-RESO-003: Edit forms prefill saved relation and dictionary sel
       expect(resourceResponse.status(), 'resource fixture create should return 201').toBe(201)
       resourceId = expectId((await readJsonSafe<{ id?: string }>(resourceResponse))?.id, 'resource fixture id')
 
-      await login(page, 'admin')
-      await page.goto(`/backend/resources/resources/${encodeURIComponent(resourceId)}`)
+      await setAuthSessionCookies(page, token)
+      await page.goto(`/backend/resources/resources/${encodeURIComponent(resourceId)}`, { waitUntil: 'commit' })
 
       await expect(page.getByRole('heading', { name: resourceName }).first()).toBeVisible()
-      const resourceTypeField = page.locator('[data-crud-field-id="resourceTypeId"]').first()
-      await resourceTypeField.scrollIntoViewIfNeeded()
-      await expect(resourceTypeField.getByRole('combobox').first()).toContainText(resourceTypeName)
-      const capacityUnitField = page.locator('[data-crud-field-id="capacityUnitValue"]').first()
-      await capacityUnitField.scrollIntoViewIfNeeded()
-      const capacityUnitSelect = capacityUnitField.getByRole('combobox').first()
+      const resourceTypeSelect = page.locator('[data-crud-field-id="resourceTypeId"]').getByRole('combobox')
+      await expect(resourceTypeSelect).toBeVisible()
+      await expect(resourceTypeSelect).toContainText(resourceTypeName)
+      const capacityUnitSelect = page.locator('[data-crud-field-id="capacityUnitValue"]').getByRole('combobox')
       await expect(capacityUnitSelect).toBeVisible()
       await expect(capacityUnitSelect).toContainText(capacityUnitLabel)
     } finally {

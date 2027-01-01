@@ -298,7 +298,7 @@ describe('time-entries list totals', () => {
     expect(queries[0].parameters).toContain('00000000-0000-0000-0000-000000000000')
   })
 
-  it('omits and reports totals when an advanced filter uses an operator the aggregate cannot compile', async () => {
+  it('supports the existence checks used by empty-field and running filters', async () => {
     const { ctx, queries } = buildCtx(
       {
         includeTotals: 'true',
@@ -309,12 +309,9 @@ describe('time-entries list totals', () => {
     )
     const payload = listPayload()
     await attachTimeEntryTotals(payload, ctx)
-    expect(payload).not.toHaveProperty('totals')
-    expect(queries).toHaveLength(0)
-    expect(reportErrorMock).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining('unsupported filter operator "$exists"') }),
-      { module: 'staff', code: 'staff.time_entry_totals_failed' },
-    )
+    expect(payload).toHaveProperty('totals')
+    expect(queries[0].sql).toContain('"e"."notes" is null')
+    expect(reportErrorMock).not.toHaveBeenCalled()
   })
 
   it('drops totals carried over from a cached payload when the aggregate fails', async () => {

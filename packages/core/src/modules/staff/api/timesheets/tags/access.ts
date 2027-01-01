@@ -12,6 +12,7 @@
  * exist" are deliberately indistinguishable, so the endpoint cannot be used to
  * probe which task or entry ids exist.
  */
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -68,6 +69,7 @@ export async function loadTagProjectAccess(
     })
   } catch (err) {
     logger.error('staff.timesheets.tags access resolution failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.tags_access_resolution_failed' })
     return { ...DENIED_ACCESS }
   }
 }
@@ -125,9 +127,8 @@ export async function requireAccessibleTimeEntry(
   if (!entry) throw targetNotFound(translate, 'time_entry')
   if (!access.canManageAll) {
     const projectId = entry.timeProjectId ?? null
-    const reachable = projectId
-      ? access.projectIds.includes(projectId)
-      : access.staffMemberId != null && entry.staffMemberId === access.staffMemberId
+    const ownsEntry = access.staffMemberIds?.includes(entry.staffMemberId) || entry.staffMemberId === access.staffMemberId
+    const reachable = ownsEntry && (!projectId || access.projectIds.includes(projectId))
     if (!reachable) throw targetNotFound(translate, 'time_entry')
   }
   return { id: entry.id, timeProjectId: entry.timeProjectId ?? null }

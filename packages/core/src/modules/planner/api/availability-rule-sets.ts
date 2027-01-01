@@ -1,3 +1,4 @@
+import { idsSchema, parseIds } from './helpers'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -29,20 +30,12 @@ const listSchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(50),
-    ids: z.string().optional(),
+    ids: idsSchema.optional(),
     search: z.string().optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
   })
   .passthrough()
-
-const parseIds = (value?: string) => {
-  if (!value) return []
-  return value
-    .split(',')
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0)
-}
 
 const crud = makeCrudRoute({
   metadata: routeMetadata,
@@ -97,7 +90,7 @@ const crud = makeCrudRoute({
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
         const input = parseScopedCommandInput(plannerAvailabilityRuleSetCreateSchema, raw ?? {}, ctx, translate)
-        const selectedOrganizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+        const selectedOrganizationId = ctx.selectedOrganizationId ?? null
         if (input.organizationId !== selectedOrganizationId) {
           const userId = ctx.auth?.sub ?? null
           let allowed = false
@@ -145,7 +138,7 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
-        const id = resolveCrudRecordId(parsed, ctx, translate)
+        const id = z.string().uuid().parse(resolveCrudRecordId(parsed, ctx, translate))
         return { id }
       },
       response: () => ({ ok: true }),
@@ -175,11 +168,11 @@ export const openApi = createPlannerCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(availabilityRuleSetListItemSchema),
   create: {
-    schema: plannerAvailabilityRuleSetCreateSchema,
+    schema: plannerAvailabilityRuleSetCreateSchema.partial({ tenantId: true, organizationId: true }).strict(),
     description: 'Creates a reusable availability rule set.',
   },
   update: {
-    schema: plannerAvailabilityRuleSetUpdateSchema,
+    schema: plannerAvailabilityRuleSetUpdateSchema.strict(),
     responseSchema: defaultOkResponseSchema,
     description: 'Updates an availability rule set by id.',
   },

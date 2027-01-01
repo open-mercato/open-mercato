@@ -7,7 +7,7 @@ import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { StaffTeam, StaffTeamMember, StaffTeamRole } from '../data/entities'
 import { staffTeamRoleCreateSchema, staffTeamRoleUpdateSchema } from '../data/validators'
-import { sanitizeSearchTerm } from './helpers'
+import { sanitizeSearchTerm, staffListScope } from './helpers'
 import { E } from '#generated/entities.ids.generated'
 import { createStaffCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from './openapi'
 
@@ -109,8 +109,7 @@ const crud = makeCrudRoute({
         : []
       if (!items.length) return
       const memberCounts = new Map<string, number>()
-      const tenantId = ctx.auth?.tenantId ?? null
-      const organizationId = ctx.selectedOrganizationId ?? null
+      const { where, decryption } = staffListScope(ctx)
       const roleIds = new Set<string>()
       const teamIds = new Set<string>()
       items.forEach((item) => {
@@ -125,29 +124,27 @@ const crud = makeCrudRoute({
         if (roleId) roleIds.add(roleId)
       })
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      if (roleIds.size && tenantId && organizationId) {
-        const counts = await Promise.all(
-          Array.from(roleIds).map(async (roleId) => {
-            const count = await em.count(StaffTeamMember, {
-              tenantId,
-              organizationId,
-              deletedAt: null,
-              roleIds: { $contains: [roleId] },
-            })
-            return [roleId, count] as const
-          }),
+      if (roleIds.size) {
+        const members = await findWithDecryption<StaffTeamMember>(
+          em,
+          StaffTeamMember,
+          { ...where, $or: Array.from(roleIds, (id) => ({ roleIds: { $contains: [id] } })) },
+          { fields: ['id', 'roleIds'] },
+          decryption,
         )
-        counts.forEach(([roleId, count]) => {
-          memberCounts.set(roleId, count)
-        })
+        for (const member of members) {
+          for (const roleId of new Set(member.roleIds)) {
+            if (roleIds.has(roleId)) memberCounts.set(roleId, (memberCounts.get(roleId) ?? 0) + 1)
+          }
+        }
       }
       const teams = teamIds.size
         ? await findWithDecryption(
           em,
           StaffTeam,
-          { id: { $in: Array.from(teamIds) }, deletedAt: null },
+          { id: { $in: Array.from(teamIds) }, ...where },
           undefined,
-          { tenantId, organizationId },
+          decryption,
         )
         : []
       const teamById = new Map(teams.map((team) => [team.id, { id: team.id, name: team.name }]))
@@ -229,7 +226,7 @@ export const openApi = createStaffCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(teamRoleListItemSchema),
   create: {
-    schema: staffTeamRoleCreateSchema,
+    schema: staffTeamRoleCreateSchema.omit({ tenantId: true, organizationId: true }),
     description: 'Creates a team role for staff team members.',
   },
   update: {

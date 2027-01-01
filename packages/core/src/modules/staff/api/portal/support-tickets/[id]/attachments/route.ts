@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 /**
  * `GET|POST|DELETE /api/staff/portal/support-tickets/{id}/attachments`
@@ -11,16 +12,12 @@ import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/run
  */
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { Attachment as AttachmentEntity } from '@open-mercato/core/modules/attachments/data/entities'
-import type { ScopedAttachmentUploadService } from '@open-mercato/core/modules/attachments/lib/scoped-upload-service'
 import {
   PORTAL_SUPPORT_TICKETS_MANAGE_FEATURE,
   PORTAL_SUPPORT_TICKETS_VIEW_FEATURE,
@@ -38,7 +35,6 @@ import {
   CUSTOMER_VISIBLE_ATTACHMENT_TAG,
   SUPPORT_TICKET_ATTACHMENT_ENTITY_ID,
   customerUploadTag,
-  translateSupportUploadError,
 } from '../../../../../lib/support/attachments'
 import {
   listCustomerVisibleAttachments,
@@ -51,7 +47,6 @@ import {
 } from '../../../../../lib/support/portalAttachments'
 import { emitSupportAttachmentActivity } from '../../../../../lib/support/supportActivity'
 
-const logger = createLogger('staff').child({ component: 'api/portal/support-tickets/attachments' })
 const ATTACHMENT_STORAGE_CONFIG_ERROR_MARKER = Symbol.for('@open-mercato/AttachmentStorageConfigurationError')
 
 type AttachmentStorageConfigErrorLike = Error & {
@@ -95,6 +90,15 @@ function unavailable(): Response {
 
 function notFound(): Response {
   return NextResponse.json({ ok: false, error: 'staff.errors.notFound' }, { status: 404 })
+}
+
+function attachmentService(scope: SupportPortalScope): AttachmentService | null {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('attachments')) return null
+  try {
+    return scope.container.resolve('attachmentService') as AttachmentService
+  } catch {
+    return null
+  }
 }
 
 async function resolveDriverFactory(api: PortalAttachmentsApi, scope: SupportPortalScope) {
@@ -209,14 +213,14 @@ export async function POST(req: Request) {
       if (!(req.headers.get('content-type') || '').toLowerCase().includes('multipart/form-data')) {
         return NextResponse.json({ ok: false, error: t('staff.errors.invalid_request', 'Invalid request') }, { status: 400 })
       }
-      if (!api.isMultipartRequestWithinUploadLimit(req.headers.get('content-length'))) {
-        return NextResponse.json({ ok: false, error: t('attachments.errors.maxUploadSize', 'Attachment exceeds the maximum upload size.') }, { status: 413 })
-      }
-      const form = await req.formData()
+      const service = attachmentService(scope)
+      if (!service?.readUploadForm) return unavailable()
+      const form = await service.readUploadForm(req)
       const file = form.get('file')
       if (!(file instanceof File)) {
         return NextResponse.json({ ok: false, error: t('staff.support.errors.fileRequired', 'Choose a file before uploading.') }, { status: 400 })
       }
+      service.validateUpload({ fileSize: file.size })
       const uploadPayload = { fileName: file.name, fileSize: file.size, mimeType: file.type }
       const guarded = await runRouteMutationGuards({
         container: scope.container,
@@ -233,34 +237,19 @@ export async function POST(req: Request) {
       const effectiveUpload = guarded.modifiedPayload
         ? uploadGuardPayloadSchema.parse({ ...uploadPayload, ...guarded.modifiedPayload, fileSize: file.size })
         : uploadPayload
-      let uploadService: ScopedAttachmentUploadService | null = null
-      try {
-        uploadService = scope.container.resolve('attachmentScopedUploadService') as ScopedAttachmentUploadService
-      } catch {
-        uploadService = null
-      }
-      if (!uploadService) return unavailable()
-      let attachment: AttachmentEntity
-      try {
-        attachment = await uploadService.upload({
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          entityId: SUPPORT_TICKET_ATTACHMENT_ENTITY_ID,
-          recordId: owned.task.id,
-          fileName: effectiveUpload.fileName,
-          buffer: Buffer.from(await file.arrayBuffer()),
-          declaredMimeType: effectiveUpload.mimeType,
-          tags: [CUSTOMER_VISIBLE_ATTACHMENT_TAG, customerUploadTag(scope.auth.sub)],
-        })
-      } catch (error) {
-        if (api.isScopedAttachmentUploadError(error)) {
-          return NextResponse.json(
-            { ok: false, error: translateSupportUploadError(error.code, t), code: error.code },
-            { status: error.status },
-          )
-        }
-        throw error
-      }
+      const tags = [CUSTOMER_VISIBLE_ATTACHMENT_TAG, customerUploadTag(scope.auth.sub)]
+      const uploaded = await service.createScoped({
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        entityId: SUPPORT_TICKET_ATTACHMENT_ENTITY_ID,
+        recordId: owned.task.id,
+        partitionCode: 'privateAttachments',
+        fileName: effectiveUpload.fileName,
+        buffer: Buffer.from(await file.arrayBuffer()),
+        declaredMimeType: effectiveUpload.mimeType,
+        tags,
+      })
+      const attachment = { ...uploaded, storageMetadata: { tags } }
       await guarded.runAfterSuccess()
       await emitSupportAttachmentActivity(owned.task, owned.ticket, 'attachment_added', attachment.id)
       return NextResponse.json({ ok: true, item: serializePortalAttachment(api, attachment, owned.task.id, scope.auth.sub, true) }, { status: 201 })
@@ -295,45 +284,19 @@ export async function DELETE(req: Request) {
         input: { resourceKind: SUPPORT_TICKET_RESOURCE_KIND, resourceId: owned.task.id, operation: 'delete', mutationPayload: { attachmentId } },
       })
       if (!guarded.ok) return guarded.response
-      let resolvedDriver: Awaited<ReturnType<typeof resolveDriverForAttachment>> | null = null
-      if (attachment.storagePath) {
-        try {
-          resolvedDriver = await resolveDriverForAttachment(api, scope, attachment)
-        } catch (err) {
-          if (isStorageConfigurationError(err)) throw err
-          logger.error('staff portal support attachment storage resolution failed', { err, attachmentId })
-          getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_storage_cleanup_failed' })
-        }
-      }
-      const removal = await api.removeAttachmentRecord(scope.em, attachment)
-      if (!removal.removed) return notFound()
-      await api.clearAttachmentThumbnailCache(attachment.partitionCode, attachment.id).catch((err) => {
-        logger.error('staff portal support attachment thumbnail cleanup failed', { err, attachmentId })
-        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_thumbnail_cleanup_failed' })
-      })
-      if (attachment.storagePath && removal.releaseStorage && resolvedDriver) {
-        try {
-          await resolvedDriver.delete(attachment.partitionCode, attachment.storagePath)
-        } catch (err) {
-          logger.error('staff portal support attachment storage cleanup failed', { err, attachmentId })
-          getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_storage_cleanup_failed' })
-        }
-      }
-      try {
-        const dataEngine = scope.container.resolve('dataEngine') as DataEngine
-        await emitCrudSideEffects({
-          dataEngine,
-          action: 'deleted',
-          entity: attachment,
-          identifiers: { id: attachment.id, organizationId: attachment.organizationId ?? null, tenantId: attachment.tenantId ?? null },
-          events: api.attachmentCrudEvents,
-          indexer: api.attachmentCrudIndexer,
-        })
-        await dataEngine.flushOrmEntityChanges()
-      } catch (err) {
-        logger.error('staff portal support attachment side effects failed', { err, attachmentId })
-        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_side_effects_failed' })
-      }
+      const service = attachmentService(scope)
+      if (!service?.releaseScoped) return unavailable()
+      // releaseScoped rechecks the owner and both tags under the row lock,
+      // purges document sections, and queues search cleanup after commit.
+      await service.releaseScoped({
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        attachmentId,
+        expectedOwner: { entityId: SUPPORT_TICKET_ATTACHMENT_ENTITY_ID, recordId: owned.task.id },
+        expectedAssignment: { type: SUPPORT_TICKET_ATTACHMENT_ENTITY_ID, id: owned.task.id },
+        expectedPartitionCode: attachment.partitionCode,
+        expectedTags: [CUSTOMER_VISIBLE_ATTACHMENT_TAG, customerUploadTag(scope.auth.sub)],
+      }, { em: scope.em })
       await guarded.runAfterSuccess()
       await emitSupportAttachmentActivity(owned.task, owned.ticket, 'attachment_removed', attachmentId)
       return NextResponse.json({ ok: true })

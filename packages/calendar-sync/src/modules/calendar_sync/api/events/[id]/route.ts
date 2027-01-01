@@ -1,3 +1,5 @@
+import { reportCalendarRouteError } from '../../../lib/route-errors'
+import { sanitizeExternalHttpUrl } from '../../../lib/external-url'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { calendarOrganizationId } from '../../../lib/organization'
@@ -108,7 +110,7 @@ export async function GET(
         matchedMap = normalizeMatches(res)
       }
     } catch {
-      // Optional dependency fallback
+      reportCalendarRouteError(new Error('[internal] Calendar attendee lookup failed'), 'calendar_sync.attendee_lookup_failed')
     }
   }
 
@@ -148,7 +150,7 @@ export async function GET(
     meetingProvider: event.meetingProvider ?? null,
     meetingDetails: event.meetingDetails ?? null,
     organizerEmail: event.organizerEmail ?? null,
-    htmlLink: event.htmlLink ?? null,
+    htmlLink: sanitizeExternalHttpUrl(event.htmlLink),
     attendees,
   })
 }

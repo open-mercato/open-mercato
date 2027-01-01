@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -20,7 +21,6 @@ import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { truncate } from 'fs'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -61,6 +61,7 @@ export default function StaffTeamRolesPage() {
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [search, setSearch] = useUrlSearchState()
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [teamFilterOptions, setTeamFilterOptions] = React.useState<Array<{ value: string; label: string }>>([])
@@ -184,10 +185,11 @@ export default function StaffTeamRolesPage() {
           ? <span className="text-xs text-muted-foreground">{formatDisplayDateTime(row.original.updatedAt)}</span>
           : <span className="text-xs text-muted-foreground">-</span>,
     },
-  ], [labels.actions.showMembers, labels.table.description, labels.table.members, labels.table.name, labels.table.updatedAt])
+  ], [labels.actions.editTeam, labels.actions.showMembers, labels.table.description, labels.table.members, labels.table.name, labels.table.updatedAt])
 
   const loadTeamRoles = React.useCallback(async () => {
     setIsLoading(true)
+    setLoadError(null)
     try {
       const params = new URLSearchParams({
         page: String(page),
@@ -209,7 +211,7 @@ export default function StaffTeamRolesPage() {
       setTotalIsCapped(payload?.totalIsCapped === true)
     } catch (error) {
       logger.error('staff.team-roles.list', { err: error })
-      flash(labels.errors.load, 'error')
+      setLoadError(labels.errors.load)
     } finally {
       setIsLoading(false)
     }
@@ -256,7 +258,7 @@ export default function StaffTeamRolesPage() {
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value)
     setPage(1)
-  }, [])
+  }, [setSearch])
 
   const handleFiltersApply = React.useCallback((values: FilterValues) => {
     setFilterValues(values)
@@ -289,10 +291,11 @@ export default function StaffTeamRolesPage() {
       flash(labels.messages.deleted, 'success')
       handleRefresh()
     } catch (error) {
+      if (surfaceRecordConflict(error, t)) { handleRefresh(); return }
       logger.error('staff.team-roles.delete', { err: error })
       flash(labels.errors.delete, 'error')
     }
-  }, [confirm, handleRefresh, labels.actions.deleteConfirm, labels.actions.delete, labels.errors.delete, labels.messages.deleted])
+  }, [confirm, handleRefresh, labels.actions.deleteConfirm, labels.actions.delete, labels.errors.delete, labels.messages.deleted, t])
 
   return (
     <Page>
@@ -303,6 +306,7 @@ export default function StaffTeamRolesPage() {
           data={rows}
           columns={columns}
           isLoading={isLoading}
+          error={loadError}
           searchValue={search}
           onSearchChange={handleSearchChange}
           searchPlaceholder={labels.table.search}
@@ -407,18 +411,16 @@ function buildTeamRoleRows(items: TeamRoleApiRow[], unassignedLabel: string): Te
     })
     const sortedRoles = [...group.roles].sort((a, b) => a.name.localeCompare(b.name))
     for (const role of sortedRoles) {
-      rows.push({
-        kind: 'role',
+      rows.push(withDataTableNamespaces({
+        kind: 'role' as const,
         id: role.id,
         teamId: role.teamId,
         name: role.name,
         description: role.description,
         updatedAt: role.updatedAt,
         memberCount: role.memberCount,
-      })
+      }, role))
     }
   }
   return rows
 }
-
-

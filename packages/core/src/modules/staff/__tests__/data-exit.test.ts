@@ -183,6 +183,22 @@ describe('staff data-exit GDPR return declaration', () => {
     }
   })
 
+  it('seals and restores employee and portal data with the active tenant map', async () => {
+    const encryption = createEncryptionService()
+    for (const map of staffEncryptionMaps) {
+      const row = Object.fromEntries(map.fields.map(({ field }) => [field, field === 'coordinates'
+        ? { latitude: 0, longitude: 13 }
+        : field.endsWith('snapshot') ? { name: 'Private' } : 'Private']))
+      const sealed = await encryption.encryptEntityPayload(map.entityId, row, TENANT_ID, ORG_ID)
+      for (const { field } of map.fields) expect(isEncryptedPayloadShape(sealed[field])).toBe(true)
+      const visible = await encryption.decryptEntityPayload(map.entityId, sealed, TENANT_ID, ORG_ID)
+      for (const { field } of map.fields) {
+        const value = visible[field]
+        expect(typeof value === 'string' ? parseDecryptedFieldValue(value) : value).toEqual(row[field])
+      }
+    }
+  })
+
   it('projects decrypted staff_leave_request and staff_support_ticket records while omitting tenant_id and unreviewed snapshot keys', async () => {
     const encryption = createEncryptionService()
 
@@ -268,10 +284,15 @@ describe('staff data-exit GDPR return declaration', () => {
       ORG_ID,
     )
     expect(isEncryptedPayloadShape(encryptedTicket.customer_request_snapshot)).toBe(true)
+    expect(isEncryptedPayloadShape(encryptedTicket.customer_snapshot)).toBe(true)
 
     const decryptedTicket = await encryption.decryptEntityPayload('staff:staff_support_ticket', encryptedTicket, TENANT_ID, ORG_ID)
     const normalizedTicket = {
       ...decryptedTicket,
+      customer_snapshot:
+        typeof decryptedTicket.customer_snapshot === 'string'
+          ? parseDecryptedFieldValue(decryptedTicket.customer_snapshot)
+          : decryptedTicket.customer_snapshot,
       customer_request_snapshot:
         typeof decryptedTicket.customer_request_snapshot === 'string'
           ? parseDecryptedFieldValue(decryptedTicket.customer_request_snapshot)

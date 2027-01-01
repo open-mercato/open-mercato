@@ -1,5 +1,6 @@
 "use client"
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import * as React from 'react'
 import { Lock } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
@@ -21,6 +22,7 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { readJsonSafe } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -37,6 +39,7 @@ export function useCurrencyOptions(): { options: CurrencyOption[]; loading: bool
     let cancelled = false
     async function load() {
       try {
+        if (isClientModuleEnabled('currencies') === false) return
         const res = await apiCall<{ items?: CurrencyOption[] }>(`${CURRENCY_OPTIONS_URL}?limit=100`)
         const items = Array.isArray(res.result?.items) ? res.result.items : []
         if (!cancelled) setOptions(items.filter((item) => typeof item?.value === 'string'))
@@ -167,11 +170,13 @@ function ChangeCurrencyDialog({
         setConflict(locked)
         return
       }
+      if (surfaceRecordConflict({ status: response.status, body }, t)) return
       const message = body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string'
         ? (body as { error: string }).error
         : t('staff.time_tracking.projects.currency.changeError', 'Failed to change the project currency.')
       setError(message)
     } catch (err) {
+      if (surfaceRecordConflict(err, t)) return
       setError(
         err instanceof Error && err.message
           ? err.message

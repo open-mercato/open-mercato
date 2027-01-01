@@ -144,11 +144,12 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
     const parsed = calendarSetupRetrySchema.parse(rawBody)
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const { effectiveOrganizationId, scopedOrganizationIds } = await resolveRetryOrganizationScope({
+    const { effectiveOrganizationId, scopedOrganizationIds: allowedScope } = await resolveRetryOrganizationScope({
       scope,
       tenantId: auth.tenantId,
     })
 
+    const scopedOrganizationIds = effectiveOrganizationId ? [effectiveOrganizationId] : allowedScope
     const em = (container.resolve('em') as EntityManager).fork()
     const ownedChannel = await readChannelRow(em, parsed.channelId, auth.tenantId)
     if (
@@ -197,6 +198,10 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       ?? normalizeNonEmptyId(existingSetupPreview?.organizationId)
       ?? effectiveOrganizationId
 
+    if (!guardOrganizationId) {
+      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
+    }
+
     const guardResult = await runRouteMutationGuards({
       container,
       req,
@@ -233,11 +238,11 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
     }
 
     const outcome = await runHubReadCommittedTx(em, async (trx) => {
-      const channel = await readChannelRow(trx, channelId, auth.tenantId!, LockMode.PESSIMISTIC_READ)
+      const channel = await readChannelRow(trx, channelId, auth.tenantId!, LockMode.PESSIMISTIC_WRITE)
       if (
         !channel
         || channel.userId !== auth.sub
-        || !isOrganizationAllowed(channel.organizationId, scopedOrganizationIds)
+        || !isOrganizationAllowed(channel.organizationId, [guardOrganizationId])
       ) {
         throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
       }
@@ -251,7 +256,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       if (existingConn) {
         if (
           (existingConn.userId && existingConn.userId !== auth.sub)
-          || !isOrganizationAllowed(existingConn.organizationId, scopedOrganizationIds)
+          || !isOrganizationAllowed(existingConn.organizationId, [guardOrganizationId])
         ) {
           throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
         }
@@ -284,7 +289,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       if (setup) {
         if (
           (setup.userId && setup.userId !== auth.sub)
-          || !isOrganizationAllowed(setup.organizationId, scopedOrganizationIds)
+          || !isOrganizationAllowed(setup.organizationId, [guardOrganizationId])
         ) {
           throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
         }
@@ -308,7 +313,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       if (connRecheck) {
         if (
           (connRecheck.userId && connRecheck.userId !== auth.sub)
-          || !isOrganizationAllowed(connRecheck.organizationId, scopedOrganizationIds)
+          || !isOrganizationAllowed(connRecheck.organizationId, [guardOrganizationId])
         ) {
           throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
         }
@@ -338,7 +343,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       ? Math.max(0, new Date(outcome.retryAfterAt).getTime() - nowMs)
       : undefined
     await enqueueLifecycleReconcile(
-      { channelId, tenantId: auth.tenantId },
+      { channelId, tenantId: auth.tenantId, organizationId: guardOrganizationId },
       delayMs && delayMs > 0 ? { delayMs } : undefined,
     )
     await guardResult.runAfterSuccess()
@@ -366,7 +371,7 @@ const retryErrorSchema = z.object({
 })
 
 export const openApi = {
-  tags: ['Calendar Sync'],
+  tag: 'Calendar Sync',
   summary: 'Retry pending calendar discovery or organization pinning',
   methods: {
     POST: {

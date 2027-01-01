@@ -67,6 +67,12 @@ export type LeaveRequestsResponse = {
   items?: LeaveRequestRecord[]
 }
 
+export function leaveStatusBadgeVariant(status: string) {
+  if (status === 'approved') return 'success'
+  if (status === 'rejected') return 'error'
+  return 'warning'
+}
+
 export function resolveStatusVariant(status: 'pending' | 'approved' | 'rejected') {
   if (status === 'approved') return 'default'
   if (status === 'rejected') return 'destructive'

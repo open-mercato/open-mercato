@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { z } from 'zod'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -21,15 +22,9 @@ export type PortalAttachmentsApi = {
   resolveAttachmentPartition: typeof import('@open-mercato/core/modules/attachments/lib/partitionScope').resolveAttachmentPartition
   StorageDriverFactory: typeof import('@open-mercato/core/modules/attachments/lib/drivers').StorageDriverFactory
   checkAttachmentAccess: typeof import('@open-mercato/core/modules/attachments/lib/access').checkAttachmentAccess
-  attachmentCrudEvents: typeof import('@open-mercato/core/modules/attachments/lib/crud').attachmentCrudEvents
-  attachmentCrudIndexer: typeof import('@open-mercato/core/modules/attachments/lib/crud').attachmentCrudIndexer
   readAttachmentMetadata: typeof import('@open-mercato/core/modules/attachments/lib/metadata').readAttachmentMetadata
   slugifyAttachmentFileName: typeof import('@open-mercato/core/modules/attachments/lib/imageUrls').slugifyAttachmentFileName
-  clearAttachmentThumbnailCache: typeof import('@open-mercato/core/modules/attachments/lib/thumbnailCache').clearAttachmentThumbnailCache
-  isMultipartRequestWithinUploadLimit: typeof import('@open-mercato/core/modules/attachments/lib/upload-limits').isMultipartRequestWithinUploadLimit
   resolveAttachmentMaxBytes: typeof import('@open-mercato/core/modules/attachments/lib/upload-limits').resolveAttachmentMaxBytes
-  isScopedAttachmentUploadError: typeof import('@open-mercato/core/modules/attachments/lib/scoped-upload-service').isScopedAttachmentUploadError
-  removeAttachmentRecord: typeof import('@open-mercato/core/modules/attachments/lib/storageReferences').removeAttachmentRecord
 }
 
 export const portalSupportAttachmentItemSchema = z.object({
@@ -52,19 +47,16 @@ export type PortalSupportAttachmentItem = z.infer<typeof portalSupportAttachment
  * app registered the `attachments:attachment` entity, not by whether the import works.
  */
 export async function loadPortalAttachmentsApi(): Promise<PortalAttachmentsApi | null> {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('attachments')) return null
   if (!getEntityIds(false).attachments?.attachment) return null
   try {
-    const [entities, drivers, access, crud, metadataLib, imageUrls, thumbnails, limits, uploadService, storageReferences, partitions] = await Promise.all([
+    const [entities, drivers, access, metadataLib, imageUrls, limits, partitions] = await Promise.all([
       import('@open-mercato/core/modules/attachments/data/entities'),
       import('@open-mercato/core/modules/attachments/lib/drivers'),
       import('@open-mercato/core/modules/attachments/lib/access'),
-      import('@open-mercato/core/modules/attachments/lib/crud'),
       import('@open-mercato/core/modules/attachments/lib/metadata'),
       import('@open-mercato/core/modules/attachments/lib/imageUrls'),
-      import('@open-mercato/core/modules/attachments/lib/thumbnailCache'),
       import('@open-mercato/core/modules/attachments/lib/upload-limits'),
-      import('@open-mercato/core/modules/attachments/lib/scoped-upload-service'),
-      import('@open-mercato/core/modules/attachments/lib/storageReferences'),
       import('@open-mercato/core/modules/attachments/lib/partitionScope'),
     ])
     return {
@@ -75,15 +67,9 @@ export async function loadPortalAttachmentsApi(): Promise<PortalAttachmentsApi |
       resolveAttachmentPartition: partitions.resolveAttachmentPartition,
       StorageDriverFactory: drivers.StorageDriverFactory,
       checkAttachmentAccess: access.checkAttachmentAccess,
-      attachmentCrudEvents: crud.attachmentCrudEvents,
-      attachmentCrudIndexer: crud.attachmentCrudIndexer,
       readAttachmentMetadata: metadataLib.readAttachmentMetadata,
       slugifyAttachmentFileName: imageUrls.slugifyAttachmentFileName,
-      clearAttachmentThumbnailCache: thumbnails.clearAttachmentThumbnailCache,
-      isMultipartRequestWithinUploadLimit: limits.isMultipartRequestWithinUploadLimit,
       resolveAttachmentMaxBytes: limits.resolveAttachmentMaxBytes,
-      isScopedAttachmentUploadError: uploadService.isScopedAttachmentUploadError,
-      removeAttachmentRecord: storageReferences.removeAttachmentRecord,
     }
   } catch (err) {
     logger.warn('staff portal support attachments module unavailable', { err })
@@ -91,7 +77,7 @@ export async function loadPortalAttachmentsApi(): Promise<PortalAttachmentsApi |
   }
 }
 
-export function readAttachmentTags(api: PortalAttachmentsApi, attachment: AttachmentEntity): string[] {
+export function readAttachmentTags(api: PortalAttachmentsApi, attachment: Pick<AttachmentEntity, 'storageMetadata'>): string[] {
   return api.readAttachmentMetadata(attachment.storageMetadata).tags ?? []
 }
 
@@ -101,7 +87,7 @@ export function portalAttachmentAuth(scope: SupportPortalScope) {
 
 export function serializePortalAttachment(
   api: PortalAttachmentsApi,
-  attachment: AttachmentEntity,
+  attachment: Pick<AttachmentEntity, 'id' | 'fileName' | 'fileSize' | 'mimeType' | 'storageMetadata'> & { createdAt?: Date | null },
   taskId: string,
   customerUserId: string,
   canManage = false,

@@ -71,12 +71,14 @@ function makeExistingRule(updatedAt: string) {
 
 function makeEm(existing: unknown[]) {
   const em: Record<string, unknown> = {
+    execute: jest.fn(async () => undefined),
+    findOne: jest.fn(async () => ({ id: SUBJECT_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: new Date(CURRENT) })),
     find: jest.fn(async () => existing),
     create: jest.fn((_cls: unknown, data: Record<string, unknown>) => ({ ...data })),
     persist: jest.fn(() => undefined),
     flush: jest.fn(async () => undefined),
     transactional: jest.fn(async (cb: (trx: unknown) => Promise<void>) => {
-      await cb(em)
+      return cb(em)
     }),
     fork() {
       return this
@@ -96,7 +98,7 @@ function makeRequest(headerValue: string | null): Request {
 
 function makeCtx(em: unknown, request: Request) {
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
-  container.register({ em: asValue(em) })
+  container.register({ em: asValue(em), dataEngine: asValue({ markOrmEntityChange: jest.fn() }) })
   return {
     container,
     auth: { tenantId: TENANT_ID, orgId: ORG_ID, sub: 'user-1' },
@@ -122,6 +124,14 @@ describe('planner.availability.date-specific.replace — aggregate optimistic lo
   beforeAll(async () => {
     commandRegistry.clear?.()
     await import('../availability-date-specific')
+  })
+
+  it('locks the parent version before replacing an empty date', async () => {
+    const em = makeEm([])
+    const ctx = makeCtx(em, makeRequest(null))
+    const handler = commandRegistry.get('planner.availability.date-specific.replace')
+    await expect(handler!.execute({ ...baseInput, ruleSetUpdatedAt: STALE }, ctx as never)).rejects.toMatchObject({ status: 409 })
+    expect(em.create).not.toHaveBeenCalled()
   })
 
   it('rejects a stale aggregate version with a 409 before replacing rows', async () => {

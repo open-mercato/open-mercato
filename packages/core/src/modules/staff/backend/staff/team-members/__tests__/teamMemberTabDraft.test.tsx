@@ -27,7 +27,8 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
-  InjectionSpot: () => null,
+  InjectionSpot: ({ spotId, context }: { spotId: string; context: { recordId?: string } }) =>
+    spotId === 'crud-form:staff.staff_team_member:header' ? <span data-testid="member-header">{context.recordId}</span> : null,
   useInjectionWidgets: () => ({ widgets: [], loading: false, error: null }),
   useInjectionSpotEvents: () => ({ triggerEvent: jest.fn(async () => ({ ok: true })) }),
 }))
@@ -82,9 +83,6 @@ jest.mock('@open-mercato/core/modules/staff/components/detail/dictionaries', () 
   loadStaffDictionary: async () => ({ entries: [] }),
   createStaffDictionaryEntry: async () => null,
 }))
-jest.mock('@open-mercato/core/modules/translations/components/TranslationDrawerAction', () => ({
-  TranslationDrawerAction: () => null,
-}))
 jest.mock('@open-mercato/ui/backend/messages', () => ({
   SendObjectMessageDialog: () => null,
 }))
@@ -123,6 +121,14 @@ describe('StaffTeamMemberDetailPage panel switching (UI-02)', () => {
     fireEvent.submit(form)
     await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/backend/staff/team-members'))
     expect(updateCrudMock.mock.calls[1][1]).toMatchObject({ displayName: 'Second edit' })
+  })
+
+  it('offers the current record to optional member header actions', async () => {
+    const view = renderWithProviders(<StaffTeamMemberDetailPage params={{ id: 'member-1' }} />)
+    await view.findByDisplayValue('Staff member')
+    expect(view.getByTestId('member-header').textContent).toBe('member-1')
+    await clickTab(view, 'Job history')
+    expect(view.getByTestId('member-header').textContent).toBe('member-1')
   })
 
   it('switches immediately without prompting when Details is clean', async () => {

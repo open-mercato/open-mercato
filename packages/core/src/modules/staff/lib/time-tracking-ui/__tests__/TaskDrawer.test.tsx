@@ -312,7 +312,7 @@ beforeEach(() => {
   installApiRouter()
   mockUseBackendChrome.mockReturnValue({
     payload: {
-      grantedFeatures: ['staff.view', 'staff.timesheets.tasks.manage', 'staff.timesheets.rates.view'],
+      grantedFeatures: ['staff.view', 'staff.timesheets.tasks.manage', 'staff.timesheets.rates.view', 'attachments.view'],
     },
     isLoading: false,
     isReady: true,
@@ -1010,6 +1010,18 @@ describe('TaskDrawer', () => {
     tags: ['customer-visible', 'customer-upload:customer-user-1'],
   }
 
+  it('omits ticket files and their request without attachments.view', async () => {
+    mockUseBackendChrome.mockReturnValue({
+      payload: { grantedFeatures: ['staff.timesheets.tasks.view', 'staff.timesheets.tasks.manage'] },
+      isLoading: false, isReady: true, refresh: async () => {},
+    } as never)
+    makeSupportTicket()
+    renderDrawer()
+    await screen.findByTestId('task-drawer-assignee-select')
+    expect(screen.queryByTestId('support-attachments-section')).not.toBeInTheDocument()
+    expect(mockApiCall.mock.calls.some(([url]) => String(url).includes('/api/attachments?'))).toBe(false)
+  })
+
   it('refetches the ticket files when a customer uploads and replies while the drawer stays open', async () => {
     makeSupportTicket()
     renderDrawer()
@@ -1159,7 +1171,7 @@ describe('TaskDrawer', () => {
 
     // 1365 minutes is the rollup; 600 is this task's own time.
     expect((await screen.findByTestId('task-drawer-logged-total')).textContent).toBe('22:45')
-    expect(screen.getByTestId('task-drawer-logged-split').textContent).toBe('own 10h · subtasks 12h 45m')
+    expect(screen.getByTestId('task-drawer-logged-split').textContent).toBe('own 10h, subtasks 12h 45m')
   })
 
   it('renders the cost badge for a caller holding rates.view', async () => {

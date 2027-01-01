@@ -14,7 +14,7 @@ import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/aut
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards, enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
@@ -389,7 +389,7 @@ const updateEventLinkCommand: CommandHandler<
 
         await enforceCommandOptimisticLockWithGuards(ctx.container, {
           resourceKind: 'calendar_sync.event_link',
-          resourceId: livePrimary.id,
+          resourceId: interactionId,
           current: livePrimary.intentUpdatedAt,
           request: ctx.request ?? null,
         })
@@ -438,7 +438,7 @@ const updateEventLinkCommand: CommandHandler<
       if (ownAbandonedOrDeleted && parsed.pushEnabled) {
         await enforceCommandOptimisticLockWithGuards(ctx.container, {
           resourceKind: 'calendar_sync.event_link',
-          resourceId: ownAbandonedOrDeleted.id,
+          resourceId: interactionId,
           current: ownAbandonedOrDeleted.intentUpdatedAt,
           request: ctx.request ?? null,
         })
@@ -496,6 +496,11 @@ const updateEventLinkCommand: CommandHandler<
         }
       }
 
+      enforceRecordGoneIsConflict({
+        resourceKind: 'calendar_sync.event_link',
+        resourceId: interactionId,
+        request: ctx.request,
+      })
       if (!parsed.pushEnabled) {
         throw notFound((await resolveTranslations()).t('calendar_sync.errors.noLink'))
       }
@@ -597,6 +602,9 @@ const updateEventLinkCommand: CommandHandler<
     const payload = extractUndoPayload<EventLinkUndoPayload>(logEntry)
     const after = payload?.after
     if (!after) return
+    if (ctx.auth?.tenantId !== after.tenantId || commandOrganizationId(ctx) !== after.organizationId) {
+      throw notFound((await resolveTranslations()).t('calendar_sync.errors.noLink'))
+    }
     const before = payload?.before ?? null
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const now = new Date()
@@ -620,6 +628,16 @@ const updateEventLinkCommand: CommandHandler<
         link.notifyAttendees = before.notifyAttendees
       } else {
         link.pushEnabled = false
+        link.isPrimary = false
+        link.state = 'unlinked'
+        link.stateChangedAt = now
+        link.unlinkReason = 'crm_delete'
+      }
+      if (!link.pushEnabled || link.state === 'unlinked') {
+        const status = await trx.findOne(CalendarInteractionStatus, {
+          interactionId: after.interactionId, tenantId: after.tenantId, organizationId: after.organizationId,
+        })
+        if (status) status.statusPushPendingAt = null
       }
       link.intentUpdatedAt = now
       await trx.flush()

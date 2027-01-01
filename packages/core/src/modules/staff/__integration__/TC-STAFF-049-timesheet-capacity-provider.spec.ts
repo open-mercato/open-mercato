@@ -14,6 +14,8 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { dependsOnModules: ['example'] }
+
 /**
  * TC-STAFF-049 — Timesheet and My Work targets resolve through the EP-40 capacity
  * registry (#6934).

@@ -117,6 +117,12 @@ describe('time-tracking recalculation registry', () => {
     ).toEqual([BUILT_IN_RECALCULATION_ID])
   })
 
+  it('reserves the built-in id even before the rounding worker loads', () => {
+    const builtIn = resolveTimeTrackingRecalculations()[0]
+    expect(() => registerTimeTrackingRecalculation({ ...builtIn, run: jest.fn() })).toThrow(/built-in/)
+    expect(resolveTimeTrackingRecalculations()[0]).toBe(builtIn)
+  })
+
   it('rejects a registration with no run function', () => {
     expect(() =>
       registerTimeTrackingRecalculation({

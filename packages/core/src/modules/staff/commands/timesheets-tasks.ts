@@ -47,7 +47,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { StaffSupportTicket, StaffTeamMember, StaffTimeProject, StaffTimeTask, StaffTimeTaskStatus } from '../data/entities'
+import { StaffSupportTicket, StaffTeamMember, StaffTimeProject, StaffTimeTask, StaffTimeTaskStatus, StaffTimeTaskTag } from '../data/entities'
 import {
   staffTimeTaskCreateSchema,
   staffTimeTaskStatusChangeSchema,
@@ -55,6 +55,7 @@ import {
   type StaffTimeTaskCreateInput,
   type StaffTimeTaskUpdateInput,
 } from '../data/validators'
+import { replaceTaskTags } from './timesheets-tags'
 import { emitStaffEvent } from '../events'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { resolveTimesheetAuditUserId, resolveTimesheetStaffUserId } from '../lib/time-tracking/principal'
@@ -74,7 +75,7 @@ import {
 } from '../lib/timesheets-tasks/taskHierarchy'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -177,6 +178,7 @@ type TaskSnapshot = {
   createdByUserId: string | null
   closedAt: string | null
   deletedAt: string | null
+  tagIds?: string[]
 }
 
 type TaskUndoPayload = {
@@ -196,6 +198,7 @@ const DIFFED_FIELDS = [
   'assigneeStaffMemberId',
   'position',
   'closedAt',
+  'tagIds',
 ] as const
 
 function toSnapshot(task: StaffTimeTask): TaskSnapshot {
@@ -229,9 +232,18 @@ async function loadTaskSnapshot(
   em: EntityManager,
   id: string,
   scope?: StaffSnapshotScope | null,
+  includeTags = false,
 ): Promise<TaskSnapshot | null> {
-  const task = await em.findOne(StaffTimeTask, scopedStaffSnapshotWhere(id, scope))
-  return task ? toSnapshot(task) : null
+  const task = await findOneWithDecryption<StaffTimeTask>(em, StaffTimeTask, scopedStaffSnapshotWhere(id, scope), undefined, scope ?? undefined)
+  if (!task) return null
+  const snapshot = toSnapshot(task)
+  if (includeTags) {
+    const tags = await em.find(StaffTimeTaskTag, {
+      tenantId: task.tenantId, organizationId: task.organizationId, taskId: task.id,
+    }, { fields: ['tagId'], orderBy: { tagId: 'asc' } })
+    snapshot.tagIds = tags.map(row => row.tagId)
+  }
+  return snapshot
 }
 
 async function loadChildSnapshots(
@@ -239,11 +251,17 @@ async function loadChildSnapshots(
   parentTaskId: string,
   scope?: StaffSnapshotScope | null,
 ): Promise<TaskSnapshot[]> {
-  const children = await em.find(StaffTimeTask, {
-    parentTaskId,
-    deletedAt: null,
-    ...snapshotScopeWhere(scope),
-  })
+  const children = await findWithDecryption<StaffTimeTask>(
+    em,
+    StaffTimeTask,
+    {
+      parentTaskId,
+      deletedAt: null,
+      ...snapshotScopeWhere(scope),
+    },
+    undefined,
+    scope ?? undefined,
+  )
   return children.map(toSnapshot)
 }
 
@@ -386,9 +404,12 @@ async function requireParentTask(
   scope: StaffCommandScope,
   translate: Translate,
 ): Promise<StaffTimeTask> {
-  const parent = await em.findOne(
+  const parent = await findOneWithDecryption<StaffTimeTask>(
+    em,
     StaffTimeTask,
     applyScopeToWhere<StaffTimeTask>({ id: parentTaskId, deletedAt: null }, scope),
+    undefined,
+    scope,
   )
   if (!parent) throw parentNotFoundError(translate)
   return parent
@@ -452,8 +473,10 @@ export async function readHighestSequenceNumber(
   timeProjectId: string,
   scope: StaffCommandScope,
 ): Promise<number> {
-  const tasks = await em.find(StaffTimeTask, applyScopeToWhere<StaffTimeTask>({ timeProjectId }, scope))
-  return tasks.reduce((highest, task) => Math.max(highest, task.sequenceNumber ?? 0), 0)
+  const [highest] = await em.find(StaffTimeTask, applyScopeToWhere<StaffTimeTask>({ timeProjectId }, scope), {
+    fields: ['sequenceNumber'], orderBy: { sequenceNumber: 'desc' }, limit: 1,
+  })
+  return highest?.sequenceNumber ?? 0
 }
 
 /**
@@ -504,6 +527,12 @@ async function assertTaskProjectWriteAccess(
   if (!assertProjectAccess(access, timeProjectId)) {
     throw onDenied()
   }
+}
+
+async function assertTaskUndoAccess(ctx: CommandRuntimeContext, task: TaskSnapshot | StaffTimeTask, translate: Translate) {
+  ensureTenantScope(ctx, task.tenantId)
+  ensureOrganizationScope(ctx, task.organizationId)
+  await assertTaskProjectWriteAccess(ctx, task.timeProjectId, task, () => notFoundError(translate))
 }
 
 function isTaskSnapshot(value: unknown): value is TaskSnapshot {
@@ -678,6 +707,9 @@ const createTaskCommand: CommandHandler<StaffTimeTaskCreateInput, { taskId: stri
               })
               em.persist(created)
             },
+            async () => {
+              if (parsed.tagIds !== undefined && created) await replaceTaskTags(em, created, parsed.tagIds, translate)
+            },
           ],
           { transaction: true, label: staffTimeTaskCommandIds.create },
         )
@@ -729,21 +761,7 @@ const createTaskCommand: CommandHandler<StaffTimeTaskCreateInput, { taskId: stri
     const payload = extractUndoPayload<TaskUndoPayload>(logEntry)
     const after = payload?.after
     if (!after) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const task = await em.findOne(StaffTimeTask, scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after)))
-    if (!task) return
-    task.deletedAt = new Date()
-    task.updatedAt = new Date()
-    await em.flush()
-
-    await emitCrudUndoSideEffects({
-      dataEngine: ctx.container.resolve('dataEngine'),
-      action: 'deleted',
-      entity: task,
-      identifiers: { id: task.id, organizationId: task.organizationId, tenantId: task.tenantId },
-      events: taskCrudEvents,
-      indexer: taskCrudIndexer,
-    })
+    await deleteTaskAndChildren({ id: after.id }, ctx, after)
   },
 }
 
@@ -782,7 +800,7 @@ const updateTaskCommand: CommandHandler<StaffTimeTaskUpdateInput, { taskId: stri
     const parsed = staffTimeTaskUpdateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
     const em = ctx.container.resolve('em') as EntityManager
-    const before = await loadTaskSnapshot(em, parsed.data.id, staffSnapshotScopeFromContext(ctx))
+    const before = await loadTaskSnapshot(em, parsed.data.id, staffSnapshotScopeFromContext(ctx), parsed.data.tagIds !== undefined)
     if (!before) return {}
     return { before: { snapshot: before } }
   },
@@ -790,11 +808,14 @@ const updateTaskCommand: CommandHandler<StaffTimeTaskUpdateInput, { taskId: stri
     const parsed = staffTimeTaskUpdateSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
-    const task = await em.findOne(
+    const task = await findOneWithDecryption<StaffTimeTask>(
+      em,
       StaffTimeTask,
       applyScopeToWhere<StaffTimeTask>({ id: parsed.id, deletedAt: null }, scope),
+      undefined,
+      scope,
     )
     if (!task) throw notFoundError(translate)
     ensureTenantScope(ctx, task.tenantId)
@@ -855,6 +876,9 @@ const updateTaskCommand: CommandHandler<StaffTimeTaskUpdateInput, { taskId: stri
           if (targetStatus) applyStatusToTask(task, targetStatus, now)
           task.updatedAt = now
         },
+        async () => {
+          if (parsed.tagIds !== undefined) await replaceTaskTags(em, task, parsed.tagIds, translate)
+        },
       ],
       { transaction: true, label: staffTimeTaskCommandIds.update },
     )
@@ -879,7 +903,7 @@ const updateTaskCommand: CommandHandler<StaffTimeTaskUpdateInput, { taskId: stri
     const before = (snapshots.before as { snapshot?: TaskSnapshot } | undefined)?.snapshot
     if (!before) return null
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const after = await loadTaskSnapshot(em, before.id, staffSnapshotScopeFromSnapshot(before))
+    const after = await loadTaskSnapshot(em, before.id, staffSnapshotScopeFromSnapshot(before), before.tagIds !== undefined)
     if (!after) return null
     const { translate } = await resolveTranslations()
     return {
@@ -905,21 +929,32 @@ const updateTaskCommand: CommandHandler<StaffTimeTaskUpdateInput, { taskId: stri
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const task = await em.findOne(
+    const task = await findOneWithDecryption<StaffTimeTask>(
+      em,
       StaffTimeTask,
       scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
+      undefined,
+      staffSnapshotScopeFromSnapshot(before) ?? undefined,
     )
     if (!task) return
 
-    task.parentTaskId = before.parentTaskId
-    task.taskStatusId = before.taskStatusId
-    task.title = before.title
-    task.description = before.description
-    task.assigneeStaffMemberId = before.assigneeStaffMemberId
-    task.position = before.position
-    task.closedAt = before.closedAt ? new Date(before.closedAt) : null
-    task.updatedAt = new Date()
-    await em.flush()
+    const { translate } = await resolveTranslations()
+    await assertTaskUndoAccess(ctx, task, translate)
+    await withAtomicFlush(em, [
+      () => {
+        task.parentTaskId = before.parentTaskId
+        task.taskStatusId = before.taskStatusId
+        task.title = before.title
+        task.description = before.description
+        task.assigneeStaffMemberId = before.assigneeStaffMemberId
+        task.position = before.position
+        task.closedAt = before.closedAt ? new Date(before.closedAt) : null
+        task.updatedAt = new Date()
+      },
+      async () => {
+        if (before.tagIds !== undefined) await replaceTaskTags(em, task, before.tagIds, translate)
+      },
+    ], { transaction: true, label: staffTimeTaskCommandIds.update + '.undo' })
 
     await emitCrudUndoSideEffects({
       dataEngine: ctx.container.resolve('dataEngine'),
@@ -938,6 +973,109 @@ export type StaffTimeTaskDeleteResult = {
   supportTicketIds: string[]
 }
 
+async function deleteTaskAndChildren(input: { id?: string }, ctx: CommandRuntimeContext, undo?: TaskSnapshot) {
+  const { translate } = await resolveTranslations()
+  const id = input?.id
+  if (!id) {
+    throw new CrudHttpError(400, {
+      error: translate('staff.time_tracking.tasks.errors.idRequired', 'Task id is required.'),
+    })
+  }
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const scope = undo ? explicitStaffCommandScope(undo.tenantId, undo.organizationId) : await resolveCommandActorScope(ctx)
+  const task = await findOneWithDecryption<StaffTimeTask>(
+    em,
+    StaffTimeTask,
+    applyScopeToWhere<StaffTimeTask>({ id, deletedAt: null }, scope),
+    undefined,
+    scope,
+  )
+  if (!task) throw notFoundError(translate)
+  ensureTenantScope(ctx, task.tenantId)
+  ensureOrganizationScope(ctx, task.organizationId)
+  await assertTaskProjectWriteAccess(
+    ctx,
+    task.timeProjectId,
+    { tenantId: task.tenantId, organizationId: task.organizationId },
+    () => notFoundError(translate),
+  )
+
+  let children: StaffTimeTask[] = []
+  let childIds: string[] = []
+  let supportTickets: StaffSupportTicket[] = []
+  const supportTicketIds: string[] = []
+
+  await withAtomicFlush(
+    em,
+    [
+      async () => {
+        // Only a top-level task can carry a cascade; the depth rule guarantees a
+        // child has none, so the walk is exactly one level.
+        children = task.parentTaskId
+          ? []
+          : await findWithDecryption<StaffTimeTask>(
+            em,
+            StaffTimeTask,
+            applyScopeToWhere<StaffTimeTask>({ parentTaskId: task.id, deletedAt: null }, scope),
+            undefined,
+            scope,
+          )
+        supportTickets = await findWithDecryption(
+          em,
+          StaffSupportTicket,
+          {
+            taskId: { $in: [task.id, ...children.map((child) => child.id)] },
+            tenantId: task.tenantId,
+            organizationId: task.organizationId,
+            deletedAt: null,
+          },
+          undefined,
+          { tenantId: task.tenantId, organizationId: task.organizationId },
+        )
+      },
+      () => {
+        const plan = planTaskSoftDelete(task, children)
+        childIds = plan.childIds
+        const now = new Date()
+        const byId = new Map(children.map((child) => [child.id, child]))
+        task.deletedAt = now
+        task.updatedAt = now
+        for (const childId of childIds) {
+          const child = byId.get(childId)
+          if (!child) continue
+          child.deletedAt = now
+          child.updatedAt = now
+        }
+        const removedTaskIds = new Set([task.id, ...childIds])
+        for (const ticket of supportTickets) {
+          if (!removedTaskIds.has(ticket.taskId)) continue
+          ticket.deletedAt = now
+          ticket.updatedAt = now
+          supportTicketIds.push(ticket.id)
+        }
+        // Time entries are untouched on purpose: a closed report still has to
+        // resolve this task's label months after it was removed from the board.
+      },
+    ],
+    { transaction: true, label: staffTimeTaskCommandIds.delete },
+  )
+
+  const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
+  for (const removed of [task, ...children.filter((child) => childIds.includes(child.id))]) {
+    const emit = undo ? emitCrudUndoSideEffects : emitCrudSideEffects
+    await emit({
+      dataEngine,
+      action: 'deleted',
+      entity: removed,
+      identifiers: { id: removed.id, organizationId: removed.organizationId, tenantId: removed.tenantId },
+      events: taskCrudEvents,
+      indexer: taskCrudIndexer,
+    })
+  }
+
+  return { taskId: task.id, childIds, supportTicketIds }
+}
+
 const deleteTaskCommand: CommandHandler<{ id?: string }, StaffTimeTaskDeleteResult> = {
   id: staffTimeTaskCommandIds.delete,
   replayAuthorization: taskReplayAuthorization,
@@ -952,101 +1090,7 @@ const deleteTaskCommand: CommandHandler<{ id?: string }, StaffTimeTaskDeleteResu
     const cascadedChildren = before.parentTaskId ? [] : await loadChildSnapshots(em, before.id, scope)
     return { before: { snapshot: before, cascadedChildren } }
   },
-  async execute(input, ctx) {
-    const { translate } = await resolveTranslations()
-    const id = input?.id
-    if (!id) {
-      throw new CrudHttpError(400, {
-        error: translate('staff.time_tracking.tasks.errors.idRequired', 'Task id is required.'),
-      })
-    }
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
-    const task = await em.findOne(
-      StaffTimeTask,
-      applyScopeToWhere<StaffTimeTask>({ id, deletedAt: null }, scope),
-    )
-    if (!task) throw notFoundError(translate)
-    ensureTenantScope(ctx, task.tenantId)
-    ensureOrganizationScope(ctx, task.organizationId)
-    await assertTaskProjectWriteAccess(
-      ctx,
-      task.timeProjectId,
-      { tenantId: task.tenantId, organizationId: task.organizationId },
-      () => notFoundError(translate),
-    )
-
-    let children: StaffTimeTask[] = []
-    let childIds: string[] = []
-    let supportTickets: StaffSupportTicket[] = []
-    const supportTicketIds: string[] = []
-
-    await withAtomicFlush(
-      em,
-      [
-        async () => {
-          // Only a top-level task can carry a cascade; the depth rule guarantees a
-          // child has none, so the walk is exactly one level.
-          children = task.parentTaskId
-            ? []
-            : await em.find(
-                StaffTimeTask,
-                applyScopeToWhere<StaffTimeTask>({ parentTaskId: task.id, deletedAt: null }, scope),
-              )
-          supportTickets = await findWithDecryption(
-            em,
-            StaffSupportTicket,
-            {
-              taskId: { $in: [task.id, ...children.map((child) => child.id)] },
-              tenantId: task.tenantId,
-              organizationId: task.organizationId,
-              deletedAt: null,
-            },
-            undefined,
-            { tenantId: task.tenantId, organizationId: task.organizationId },
-          )
-        },
-        () => {
-          const plan = planTaskSoftDelete(task, children)
-          childIds = plan.childIds
-          const now = new Date()
-          const byId = new Map(children.map((child) => [child.id, child]))
-          task.deletedAt = now
-          task.updatedAt = now
-          for (const childId of childIds) {
-            const child = byId.get(childId)
-            if (!child) continue
-            child.deletedAt = now
-            child.updatedAt = now
-          }
-          const removedTaskIds = new Set([task.id, ...childIds])
-          for (const ticket of supportTickets) {
-            if (!removedTaskIds.has(ticket.taskId)) continue
-            ticket.deletedAt = now
-            ticket.updatedAt = now
-            supportTicketIds.push(ticket.id)
-          }
-          // Time entries are untouched on purpose: a closed report still has to
-          // resolve this task's label months after it was removed from the board.
-        },
-      ],
-      { transaction: true, label: staffTimeTaskCommandIds.delete },
-    )
-
-    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
-    for (const removed of [task, ...children.filter((child) => childIds.includes(child.id))]) {
-      await emitCrudSideEffects({
-        dataEngine,
-        action: 'deleted',
-        entity: removed,
-        identifiers: { id: removed.id, organizationId: removed.organizationId, tenantId: removed.tenantId },
-        events: taskCrudEvents,
-        indexer: taskCrudIndexer,
-      })
-    }
-
-    return { taskId: task.id, childIds, supportTicketIds }
-  },
+  execute: (input, ctx) => deleteTaskAndChildren(input, ctx),
   buildLog: async ({ snapshots, result }) => {
     const prepared = snapshots.before as
       | { snapshot?: TaskSnapshot; cascadedChildren?: TaskSnapshot[] }
@@ -1081,6 +1125,7 @@ const deleteTaskCommand: CommandHandler<{ id?: string }, StaffTimeTaskDeleteResu
     const restoredTickets: StaffSupportTicket[] = []
     const ticketIds = payload?.cascadedSupportTicketIds ?? []
     const { translate } = await resolveTranslations()
+    await assertTaskUndoAccess(ctx, before, translate)
 
     await withAtomicFlush(
       em,
@@ -1092,10 +1137,16 @@ const deleteTaskCommand: CommandHandler<{ id?: string }, StaffTimeTaskDeleteResu
             explicitStaffCommandScope(before.tenantId, before.organizationId),
           )
           if (!project) throw projectNotFoundError(translate)
-          const tasks = await em.find(StaffTimeTask, {
-            id: { $in: ids },
-            ...snapshotScopeWhere(snapshotScope),
-          })
+          const tasks = await findWithDecryption<StaffTimeTask>(
+            em,
+            StaffTimeTask,
+            {
+              id: { $in: ids },
+              ...snapshotScopeWhere(snapshotScope),
+            },
+            undefined,
+            snapshotScope ?? undefined,
+          )
           restored.push(...tasks)
           if (ticketIds.length === 0) return
           const tickets = await findWithDecryption(
@@ -1192,11 +1243,14 @@ const statusChangeTaskCommand: CommandHandler<
     const parsed = statusChangeInputSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
-    const task = await em.findOne(
+    const task = await findOneWithDecryption<StaffTimeTask>(
+      em,
       StaffTimeTask,
       applyScopeToWhere<StaffTimeTask>({ id: parsed.id, deletedAt: null }, scope),
+      undefined,
+      scope,
     )
     if (!task) throw notFoundError(translate)
     ensureTenantScope(ctx, task.tenantId)
@@ -1273,8 +1327,9 @@ const statusChangeTaskCommand: CommandHandler<
       tenantId: task.tenantId,
       organizationId: task.organizationId,
       ...result,
-    }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope(task) }).catch((err) => {
       logger.error('staff.timesheets emit time_task.status_changed failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.task_status_event_failed' })
     })
 
     return result
@@ -1313,12 +1368,17 @@ const statusChangeTaskCommand: CommandHandler<
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const task = await em.findOne(
+    const task = await findOneWithDecryption<StaffTimeTask>(
+      em,
       StaffTimeTask,
       scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
+      undefined,
+      staffSnapshotScopeFromSnapshot(before) ?? undefined,
     )
     if (!task) return
 
+    const { translate } = await resolveTranslations()
+    await assertTaskUndoAccess(ctx, task, translate)
     const previousTaskStatusId = task.taskStatusId
     task.taskStatusId = before.taskStatusId
     task.position = before.position
@@ -1346,8 +1406,9 @@ const statusChangeTaskCommand: CommandHandler<
       position: task.position,
       closedAt: task.closedAt ? task.closedAt.toISOString() : null,
       updatedAt: task.updatedAt ? task.updatedAt.toISOString() : null,
-    }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope(task) }).catch((err) => {
       logger.error('staff.timesheets emit time_task.status_changed failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.task_status_event_failed' })
     })
   },
 }

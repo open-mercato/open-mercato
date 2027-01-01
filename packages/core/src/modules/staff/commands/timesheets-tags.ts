@@ -25,6 +25,7 @@
  *     not assigned is the same kind of no-op.
  */
 
+import { LockMode } from '@mikro-orm/core'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
@@ -58,7 +59,8 @@ import {
 } from '../data/validators'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  explicitStaffCommandScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -427,11 +429,29 @@ async function requireKnownTags(
   const tags = await em.find(
     StaffTimeTag,
     applyScopeToWhere<StaffTimeTag>({ id: { $in: unique }, deletedAt: null }, scope),
-    { fields: ['id'] },
+    { fields: ['id'], lockMode: LockMode.PESSIMISTIC_READ, orderBy: { id: 'asc' } },
   )
   const known = new Set(tags.map((tag) => tag.id))
   const unknownIds = unique.filter((id) => !known.has(id))
   if (unknownIds.length > 0) throw unknownTagIdsError(translate, unknownIds)
+}
+
+/** Called inside the task transaction after its insert/update has locked the row. */
+export async function replaceTaskTags(
+  em: EntityManager,
+  task: Pick<StaffTimeTask, 'id' | 'tenantId' | 'organizationId'>,
+  tagIds: string[],
+  translate: Translate,
+): Promise<void> {
+  const { tenantId, organizationId, id } = task
+  const scope = explicitStaffCommandScope(tenantId, organizationId)
+  await requireKnownTags(em, tagIds, scope, translate)
+  const existing = await taskJunctionOps.loadAssignments(em, id, scope)
+  const desired = new Set(tagIds)
+  const stale = existing.filter(row => !desired.has(row.tagId)).map(row => row.id)
+  if (stale.length) await taskJunctionOps.deleteAssignments(em, stale, scope)
+  for (const row of existing) desired.delete(row.tagId)
+  for (const tagId of desired) taskJunctionOps.createAssignment(em, { tenantId, organizationId, targetId: id, tagId })
 }
 
 const createTagCommand: CommandHandler<StaffTimeTagCreateInput, { tagId: string }> = {
@@ -576,7 +596,7 @@ const updateTagCommand: CommandHandler<StaffTimeTagUpdateInput, { tagId: string 
     const parsed = staffTimeTagUpdateSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
     const tag = await em.findOne(StaffTimeTag, applyScopeToWhere<StaffTimeTag>({ id: parsed.id, deletedAt: null }, scope))
     if (!tag) throw tagNotFoundError(translate)
@@ -722,7 +742,7 @@ const deleteTagCommand: CommandHandler<{ id?: string }, DeleteTagResult> = {
       })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const tag = await em.findOne(StaffTimeTag, applyScopeToWhere<StaffTimeTag>({ id, deletedAt: null }, scope))
     if (!tag) throw tagNotFoundError(translate)
     ensureTenantScope(ctx, tag.tenantId)
@@ -735,6 +755,19 @@ const deleteTagCommand: CommandHandler<{ id?: string }, DeleteTagResult> = {
       em,
       [
         async () => {
+          const tagScope = { tenantId: tag.tenantId, organizationId: tag.organizationId }
+          // Acquire the tag before its entries, matching assignment order.
+          const current = await em.findOne(StaffTimeTag, { ...tagScope, id, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+          if (!current) throw tagNotFoundError(translate)
+          const links = await em.find(StaffTimeEntryTag, { ...tagScope, tagId: id }, { fields: ['timeEntryId'] })
+          if (links.length) {
+            const entries = await em.find(StaffTimeEntry, {
+              ...tagScope, id: { $in: links.map((link) => link.timeEntryId) },
+            }, { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true })
+            const frozen = entries.find((entry) => entry.lockedReportId)
+            if (frozen?.lockedReportId) throw entryTagsLockedError(translate, frozen.lockedReportId)
+          }
           // The cascade is deliberate: the badge disappears everywhere it was
           // used, and the counts travel back so the caller sees the reach.
           removedTaskAssignments = await taskJunctionOps.deleteAssignmentsByTag(em, tag.id, scope)
@@ -881,6 +914,7 @@ async function requireEntryTarget(
   const entry = await em.findOne(
     StaffTimeEntry,
     applyScopeToWhere<StaffTimeEntry>({ id: timeEntryId, deletedAt: null }, scope),
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
   )
   if (!entry) throw targetNotFoundError(translate, 'time_entry')
   if (entry.lockedReportId) {
@@ -909,14 +943,13 @@ function entryTagsLockedError(translate: Translate, lockedReportId: string): Cru
  */
 async function assertEntryTagUndoAllowed(
   payload: AssignmentUndoPayload,
-  ctx: { container: { resolve: (name: string) => unknown } },
+  em: EntityManager,
 ): Promise<void> {
-  const em = (ctx.container.resolve('em') as EntityManager).fork()
   const entry = await findOneWithDecryption(
     em,
     StaffTimeEntry,
     { id: payload.targetId, tenantId: payload.tenantId, organizationId: payload.organizationId },
-    undefined,
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
     { tenantId: payload.tenantId, organizationId: payload.organizationId },
   )
   if (!entry?.lockedReportId) return
@@ -977,8 +1010,8 @@ async function runAssignment(
       em,
       [
         async () => {
-          target = await requireTarget(em, parsed.targetId, scope, translate)
           await requireKnownTags(em, requestedTagIds, scope, translate)
+          target = await requireTarget(em, parsed.targetId, scope, translate)
           const existing = await ops.loadAssignments(em, parsed.targetId, scope)
           const existingTagIds = new Set(existing.map((row) => row.tagId))
           alreadyAssignedTagIds = requestedTagIds.filter((tagId) => existingTagIds.has(tagId))
@@ -1109,6 +1142,9 @@ async function restoreAssignmentState(
     em,
     [
       async () => {
+        if (ops.target === 'time_entry') {
+          await assertEntryTagUndoAllowed(payload, em)
+        }
         if (payload.added.length > 0) {
           const current = await ops.loadAssignments(em, payload.targetId, scope)
           const removableIds = current
@@ -1402,7 +1438,6 @@ const assignEntryTagsCommand: CommandHandler<StaffTimeEntryTagAssignmentInput, A
   undo: async ({ logEntry, ctx }) => {
     const payload = extractUndoPayload<AssignmentUndoPayload>(logEntry)
     if (!payload) return
-    await assertEntryTagUndoAllowed(payload, ctx)
     await restoreAssignmentState(entryJunctionOps, payload, ctx)
   },
 }
@@ -1449,7 +1484,6 @@ const unassignEntryTagsCommand: CommandHandler<StaffTimeEntryTagAssignmentInput,
   undo: async ({ logEntry, ctx }) => {
     const payload = extractUndoPayload<AssignmentUndoPayload>(logEntry)
     if (!payload) return
-    await assertEntryTagUndoAllowed(payload, ctx)
     await restoreAssignmentState(entryJunctionOps, payload, ctx)
   },
 }

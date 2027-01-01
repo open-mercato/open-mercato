@@ -247,7 +247,8 @@ describe('staff optional peer modules (planner, dictionaries)', () => {
       const accept = await loadAcceptCommand()
       mockFindOneWithDecryption.mockResolvedValue(makePendingRequest())
       const { em, trx } = createLeaveEm()
-      em.find.mockResolvedValue([{ id: RULE_ID, tenantId: TENANT_ID, organizationId: ORG_ID }])
+      const { findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
+      jest.mocked(findWithDecryption).mockResolvedValueOnce([{ id: RULE_ID, tenantId: TENANT_ID, organizationId: ORG_ID }])
 
       const result = await accept.execute({ id: LEAVE_REQUEST_ID }, createCtx(em))
 
@@ -277,6 +278,7 @@ describe('staff optional peer modules (planner, dictionaries)', () => {
       enableModules(['staff'])
       const accept = await loadAcceptCommand()
       const live = { ...makePendingRequest(), status: 'approved', decidedAt: new Date('2026-01-05T00:00:00.000Z') }
+      mockFindOneWithDecryption.mockResolvedValueOnce(live)
       const { em } = createLeaveEm(live)
       const before = {
         id: LEAVE_REQUEST_ID,

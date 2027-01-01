@@ -18,7 +18,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn().mockResolvedValue(null),
-  findWithDecryption: jest.fn().mockResolvedValue([]),
+  findWithDecryption: jest.fn((em, entity, where) => em.find(entity, where)),
 }))
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => {
@@ -160,7 +160,7 @@ describe('resources commands — resource type must be live', () => {
   })
 
   beforeEach(() => {
-    ;(findOneWithDecryption as jest.Mock).mockReset().mockResolvedValue(null)
+    ;(findOneWithDecryption as jest.Mock).mockReset().mockImplementation((em, entity, where) => em.findOne(entity, where))
   })
 
   it('create rejects a resource type that is not live in the organization', async () => {
@@ -225,7 +225,7 @@ describe('resources commands — resource type must be live', () => {
 
     await expect(
       handler!.execute({ id: TEST_RESOURCE_ID, resourceTypeId: OTHER_TYPE_ID }, ctx),
-    ).resolves.toEqual({ resourceId: TEST_RESOURCE_ID })
+    ).resolves.toEqual({ resourceId: TEST_RESOURCE_ID, updatedAt: expect.any(String) })
     expect(em.count).toHaveBeenCalledWith(ResourcesResourceType, {
       id: OTHER_TYPE_ID,
       tenantId: TEST_TENANT_ID,
@@ -243,7 +243,7 @@ describe('resources commands — resource type must be live', () => {
 
     await expect(
       handler!.execute({ id: TEST_RESOURCE_ID, name: 'Renamed', resourceTypeId: TEST_TYPE_ID }, ctx),
-    ).resolves.toEqual({ resourceId: TEST_RESOURCE_ID })
+    ).resolves.toEqual({ resourceId: TEST_RESOURCE_ID, updatedAt: expect.any(String) })
     expect(em.count).not.toHaveBeenCalled()
     expect(record.name).toBe('Renamed')
   })

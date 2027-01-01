@@ -967,6 +967,30 @@ describe('DefaultAttachmentService', () => {
     await expectStatus(service.readUploadForm(request), 413)
   })
 
+  it('passes owner tags to the private scoped uploader', async () => {
+    const { service, scopedUpload } = createHarness()
+    await service.createScoped(createInput({ tags: ['external'] }))
+    expect(scopedUpload.upload).toHaveBeenCalledWith(expect.objectContaining({ tags: ['external'], requirePrivatePartition: true }))
+  })
+
+  it('rechecks required owner tags under the removal lock and rolls back an unshare', async () => {
+    const { service, driver, em, lockedStorageReferences } = createHarness()
+    em.findOne.mockResolvedValueOnce(attachment({
+      storageMetadata: { assignments: [{ type: 'documents:document', id: 'document-1' }], tags: ['external'] },
+    }))
+    await expectStatus(service.releaseScoped({
+      attachmentId: 'attachment-1', tenantId: 'tenant-1', organizationId: 'org-1',
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+      expectedAssignment: { type: 'documents:document', id: 'document-1' },
+      expectedTags: ['external'],
+    }), 404)
+    expect(lockedStorageReferences.mock.invocationCallOrder[0]).toBeLessThan(em.findOne.mock.invocationCallOrder[1])
+    expect(em.findOne.mock.calls[1][2]).toEqual({ refresh: true })
+    expect(em.rollback).toHaveBeenCalled()
+    expect(em.remove).not.toHaveBeenCalled()
+    expect(driver.delete).not.toHaveBeenCalled()
+  })
+
   it('releases an exactly-owned attachment from storage and quota accounting', async () => {
     const { service, driver, em } = createHarness()
 

@@ -54,7 +54,7 @@ describe('getMergedAvailabilityWindows', () => {
     ])
   })
 
-  it('drops availability on days overridden by once unavailability rules', () => {
+  it('subtracts only the duration of a partial-day once unavailability', () => {
     const range: AvailabilityRange = {
       start: new Date('2024-01-02T00:00:00Z'),
       end: new Date('2024-01-03T00:00:00Z'),
@@ -74,7 +74,9 @@ describe('getMergedAvailabilityWindows', () => {
 
     const windows = getMergedAvailabilityWindows({ rules, range })
 
-    expect(windows).toEqual([])
+    expect(windows.map(toIsoWindow)).toEqual([
+      { start: '2024-01-02T10:00:00.000Z', end: '2024-01-02T17:00:00.000Z' },
+    ])
   })
 
   it('keeps a once availability override to its own window', () => {

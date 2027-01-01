@@ -12,6 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
+import { surfaceRecordConflict } from '../conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
@@ -36,6 +37,7 @@ export type ActivitySummary = {
   body?: string | null
   occurredAt?: string | null
   createdAt: string
+  updatedAt?: string | null
   appearanceIcon?: string | null
   appearanceColor?: string | null
   entityId?: string | null
@@ -76,8 +78,8 @@ export type ActivityUpdatePayload = Partial<ActivityCreatePayload>
 export type ActivitiesDataAdapter<C = unknown> = {
   list: (params: { entityId: string | null; dealId?: string | null; context?: C }) => Promise<ActivitySummary[]>
   create: (params: ActivityCreatePayload & { context?: C }) => Promise<void>
-  update: (params: { id: string; patch: ActivityUpdatePayload; context?: C }) => Promise<void>
-  delete: (params: { id: string; context?: C }) => Promise<void>
+  update: (params: { id: string; patch: ActivityUpdatePayload; updatedAt?: string | null; context?: C }) => Promise<void>
+  delete: (params: { id: string; updatedAt?: string | null; context?: C }) => Promise<void>
 }
 
 type DictionaryOption = {
@@ -888,6 +890,7 @@ function ActivitiesSectionImpl<C = unknown>({
     setDialogMode('edit')
     setEditingActivityId(activity.id)
     const baseValues: Partial<ActivityFormBaseValues & Record<string, unknown>> = {
+      updatedAt: activity.updatedAt ?? null,
       activityType: activity.activityType,
       subject: activity.subject ?? '',
       body: activity.body ?? '',
@@ -980,7 +983,8 @@ function ActivitiesSectionImpl<C = unknown>({
           dealId: base.dealId ?? undefined,
           customFields: Object.keys(custom).length ? custom : undefined,
         }
-        await dataAdapter.update({ id: activityId, patch, context: dataContext })
+        const updatedAt = typeof initialValues?.updatedAt === 'string' ? initialValues.updatedAt : null
+        await dataAdapter.update({ id: activityId, patch, updatedAt, context: dataContext })
         await loadActivities()
         flash(t('updateSuccess', 'Activity updated.'), 'success')
       } finally {
@@ -988,7 +992,7 @@ function ActivitiesSectionImpl<C = unknown>({
         popLoading()
       }
     },
-    [dataAdapter, dataContext, loadActivities, popLoading, pushLoading, readOnly, resolveEntityForSubmission, t],
+    [dataAdapter, dataContext, initialValues, loadActivities, popLoading, pushLoading, readOnly, resolveEntityForSubmission, t],
   )
 
   const handleDelete = React.useCallback(
@@ -1001,7 +1005,7 @@ function ActivitiesSectionImpl<C = unknown>({
       if (!confirmed) return
       setPendingAction({ kind: 'delete', id: activity.id })
       try {
-        await dataAdapter.delete({ id: activity.id, context: dataContext })
+        await dataAdapter.delete({ id: activity.id, updatedAt: activity.updatedAt ?? null, context: dataContext })
         setActivities((prev) => prev.filter((existing) => existing.id !== activity.id))
         flash(t('deleteSuccess', 'Activity deleted.'), 'success')
       } catch (err) {
@@ -1009,12 +1013,12 @@ function ActivitiesSectionImpl<C = unknown>({
           err instanceof Error
             ? err.message
             : t('deleteError', 'Failed to delete activity.')
-        flash(message, 'error')
+        if (!surfaceRecordConflict(err, baseTranslator)) flash(message, 'error')
       } finally {
         setPendingAction(null)
       }
     },
-    [confirm, dataAdapter, dataContext, readOnly, t],
+    [baseTranslator, confirm, dataAdapter, dataContext, readOnly, t],
   )
 
   const handleDialogSubmit = React.useCallback(
@@ -1030,10 +1034,10 @@ function ActivitiesSectionImpl<C = unknown>({
       } catch (err) {
         const message =
           err instanceof Error ? err.message : t('error', 'Failed to save activity')
-        flash(message, 'error')
+        if (!surfaceRecordConflict(err, baseTranslator)) flash(message, 'error')
       }
     },
-    [closeDialog, dialogMode, editingActivityId, handleCreate, handleUpdate, readOnly, t],
+    [baseTranslator, closeDialog, dialogMode, editingActivityId, handleCreate, handleUpdate, readOnly, t],
   )
 
   React.useEffect(() => {

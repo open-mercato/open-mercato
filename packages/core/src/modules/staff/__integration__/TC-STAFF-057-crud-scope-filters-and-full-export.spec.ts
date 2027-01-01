@@ -83,7 +83,8 @@ test('TC-STAFF-057: advanced filters and full exports keep buildFilters row scop
         projectViewer: `qa-staff-057-viewer-${stamp}@example.com`,
       }
       const featuresFor: Record<'noStaff' | 'projectViewer', string[]> = {
-        noStaff: ['customers.people.view'],
+        // A self-service reader without a linked member reaches the deny-all list filter.
+        noStaff: ['staff.my_leave_requests.view'],
         projectViewer: ['staff.timesheets.projects.view'],
       }
       for (const access of ['noStaff', 'projectViewer'] as const) {
@@ -109,6 +110,11 @@ test('TC-STAFF-057: advanced filters and full exports keep buildFilters row scop
       }
     })
 
+    // The project reader has no leave feature and is denied before any filters run.
+    for (const query of [advancedFilter('id', 'is_not_empty'), 'format=json&exportScope=full']) {
+      const denied = await apiRequest(request, 'GET', `${LEAVE_PATH}?${query}`, { token: tokens.projectViewer })
+      expect(denied.status()).toBe(403)
+    }
     const leaveOverride = await listIds(request, tokens.noStaff, LEAVE_PATH, advancedFilter('id', 'is_not_empty'))
     expect(leaveOverride, 'An id advanced filter must not replace the deny-all scope').not.toContain(leaveId)
     expect(await fullExportText(request, tokens.noStaff, LEAVE_PATH), 'A full export must keep the deny-all scope').not.toContain(leaveId)

@@ -4,6 +4,7 @@ import * as React from 'react'
 import { useRevealError } from '@open-mercato/ui/backend/utils/useRevealError'
 import { useRouter } from 'next/navigation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { activeTimesheetTimerQueryKey } from '../timesheets-ui/useActiveTimesheetTimer'
 import { Plus, X } from 'lucide-react'
 import {
   Drawer,
@@ -653,7 +654,7 @@ export function TaskDrawer({
     setTimerBusy(true)
     try {
       await stopTimerEntry(runningTimer.entryId)
-      await runningTimerQuery.refetch()
+      await Promise.all([runningTimerQuery.refetch(), queryClient.invalidateQueries({ queryKey: activeTimesheetTimerQueryKey() })])
       invalidate('task')
       invalidate('entries')
       onChanged?.()
@@ -662,7 +663,7 @@ export function TaskDrawer({
     } finally {
       setTimerBusy(false)
     }
-  }, [invalidate, onChanged, reportError, runningTimer.entryId, runningTimerQuery, stopTimerEntry, t])
+  }, [invalidate, onChanged, queryClient, reportError, runningTimer.entryId, runningTimerQuery, stopTimerEntry, t])
 
   const handleStartTimer = React.useCallback(async () => {
     if (!selfStaffMemberId || !projectId) return
@@ -724,7 +725,7 @@ export function TaskDrawer({
           )
         }
       }
-      await runningTimerQuery.refetch()
+      await Promise.all([runningTimerQuery.refetch(), queryClient.invalidateQueries({ queryKey: activeTimesheetTimerQueryKey() })])
       onChanged?.()
     } catch (error) {
       reportError(error, t('staff.time_tracking.board.timer.startError', 'Could not start the timer.'))
@@ -735,6 +736,7 @@ export function TaskDrawer({
     confirm,
     onChanged,
     projectId,
+    queryClient,
     reportError,
     retryLastMutation,
     runMutation,
@@ -1261,7 +1263,7 @@ export function TaskDrawer({
 
         <section className="flex flex-col gap-2" data-testid="task-drawer-logged">
           <div className="flex items-baseline justify-between gap-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <h3 className="text-xs font-semibold text-muted-foreground">
               {t('staff.time_tracking.taskDrawer.logged.title', 'Logged time')}
             </h3>
             <span className="font-mono text-base font-semibold tabular-nums text-foreground" data-testid="task-drawer-logged-total">
@@ -1269,7 +1271,7 @@ export function TaskDrawer({
             </span>
           </div>
           <p className="text-xs text-muted-foreground" data-testid="task-drawer-logged-split">
-            {t('staff.time_tracking.taskDrawer.logged.split', 'own {own} · subtasks {children}', {
+            {t('staff.time_tracking.taskDrawer.logged.split', 'own {own}, subtasks {children}', {
               own: formatSplitMinutes(task.ownMinutes),
               children: formatSplitMinutes(childMinutes(task.loggedMinutes, task.ownMinutes)),
             })}
@@ -1306,7 +1308,7 @@ export function TaskDrawer({
         {isChildTask ? null : (
           <section className="flex flex-col gap-3" data-testid="task-drawer-subtasks">
             <div className="flex items-baseline justify-between gap-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <h3 className="text-xs font-semibold text-muted-foreground">
                 {t('staff.time_tracking.taskDrawer.subtasks.title', 'Subtasks')}
               </h3>
               <span className="font-mono text-xs tabular-nums text-muted-foreground">
@@ -1408,7 +1410,7 @@ export function TaskDrawer({
         )}
 
         <section className="flex flex-col gap-3" data-testid="task-drawer-entries">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <h3 className="text-xs font-semibold text-muted-foreground">
             {t('staff.time_tracking.taskDrawer.entries.title', 'Time entries ({count})', { count: entries.length })}
           </h3>
           {recentEntries.length === 0 ? (
@@ -1460,7 +1462,7 @@ export function TaskDrawer({
         />
 
         <section className="flex flex-col gap-3" data-testid="task-drawer-properties">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <h3 className="text-xs font-semibold text-muted-foreground">
             {t('staff.time_tracking.taskDrawer.properties.title', 'Properties')}
           </h3>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1608,7 +1610,7 @@ export function TaskDrawer({
       : null,
   ]
     .filter((part): part is string => !!part)
-    .join(' · ')
+    .join(', ')
 
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>

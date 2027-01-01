@@ -124,6 +124,7 @@ function taskRow(overrides: Partial<TaskRow> & Pick<TaskRow, 'id'>): TaskRow {
 }
 
 type RegisteredCommand = {
+  undo: (input: unknown) => Promise<void>
   execute: (input: unknown, ctx: unknown) => Promise<unknown>
 }
 
@@ -156,6 +157,7 @@ function matches(row: Record<string, unknown>, where: Record<string, unknown>): 
 }
 
 type HarnessOptions = {
+  tagIds?: string[]
   statuses?: StatusRow[]
   tasks?: TaskRow[]
   entries?: EntryRow[]
@@ -191,6 +193,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   const settledCreates = new Set<number>()
 
   function tableFor(name: string): Record<string, unknown>[] {
+    if (name === 'StaffTimeTag') return (options.tagIds ?? []).map(id => ({ id, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null }))
     if (name === 'StaffTimeTaskStatus') return statuses as unknown as Record<string, unknown>[]
     if (name === 'StaffTimeTask') return tasks as unknown as Record<string, unknown>[]
     if (name === 'StaffTimeProject') return projects as unknown as Record<string, unknown>[]
@@ -201,9 +204,11 @@ function makeHarness(options: HarnessOptions = {}): Harness {
 
   const em: Record<string, jest.Mock> = {
     fork: jest.fn(),
-    find: jest.fn(async (cls: { name: string }, where: Record<string, unknown>) => {
+    find: jest.fn(async (cls: { name: string }, where: Record<string, unknown>, options?: { orderBy?: { sequenceNumber?: string }; limit?: number }) => {
       whereLog.push({ entity: cls.name, where })
-      return tableFor(cls.name).filter((row) => matches(row, where))
+      const rows = tableFor(cls.name).filter((row) => matches(row, where))
+      if (options?.orderBy?.sequenceNumber === 'desc') rows.sort((a, b) => Number(b.sequenceNumber) - Number(a.sequenceNumber))
+      return rows.slice(0, options?.limit ?? rows.length)
     }),
     findOne: jest.fn(async (cls: { name: string }, where: Record<string, unknown>) => {
       whereLog.push({ entity: cls.name, where })
@@ -305,6 +310,44 @@ beforeEach(() => {
 })
 
 describe('staff.timesheets.tasks.create', () => {
+  it('persists a distinct set of task tags on create and update', async () => {
+    const tagId = 'cccccccc-0000-4000-8000-000000000001'
+    for (const action of ['create', 'update']) {
+      const command = await loadCommand('staff.timesheets.tasks.' + action)
+      const { em, created } = makeHarness({ tasks: [taskRow({ id: PARENT_TASK_ID })], tagIds: [tagId] })
+      const input = action === 'create' ? baseCreateInput : { id: PARENT_TASK_ID }
+      await command.execute({ ...input, tagIds: [tagId, tagId] }, ctxFor(em))
+      expect(created.filter(row => row.tagId)).toEqual([
+        expect.objectContaining({ tagId, taskId: action === 'create' ? NEW_ID : PARENT_TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID }),
+      ])
+    }
+  })
+
+  it('rejects a task update with an unknown tag', async () => {
+    const command = await loadCommand('staff.timesheets.tasks.update')
+    const { em } = makeHarness({ tasks: [taskRow({ id: PARENT_TASK_ID })] })
+    await expect(command.execute({ id: PARENT_TASK_ID, tagIds: [CHILD_TASK_ID] }, ctxFor(em))).rejects.toMatchObject({ status: 422 })
+  })
+
+  it('cascades create undo to the live children', async () => {
+    const command = await loadCommand('staff.timesheets.tasks.create')
+    const { em, tasks } = makeHarness({ tasks: [
+      taskRow({ id: PARENT_TASK_ID }),
+      taskRow({ id: CHILD_TASK_ID, parentTaskId: PARENT_TASK_ID }),
+    ] })
+    await command.undo({ ctx: ctxFor(em), logEntry: { payload: { undo: { after: tasks[0] } } } })
+    expect(tasks.every(task => task.deletedAt instanceof Date)).toBe(true)
+  })
+
+  it.each(['create', 'update', 'delete', 'status_change'])('denies %s undo after losing project access', async action => {
+    const command = await loadCommand('staff.timesheets.tasks.' + action)
+    const { em, tasks } = makeHarness({ tasks: [taskRow({ id: PARENT_TASK_ID })] })
+    const ctx = ctxFor(em, { sub: 'api_key:narrow-key-1', canManageProjects: false })
+    const logEntry = { payload: { undo: { before: tasks[0], after: tasks[0] } } }
+    await expect(command.undo({ ctx, logEntry })).rejects.toMatchObject({ status: 404 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
   it('needs only a title, landing on the default column with the creator assigned', async () => {
     const command = await loadCommand('staff.timesheets.tasks.create')
     const { em, created } = makeHarness()

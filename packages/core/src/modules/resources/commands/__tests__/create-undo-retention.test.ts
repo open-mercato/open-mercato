@@ -99,6 +99,9 @@ function buildFixture(scenario: ResourceCase, rowExists = true) {
   }
   let stored: FakeChild | null = rowExists ? child : null
   const em = {
+    begin: jest.fn(),
+    commit: jest.fn(),
+    rollback: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
     persist: jest.fn(),
     remove: jest.fn(),
@@ -216,7 +219,9 @@ describe.each(cases)('resources $kind create undo row retention (#7667)', (scena
     expect(fixture.child.deletedAt).toBeInstanceOf(Date)
     expect(fixture.em.findOne).toHaveBeenCalledWith(scenario.entityClass, {
       id: CHILD_ID,
+      deletedAt: null,
       tenantId: TENANT_ID,
+      organizationId: ORGANIZATION_ID,
     })
     expect(fixture.em.flush).toHaveBeenCalledTimes(1)
     expect(emitCrudUndoSideEffects).toHaveBeenCalledWith(expect.objectContaining({
@@ -234,6 +239,8 @@ describe.each(cases)('resources $kind create undo row retention (#7667)', (scena
     expect(fixture.child.deletedAt).toBeInstanceOf(Date)
     expect(fixture.em.findOne).toHaveBeenCalledWith(scenario.entityClass, {
       id: CHILD_ID,
+      deletedAt: null,
+      tenantId: TENANT_ID,
       organizationId: ORGANIZATION_ID,
     })
     expect(fixture.em.flush).toHaveBeenCalledTimes(1)
@@ -265,6 +272,8 @@ describe.each(cases)('resources $kind create undo row retention (#7667)', (scena
     if (scenario.kind === 'activity') {
       expect(fixture.child.occurredAt).toBeInstanceOf(Date)
       expect(fixture.child.occurredAt?.toISOString()).toBe(OCCURRED_AT)
+      expect(jest.mocked(setCustomFieldsIfAny).mock.invocationCallOrder[0])
+        .toBeLessThan(jest.mocked(emitCrudSideEffects).mock.invocationCallOrder[0])
       expect(setCustomFieldsIfAny).toHaveBeenCalledWith(expect.objectContaining({
         entityId: scenario.entityType,
         recordId: CHILD_ID,
@@ -289,7 +298,7 @@ describe.each(cases)('resources $kind create undo row retention (#7667)', (scena
 
     await expect(handler.execute(input, fixture.ctx)).rejects.toMatchObject({ status: 404 })
 
-    expect(fixture.em.findOne).toHaveBeenCalledWith(scenario.entityClass, { id: CHILD_ID, deletedAt: null })
+    expect(fixture.em.findOne).toHaveBeenCalledWith(scenario.entityClass, { id: CHILD_ID, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID, deletedAt: null })
     expect(fixture.child).toEqual(hiddenRow)
     expect(fixture.em.remove).not.toHaveBeenCalled()
     expect(fixture.em.flush).not.toHaveBeenCalled()

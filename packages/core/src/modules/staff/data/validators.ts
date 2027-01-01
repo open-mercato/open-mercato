@@ -186,7 +186,7 @@ export const staffTeamMemberAddressUpdateSchema = z
 export const staffTeamMemberTagAssignmentSchema = z.object({
   ...scopedCreateFields,
   memberId: z.string().uuid(),
-  tag: z.string().min(1),
+  tag: z.string().trim().min(1),
 })
 
 const staffLeaveRequestStatusSchema = z.enum(['pending', 'approved', 'rejected'])
@@ -228,7 +228,7 @@ const validateStaffLeaveRequestDateRange = (
   }
 }
 
-export const staffLeaveRequestCreateSchema = z
+const staffLeaveRequestCreateBaseSchema = z
   .object({
     ...scopedCreateFields,
     memberId: z.string().uuid(),
@@ -241,6 +241,10 @@ export const staffLeaveRequestCreateSchema = z
     // Ignored server-side; submitter is always derived from the authenticated session.
     submittedByUserId: z.string().uuid().optional().nullable(),
   })
+
+export const staffLeaveRequestCreateSchema = staffLeaveRequestCreateBaseSchema.superRefine(validateStaffLeaveRequestDateRange)
+export const staffLeaveRequestPublicCreateSchema = staffLeaveRequestCreateBaseSchema
+  .omit({ tenantId: true, organizationId: true, submittedByUserId: true })
   .superRefine(validateStaffLeaveRequestDateRange)
 
 export const staffLeaveRequestUpdateSchema = z
@@ -259,9 +263,10 @@ export const staffLeaveRequestUpdateSchema = z
 export const staffLeaveRequestDecisionSchema = z.object({
   id: z.string().uuid(),
   decisionComment: z.string().max(2000).optional().nullable(),
-  // Ignored server-side; approver is always derived from the authenticated session.
-  decidedByUserId: z.string().uuid().optional().nullable(),
+  decidedByUserId: z.string().uuid().optional().nullable().describe('Deprecated and ignored. The authenticated principal determines the decision author.'),
 })
+
+export const staffLeaveRequestDecisionWriteSchema = staffLeaveRequestDecisionSchema.omit({ decidedByUserId: true })
 
 export const staffTeamMemberSelfCreateSchema = z.object({
   ...scopedCreateFields,
@@ -274,6 +279,8 @@ export type StaffTeamUpdateInput = z.infer<typeof staffTeamUpdateSchema>
 export type StaffTeamRoleCreateInput = z.infer<typeof staffTeamRoleCreateSchema>
 export type StaffTeamRoleUpdateInput = z.infer<typeof staffTeamRoleUpdateSchema>
 export type StaffTeamMemberCreateInput = z.infer<typeof staffTeamMemberCreateSchema>
+// Set by the self-service route after parsing. Managers may link several members to one account.
+export type StaffTeamMemberCreateCommandInput = StaffTeamMemberCreateInput & { selfServiceProfile?: true }
 export type StaffTeamMemberUpdateInput = z.infer<typeof staffTeamMemberUpdateSchema>
 export type StaffTeamMemberTagAssignmentInput = z.infer<typeof staffTeamMemberTagAssignmentSchema>
 export type StaffTeamMemberActivityCreateInput = z.infer<typeof staffTeamMemberActivityCreateSchema>
@@ -287,7 +294,11 @@ export type StaffTeamMemberAddressUpdateInput = z.infer<typeof staffTeamMemberAd
 export type StaffLeaveRequestStatus = z.infer<typeof staffLeaveRequestStatusSchema>
 export type StaffLeaveRequestCreateInput = z.infer<typeof staffLeaveRequestCreateSchema>
 export type StaffLeaveRequestUpdateInput = z.infer<typeof staffLeaveRequestUpdateSchema>
-export type StaffLeaveRequestDecisionInput = z.infer<typeof staffLeaveRequestDecisionSchema>
+type ParsedStaffLeaveRequestDecision = z.infer<typeof staffLeaveRequestDecisionSchema>
+export type StaffLeaveRequestDecisionInput = Omit<ParsedStaffLeaveRequestDecision, 'decidedByUserId'> & {
+  /** @deprecated Omit this field. The authenticated principal is recorded as author. earliest-removal=0.13.0 */
+  decidedByUserId?: ParsedStaffLeaveRequestDecision['decidedByUserId']
+}
 export type StaffTeamMemberSelfCreateInput = z.infer<typeof staffTeamMemberSelfCreateSchema>
 
 // --- Timesheets validators (Phase 1) ---

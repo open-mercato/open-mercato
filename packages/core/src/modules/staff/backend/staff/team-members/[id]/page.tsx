@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -34,7 +35,7 @@ import {
 import { JobHistorySection } from '@open-mercato/core/modules/staff/components/detail/JobHistorySection'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import { Plus } from 'lucide-react'
-import { TranslationDrawerAction } from '@open-mercato/core/modules/translations/components/TranslationDrawerAction'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 
 const MARKDOWN_CLASSNAME =
@@ -83,7 +84,11 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
   const [availabilityRuleSetId, setAvailabilityRuleSetId] = React.useState<string | null>(null)
-  const [activePanel, setActivePanel] = React.useState<'details' | 'availability' | 'jobHistory'>('details')
+  const dictionariesEnabled = useModuleEnabled('dictionaries') !== false
+  const plannerEnabled = useModuleEnabled('planner') !== false
+  const [activePanel, setActivePanel] = React.useState<'details' | 'availability' | 'jobHistory'>(() =>
+    plannerEnabled && searchParams?.get('tab') === 'availability' ? 'availability' : 'details',
+  )
   const detailsDirtyRef = React.useRef(false)
   const panelSwitchConfirmPendingRef = React.useRef(false)
   const handleDetailsDirtyChange = React.useCallback((isDirty: boolean) => {
@@ -161,8 +166,8 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
   )
 
   React.useEffect(() => {
-    loadActivityOptions().catch(() => {})
-  }, [loadActivityOptions])
+    if (dictionariesEnabled) void loadActivityOptions().catch(() => {})
+  }, [dictionariesEnabled, loadActivityOptions])
 
   const activityTypeMap = React.useMemo(
     () => new Map(activityTypeEntries.map((entry) => [entry.value, entry])),
@@ -352,9 +357,9 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
 
   const panelTabs = React.useMemo(() => ([
     { id: 'details' as const, label: t('staff.teamMembers.detail.tabs.details', 'Details') },
-    { id: 'availability' as const, label: t('staff.teamMembers.detail.tabs.availability', 'Availability') },
+    ...(plannerEnabled ? [{ id: 'availability' as const, label: t('staff.teamMembers.detail.tabs.availability', 'Availability') }] : []),
     { id: 'jobHistory' as const, label: t('staff.teamMembers.detail.tabs.jobHistory', 'Job history') },
-  ]), [t])
+  ]), [plannerEnabled, t])
 
   const tabs = React.useMemo(() => ([
     { id: 'notes' as const, label: t('staff.teamMembers.detail.tabs.notes', 'Notes') },
@@ -453,13 +458,14 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
                   viewHref={`/backend/staff/team-members/${memberId}`}
                 />
               ) : null}
-              <TranslationDrawerAction
-                config={memberId ? {
-                  entityType: 'staff:staff_team_member',
-                  recordId: memberId,
-                  baseValues: memberRecord ?? undefined,
-                } : null}
-              />
+              {/* The embedded form supplies this spot on the Details tab. */}
+              {memberId && activePanel !== 'details' ? (
+                <InjectionSpot
+                  spotId="crud-form:staff.staff_team_member:header"
+                  context={{ entityId: 'staff:staff_team_member', recordId: memberId }}
+                  data={memberRecord ?? undefined}
+                />
+              ) : null}
             </div>
           </div>
 
@@ -485,24 +491,24 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
               <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr),minmax(0,1.1fr)]">
                 <div className="space-y-6">
                   <div className="rounded-lg border bg-card p-4">
-                    <h2 className="mb-4 text-sm font-semibold uppercase text-muted-foreground">
+                    <h2 className="mb-4 text-sm font-semibold text-muted-foreground">
                       {t('staff.teamMembers.detail.highlights', 'Highlights')}
                     </h2>
                     <div className="grid gap-4 sm:grid-cols-2">
                       <div>
-                        <p className="text-xs font-medium uppercase text-muted-foreground">
+                        <p className="text-xs font-medium text-muted-foreground">
                           {t('staff.teamMembers.detail.fields.team', 'Team')}
                         </p>
                         <p className="text-base text-foreground">{teamLabel}</p>
                       </div>
                       <div>
-                        <p className="text-xs font-medium uppercase text-muted-foreground">
+                        <p className="text-xs font-medium text-muted-foreground">
                           {t('staff.teamMembers.detail.fields.roles', 'Roles')}
                         </p>
                         <p className="text-base text-foreground">{roleLabels.join(', ')}</p>
                       </div>
                       <div>
-                        <p className="text-xs font-medium uppercase text-muted-foreground">
+                        <p className="text-xs font-medium text-muted-foreground">
                           {t('staff.teamMembers.detail.fields.user', 'User')}
                         </p>
                         <p className="text-base text-foreground">
@@ -510,7 +516,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
                         </p>
                       </div>
                       <div>
-                        <p className="text-xs font-medium uppercase text-muted-foreground">
+                        <p className="text-xs font-medium text-muted-foreground">
                           {t('staff.teamMembers.detail.fields.status', 'Status')}
                         </p>
                         <p className="text-base text-foreground">
@@ -568,7 +574,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
                         dataAdapter={notesAdapter}
                         renderIcon={renderDictionaryIcon}
                         renderColor={renderDictionaryColor}
-                        iconSuggestions={ICON_SUGGESTIONS}
+                        iconSuggestions={dictionariesEnabled ? ICON_SUGGESTIONS : []}
                       />
                     ) : null}
                     {activeTab === 'activities' ? (
@@ -583,7 +589,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
                         dataAdapter={activitiesAdapter}
                         activityTypeLabels={activityTypeLabels}
                         loadActivityOptions={loadActivityOptions}
-                        createActivityOption={createActivityOption}
+                        createActivityOption={dictionariesEnabled ? createActivityOption : undefined}
                         resolveActivityPresentation={resolveActivityPresentation}
                         renderCustomFields={renderCustomFields}
                         labelPrefix="staff.teamMembers.detail.activities"
@@ -591,6 +597,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
                         renderColor={renderDictionaryColor}
                         appearanceLabels={appearanceLabels}
                         manageHref={manageActivityHref}
+                        showManageLink={dictionariesEnabled}
                         customFieldEntityIds={['staff:staff_team_member_activity']}
                       />
                     ) : null}
@@ -613,7 +620,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
                 </div>
                 <div className="space-y-4">
                   <div className="rounded-lg border bg-card p-4">
-                    <h2 className="mb-4 text-sm font-semibold uppercase text-muted-foreground">
+                    <h2 className="mb-4 text-sm font-semibold text-muted-foreground">
                       {t('staff.teamMembers.detail.details', 'Member details')}
                     </h2>
                     <div className="space-y-2">
@@ -629,8 +636,8 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
                 </div>
               </div>
 
-              <div className="rounded-lg border bg-card p-4">
-                <h2 className="mb-4 text-sm font-semibold uppercase text-muted-foreground">
+              <div>
+                <h2 className="mb-4 text-sm font-semibold text-muted-foreground">
                   {t('staff.teamMembers.detail.formTitle', 'Member settings')}
                 </h2>
                 <TeamMemberForm

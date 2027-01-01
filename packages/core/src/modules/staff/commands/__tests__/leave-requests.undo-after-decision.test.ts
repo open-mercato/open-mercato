@@ -4,7 +4,8 @@ const mockFindOneWithDecryption = jest.fn()
 const mockEmitCrudUndoSideEffects = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn((...args: unknown[]) => mockFindOneWithDecryption(...args)),
+  findOneWithDecryption: jest.fn((em: { findOne: (entity: unknown, where: unknown) => Promise<unknown> }, entity: { name: string }, where: unknown, ...args: unknown[]) =>
+    entity.name === 'StaffLeaveRequest' ? em.findOne(entity, where) : mockFindOneWithDecryption(em, entity, where, ...args)),
 }))
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => {

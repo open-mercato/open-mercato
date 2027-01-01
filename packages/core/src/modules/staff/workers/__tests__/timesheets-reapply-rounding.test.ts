@@ -6,6 +6,7 @@ const failJob = jest.fn(async () => undefined)
 let progressEnabled = true
 
 const container = {
+  dispose: jest.fn(async () => {}),
   resolve: jest.fn((name: string) => {
     if (name === 'progressService' && progressEnabled) return { failJob }
     throw new Error(`[internal] Could not resolve ${name}`)
@@ -34,7 +35,17 @@ describe('timesheets reapply-rounding worker', () => {
   beforeEach(() => {
     progressEnabled = true
     failJob.mockClear()
+    container.dispose.mockClear()
     runTimeTrackingRecalculations.mockReset()
+  })
+
+  afterEach(() => {
+    expect(container.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('disposes the worker container after a successful pass', async () => {
+    await handle(job({ progressJobId: 'job-1', scope }), {} as JobContext)
+    expect(failJob).not.toHaveBeenCalled()
   })
 
   it('marks the progress job failed and rethrows when a hook fails', async () => {
@@ -45,7 +56,7 @@ describe('timesheets reapply-rounding worker', () => {
     )
     expect(failJob).toHaveBeenCalledWith(
       'job-1',
-      { errorMessage: '[internal] hook failed' },
+      { errorMessage: 'Reapplying the rounding rule failed' },
       { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
     )
   })

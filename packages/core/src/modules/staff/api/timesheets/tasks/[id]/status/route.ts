@@ -22,6 +22,7 @@
  * the `closed_at` stamping and emits `staff.timesheets.time_task.status_changed`.
  */
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
 import { resolveFeatureAccess } from '../../../../../lib/time-tracking/featureAccess'
 import { z } from 'zod'
@@ -29,7 +30,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../../lib/time-tracking/organizationScope'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -92,7 +93,7 @@ export async function PATCH(req: Request, context?: RouteContext): Promise<Respo
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth) ?? null
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, {
         error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
@@ -134,7 +135,7 @@ export async function PATCH(req: Request, context?: RouteContext): Promise<Respo
       auth,
       organizationScope: scope,
       selectedOrganizationId: organizationId,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      organizationIds: scope?.filterIds ?? null,
       request: req,
     }
 
@@ -222,6 +223,7 @@ export async function PATCH(req: Request, context?: RouteContext): Promise<Respo
       )
     }
     logger.error('staff.timesheets.tasks.status PATCH failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.tasks_status_patch_failed' })
     return NextResponse.json(
       { error: translate('staff.errors.internal', 'Internal server error') },
       { status: 500 },

@@ -8,6 +8,7 @@
  * Every call resolves the caller's project access before it touches the task —
  * see `../access.ts` for why that lookup and the 404 are shaped the way they are.
  */
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -15,7 +16,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -88,8 +89,8 @@ async function buildContext(
     container,
     auth,
     organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    selectedOrganizationId: resolveTimesheetOrganizationId(scope, auth) ?? null,
+    organizationIds: scope?.filterIds ?? null,
     request: req,
   }
   return { ctx, translate }
@@ -151,6 +152,7 @@ async function handle(
       requestHeaders: req.headers,
       mutationPayload: input,
     },
+    [], ctx.organizationScope,
   )
   if (!guardResult.ok) {
     return NextResponse.json(guardResult.errorBody ?? { error: 'Operation blocked by guard' }, {
@@ -185,6 +187,7 @@ async function handle(
     organizationId: scope.organizationId,
   }, { persistent: true, ...organizationEventScope(scope) }).catch((err) => {
     logger.error('staff.timesheets emit time_task.updated failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_task_updated_failed' })
   })
 
   const assignment = result as AssignmentResult | undefined
@@ -234,6 +237,7 @@ async function errorResponse(err: unknown, message: string): Promise<Response> {
     )
   }
   logger.error(message, { err })
+  getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.tags_task_assignments_failed' })
   return NextResponse.json({ error: translate('staff.errors.internal', 'Internal server error') }, { status: 500 })
 }
 

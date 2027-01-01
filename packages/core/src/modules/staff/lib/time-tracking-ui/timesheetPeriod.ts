@@ -269,7 +269,7 @@ export function formatPeriodLabel(
   }
   const fromLabel = formatWithIntl(from, locale, { day: 'numeric', month: 'short' })
   const toLabel = formatWithIntl(to, locale, { day: 'numeric', month: 'short', year: 'numeric' })
-  return `${fromLabel} – ${toLabel} · W${isoWeekNumber(range.from)}`
+  return `${fromLabel} – ${toLabel}, W${isoWeekNumber(range.from)}`
 }
 
 /** `pon 13 lip` — the row label of screen 12's day bars. */

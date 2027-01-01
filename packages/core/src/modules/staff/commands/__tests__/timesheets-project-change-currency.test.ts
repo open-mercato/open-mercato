@@ -98,6 +98,7 @@ function makeEm(options: {
 }) {
   const em: Record<string, jest.Mock> = {
     fork: jest.fn(),
+    findOne: jest.fn(async () => mockFindOneWithDecryption()),
     find: jest.fn(async (cls: unknown, where: Record<string, unknown>) => {
       options.findCalls.push({ cls, where })
       if (cls === options.StaffTimeEntry) return options.lockedEntries ?? []

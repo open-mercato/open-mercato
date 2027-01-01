@@ -85,6 +85,9 @@ type World = { entries: EntryRow[]; wheres: Record<string, unknown>[] }
 function makeEm(world: World, StaffTimeEntry: unknown) {
   const em: Record<string, jest.Mock> = {
     fork: jest.fn(),
+    transactional: jest.fn(async (run: (manager: unknown) => Promise<unknown>) => run(em)),
+    isInTransaction: jest.fn(() => true),
+    execute: jest.fn(async () => []),
     find: jest.fn(async (cls: unknown, where: Record<string, unknown>) => {
       if (cls !== StaffTimeEntry) return []
       world.wheres.push(where)

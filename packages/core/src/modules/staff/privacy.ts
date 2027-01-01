@@ -27,6 +27,8 @@ export const privacy: PrivacyModuleDeclaration = {
         'staff_time_reports',
         'staff_support_tickets',
         'staff_time_task_comments',
+        'staff_time_tasks',
+        'staff_time_projects',
       ],
       handler: 'staffPrivacyHandler',
       eraseMode: 'anonymize',
@@ -46,17 +48,11 @@ export const privacy: PrivacyModuleDeclaration = {
     staff_support_routing_rules: {
       reason: 'Support category-to-project routing configuration; no personal data.',
     },
-    staff_time_projects: {
-      reason: 'Project definitions for time tracking; customer_id is an account reference.',
-    },
     staff_time_report_projects: {
       reason: 'Join table linking time reports to projects; no personal data.',
     },
     staff_time_tags: {
       reason: 'Organization time-tracking tag catalog; no personal data.',
-    },
-    staff_time_tasks: {
-      reason: 'Work-item records; customer reporter copies live on staff_support_tickets and staff_time_task_comments.',
     },
     staff_time_task_statuses: {
       reason: 'Per-project task board status definitions; no personal data.',

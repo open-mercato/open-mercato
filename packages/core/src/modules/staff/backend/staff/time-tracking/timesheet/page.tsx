@@ -937,6 +937,7 @@ export default function TimesheetPage() {
 
               {view === 'list' ? (
                 <ListView
+                  onEntryUpdated={loadData}
                   days={days}
                   scaleMinutes={scaleMinutes}
                   dailyTargetMinutes={dailyTargetMinutes}
@@ -960,6 +961,11 @@ export default function TimesheetPage() {
 
               {view === 'grid' ? (
                 <GridView
+                  onShowDay={(date) => {
+                    handleViewChange('list')
+                    setExpandedTouched(true)
+                    setExpandedDate(date)
+                  }}
                   days={eachDayIso(range)}
                   projects={gridProjects}
                   allAssignedProjects={assignedProjects}

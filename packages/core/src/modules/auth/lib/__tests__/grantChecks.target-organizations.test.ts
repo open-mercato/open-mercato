@@ -303,6 +303,22 @@ describe('RbacService tenant-wide ACL projection', () => {
 })
 
 describe('batched target-organization ACL projection', () => {
+  test('projects wildcard feature decisions across organizations in one ACL read', async () => {
+    const { context, em } = createFixture([
+      { features: ['staff.timesheets.*'], organizations: [homeOrgId] },
+      { features: [viewPeople], organizations: [otherOrgId] },
+    ])
+    const required = ['staff.timesheets.projects.manage', viewPeople]
+    const organizationIds = [homeOrgId, otherOrgId, childOrgId, ...Array.from({ length: 47 }, (_, index) => 'missing-' + index)]
+    em.find.mockClear()
+    em.findOne.mockClear()
+    const decisions = await context.rbacService.getFeatureDecisionsForOrganizations(context.em, actorId, required, { tenantId, organizationIds })
+    expect(decisions.get(homeOrgId)).toEqual(new Set([required[0]]))
+    expect(decisions.get(otherOrgId)).toEqual(new Set([viewPeople]))
+    expect(decisions.get('missing-1')).toEqual(new Set())
+    expect(em.find.mock.calls.length + em.findOne.mock.calls.length).toBeLessThanOrEqual(10)
+  })
+
   test('checks 50 target organizations in constant query count for assertActorCanGrantAcl and assertActorCanGrantRoles', async () => {
     const orgIds = Array.from({ length: 50 }, (_, index) => `org-${index + 1}`)
     const { addRole, context, em, rows } = createFixture([

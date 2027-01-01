@@ -10,11 +10,6 @@ type PreviewContext = {
   organizationId?: string | null
 }
 
-async function resolveEm() {
-  const { resolve } = await createRequestContainer()
-  return resolve('em') as EntityManager
-}
-
 export async function loadResourcePreview(
   entityId: string,
   ctx: PreviewContext,
@@ -26,30 +21,35 @@ export async function loadResourcePreview(
     return { title: defaultTitle, subtitle: entityId }
   }
 
-  const em = await resolveEm()
-  const entity = await findOneWithDecryption(
-    em,
-    ResourcesResource,
-    {
-      id: entityId,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-  )
+  const container = await createRequestContainer()
+  try {
+    const em = container.resolve<EntityManager>('em')
+    const entity = await findOneWithDecryption(
+      em,
+      ResourcesResource,
+      {
+        id: entityId,
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    )
 
-  if (!entity) {
-    return {
-      title: defaultTitle,
-      subtitle: entityId,
-      status: t('customers.messageObjects.notFound'),
-      statusColor: 'gray',
+    if (!entity) {
+      return {
+        title: defaultTitle,
+        subtitle: entityId,
+        status: t('resources.messageObjects.notFound'),
+        statusColor: 'gray',
+      }
     }
-  }
 
-  return {
-    title: entity.name,
+    return {
+      title: entity.name,
+    }
+  } finally {
+    await container.dispose()
   }
 }

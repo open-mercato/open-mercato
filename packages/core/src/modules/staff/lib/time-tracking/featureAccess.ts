@@ -1,3 +1,5 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -41,6 +43,24 @@ export type FeatureAccess = {
 
 const DENIED: FeatureAccess = { allowed: false, grantedFeatures: [], resolved: false }
 
+export async function resolveFeatureAccessForOrganizations(
+  container: ContainerLike,
+  em: EntityManager,
+  userId: string,
+  required: readonly string[],
+  scope: { tenantId: string; organizationIds: readonly string[] },
+): Promise<Map<string, ReadonlySet<string>> | null> {
+  try {
+    const rbac = container.resolve('rbacService') as Pick<RbacService, 'getFeatureDecisionsForOrganizations'>
+    return await rbac.getFeatureDecisionsForOrganizations(em, userId, required, scope)
+  } catch (err) {
+    logger.warn('organization feature check failed; denying', { err, userId, required })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.feature_access_check_failed' })
+    return null
+  }
+}
+
+
 /**
  * One question, one authority, one failure direction.
  *
@@ -71,6 +91,7 @@ export async function resolveFeatureAccess(
   userId: string | null,
   required: readonly string[],
   scope: { tenantId: string | null; organizationId: string | null },
+  options: { decisionOnly?: boolean } = {},
 ): Promise<FeatureAccess> {
   if (!userId) return { ...DENIED, resolved: true }
 
@@ -95,6 +116,10 @@ export async function resolveFeatureAccess(
     getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.feature_access_check_failed' })
     return { ...DENIED }
   }
+
+  // Consumers of only the decision need no second lookup. Keep the absent
+  // grant list explicitly unresolved so it cannot be used for authorization.
+  if (options.decisionOnly) return { allowed, grantedFeatures: [], resolved: false }
 
   // The grant list is a convenience, not the decision, so a failure to read it
   // downgrades the plumbing that wants a list without touching `allowed`.

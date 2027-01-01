@@ -19,7 +19,7 @@ import { AttachmentsSection, TagsSection, type TagOption, type TagsSectionLabels
 import { E } from '#generated/entities.ids.generated'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { Plus } from 'lucide-react'
+import { Check, Plus } from 'lucide-react'
 
 const DEFAULT_PAGE_SIZE = 100
 
@@ -340,9 +340,8 @@ export function TeamMemberForm(props: TeamMemberFormProps) {
                 key={`team:${currentValue}:${optionsKey}`}
                 value={currentValue}
                 onValueChange={(value) => {
-                  const nextValue = value || undefined
-                  const nextTeamId = value || null
-                  setValue(nextValue)
+                  const nextTeamId = value === '__none__' ? null : value || null
+                  setValue(nextTeamId)
                   setSelectedTeamId(nextTeamId)
                   if (!setFormValue) return
                   const roleIds = Array.isArray(values?.roleIds)
@@ -362,6 +361,7 @@ export function TeamMemberForm(props: TeamMemberFormProps) {
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
+                  <SelectItem value="__none__">{translate('staff.teamMembers.group.unassignedTeam', 'No team')}</SelectItem>
                   {teamOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
@@ -425,6 +425,7 @@ export function TeamMemberForm(props: TeamMemberFormProps) {
                     <button
                       key={option.value}
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => {
                         const next = new Set(selectedValues)
                         if (isSelected) {
@@ -438,7 +439,9 @@ export function TeamMemberForm(props: TeamMemberFormProps) {
                       disabled={disabled}
                     >
                       <span className="inline-flex items-center gap-2">
-                        <input type="checkbox" className="size-4" readOnly checked={isSelected} />
+                        <span className="inline-flex size-4 items-center justify-center rounded border" aria-hidden>
+                          {isSelected ? <Check className="size-3" /> : null}
+                        </span>
                         <span>{option.label}</span>
                       </span>
                     </button>

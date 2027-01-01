@@ -3,6 +3,7 @@ import {
   resourcesResourceCommentCreateSchema,
   resourcesResourceCreateSchema,
   resourcesResourceTagCreateSchema,
+  resourcesResourceTagUpdateSchema,
   resourcesResourceTypeCreateSchema,
   resourcesResourceUpdateSchema,
 } from '../validators'
@@ -72,6 +73,11 @@ describe('Resources validators', () => {
         organizationId,
       }),
     ).toThrow()
+  })
+
+  test.each(['red', 'var(--tag-color)', '#0aB', '#0aBcDe'])('retains the create and update tag color contract for %s', (color) => {
+    expect(resourcesResourceTagCreateSchema.parse({ tenantId, organizationId, label: 'Urgent', color: ' ' + color + ' ' }).color).toBe(color)
+    expect(resourcesResourceTagUpdateSchema.parse({ id: organizationId, color }).color).toBe(color)
   })
 
   test('resourcesResourceCommentCreateSchema requires a body', () => {

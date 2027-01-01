@@ -130,6 +130,10 @@ function makeHarness(options: {
   em.fork.mockReturnValue(em)
 
   const rbacService = {
+    userHasAllFeatures: jest.fn(
+      async (_uid: string, features: string[]) =>
+        features.includes('planner.manage_availability') ? (options.manageAvailability ?? false) : false,
+    ),
     userHasAllFeaturesWithEntityManager: jest.fn(
       async (_em: unknown, _uid: string, features: string[]) =>
         features.includes('planner.manage_availability') ? (options.manageAvailability ?? false) : false,

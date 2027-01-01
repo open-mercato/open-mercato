@@ -5,7 +5,7 @@ import { asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
-import { StaffLeaveRequest } from './data/entities'
+import { StaffLeaveRequest, StaffTimeEntry, StaffTimeProject, StaffTimeReport, StaffTimeTask, StaffTimeEntrySegment } from './data/entities'
 import {
   resolveAvailabilityWriteAccess,
   type AvailabilityAccessContext,
@@ -52,6 +52,11 @@ import type { ScopedResolverContext } from './lib/time-tracking/registries/scope
 import { createStaffPrivacyHandler } from './lib/privacy'
 
 registerOptimisticLockReaders({
+  'staff.timesheets.time_entry': createGenericOptimisticLockReader({ entity: StaffTimeEntry }),
+  'staff.timesheets.time_project': createGenericOptimisticLockReader({ entity: StaffTimeProject }),
+  'staff.timesheets.time_report': createGenericOptimisticLockReader({ entity: StaffTimeReport }),
+  'staff.timesheets.time_task': createGenericOptimisticLockReader({ entity: StaffTimeTask }),
+  'staff.timesheets.time_entry_segment': createGenericOptimisticLockReader({ entity: StaffTimeEntrySegment }),
   'staff.leave_request': createGenericOptimisticLockReader({ entity: StaffLeaveRequest }),
 })
 

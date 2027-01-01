@@ -17,15 +17,17 @@ export function normalizeAssignmentGraceDays(value: unknown): number {
  * are compared as whole days rather than timestamps. MikroORM returns those
  * columns as `YYYY-MM-DD` strings, which take the string branch. The `Date`
  * branch serves `now`, test fixtures and a membership written in the same
- * EntityManager that was not reloaded, and reads local calendar fields
- * because "today" means the server's local day — unlike `toEntryDayIndex`,
- * whose input is always a client-sent calendar day.
+ * EntityManager that was not reloaded. Date-only inputs are UTC midnight.
+ * Other timestamps use the server's local calendar day.
  */
 export function toDayIndex(value: unknown): number | null {
   if (value == null) return null
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return null
-    return Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()) / MS_PER_DAY
+    if (value.getUTCHours() !== 0 || value.getUTCMinutes() !== 0 || value.getUTCSeconds() !== 0 || value.getUTCMilliseconds() !== 0) {
+      return Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()) / MS_PER_DAY
+    }
+    return Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()) / MS_PER_DAY
   }
   if (typeof value === 'string') {
     const match = ISO_DATE_PREFIX.exec(value.trim())
@@ -33,6 +35,16 @@ export function toDayIndex(value: unknown): number | null {
     return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) / MS_PER_DAY
   }
   return null
+}
+
+/** Inclusive SQL bounds equivalent to isWithinAssignmentWindow for a date column. */
+export function activeAssignmentBounds(now: Date, graceDays: number | null | undefined) {
+  const day = toDayIndex(now)
+  if (day === null) throw new RangeError('Invalid assignment date')
+  return {
+    latestStart: new Date(day * MS_PER_DAY),
+    earliestEnd: new Date((day - normalizeAssignmentGraceDays(graceDays)) * MS_PER_DAY),
+  }
 }
 
 /**

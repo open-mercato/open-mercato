@@ -1,26 +1,27 @@
 /** @jest-environment node */
-// R3 pinned: a task query that is not intersected with `resolveProjectAccess` hands a
+// R3 pinned: a task query that is not intersected with `resolveTaskListAccess` hands a
 // non-member another client's task titles. Every branch of the list filter is
 // exercised here, including the "asked for one id" path the drawer uses.
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 
-jest.mock('../../../../lib/time-tracking/access', () => ({
-  resolveProjectAccess: jest.fn(),
-}))
-
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn(async (em: { find: Function }, cls: unknown, where: unknown, options: unknown) => em.find(cls, where, options)),
+  ...jest.requireActual('@open-mercato/shared/lib/encryption/find'),
+  findWithDecryption: (em: { find: (...args: unknown[]) => unknown }, ...args: unknown[]) => em.find(...args),
 }))
 
 import { SUPPORT_FILTER_MAX_TASK_IDS, buildTaskListFilters, markTaskListTotalCapped } from '../route'
-import { resolveProjectAccess } from '../../../../lib/time-tracking/access'
+import { StaffTeamMember, StaffTimeProjectMember } from '../../../../data/entities'
+import { MANAGE_PROJECTS_FEATURE } from '../../../../lib/time-tracking/access'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
-const mockResolveProjectAccess = resolveProjectAccess as jest.Mock
+const mockGetFeatureDecisions = jest.fn()
+const rbacService = { getFeatureDecisionsForOrganizations: mockGetFeatureDecisions }
+const TASKS_VIEW_FEATURE = 'staff.timesheets.tasks.view'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const USER_ID = '33333333-3333-4333-8333-333333333333'
+const STAFF_MEMBER_ID = '55555555-5555-4555-8555-555555555555'
 const MEMBER_PROJECT_ID = '44444444-4444-4444-8444-444444444444'
 const FOREIGN_PROJECT_ID = '44444444-4444-4444-8444-4444444444ff'
 const TASK_ID = 'bbbbbbbb-0000-4000-8000-000000000001'
@@ -28,15 +29,30 @@ const IMPOSSIBLE_ID = '00000000-0000-0000-0000-000000000000'
 
 type QueryInput = Record<string, unknown>
 
+let assignedProjectIds: string[]
+
+async function findAssignmentRows(entity: unknown, where: unknown) {
+  const scope = { tenantId: TENANT_ID, organizationId: { $in: [ORG_ID] }, deletedAt: null }
+  if (entity === StaffTeamMember) {
+    expect(where).toEqual({ ...scope, userId: USER_ID })
+    return [{ id: STAFF_MEMBER_ID, organizationId: ORG_ID }]
+  }
+  expect(entity).toBe(StaffTimeProjectMember)
+  expect(where).toEqual({ ...scope, staffMemberId: { $in: [STAFF_MEMBER_ID] }, status: 'active' })
+  return assignedProjectIds.map((timeProjectId) => ({
+    timeProjectId, staffMemberId: STAFF_MEMBER_ID, organizationId: ORG_ID,
+    assignedStartDate: new Date('2020-01-01T00:00:00Z'),
+  }))
+}
+
 function ctxFor(): CrudCtx {
   return {
     auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID },
     selectedOrganizationId: ORG_ID,
     container: {
       resolve: (name: string) => {
-        if (name === 'em') return { fork: () => ({}) }
-        // rbacService and moduleConfigService are intentionally unavailable: both
-        // lookups must degrade rather than throw.
+        if (name === 'em') return { fork: () => ({ find: findAssignmentRows }) }
+        if (name === 'rbacService') return rbacService
         throw new Error(`[internal] unexpected resolve ${name}`)
       },
     },
@@ -44,17 +60,19 @@ function ctxFor(): CrudCtx {
 }
 
 function asMember(projectIds: string[]) {
-  mockResolveProjectAccess.mockResolvedValue({ canManageAll: false, projectIds, staffMemberId: 'member-1' })
+  assignedProjectIds = projectIds
+  mockGetFeatureDecisions.mockResolvedValue(new Map([[ORG_ID, new Set([TASKS_VIEW_FEATURE])]]))
 }
 
 function asManager() {
-  mockResolveProjectAccess.mockResolvedValue({ canManageAll: true, projectIds: [], staffMemberId: 'member-1' })
+  mockGetFeatureDecisions.mockResolvedValue(new Map([[ORG_ID, new Set([TASKS_VIEW_FEATURE, MANAGE_PROJECTS_FEATURE])]]))
 }
 
 const run = (query: QueryInput) => buildTaskListFilters(query as never, ctxFor())
 
 beforeEach(() => {
-  jest.clearAllMocks()
+  mockGetFeatureDecisions.mockReset()
+  assignedProjectIds = []
 })
 
 describe('buildTaskListFilters — project access', () => {
@@ -103,7 +121,7 @@ describe('buildTaskListFilters — project access', () => {
   })
 
   it('fails closed when the access decision cannot be made', async () => {
-    mockResolveProjectAccess.mockRejectedValue(new Error('[internal] rbac down'))
+    mockGetFeatureDecisions.mockRejectedValue(new Error('[internal] rbac down'))
 
     await expect(run({})).resolves.toEqual({ time_project_id: { $in: [IMPOSSIBLE_ID] } })
   })
@@ -113,7 +131,9 @@ describe('buildTaskListFilters — project access', () => {
 
     await run({ q: 'koszyk' })
 
-    expect(mockResolveProjectAccess).toHaveBeenCalledTimes(1)
+    expect(mockGetFeatureDecisions).toHaveBeenCalledTimes(1)
+    expect(mockGetFeatureDecisions).toHaveBeenCalledWith(expect.anything(), USER_ID,
+      [TASKS_VIEW_FEATURE, MANAGE_PROJECTS_FEATURE], { tenantId: TENANT_ID, organizationIds: [ORG_ID] })
   })
 })
 
@@ -174,16 +194,39 @@ describe('buildTaskListFilters — tag filter (W9)', () => {
   type TagRow = { taskId: string; tagId: string }
 
   function ctxWithTagRows(rows: TagRow[] | Error): CrudCtx {
-    const find = jest.fn(async () => {
-      if (rows instanceof Error) throw rows
-      return rows
-    })
+    const find = jest.fn().mockReturnThis()
+    const query = {
+      select: jest.fn().mockReturnThis(),
+      where: find,
+      groupBy: jest.fn().mockReturnThis(),
+      having: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
+      execute: async () => {
+        if (rows instanceof Error) throw rows
+        const ids = find.mock.calls.find(([key]) => key === 'tag_id')?.[2] as string[]
+        const count = query.having.mock.calls[0][2]
+        const cursor = find.mock.calls.filter(([key]) => key === 'task_id').at(-1)?.[2] as string | undefined
+        const tagsByTask = new Map<string, Set<string>>()
+        for (const row of rows) {
+          if (!ids.includes(row.tagId)) continue
+          const tags = tagsByTask.get(row.taskId) ?? new Set<string>()
+          tags.add(row.tagId)
+          tagsByTask.set(row.taskId, tags)
+        }
+        return [...tagsByTask.keys()].sort()
+          .filter(task => (!cursor || task > cursor) && tagsByTask.get(task)?.size === count)
+          .slice(0, query.limit.mock.calls[0][0])
+          .map(task_id => ({ task_id }))
+      },
+    }
     return {
       auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID },
       selectedOrganizationId: ORG_ID,
       container: {
         resolve: (name: string) => {
-          if (name === 'em') return { fork: () => ({ find }) }
+          if (name === 'em') return { fork: () => ({ getKysely: () => ({ selectFrom: () => query }) }) }
+          if (name === 'rbacService') return rbacService
           throw new Error(`[internal] unexpected resolve ${name}`)
         },
       },
@@ -221,6 +264,14 @@ describe('buildTaskListFilters — tag filter (W9)', () => {
     })
   })
 
+  it('preserves tagged matches beyond the first ID batch', async () => {
+    const rows = Array.from({ length: 1001 }, (_, index) => ({
+      taskId: 'bbbbbbbb-0000-4000-8000-' + String(index).padStart(12, '0'), tagId: TAG_A,
+    }))
+    const result = await runWithTags({ tagIds: TAG_A }, rows)
+    expect(result.id).toEqual({ $in: rows.map(({ taskId }) => taskId) })
+  })
+
   it('narrows to nothing when no task carries the combination', async () => {
     await expect(runWithTags({ tagIds: `${TAG_A},${TAG_B}` }, [])).resolves.toEqual({
       id: { $in: [IMPOSSIBLE_ID] },
@@ -238,12 +289,9 @@ describe('buildTaskListFilters — tag filter (W9)', () => {
     await buildTaskListFilters({ tagIds: TAG_A } as never, ctx)
 
     const find = (ctx as unknown as { __find: jest.Mock }).__find
-    expect(find).toHaveBeenCalledTimes(1)
-    expect(find.mock.calls[0][1]).toEqual({
-      tagId: { $in: [TAG_A] },
-      tenantId: TENANT_ID,
-      organizationId: ORG_ID,
-    })
+    expect(find).toHaveBeenCalledWith('tenant_id', '=', TENANT_ID)
+    expect(find).toHaveBeenCalledWith('organization_id', 'in', [ORG_ID])
+    expect(find).toHaveBeenCalledWith('tag_id', 'in', [TAG_A])
   })
 
   it('intersects the tag filter with an explicit id list', async () => {
@@ -280,6 +328,7 @@ describe('buildTaskListFilters — support filters', () => {
       container: {
         resolve: (name: string) => {
           if (name === 'em') return { fork: () => ({ find }) }
+          if (name === 'rbacService') return rbacService
           throw new Error(`[internal] unexpected resolve ${name}`)
         },
       },

@@ -119,6 +119,7 @@ describe('staff time-entry commands — rateOverrideAmount ACL (#13984)', () => 
 
     const em = {
       fork: () => em,
+      transactional: jest.fn(async (run: (manager: unknown) => Promise<unknown>) => run(em)),
       findOne: jest.fn(async (cls: unknown) => {
         if (cls === entities.StaffTimeProject) {
           return {

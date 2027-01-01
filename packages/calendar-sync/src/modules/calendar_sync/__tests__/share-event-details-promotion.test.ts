@@ -354,6 +354,8 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         meetingKey: 'uid-existing:',
+        icalUid: 'uid-existing',
+        instanceKey: '',
         entityId: PERSON_ID,
         trigger: 'person_created',
       })

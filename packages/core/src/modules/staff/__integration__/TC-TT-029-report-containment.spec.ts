@@ -213,7 +213,7 @@ test.describe('TC-TT-029: owned report containment across responsive states', ()
     for (const [viewportIndex, viewport] of VIEWPORTS.entries()) {
       await page.setViewportSize(viewport)
       await expect(card.locator('tbody tr')).toHaveCount(6)
-      await expect(card).toContainText('6 entries · 6:00')
+      await expect(card).toContainText('6 entries, 6:00')
       for (let index = 0; index < 6; index += 1) {
         const row = card.locator('tbody tr').nth(index)
         await expect(row).toContainText(`2026-03-${10 + index}`)

@@ -1,5 +1,6 @@
 "use client"
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import * as React from 'react'
 import Link from 'next/link'
 import { Pencil, Plus, Save, Trash2 } from 'lucide-react'
@@ -9,6 +10,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
+import { OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
@@ -273,7 +275,7 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
   const [ruleSubmitting, setRuleSubmitting] = React.useState(false)
   const [creatingFallback, setCreatingFallback] = React.useState(false)
 
-  const { settings, onSettingsSaved } = context
+  const { settings, settingsVersion, onSettingsSaved } = context
   const savedPrefix = settings.support?.referencePrefix ?? DEFAULT_SUPPORT_REFERENCE_PREFIX
   const [prefix, setPrefix] = React.useState(savedPrefix)
   const prefixBaselineRef = React.useRef({ tenantId, savedPrefix })
@@ -556,7 +558,7 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
           }
           const call = await apiCall<TimeTrackingSettings>(`${SETTINGS_URL}?${query.toString()}`, {
             method: 'PUT',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', ...buildOptimisticLockHeader(settingsVersion) },
             body: JSON.stringify(next),
           })
           if (!call.ok) await raiseCrudError(call.response, t('staff.support.settings.errors.save', 'Failed to save.'))
@@ -569,7 +571,9 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
       if (call.result) {
         const returnedPrefix = call.result.support?.referencePrefix ?? value
         setPrefix((current) => (current === prefix ? returnedPrefix : current))
-        onSettingsSaved(call.result)
+        const version = call.response?.headers?.get(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME)
+        if (version) onSettingsSaved(call.result, version)
+        else onSettingsSaved(call.result)
       }
       flash(t('staff.support.settings.prefix.saved', 'Reference prefix saved.'), 'success')
     } catch (err) {
@@ -577,7 +581,7 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
     } finally {
       setPrefixSaving(false)
     }
-  }, [onSettingsSaved, prefix, surfaceMutationError, runMutation, settings, settingsContext, t, tenantId])
+  }, [onSettingsSaved, settingsVersion, prefix, surfaceMutationError, runMutation, settings, settingsContext, t, tenantId])
 
   const categoryLabels = React.useMemo(() => {
     const map = new Map<string, string>()
@@ -992,7 +996,7 @@ export default function SupportSettingsTab({ context }: InjectionWidgetComponent
                 previewEmptyLabel: t('staff.support.settings.categories.previewEmpty', 'No appearance'),
               },
             }}
-            iconSuggestions={ICON_SUGGESTIONS}
+            iconSuggestions={isClientModuleEnabled('dictionaries') === false ? [] : ICON_SUGGESTIONS}
           />
         </DialogContent>
       </Dialog>

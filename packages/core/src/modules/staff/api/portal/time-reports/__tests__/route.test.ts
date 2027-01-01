@@ -81,15 +81,15 @@ const connection = {
 
 const em = { fork: () => em, getConnection: () => connection }
 
+const authenticate = jest.fn(async (_request: Request) => customerAuthValue ? {
+  auth: customerAuthValue,
+  requireFeatures: mockCustomerFeatureGuard,
+} : null)
+
 const container = {
-  resolve: jest.fn((name: string) => {
+  resolve: jest.fn((name: string): unknown => {
     if (name === 'em') return em
-    if (name === 'customerRbacService') {
-      return {
-        userHasAllFeatures: async (_userId: string, required: string[]) =>
-          required.every((feature) => grantedPortalFeatures.includes(feature)),
-      }
-    }
+    if (name === 'core.customerPortalAccess') return authenticate
     throw new Error(`[internal] Unexpected container resolve: ${name}`)
   }),
 }
@@ -98,29 +98,15 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
 }))
 
-const shippedCustomerFeatureGuard = jest.fn(
-  async (
-    auth: { sub: string },
-    features: string[],
-    rbac: { userHasAllFeatures: (userId: string, required: string[]) => Promise<boolean> },
-  ) => {
-    const ok = await rbac.userHasAllFeatures(auth.sub, features)
-    if (!ok) {
-      throw new Response(JSON.stringify({ ok: false, error: 'Insufficient permissions' }), { status: 403 })
-    }
-  },
-)
-
-/** Set to `undefined` by the test that renames the export out from under the route. */
+const shippedCustomerFeatureGuard = jest.fn(async (features: string[]) => {
+  if (!features.every(feature => grantedPortalFeatures.includes(feature))) {
+    throw new Response(JSON.stringify({ ok: false, error: 'Insufficient permissions' }), { status: 403 })
+  }
+})
 let mockCustomerFeatureGuard: unknown = shippedCustomerFeatureGuard
 
-jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
-  getCustomerAuthFromRequest: jest.fn(async () => customerAuthValue),
-  get requireCustomerFeature() {
-    return mockCustomerFeatureGuard
-  },
-}))
-
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runWithRequestScopeContainer, type RequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { GET as listReports } from '../route'
 import { GET as readReport } from '../[id]/route'
 
@@ -144,8 +130,8 @@ function assertNoMoney(value: unknown, path = 'response'): void {
 }
 
 beforeEach(() => {
+  jest.clearAllMocks()
   executeCalls.length = 0
-  connection.execute.mockClear()
   mockCustomerFeatureGuard = shippedCustomerFeatureGuard
   grantedPortalFeatures = ['portal.time_reports.view']
   customerAuthValue = {
@@ -162,9 +148,30 @@ beforeEach(() => {
 })
 
 describe('GET /api/staff/portal/time-reports', () => {
+  it('authenticates once using the existing request container', async () => {
+    const request = new Request('http://localhost/api/staff/portal/time-reports')
+    const response = await runWithRequestScopeContainer(
+      container as RequestScopeContainer, () => listReports(request),
+    )
+    expect(response.status).toBe(200)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(authenticate).toHaveBeenCalledTimes(1)
+    expect(authenticate).toHaveBeenCalledWith(request)
+    expect(shippedCustomerFeatureGuard).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses an unavailable portal access provider without reading reports', async () => {
+    container.resolve.mockReturnValueOnce(undefined)
+    const response = await listReports(new Request('http://localhost/api/staff/portal/time-reports'))
+    expect(response.status).toBe(401)
+    expect(connection.execute).not.toHaveBeenCalled()
+  })
+
   it('scopes every query by tenant, organization, customer and closed status', async () => {
     const response = await listReports(new Request('http://localhost/api/staff/portal/time-reports'))
     expect(response.status).toBe(200)
+    expect(createRequestContainer).toHaveBeenCalledTimes(1)
+    expect(authenticate).toHaveBeenCalledTimes(1)
 
     expect(executeCalls.length).toBeGreaterThan(0)
     for (const call of executeCalls) {
@@ -203,16 +210,12 @@ describe('GET /api/staff/portal/time-reports', () => {
     grantedPortalFeatures = []
     const response = await listReports(new Request('http://localhost/api/staff/portal/time-reports'))
     expect(response.status).toBe(403)
+    expect(createRequestContainer).toHaveBeenCalledTimes(1)
+    expect(authenticate).toHaveBeenCalledTimes(1)
+    expect(shippedCustomerFeatureGuard).toHaveBeenCalledTimes(1)
     expect(connection.execute).not.toHaveBeenCalled()
   })
 
-  /**
-   * The guard is reached through a dynamic import, so a rename in
-   * `customer_accounts` cannot be caught at compile time. Treating the missing
-   * export as "no check configured" would leave the tenant unable to REVOKE
-   * `portal.time_reports.view` — the grant would keep reading reports after it was
-   * taken away — so the route refuses instead.
-   */
   it('refuses the request when the portal feature guard cannot be resolved', async () => {
     mockCustomerFeatureGuard = undefined
     const response = await listReports(new Request('http://localhost/api/staff/portal/time-reports'))

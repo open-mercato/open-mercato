@@ -1,3 +1,4 @@
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import { lazyDashboardWidget, type DashboardWidgetModule } from '@open-mercato/shared/modules/dashboard/widgets'
 import { DEFAULT_SETTINGS, hydrateSettings, type HoursByProjectSettings } from './config'
 
@@ -25,7 +26,7 @@ const widget: DashboardWidgetModule<HoursByProjectSettings> = {
     icon: 'clock',
     supportsRefresh: true,
   },
-  Widget: HoursByProjectWidget,
+  Widget: isClientModuleEnabled('dashboards') === false ? () => null : HoursByProjectWidget,
   hydrateSettings,
   dehydrateSettings: (s) => ({ dateRange: s.dateRange }),
 }

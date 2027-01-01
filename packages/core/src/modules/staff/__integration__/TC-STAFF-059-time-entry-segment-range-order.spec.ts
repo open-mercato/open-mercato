@@ -9,6 +9,8 @@ import {
   deleteStaffEntityIfExists,
 } from '@open-mercato/core/helpers/integration/timesheetFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 /**
  * TC-STAFF-059: a time entry segment never stores an endedAt earlier than startedAt.
  *

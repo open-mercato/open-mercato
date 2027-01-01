@@ -17,11 +17,14 @@ const mockProjectRow = {
   budgetWarnAtPercent: null,
 }
 
+const mockFindMemberships = jest.fn(async () => [{ timeProjectId: mockProjectRow.id }])
+const mockTodayEntries = jest.fn((options: { offset: number; limit: number }) => [] as unknown[])
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => {
     const em = {
       fork: () => em,
-      find: async () => [{ timeProjectId: mockProjectRow.id }],
+      find: mockFindMemberships,
       getConnection: () => ({ execute: async () => [{}] }),
     }
     return {
@@ -67,8 +70,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => {
   const entities = jest.requireActual('../../../../data/entities')
   return {
     findOneWithDecryption: async () => ({ id: 'member-1', displayName: 'Ada L.' }),
-    findWithDecryption: async (_em: unknown, entity: unknown) =>
-      entity === entities.StaffTimeProject ? [mockProjectRow] : [],
+    findWithDecryption: async (_em: unknown, entity: unknown, _where: unknown, options?: { offset: number; limit: number }) => {
+      if (entity === entities.StaffTimeProject) return [mockProjectRow]
+      if (entity === entities.StaffTimeEntry && options?.offset != null) return mockTodayEntries(options)
+      return []
+    },
   }
 })
 
@@ -97,6 +103,19 @@ async function loadProject(): Promise<MyWorkProject> {
 describe('GET /api/staff/timesheets/my-work project money', () => {
   beforeEach(() => {
     mockRbac.userHasAllFeatures.mockReset()
+  })
+
+  it('bounds active membership reads and returns the complete day across decryption batches', async () => {
+    mockRbac.userHasAllFeatures.mockResolvedValue(false)
+    const entries = Array.from({ length: 101 }, (_, index) => ({ id: String(index), date: '2026-01-01' }))
+    mockTodayEntries.mockImplementationOnce(({ offset, limit }) => entries.slice(offset, offset + limit))
+      .mockImplementationOnce(({ offset, limit }) => entries.slice(offset, offset + limit))
+    const response = await GET(new Request('http://localhost/api/staff/timesheets/my-work'))
+    expect((await response.json()).entries).toHaveLength(101)
+    expect(mockFindMemberships).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      staffMemberId: 'member-1', assignedStartDate: { $lte: expect.any(Date) }, $or: expect.any(Array),
+    }), expect.objectContaining({ fields: ['timeProjectId'], limit: 50 }))
+    expect(mockTodayEntries).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 100, limit: 100 }))
   })
 
   it('publishes the exact hourly rate beside the float for a holder of the rates feature', async () => {

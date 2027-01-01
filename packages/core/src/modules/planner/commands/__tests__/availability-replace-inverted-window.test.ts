@@ -46,6 +46,7 @@ function setup(rrule: string) {
     deletedAt: null,
   }
   const em = {
+    execute: jest.fn(async () => undefined),
     find: jest.fn(async () => [rule]),
     findOne: jest.fn(async () => null),
     create: jest.fn((_cls: unknown, data: Record<string, unknown>) => ({ ...data })),
@@ -55,7 +56,7 @@ function setup(rrule: string) {
     fork: () => em,
   }
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
-  container.register({ em: asValue(em) })
+  container.register({ em: asValue(em), dataEngine: asValue({ markOrmEntityChange: jest.fn() }) })
   const ctx = {
     container,
     auth: { tenantId: TENANT_ID, orgId: ORG_ID, sub: 'user-1' },
@@ -81,6 +82,27 @@ describe('availability replacement validation', () => {
     commandRegistry.clear?.()
     await import('../availability-weekly')
     await import('../availability-date-specific')
+  })
+
+  it('preserves recurring blockers and emits scoped changes after the transaction', async () => {
+    const { rule, em, ctx } = setup(WEEKLY_RULE)
+    rule.kind = 'unavailability'
+    rule.unavailabilityReasonValue = 'Training'
+    const handler = commandRegistry.get('planner.availability.weekly.replace')!
+    const input = { ...scope, windows: [{ weekday: 1, start: '09:00', end: '10:00' }] }
+    await expect(handler.prepare!(input, ctx)).resolves.toEqual({ before: [] })
+    await handler.execute(input, ctx)
+    expect(rule.deletedAt).toBeNull()
+    expect(rule.unavailabilityReasonValue).toBe('Training')
+    expect(em.execute).toHaveBeenCalledTimes(1)
+    const { markOrmEntityChange } = (ctx as { container: { resolve(key: string): { markOrmEntityChange: jest.Mock } } }).container.resolve('dataEngine')
+    expect(markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'created',
+      identifiers: expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_ID }),
+      events: expect.objectContaining({ entity: 'availability_rule', persistent: true }),
+      indexer: expect.objectContaining({ entityType: expect.any(String) }),
+    }))
+    expect(markOrmEntityChange.mock.invocationCallOrder[0]).toBeGreaterThan(em.flush.mock.invocationCallOrder[0])
   })
 
   it.each(badWindows)('weekly replace rejects an %s window and keeps the existing weekly rule', async (_label, start, end) => {

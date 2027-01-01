@@ -4,14 +4,13 @@ import type { ResponseEnricher, EnricherContext } from '@open-mercato/shared/lib
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
-import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
+import { localizedStaffNames } from '../lib/time-tracking/localizedNames'
+import { readCustomerReferences } from '../lib/customerReferences'
 import {
   StaffSupportTicket,
   StaffTeamMember,
   StaffTimeProject,
   StaffTimeReport,
-  StaffTimeReportEntry,
-  StaffTimeReportEvent,
   StaffTimeProjectMember,
   StaffTimeTask,
   StaffTimeTaskStatus,
@@ -142,6 +141,7 @@ function resolveCustomerName(snapshot: Record<string, unknown> | null | undefine
  * that is absent degrades to no name, never to a failed list.
  */
 async function loadCustomerNames(
+  container: AwilixContainer,
   em: EntityManager,
   tenantId: string,
   organizationId: string,
@@ -150,25 +150,34 @@ async function loadCustomerNames(
   const names = new Map<string, string>()
   const ids = [...new Set(customerIds)]
   if (ids.length === 0) return names
-  try {
-    const customers = await findWithDecryption(
-      em,
-      CustomerEntity,
-      { id: { $in: ids }, tenantId, organizationId, deletedAt: null },
-      undefined,
-      { tenantId, organizationId },
-    )
-    for (const customer of customers) {
-      const name = customer.displayName?.trim() || customer.primaryEmail?.trim()
-      if (name) names.set(customer.id, name)
-    }
-  } catch {
-    return names
+  const customers = await readCustomerReferences(container, em, { tenantId, organizationId }, { ids, includeEmail: true })
+  for (const customer of customers) {
+    const name = customer.displayName?.trim() || customer.primaryEmail?.trim()
+    if (name) names.set(customer.id, name)
   }
   return names
 }
 
+function redactMoney(record: EntityRecord): EntityRecord {
+  const clean = { ...record }
+  for (const key of Object.keys(clean)) {
+    if (/^(hourlyrate|currencycode|budgetkind|budgetvalue|budgetwarnatpercent|totalamount|rateoverrideamount|ratecurrencycode|cost)(exact)?$/i.test(key.replaceAll('_', ''))) {
+      delete clean[key]
+    }
+  }
+  return clean
+}
+
+async function resolveCallerStaffMemberIds(ctx: InternalContext): Promise<string[]> {
+  if (!ctx.userId || ctx.userId.startsWith('api_key:') || !ctx.tenantId || !ctx.organizationId) return []
+  const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+  const members = await findWithDecryption(ctx.em.fork(), StaffTeamMember, { ...scope, userId: ctx.userId, deletedAt: null },
+    { orderBy: { createdAt: 'asc', id: 'asc' } }, scope)
+  return members.map((member) => member.id)
+}
+
 async function resolveCallerStaffMemberId(ctx: InternalContext): Promise<string | null> {
+  if (!ctx.userId || ctx.userId.startsWith('api_key:')) return null
   const member = await findOneWithDecryption(
     ctx.em.fork(),
     StaffTeamMember,
@@ -208,19 +217,27 @@ const portfolioEnricher: ResponseEnricher<EntityRecord, StaffEnrichment> = {
     const ctx = context as InternalContext
     const projectIds = records.map((r) => r.id)
 
-    const [callerStaffMemberId, hasManage, hasRates] = await Promise.all([
-      resolveCallerStaffMemberId(ctx),
+    const [callerStaffMemberIds, hasManage, hasRates] = await Promise.all([
+      resolveCallerStaffMemberIds(ctx),
       callerHasFeature(ctx, MANAGE_FEATURE),
       callerHasFeature(ctx, RATES_FEATURE),
     ])
-    const ownEntriesOnly = hasManage ? null : callerStaffMemberId
+    const callerStaffMemberId = callerStaffMemberIds[0] ?? null
+    const ownEntriesOnly = hasManage ? null : callerStaffMemberIds
+    if (!hasRates) records = records.map(redactMoney)
 
-    const projects = await ctx.em.fork().find(StaffTimeProject, {
-      id: { $in: projectIds },
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      deletedAt: null,
-    })
+    const projects = await findWithDecryption<StaffTimeProject>(
+      ctx.em.fork(),
+      StaffTimeProject,
+      {
+        id: { $in: projectIds },
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    )
     const projectById = new Map(projects.map((project) => [project.id, project]))
     const hourlyRateByProjectId = new Map(projects.map((project) => [project.id, project.hourlyRate ?? null]))
     const amountDecimalPlacesByProjectId = hasRates
@@ -241,14 +258,16 @@ const portfolioEnricher: ResponseEnricher<EntityRecord, StaffEnrichment> = {
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
         projectIds,
-        staffMemberId: ownEntriesOnly,
+        staffMemberIds: ownEntriesOnly,
       }),
       listProjectMembersPreview({
+        container: ctx.container,
         em: ctx.em,
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
         projectIds,
         callerStaffMemberId,
+        assignmentGraceDays: await resolveAssignmentGraceDaysFromContainer(ctx.container, ctx.tenantId),
       }),
       computeProjectFinancials({
         em: ctx.em.fork(),
@@ -257,9 +276,9 @@ const portfolioEnricher: ResponseEnricher<EntityRecord, StaffEnrichment> = {
         projectIds,
         hourlyRateByProjectId,
         amountDecimalPlacesByProjectId,
-        staffMemberId: ownEntriesOnly,
+        staffMemberIds: ownEntriesOnly,
       }),
-      loadCustomerNames(ctx.em.fork(), ctx.tenantId, ctx.organizationId, customerIdsMissingSnapshot),
+      loadCustomerNames(ctx.container, ctx.em.fork(), ctx.tenantId, ctx.organizationId, customerIdsMissingSnapshot),
     ])
 
     return records.map((record) => {
@@ -404,6 +423,7 @@ async function loadTaskTags(
   taskIds: readonly string[],
   tenantId: string,
   organizationId: string,
+  container: AwilixContainer,
 ): Promise<Map<string, TaskTagEnrichment>> {
   const byTaskId = new Map<string, TaskTagEnrichment>()
   const ids = [...new Set(taskIds)].filter((id) => typeof id === 'string' && id.length > 0)
@@ -430,6 +450,7 @@ async function loadTaskTags(
   `
 
   const rows = (await em.getConnection().execute(sql, [tenantId, organizationId, ...ids])) as TaskTagRow[]
+  const labels = await localizedStaffNames({ tenantId, organizationId, container }, 'staff_time_tag', rows.map((row) => [row.tag_id, row.label]))
   for (const row of rows) {
     if (typeof row.task_id !== 'string' || typeof row.tag_id !== 'string') continue
     const bucket = byTaskId.get(row.task_id) ?? { tagIds: [], tags: [] }
@@ -438,7 +459,7 @@ async function loadTaskTags(
     bucket.tags.push({
       id: row.tag_id,
       slug: row.slug ?? '',
-      label: row.label ?? row.tag_id,
+      label: labels.get(row.tag_id) ?? row.tag_id,
       color: row.color ?? null,
     })
     byTaskId.set(row.task_id, bucket)
@@ -479,6 +500,7 @@ const taskTagEnricher: ResponseEnricher<EntityRecord, TaskTagEnrichment> = {
       records.map((record) => record.id).filter((id): id is string => typeof id === 'string'),
       ctx.tenantId,
       ctx.organizationId,
+      ctx.container,
     )
 
     return records.map((record) => {
@@ -580,6 +602,38 @@ const EMPTY_TASK_CONTEXT: TaskContextEnrichment = {
   },
 }
 
+async function readTaskBatch(ctx: InternalContext, ids: string[]) {
+  const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+  const tasks = await findWithDecryption<StaffTimeTask>(
+    ctx.em.fork(),
+    StaffTimeTask,
+    { id: { $in: ids }, ...scope, deletedAt: null },
+    { fields: ['id', 'timeProjectId', 'taskStatusId', 'assigneeStaffMemberId'] },
+    scope,
+  )
+  const statusIds = [...new Set(tasks.map((task) => task.taskStatusId).filter(Boolean))]
+  const statuses = statusIds.length
+    ? await ctx.em.fork().find(StaffTimeTaskStatus, { id: { $in: statusIds }, ...scope, deletedAt: null },
+      { fields: ['id', 'name', 'isDone', 'isDefault'] })
+    : []
+  return { tasks, statuses }
+}
+
+// The runner creates one context for this page and organization. Reuse its
+// lookup across assignment, support and task context, never across requests.
+const taskBatches = new WeakMap<InternalContext, { key: string; pending: ReturnType<typeof readTaskBatch> }>()
+
+function loadTaskBatch(ctx: InternalContext, records: EntityRecord[]) {
+  const ids = [...new Set(records.map(({ id }) => id).filter((id) => typeof id === 'string'))]
+    .sort((left, right) => left.localeCompare(right))
+  const key = JSON.stringify([ctx.tenantId, ctx.organizationId, ids])
+  const cached = taskBatches.get(ctx)
+  if (cached?.key === key) return cached.pending
+  const pending = readTaskBatch(ctx, ids)
+  taskBatches.set(ctx, { key, pending })
+  return pending
+}
+
 const taskContextEnricher: ResponseEnricher<EntityRecord, TaskContextEnrichment> = {
   id: 'staff.timesheets-tasks-context',
   targetEntity: 'staff:staff_time_task',
@@ -606,12 +660,10 @@ const taskContextEnricher: ResponseEnricher<EntityRecord, TaskContextEnrichment>
     }
 
     const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
-    const taskIds = records.map((record) => record.id).filter((id): id is string => typeof id === 'string')
-    const tasks = await ctx.em.fork().find(StaffTimeTask, { id: { $in: taskIds }, ...scope, deletedAt: null })
+    const { tasks, statuses } = await loadTaskBatch(ctx, records)
     const taskById = new Map(tasks.map((task) => [task.id, task]))
 
     const projectIds = [...new Set(tasks.map((task) => task.timeProjectId).filter(Boolean))]
-    const statusIds = [...new Set(tasks.map((task) => task.taskStatusId).filter(Boolean))]
     const assigneeIds = [
       ...new Set(
         tasks
@@ -622,12 +674,15 @@ const taskContextEnricher: ResponseEnricher<EntityRecord, TaskContextEnrichment>
 
     const hasRates = await callerHasFeature(ctx, RATES_FEATURE)
 
-    const [projects, statuses, assignees] = await Promise.all([
+    const [projects, assignees] = await Promise.all([
       projectIds.length
-        ? ctx.em.fork().find(StaffTimeProject, { id: { $in: projectIds }, ...scope, deletedAt: null })
-        : Promise.resolve([]),
-      statusIds.length
-        ? ctx.em.fork().find(StaffTimeTaskStatus, { id: { $in: statusIds }, ...scope, deletedAt: null })
+        ? findWithDecryption<StaffTimeProject>(
+          ctx.em.fork(),
+          StaffTimeProject,
+          { id: { $in: projectIds }, ...scope, deletedAt: null },
+          undefined,
+          scope,
+        )
         : Promise.resolve([]),
       assigneeIds.length
         ? findWithDecryption(
@@ -640,23 +695,26 @@ const taskContextEnricher: ResponseEnricher<EntityRecord, TaskContextEnrichment>
         : Promise.resolve([]),
     ])
 
+    const [projectNames, statusNames, assigneeNames] = await Promise.all([
+      localizedStaffNames(ctx, 'staff_time_project', projects.map((project) => [project.id, project.name])),
+      localizedStaffNames(ctx, 'staff_time_task_status', statuses.map((status) => [status.id, status.name])),
+      localizedStaffNames(ctx, 'staff_team_member', assignees.map((member) => [member.id, member.displayName])),
+    ])
     const projectById = new Map(projects.map((project) => [project.id, project]))
     const statusById = new Map(statuses.map((status) => [status.id, status]))
-    const assigneeById = new Map(assignees.map((member) => [member.id, member]))
 
     return records.map((record) => {
       const task = taskById.get(record.id)
       if (!task) return { ...record, ...EMPTY_TASK_CONTEXT }
       const project = projectById.get(task.timeProjectId)
       const status = statusById.get(task.taskStatusId)
-      const assignee = task.assigneeStaffMemberId ? assigneeById.get(task.assigneeStaffMemberId) : undefined
       const enrichment: TaskContextEnrichment['_staff'] = {
-        projectName: project?.name ?? null,
+        projectName: projectNames.get(task.timeProjectId) ?? null,
         projectCode: project?.code ?? null,
         projectColor: project?.color ?? null,
-        statusName: status?.name ?? null,
+        statusName: statusNames.get(task.taskStatusId) ?? null,
         statusIsDone: status ? status.isDone : null,
-        assigneeName: assignee?.displayName ?? null,
+        assigneeName: task.assigneeStaffMemberId ? assigneeNames.get(task.assigneeStaffMemberId) ?? null : null,
       }
       if (hasRates) {
         enrichment.hourlyRate = toNullableNumber(project?.hourlyRate)
@@ -688,6 +746,8 @@ const EMPTY_SUPPORT_TICKET: SupportTicketEnrichment = { _staffSupport: { ticket:
 
 /**
  * The customer request behind a portal ticket. Internal tasks get `ticket: null`.
+ * The CRUD factory groups all-organizations lists by authorized record
+ * organization. Never infer a decryption scope from an unverified row.
  * `customerRequest` is the encrypted original the portal shows, read here so the
  * drawer can show staff exactly what the customer sees.
  */
@@ -730,15 +790,7 @@ const supportTicketEnricher: ResponseEnricher<EntityRecord, SupportTicketEnrichm
       return records.map((record) => ({ ...record, ...EMPTY_SUPPORT_TICKET }))
     }
     const ticketByTask = new Map(tickets.map((ticket) => [ticket.taskId, ticket]))
-    const tasks = await ctx.em.fork().find(
-      StaffTimeTask,
-      { id: { $in: tickets.map((ticket) => ticket.taskId) }, ...scope },
-      { fields: ['id', 'taskStatusId'] },
-    )
-    const statusIds = [...new Set(tasks.map((task) => task.taskStatusId))]
-    const statuses = statusIds.length
-      ? await ctx.em.fork().find(StaffTimeTaskStatus, { id: { $in: statusIds }, ...scope }, { fields: ['id', 'isDefault', 'isDone'] })
-      : []
+    const { tasks, statuses } = await loadTaskBatch(ctx, records)
     const statusById = new Map(statuses.map((status) => [status.id, status]))
     const statusByTask = new Map(tasks.map((task) => [task.id, statusById.get(task.taskStatusId) ?? null]))
 
@@ -811,20 +863,11 @@ const taskAssignmentEnricher: ResponseEnricher<EntityRecord, TaskAssignmentEnric
     const callerStaffMemberId = await resolveCallerStaffMemberId(ctx)
     if (!callerStaffMemberId) return records.map((record) => ({ ...record, ...NO_TASK_ASSIGNMENT }))
 
-    const taskIds = records.map((record) => record.id).filter((id): id is string => typeof id === 'string')
-    const tasks = await ctx.em.fork().find(
-      StaffTimeTask,
-      { id: { $in: taskIds }, ...scope, deletedAt: null },
-      { fields: ['id', 'timeProjectId', 'taskStatusId', 'assigneeStaffMemberId'] },
-    )
+    const { tasks, statuses } = await loadTaskBatch(ctx, records)
     const taskById = new Map(tasks.map((task) => [task.id, task]))
     const projectIds = [...new Set(tasks.map((task) => task.timeProjectId).filter(Boolean))]
-    const statusIds = [...new Set(tasks.map((task) => task.taskStatusId).filter(Boolean))]
 
-    const [statuses, memberships, graceDays] = await Promise.all([
-      statusIds.length
-        ? ctx.em.fork().find(StaffTimeTaskStatus, { id: { $in: statusIds }, ...scope }, { fields: ['id', 'isDone'] })
-        : Promise.resolve([]),
+    const [memberships, graceDays] = await Promise.all([
       projectIds.length
         ? ctx.em.fork().find(StaffTimeProjectMember, {
             timeProjectId: { $in: projectIds },
@@ -903,12 +946,46 @@ const EMPTY_REPORT_ENRICHMENT: ReportEnrichment = {
   },
 }
 
-type ReportExportSummary = { count: number; lastAt: Date | null; lastFormat: string | null }
+type ReportSummary = {
+  report_id: string
+  locked_count: number | string
+  export_count: number | string
+  last_exported_at: Date | string | null
+  last_export_format: string | null
+}
 
-function readExportFormat(metadata: Record<string, unknown> | null | undefined): string | null {
-  if (!metadata || typeof metadata !== 'object') return null
-  const format = metadata.format
-  return typeof format === 'string' && format.length > 0 ? format : null
+async function loadReportSummaries(ctx: InternalContext, reportIds: string[]) {
+  // A report may cover years of entries. Return at most one row per report,
+  // with the latest export selected deterministically even for equal timestamps.
+  const rows = await ctx.em.fork().getConnection().execute(`
+    WITH visible AS (
+      SELECT id, tenant_id, organization_id
+      FROM staff_time_reports
+      WHERE tenant_id = ? AND organization_id = ? AND deleted_at IS NULL
+        AND id IN (${reportIds.map(() => '?').join(', ')})
+    ), frozen AS (
+      SELECT e.report_id, COUNT(*) AS locked_count
+      FROM staff_time_report_entries e
+      JOIN visible v ON v.id = e.report_id AND v.tenant_id = e.tenant_id AND v.organization_id = e.organization_id
+      GROUP BY e.report_id
+    ), exports AS (
+      SELECT DISTINCT ON (e.report_id) e.report_id,
+        COUNT(*) OVER (PARTITION BY e.report_id) AS export_count,
+        e.created_at AS last_exported_at,
+        CASE WHEN jsonb_typeof(e.metadata -> 'format') = 'string'
+          THEN NULLIF(e.metadata ->> 'format', '') END AS last_export_format
+      FROM staff_time_report_events e
+      JOIN visible v ON v.id = e.report_id AND v.tenant_id = e.tenant_id AND v.organization_id = e.organization_id
+      WHERE e.event_type = 'exported'
+      ORDER BY e.report_id, e.created_at DESC, e.id DESC
+    )
+    SELECT v.id AS report_id, COALESCE(f.locked_count, 0) AS locked_count,
+      COALESCE(x.export_count, 0) AS export_count, x.last_exported_at, x.last_export_format
+    FROM visible v
+    LEFT JOIN frozen f ON f.report_id = v.id
+    LEFT JOIN exports x ON x.report_id = v.id
+  `, [ctx.tenantId, ctx.organizationId, ...reportIds]) as ReportSummary[]
+  return new Map(rows.map((row) => [row.report_id, row]))
 }
 
 const reportEnricher: ResponseEnricher<EntityRecord, ReportEnrichment> = {
@@ -933,6 +1010,8 @@ const reportEnricher: ResponseEnricher<EntityRecord, ReportEnrichment> = {
     if (records.length === 0) return records as (EntityRecord & ReportEnrichment)[]
 
     const ctx = context as InternalContext
+    const hasRates = Boolean(ctx.tenantId && ctx.organizationId) && await callerHasFeature(ctx, RATES_FEATURE)
+    if (!hasRates) records = records.map(redactMoney)
     if (!ctx.tenantId || !ctx.organizationId) {
       return records.map((record) => ({ ...record, ...EMPTY_REPORT_ENRICHMENT }))
     }
@@ -943,42 +1022,22 @@ const reportEnricher: ResponseEnricher<EntityRecord, ReportEnrichment> = {
       return records.map((record) => ({ ...record, ...EMPTY_REPORT_ENRICHMENT }))
     }
 
-    const [reports, frozenEntries, exportEvents, hasRates] = await Promise.all([
-      ctx.em.fork().find(StaffTimeReport, { id: { $in: reportIds }, ...scope, deletedAt: null }),
-      ctx.em.fork().find(
-        StaffTimeReportEntry,
-        { reportId: { $in: reportIds }, ...scope },
-        { fields: ['reportId'] },
+    const [reports, summaries] = await Promise.all([
+      findWithDecryption<StaffTimeReport>(
+        ctx.em.fork(),
+        StaffTimeReport,
+        { id: { $in: reportIds }, ...scope, deletedAt: null },
+        undefined,
+        scope,
       ),
-      ctx.em.fork().find(
-        StaffTimeReportEvent,
-        { reportId: { $in: reportIds }, eventType: 'exported', ...scope },
-        { orderBy: { createdAt: 'desc' } },
-      ),
-      callerHasFeature(ctx, RATES_FEATURE),
+      loadReportSummaries(ctx, reportIds),
     ])
 
     const reportById = new Map(reports.map((report) => [report.id, report]))
-    const frozenCountByReportId = new Map<string, number>()
-    for (const entry of frozenEntries) {
-      frozenCountByReportId.set(entry.reportId, (frozenCountByReportId.get(entry.reportId) ?? 0) + 1)
-    }
-    const exportsByReportId = new Map<string, ReportExportSummary>()
-    for (const event of exportEvents) {
-      const summary = exportsByReportId.get(event.reportId) ?? { count: 0, lastAt: null, lastFormat: null }
-      summary.count += 1
-      // The rows arrive newest first, so the first one seen for a report is the last export.
-      if (summary.lastAt === null) {
-        summary.lastAt = event.createdAt ?? null
-        summary.lastFormat = readExportFormat(event.metadata)
-      }
-      exportsByReportId.set(event.reportId, summary)
-    }
-
     return records.map((record) => {
       const report = reportById.get(record.id)
       if (!report) return { ...record, ...EMPTY_REPORT_ENRICHMENT }
-      const exports = exportsByReportId.get(report.id)
+      const summary = summaries.get(report.id)
       const billableMinutes = report.totalBillableMinutes ?? 0
       const nonbillableMinutes = report.totalNonbillableMinutes ?? 0
       const enrichment: ReportEnrichment['_staff'] = {
@@ -987,10 +1046,10 @@ const reportEnricher: ResponseEnricher<EntityRecord, ReportEnrichment> = {
         billableMinutes,
         nonbillableMinutes,
         totalMinutes: billableMinutes + nonbillableMinutes,
-        lockedEntryCount: frozenCountByReportId.get(report.id) ?? 0,
-        exportCount: exports?.count ?? 0,
-        lastExportedAt: exports?.lastAt ? exports.lastAt.toISOString() : null,
-        lastExportFormat: exports?.lastFormat ?? null,
+        lockedEntryCount: Number(summary?.locked_count ?? 0),
+        exportCount: Number(summary?.export_count ?? 0),
+        lastExportedAt: summary?.last_exported_at ? new Date(summary.last_exported_at).toISOString() : null,
+        lastExportFormat: summary?.last_export_format ?? null,
       }
       if (hasRates) {
         enrichment.totalAmount = toNullableNumber(report.totalAmount)

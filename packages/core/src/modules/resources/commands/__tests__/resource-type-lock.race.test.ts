@@ -16,8 +16,8 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn(),
-  findWithDecryption: jest.fn().mockResolvedValue([]),
+  findOneWithDecryption: jest.fn((em, entity, where) => em.findOne(entity, where)),
+  findWithDecryption: jest.fn((em, entity, where) => em.find(entity, where)),
 }))
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => {

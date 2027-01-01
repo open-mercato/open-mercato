@@ -92,6 +92,8 @@ export default async function handle(
         tenantId,
         organizationId,
         meetingKey,
+        icalUid: row.ical_uid,
+        instanceKey: row.instance_key ?? '',
         entityId: personId,
         trigger: 'person_created',
       })
@@ -105,6 +107,8 @@ export default async function handle(
         tenantId,
         organizationId,
         meetingKey,
+        icalUid: row.ical_uid,
+        instanceKey: row.instance_key ?? '',
         entityId: personId,
         trigger: 'person_created',
       })

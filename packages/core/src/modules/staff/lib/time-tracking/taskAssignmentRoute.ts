@@ -1,10 +1,10 @@
+import { resolveTimesheetOrganizationId } from './organizationScope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -21,6 +21,7 @@ import {
   type StaffTimeTaskAssignmentInput,
   type StaffTimeTaskAssignmentResult,
 } from '../../commands/timesheets-task-assignment'
+import { readSearchParamsRecord, runTimesheetInterceptors } from '../../api/timesheets/_shared/withTimesheetInterceptors'
 import { resolveFeatureAccess } from './featureAccess'
 import { assertProjectAccess } from './access'
 import { resolveListProjectAccess } from './listProjectAccess'
@@ -73,7 +74,7 @@ export function createTaskAssignmentPostHandler(action: TaskAssignmentAction) {
 
       const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
       const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-      const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+      const organizationId = resolveTimesheetOrganizationId(scope, auth)
       if (!tenantId || !organizationId) {
         throw new CrudHttpError(400, { error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.') })
       }
@@ -85,6 +86,15 @@ export function createTaskAssignmentPostHandler(action: TaskAssignmentAction) {
       const actorId = auth.sub ?? ''
       const viewAccess = await resolveFeatureAccess(container, actorId, [TASK_ASSIGNMENT_VIEW_FEATURE], { tenantId, organizationId })
       if (!viewAccess.allowed) throw forbidden(translate('staff.errors.forbidden', 'Forbidden'))
+
+      const interceptors = await runTimesheetInterceptors({
+        request: req,
+        method: 'POST',
+        scope: { container, userId: actorId, tenantId, organizationId, userFeatures: viewAccess.grantedFeatures },
+        query: readSearchParamsRecord(req.url),
+      })
+      if (!interceptors.ok) return interceptors.response
+      const { session } = interceptors
 
       const routeCtx: CommandRuntimeContext = {
         container,
@@ -132,12 +142,13 @@ export function createTaskAssignmentPostHandler(action: TaskAssignmentAction) {
       )
       await guardResult.runAfterSuccess()
 
-      const response = NextResponse.json({
+      const response = await session.respond(200, {
         id: result?.taskId ?? taskId,
         timeProjectId: result?.timeProjectId ?? task.timeProjectId,
         assigneeStaffMemberId: result?.assigneeStaffMemberId ?? null,
         updatedAt: result?.updatedAt ?? null,
       })
+      if (!response.ok) return response
       if (logEntry?.undoToken && logEntry?.id && logEntry?.commandId) {
         response.headers.set(
           'x-om-operation',

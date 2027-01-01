@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { searchReindexRequest } from '@open-mercato/shared/lib/search/reindexRequest'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -491,12 +492,7 @@ export function VectorSearchSection({
     setVectorReindexing(true)
     try {
       await readApiResultOrThrow<{ ok: boolean }>(
-        '/api/search/embeddings/reindex',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ purgeFirst: true }),
-        },
+        ...searchReindexRequest({ backend: 'vector', purgeFirst: true }),
         { errorMessage: t('search.settings.errors.reindexFailed', 'Reindex failed'), allowNullResult: true },
       )
       flash(t('search.settings.messages.reindexStarted', 'Reindex started'), 'success')

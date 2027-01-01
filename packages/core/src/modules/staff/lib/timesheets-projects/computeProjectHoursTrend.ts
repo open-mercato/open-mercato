@@ -8,6 +8,7 @@ export type HoursTrendScope = {
   projectIds: string[]
   weekCount?: number
   staffMemberId?: string | null
+  staffMemberIds?: readonly string[] | null
   now?: Date
 }
 
@@ -34,7 +35,8 @@ export async function computeProjectHoursTrend(
 
   if (scope.projectIds.length === 0) return result
 
-  const memberFilter = scope.staffMemberId ? 'AND staff_member_id = ?' : ''
+  const members = scope.staffMemberIds ?? (scope.staffMemberId ? [scope.staffMemberId] : null)
+  const memberFilter = members ? (members.length ? 'AND staff_member_id IN (' + members.map(() => '?').join(', ') + ')' : 'AND FALSE') : ''
   const projectPlaceholders = scope.projectIds.map(() => '?').join(', ')
   const params: unknown[] = [
     scope.organizationId,
@@ -43,7 +45,7 @@ export async function computeProjectHoursTrend(
     toDateOnlyString(oldestStart),
     toDateOnlyString(endExclusive),
   ]
-  if (scope.staffMemberId) params.push(scope.staffMemberId)
+  if (members) params.push(...members)
 
   const sql = `
     SELECT

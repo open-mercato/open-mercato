@@ -14,6 +14,7 @@
  *     so this file deliberately does not call `runRouteMutationGuards` itself.
  */
 
+import { parseObjectLike } from '@open-mercato/shared/lib/json/parseObjectLike'
 import { z } from 'zod'
 import { sql } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -273,8 +274,11 @@ const crud = makeCrudRoute({
       omitReportMoneyFilters(query)
     },
     afterList(payload: { items: Record<string, unknown>[] }, ctx) {
-      if (canSeeReportListMoney(ctx)) return
+      const showMoney = canSeeReportListMoney(ctx)
       for (const row of payload.items) {
+        // Decrypted query projections return JSONB as text, unlike ORM reads.
+        if ('customer_snapshot' in row) row.customer_snapshot = parseObjectLike(row.customer_snapshot)
+        if (showMoney) continue
         for (const field of Object.keys(row)) {
           if (isReportMoneyField(field)) delete row[field]
         }

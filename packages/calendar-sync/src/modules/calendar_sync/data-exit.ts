@@ -18,6 +18,8 @@ export const dataExit: DataExitModuleDeclaration = {
     },
   },
   denyFields: {
+    'calendar_sync:calendar_interaction_status': ['status_push_pending_at'],
+    'calendar_sync:calendar_external_event': ['meeting_details'],
     'calendar_sync:calendar_connection': ['provider_state', 'provider_page_state'],
     'calendar_sync:calendar_event_link': [
       'attendee_email_hashes',

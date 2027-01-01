@@ -46,7 +46,7 @@ function formatSubtitle(...parts: Array<unknown>): string | undefined {
     .map((part) => part.trim())
     .filter(Boolean)
   if (text.length === 0) return undefined
-  return text.join(' · ')
+  return text.join(' — ')
 }
 
 function buildRuleSetPresenter(
@@ -104,6 +104,7 @@ export const searchConfig: SearchModuleConfig = {
       resolveUrl: async (ctx) => `/backend/planner/availability-rulesets/${encodeURIComponent(String(ctx.record.id))}`,
       fieldPolicy: {
         searchable: ['name', 'description', 'timezone'],
+        excluded: ['tenant_id', 'organization_id', 'deleted_at'],
       },
     },
   ],

@@ -89,7 +89,7 @@ describe('resources activity undo restores snapshot dates as Date (#6336)', () =
   })
 
   it('assigns occurredAt as a Date when undoing an update', async () => {
-    const existing: Record<string, unknown> = { id: ACTIVITY_ID, occurredAt: new Date('2026-09-01T00:00:00.000Z') }
+    const existing: Record<string, unknown> = { id: ACTIVITY_ID, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID, occurredAt: new Date('2026-09-01T00:00:00.000Z') }
     const em = buildFakeEm(existing)
     const handler = commandRegistry.get('resources.resource-activities.update')
 
@@ -111,7 +111,7 @@ describe('resources activity undo restores snapshot dates as Date (#6336)', () =
   })
 
   it('keeps a null occurredAt null', async () => {
-    const existing: Record<string, unknown> = { id: ACTIVITY_ID, occurredAt: new Date() }
+    const existing: Record<string, unknown> = { id: ACTIVITY_ID, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID, occurredAt: new Date() }
     const em = buildFakeEm(existing)
     const handler = commandRegistry.get('resources.resource-activities.update')
 

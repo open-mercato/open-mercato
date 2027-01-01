@@ -214,7 +214,7 @@ describe('POST /api/calendar_sync/setups/retry organization scope enforcement', 
     }))
     expect(setup.attempts).toBe(0)
     expect(setup.lastError).toBeNull()
-    expect(mockEnqueueLifecycleReconcile).toHaveBeenCalledWith({ channelId: CHANNEL_ID, tenantId: TENANT_ID }, undefined)
+    expect(mockEnqueueLifecycleReconcile).toHaveBeenCalledWith({ channelId: CHANNEL_ID, tenantId: TENANT_ID, organizationId: SELECTED_ORG_ID }, undefined)
   })
 
   it('rejects stale or unavailable organization selection with 422 organization_selection_invalid without clearing cookies or running guards', async () => {
@@ -529,7 +529,7 @@ describe('POST /api/calendar_sync/setups/retry organization scope enforcement', 
     expect(validate).toHaveBeenCalledWith(expect.objectContaining({
       organizationId: SELECTED_ORG_ID,
     }))
-    expect(mockEnqueueLifecycleReconcile).toHaveBeenCalledWith({ channelId: CHANNEL_ID, tenantId: TENANT_ID }, undefined)
+    expect(mockEnqueueLifecycleReconcile).toHaveBeenCalledWith({ channelId: CHANNEL_ID, tenantId: TENANT_ID, organizationId: SELECTED_ORG_ID }, undefined)
   })
 
   it('passes pinned connection organizationId to mutation guards when an unrestricted superadmin retries an org-less channel under all-orgs scope', async () => {

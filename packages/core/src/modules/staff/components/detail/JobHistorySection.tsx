@@ -148,7 +148,7 @@ export function JobHistorySection({ memberId }: { memberId: string | null }) {
     }
     closeDialog()
     setReloadToken((prev) => prev + 1)
-  }, [activeRecord, closeDialog, dialogMode, labels.conflict, labels.errorSave, labels.saved, labels.updated, memberId])
+  }, [activeRecord, closeDialog, dialogMode, labels.errorSave, labels.saved, labels.updated, memberId])
 
   const handleDelete = React.useCallback(async (record: JobHistoryRecord) => {
     const confirmed = await confirmDialog({
@@ -320,7 +320,7 @@ function buildJobHistoryPayload(values: JobHistoryFormValues) {
     description: values.description?.trim() || null,
   }
   if (values.startDate) payload.startDate = values.startDate
-  if (values.endDate) payload.endDate = values.endDate
+  payload.endDate = values.endDate || null
   return payload
 }
 

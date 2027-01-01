@@ -20,7 +20,7 @@ it('compiles legacy number-only values against the report contracts', () => {
   const options: ts.CompilerOptions = { strict: true, noEmit: true, types: [], skipLibCheck: true }
   const host = ts.createCompilerHost(options)
   const getSourceFile = host.getSourceFile.bind(host)
-  host.getSourceFile = (fileName, languageVersion, onError, shouldCreateNewSourceFile) => fileName === fixturePath
+  host.getSourceFile = (fileName, languageVersion, onError, shouldCreateNewSourceFile) => fileName.replaceAll('\\', '/') === fixturePath.replaceAll('\\', '/')
     ? ts.createSourceFile(fileName, fixture, languageVersion, true)
     : getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile)
   const program = ts.createProgram([fixturePath], options, host)

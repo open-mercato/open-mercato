@@ -28,13 +28,14 @@
  *    to `null` and the thread still renders — the comment is the record, the
  *    name is decoration.
  */
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../../lib/time-tracking/organizationScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -42,8 +43,9 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
+import { readSearchParamsRecord, runTimesheetInterceptors } from '../../../_shared/withTimesheetInterceptors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findAndCountWithDecryption, findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -152,8 +154,8 @@ async function buildRouteContext(req: Request): Promise<RouteContext> {
     container,
     auth,
     organizationScope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null,
-    organizationIds: organizationScope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    selectedOrganizationId: resolveTimesheetOrganizationId(organizationScope, auth) ?? null,
+    organizationIds: organizationScope?.filterIds ?? null,
     request: req,
   }
 
@@ -200,13 +202,19 @@ function commentNotFoundError(translate: (key: string, fallback?: string) => str
  */
 async function requireCommentOnTask(route: RouteContext, commentId: string): Promise<StaffTimeTaskComment> {
   const em = (route.ctx.container.resolve('em') as EntityManager).fork()
-  const comment = await em.findOne(StaffTimeTaskComment, {
-    id: commentId,
-    taskId: route.taskId,
-    tenantId: route.scope.tenantId,
-    organizationId: route.scope.organizationId,
-    deletedAt: null,
-  })
+  const comment = await findOneWithDecryption<StaffTimeTaskComment>(
+    em,
+    StaffTimeTaskComment,
+    {
+      id: commentId,
+      taskId: route.taskId,
+      tenantId: route.scope.tenantId,
+      organizationId: route.scope.organizationId,
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: route.scope.tenantId, organizationId: route.scope.organizationId },
+  )
   if (!comment) throw commentNotFoundError(route.translate)
   return comment
 }
@@ -328,6 +336,7 @@ async function errorResponse(err: unknown, message: string): Promise<Response> {
     )
   }
   logger.error(message, { err })
+  getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.tasks_id_comments_failed' })
   return NextResponse.json({ error: translate('staff.errors.internal', 'Internal server error') }, { status: 500 })
 }
 
@@ -335,15 +344,23 @@ export async function GET(req: Request) {
   try {
     const route = await buildRouteContext(req)
     await requireTaskAccess(route)
+    const interceptors = await runTimesheetInterceptors({
+      request: req,
+      method: 'GET',
+      scope: { container: route.ctx.container, ...route.scope },
+      query: readSearchParamsRecord(req.url),
+    })
+    if (!interceptors.ok) return interceptors.response
+    const { session } = interceptors
 
-    const url = new URL(req.url)
     const query = listQuerySchema.parse({
-      page: url.searchParams.get('page') ?? undefined,
-      pageSize: url.searchParams.get('pageSize') ?? undefined,
+      page: session.searchParams.get('page') ?? undefined,
+      pageSize: session.searchParams.get('pageSize') ?? undefined,
     })
 
     const em = (route.ctx.container.resolve('em') as EntityManager).fork()
-    const [comments, total] = await em.findAndCount(
+    const [comments, total] = await findAndCountWithDecryption<StaffTimeTaskComment>(
+      em,
       StaffTimeTaskComment,
       {
         taskId: route.taskId,
@@ -357,6 +374,7 @@ export async function GET(req: Request) {
         limit: query.pageSize,
         offset: (query.page - 1) * query.pageSize,
       },
+      { tenantId: route.scope.tenantId, organizationId: route.scope.organizationId },
     )
 
     const authors = await resolveAuthorMeta(
@@ -364,7 +382,7 @@ export async function GET(req: Request) {
       comments.map((comment) => comment.authorUserId).filter((id): id is string => typeof id === 'string'),
     )
 
-    return NextResponse.json({
+    return session.respond(200, {
       items: comments.map((comment) => serializeComment(comment, authors)),
       total,
       page: query.page,
@@ -380,9 +398,17 @@ export async function POST(req: Request) {
   try {
     const route = await buildRouteContext(req)
     await requireTaskAccess(route)
+    const interceptors = await runTimesheetInterceptors({
+      request: req,
+      method: 'POST',
+      scope: { container: route.ctx.container, ...route.scope },
+      query: readSearchParamsRecord(req.url),
+      body: await readJsonSafe<Record<string, unknown>>(req, {}),
+    })
+    if (!interceptors.ok) return interceptors.response
+    const { session } = interceptors
 
-    const raw = await readJsonSafe(req, {})
-    const parsedBody = createBodySchema.parse(raw ?? {})
+    const parsedBody = createBodySchema.parse(session.body)
     // `authorUserId` is never forwarded: whatever the client sent is dropped
     // here and the command stamps the authenticated caller instead.
     const input = parseScopedCommandInput(
@@ -403,14 +429,12 @@ export async function POST(req: Request) {
 
     await guardResult.runAfterSuccess()
 
-    const response = NextResponse.json(
-      {
-        id: result?.commentId ?? null,
-        taskId: route.taskId,
-        authorUserId: result?.authorUserId ?? null,
-      },
-      { status: 201 },
-    )
+    const response = await session.respond(201, {
+      id: result?.commentId ?? null,
+      taskId: route.taskId,
+      authorUserId: result?.authorUserId ?? null,
+    })
+    if (!response.ok) return response
     return withOperationHeader(response, logEntry, result?.commentId ?? route.taskId)
   } catch (err) {
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
@@ -425,9 +449,17 @@ export async function PUT(req: Request) {
   try {
     const route = await buildRouteContext(req)
     await requireTaskAccess(route)
+    const interceptors = await runTimesheetInterceptors({
+      request: req,
+      method: 'PUT',
+      scope: { container: route.ctx.container, ...route.scope },
+      query: readSearchParamsRecord(req.url),
+      body: await readJsonSafe<Record<string, unknown>>(req, {}),
+    })
+    if (!interceptors.ok) return interceptors.response
+    const { session } = interceptors
 
-    const raw = await readJsonSafe(req, {})
-    const parsedBody = updateBodySchema.parse(raw ?? {})
+    const parsedBody = updateBodySchema.parse(session.body)
     await requireCommentOnTask(route, parsedBody.id)
 
     const input = staffTimeTaskCommentUpdateRequestSchema.parse({
@@ -447,7 +479,9 @@ export async function PUT(req: Request) {
 
     await guardResult.runAfterSuccess()
 
-    return withOperationHeader(NextResponse.json({ ok: true }), logEntry, input.id)
+    const response = await session.respond(200, { ok: true })
+    if (!response.ok) return response
+    return withOperationHeader(response, logEntry, input.id)
   } catch (err) {
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -461,10 +495,17 @@ export async function DELETE(req: Request) {
   try {
     const route = await buildRouteContext(req)
     await requireTaskAccess(route)
+    const interceptors = await runTimesheetInterceptors({
+      request: req,
+      method: 'DELETE',
+      scope: { container: route.ctx.container, ...route.scope },
+      query: readSearchParamsRecord(req.url),
+      body: await readJsonSafe<Record<string, unknown>>(req, {}),
+    })
+    if (!interceptors.ok) return interceptors.response
+    const { session } = interceptors
 
-    const url = new URL(req.url)
-    const raw = await readJsonSafe(req, {})
-    const rawId = url.searchParams.get('id') ?? (raw as { id?: unknown } | null)?.id
+    const rawId = session.searchParams.get('id') ?? session.body.id
     const id = z.string().uuid().parse(typeof rawId === 'string' ? rawId : undefined)
     await requireCommentOnTask(route, id)
 
@@ -479,7 +520,9 @@ export async function DELETE(req: Request) {
 
     await guardResult.runAfterSuccess()
 
-    return withOperationHeader(NextResponse.json({ ok: true }), logEntry, id)
+    const response = await session.respond(200, { ok: true })
+    if (!response.ok) return response
+    return withOperationHeader(response, logEntry, id)
   } catch (err) {
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

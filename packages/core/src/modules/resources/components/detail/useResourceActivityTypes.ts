@@ -1,5 +1,6 @@
 "use client"
 
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import * as React from 'react'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { DictionaryOptionsUnavailableError } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
@@ -9,7 +10,6 @@ import {
   type DictionaryEntryOption,
 } from './dictionaries'
 
-const DICTIONARIES_MODULE_ID = 'dictionaries'
 
 type Translate = (key: string, fallback?: string) => string
 
@@ -24,7 +24,7 @@ export type ResourceActivityTypes = {
 }
 
 export function useResourceActivityTypes(t: Translate): ResourceActivityTypes {
-  const dictionariesEnabled = useModuleEnabled(DICTIONARIES_MODULE_ID)
+  const dictionariesEnabled = useModuleEnabled('dictionaries')
   const [activityDictionaryId, setActivityDictionaryId] = React.useState<string | null>(null)
   const [activityTypeEntries, setActivityTypeEntries] = React.useState<DictionaryEntryOption[]>([])
 
@@ -61,7 +61,9 @@ export function useResourceActivityTypes(t: Translate): ResourceActivityTypes {
       setActivityTypeEntries([])
       return
     }
-    loadActivityOptions().catch(() => {})
+    void loadActivityOptions().catch((error) => {
+      reportTelemetryError(error, { module: 'resources', code: 'resources.activity_types_load_failed' })
+    })
   }, [dictionariesEnabled, loadActivityOptions])
 
   return {

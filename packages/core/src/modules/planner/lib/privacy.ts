@@ -84,6 +84,7 @@ export async function deletePlannerRulesForMember(
       subjectType: 'member',
       subjectId: teamMemberId,
       tenantId: scope.tenantId,
+      ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
     })
   }
 

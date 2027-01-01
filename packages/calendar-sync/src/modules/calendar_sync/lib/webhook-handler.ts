@@ -7,11 +7,12 @@ import { CommunicationChannel } from '@open-mercato/core/modules/communication_c
 import { CalendarConnection } from '../data/entities'
 import { isCalendarOwnerActive } from './channel-reader'
 import { getCalendarProviderAdapter } from './provider/registry'
-import type { CalendarProviderAdapter } from './provider/types'
+import type { CalendarNotificationResult, CalendarProviderAdapter } from './provider/types'
 import { enqueueInboundSync } from './queues'
 
 const logger = createLogger('calendar_sync').child({ component: 'webhook' })
 
+const MAX_NOTIFICATION_ITEMS = 100
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export type WebhookHandlerDeps = {
@@ -59,7 +60,7 @@ function extractStoredTokenHash(channelState: Record<string, unknown> | null | u
 }
 
 function extractBaseChannelId(rawChannelId: string): string {
-  // Google watch ids use `<communication_channel_id>.<random>`
+  // Providers may qualify watch ids as `<communication_channel_id>.<random>`
   const dot = rawChannelId.indexOf('.')
   return dot > 0 ? rawChannelId.slice(0, dot) : rawChannelId
 }
@@ -101,11 +102,13 @@ export async function handleCalendarWebhookRequest(
   }
 
   const url = new URL(req.url)
-  const parsed = adapter.parseNotification({
-    headers: req.headers,
-    body: rawBody,
-    query: url.searchParams,
-  })
+  let parsed: CalendarNotificationResult
+  try {
+    parsed = adapter.parseNotification({ headers: req.headers, body: rawBody, query: url.searchParams })
+  } catch {
+    // Invalid provider input is a client error. Never log the body or token.
+    return new Response(null, { status: 400 })
+  }
 
   if (parsed.kind === 'validation') {
     // Always enforce text/plain; charset=utf-8 and nosniff regardless of adapter contentType
@@ -126,66 +129,44 @@ export async function handleCalendarWebhookRequest(
   }
 
   // parsed.kind === 'changes' -> verify each item against stored channel push state & return uniform 202
+  if (parsed.items.length > MAX_NOTIFICATION_ITEMS) return new Response(null, { status: 413 })
   const enqueueFn = deps.enqueueInbound ?? enqueueInboundSync
   const em = deps.em.fork()
-
-  let acceptedCount = 0
-  let droppedCount = 0
-
+  const byChannel = new Map<string, typeof parsed.items>()
   for (const item of parsed.items) {
-    const channelId = extractBaseChannelId(item.channelId)
-    if (!channelId || !UUID_REGEX.test(channelId) || !item.token) {
-      droppedCount += 1
-      continue
-    }
-
-    // Lookup channel by id + providerKey (scope derives solely from stored connection/channel)
-    const channel = await em.findOne(CommunicationChannel, {
-      id: channelId,
-      providerKey,
-      deletedAt: null,
-    })
-    if (!channel || !channel.isActive || channel.status !== 'connected') {
-      droppedCount += 1
-      continue
-    }
-
-    const storedHash = extractStoredTokenHash(
-      channel.channelState as Record<string, unknown> | null | undefined,
-    )
-    if (!storedHash || !constantTimeTokenMatchesHash(item.token, storedHash)) {
-      droppedCount += 1
-      continue
-    }
-
-    const connection = await em.findOne(CalendarConnection, {
-      channelId: channel.id,
-      tenantId: channel.tenantId,
-      providerKey,
-      status: 'active',
-      deletedAt: null,
-    })
-    if (!connection) {
-      droppedCount += 1
-      continue
-    }
-    if (connection.userId && !(await isCalendarOwnerActive(em, connection.userId, connection.tenantId))) {
-      droppedCount += 1
-      continue
-    }
-
-    await enqueueFn({
-      connectionId: connection.id,
-      tenantId: connection.tenantId,
-    })
-    acceptedCount += 1
+    if (typeof item?.channelId !== 'string' || typeof item.token !== 'string' || !item.token) continue
+    const id = extractBaseChannelId(item.channelId).toLowerCase()
+    if (!UUID_REGEX.test(id)) continue
+    const items = byChannel.get(id) ?? []
+    items.push(item)
+    byChannel.set(id, items)
   }
 
-  if (droppedCount > 0) {
+  // Fetch each channel once. The request supplies no trusted tenant or organization.
+  const channels = byChannel.size ? await em.find(CommunicationChannel, {
+    id: { $in: [...byChannel.keys()] }, providerKey, deletedAt: null,
+  }) : []
+  const verified = channels.filter((channel) => {
+    if (!channel.isActive || channel.status !== 'connected') return false
+    const state = channel.channelState as Record<string, unknown> | null
+    const hash = extractStoredTokenHash(state)
+    if (!hash) return false
+    return byChannel.get(channel.id)?.some((item) =>
+      (state?.watchChannelId == null || state.watchChannelId === item.channelId)
+      && constantTimeTokenMatchesHash(item.token, hash),
+    )
+  })
+  const connections = verified.length ? await em.find(CalendarConnection, {
+    $or: verified.map(({ id: channelId, tenantId }) => ({ channelId, tenantId })),
+    providerKey, status: 'active', deletedAt: null,
+  }) : []
+  for (const connection of connections) {
+    if (connection.userId && !(await isCalendarOwnerActive(em, connection.userId, connection.tenantId))) continue
+    await enqueueFn({ connectionId: connection.id, tenantId: connection.tenantId })
+  }
+  if (verified.length < byChannel.size) {
     logger.debug('Dropped invalid or unknown calendar webhook items', {
-      providerKey,
-      acceptedCount,
-      droppedCount,
+      providerKey, acceptedCount: verified.length, droppedCount: byChannel.size - verified.length,
     })
   }
 

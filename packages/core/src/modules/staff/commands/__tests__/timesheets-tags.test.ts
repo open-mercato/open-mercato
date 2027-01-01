@@ -188,6 +188,7 @@ function makeHarness(
 
   const em: Record<string, jest.Mock> = {
     fork: jest.fn(),
+    transactional: jest.fn(async (run: (manager: unknown) => Promise<unknown>) => run(em)),
     find: jest.fn(async (cls: { name: string }, where: Record<string, unknown>) =>
       tableFor(tables, cls.name).filter((row) => matches(row, where)),
     ),
@@ -420,9 +421,21 @@ describe('staff.timesheets.tags.delete', () => {
     })
   }
 
+  it('preserves all assignments if any attached entry belongs to a closed report', async () => {
+    const command = await loadCommand('staff.timesheets.tags.delete')
+    const { em, tables } = harnessWithAssignments()
+    const { status, body } = await captureError(command.execute({ id: BACKEND_TAG_ID }, ctxFor(em)))
+    expect(status).toBe(409)
+    expect(body.lockedReportId).toBe(REPORT_ID)
+    expect(tables.entryTags).toHaveLength(2)
+    expect(tables.taskTags).toHaveLength(1)
+    expect(tables.tags[0].deletedAt).toBeNull()
+  })
+
   it('cascades to every assignment and reports how many it removed', async () => {
     const command = await loadCommand('staff.timesheets.tags.delete')
     const { em, tables } = harnessWithAssignments()
+    tables.entries[1].lockedReportId = null
 
     const result = await command.execute({ id: BACKEND_TAG_ID }, ctxFor(em))
 
@@ -447,6 +460,7 @@ describe('staff.timesheets.tags.delete', () => {
   it('restores the tag and its assignments on undo', async () => {
     const command = await loadCommand('staff.timesheets.tags.delete')
     const { em, tables } = harnessWithAssignments()
+    tables.entries[1].lockedReportId = null
     const snapshots = (await command.prepare?.({ id: BACKEND_TAG_ID }, ctxFor(em))) as Record<string, unknown>
     const result = await command.execute({ id: BACKEND_TAG_ID }, ctxFor(em))
     const logEntry = await command.buildLog?.({ result, snapshots, ctx: ctxFor(em), input: { id: BACKEND_TAG_ID } })
@@ -696,7 +710,7 @@ describe('staff.timesheets.tags.assign_entry', () => {
   it('refuses an entry outside the caller tenant with the generic 404', async () => {
     const command = await loadCommand('staff.timesheets.tags.assign_entry')
     const { em, tables } = makeHarness({
-      tags: [tag({ id: BACKEND_TAG_ID, slug: 'backend', tenantId: OTHER_TENANT_ID })],
+      tags: [tag({ id: BACKEND_TAG_ID, slug: 'backend' })],
       entries: [
         {
           id: ENTRY_ID,

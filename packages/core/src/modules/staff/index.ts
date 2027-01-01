@@ -7,7 +7,8 @@ export const metadata: ModuleInfo = {
   description: 'Teams, roles, and employee rosters.',
   author: 'Open Mercato Team',
   license: 'MIT',
-  requires: ['planner', 'resources', 'dictionaries'],
+  requires: ['entities'],
+  optionalRequires: ['attachments', 'currencies', 'dashboards', 'dictionaries', 'notifications', 'planner'],
   ejectable: true,
 }
 

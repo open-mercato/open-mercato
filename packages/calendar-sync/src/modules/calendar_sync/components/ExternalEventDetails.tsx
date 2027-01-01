@@ -1,5 +1,7 @@
 'use client'
 
+import { sanitizeExternalHttpUrl } from '../lib/external-url'
+
 import * as React from 'react'
 import Link from 'next/link'
 import { ExternalLink, Link2, MapPin, Plus, UserPlus, Users } from 'lucide-react'
@@ -248,8 +250,8 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
   if (loading) {
     return (
       <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
-        <Spinner className="size-3.5" />
-        <span>{t('calendar_sync.connections.loading', 'Loading calendar connections…')}</span>
+        <Spinner className="size-4" />
+        <span>{t('calendar_sync.events.loading', 'Loading calendar event…')}</span>
       </div>
     )
   }
@@ -265,13 +267,14 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
 
   const hasMatchedPerson = detail.attendees.some((a) => Boolean(a.personId))
 
+  const htmlLink = sanitizeExternalHttpUrl(detail.htmlLink)
   return (
     <div className="space-y-3 text-xs">
       {ConfirmDialogElement}
 
       {detail.location ? (
-        <div className="flex items-start gap-1.5 text-muted-foreground">
-          <MapPin className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+        <div className="flex items-start gap-2 text-muted-foreground">
+          <MapPin className="mt-1 size-4 shrink-0" aria-hidden />
           <span className="break-words">{detail.location}</span>
         </div>
       ) : null}
@@ -281,9 +284,9 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
       ) : null}
 
       {detail.attendees.length > 0 ? (
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 font-medium text-foreground">
-            <Users className="size-3.5" aria-hidden />
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 font-medium text-foreground">
+            <Users className="size-4" aria-hidden />
             <span>{t('calendar_sync.external.attendees', 'Attendees')}</span>
           </div>
           <ul className="space-y-1">
@@ -308,7 +311,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
                     type="button"
                     size="sm"
                     variant="ghost"
-                    className="h-6 px-1.5 text-xs"
+                    className="h-6 px-2 text-xs"
                     disabled={promoting}
                     onClick={() => void handleCreatePersonAndPromote(att)}
                   >
@@ -335,7 +338,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
                 disabled={promoting}
                 onClick={() => void runPromote()}
               >
-                <Plus className="size-3.5" aria-hidden />
+                <Plus className="size-4" aria-hidden />
                 {promoting
                   ? t('calendar_sync.external.addingToCrm', 'Adding to CRM…')
                   : t('calendar_sync.external.addToCrm', 'Add to CRM')}
@@ -348,27 +351,27 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
               disabled={promoting}
               onClick={() => setLinkOpen((v) => !v)}
             >
-              <Link2 className="size-3.5" aria-hidden />
+              <Link2 className="size-4" aria-hidden />
               {t('calendar_sync.external.linkCustomer', 'Link to existing customer')}
             </Button>
           </div>
 
           {linkOpen ? (
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t('calendar_sync.external.searchCustomerPlaceholder', 'Search people or companies…')}
                 className="h-8 text-xs"
               />
-              {searching ? <Spinner className="size-3.5" /> : null}
+              {searching ? <Spinner className="size-4" /> : null}
               {searchHits.length > 0 ? (
                 <ul className="max-h-36 overflow-y-auto rounded border border-border bg-background divide-y divide-border">
                   {searchHits.map((hit) => (
                     <li key={hit.id}>
                       <button
                         type="button"
-                        className="flex w-full items-center justify-between px-2 py-1.5 text-left hover:bg-muted"
+                        className="flex w-full items-center justify-between px-2 py-2 text-left hover:bg-muted"
                         disabled={promoting}
                         onClick={() => void runPromote({ entityId: hit.id })}
                       >
@@ -386,15 +389,15 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
         </div>
       ) : null}
 
-      {detail.htmlLink ? (
+      {htmlLink ? (
         <div>
           <a
-            href={detail.htmlLink}
+            href={htmlLink}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-primary hover:underline"
           >
-            <ExternalLink className="size-3.5" aria-hidden />
+            <ExternalLink className="size-4" aria-hidden />
             <span>{t('calendar_sync.external.openInProvider', 'Open in external calendar')}</span>
           </a>
         </div>

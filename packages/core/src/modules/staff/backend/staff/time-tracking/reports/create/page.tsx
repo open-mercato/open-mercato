@@ -229,7 +229,7 @@ export default function TimeTrackingReportCreatePage() {
   }, [customerId, labels.previewError, scopeVersion])
 
   const runPreview = React.useCallback(
-    async (projectIds: string[], signal: AbortSignal): Promise<ReportPreview | null> => {
+    async (projectIds: string[], signal: AbortSignal, selection = true): Promise<ReportPreview | null> => {
       if (projectIds.length === 0 || !isValidReportPeriod(period)) return null
       const call = await apiCall<Record<string, unknown>>(
         PREVIEW_API,
@@ -253,7 +253,7 @@ export default function TimeTrackingReportCreatePage() {
       if (!call.ok) {
         const currencyConflict = readCurrencyConflict(call.result)
         if (currencyConflict) {
-          setConflict(currencyConflict)
+          if (selection && !signal.aborted) setConflict(currencyConflict)
           return null
         }
         const message =
@@ -262,7 +262,7 @@ export default function TimeTrackingReportCreatePage() {
             : null) ?? labels.previewError
         throw new Error(message)
       }
-      setConflict(null)
+      if (selection && !signal.aborted) setConflict(null)
       return parseReportPreview(call.result)
     },
     [customerId, grouping, includeAlreadyReported, labels.previewError, nonbillableMode, period, showRates],
@@ -277,7 +277,7 @@ export default function TimeTrackingReportCreatePage() {
       return
     }
     const controller = new AbortController()
-    void runPreview(candidates.map((project) => project.id), controller.signal)
+    void runPreview(candidates.map((project) => project.id), controller.signal, false)
       .then((result) => {
         if (!controller.signal.aborted) setCandidatePreview(result)
       })
@@ -290,6 +290,8 @@ export default function TimeTrackingReportCreatePage() {
 
   React.useEffect(() => {
     if (selectedIds.length === 0) {
+      setConflict(null)
+      setPreviewLoading(false)
       setPreview(null)
       setPreviewError(null)
       return
@@ -611,7 +613,7 @@ export default function TimeTrackingReportCreatePage() {
                               isOffender && project.currencyCode ? project.currencyCode : null,
                             ]
                               .filter(Boolean)
-                              .join(' · ')}
+                              .join(', ')}
                           </span>
                         </div>
                         <span className="font-mono text-sm tabular-nums">
@@ -726,15 +728,17 @@ export default function TimeTrackingReportCreatePage() {
                   value={formatReportMinutes(preview?.totals.nonbillableMinutes ?? 0)}
                   mono
                 />
-                <Separator />
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium">
-                    {t('staff.time_tracking.reports.create.summaryTotal', 'To invoice')}
-                  </span>
-                  <span className="font-mono text-sm font-semibold tabular-nums">
-                    {previewLoading ? <Spinner className="size-4" /> : money(preview?.totals.totalAmount ?? null)}
-                  </span>
-                </div>
+                {canSeeMoney ? <>
+                  <Separator />
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-medium">
+                      {t('staff.time_tracking.reports.create.summaryTotal', 'To invoice')}
+                    </span>
+                    <span className="font-mono text-sm font-semibold tabular-nums">
+                      {previewLoading ? <Spinner className="size-4" /> : money(preview?.totals.totalAmount ?? null)}
+                    </span>
+                  </div>
+                </> : null}
               </CardContent>
             </Card>
 
@@ -785,7 +789,7 @@ export default function TimeTrackingReportCreatePage() {
                           <a className="underline" href={`${REPORTS_HREF}/${source.reportId}`}>
                             {source.reference ?? source.title ?? source.reportId}
                           </a>{' '}
-                          — {source.entryCount} · {formatReportMinutes(source.minutes)}
+                          — {source.entryCount}, {formatReportMinutes(source.minutes)}
                         </li>
                       ))}
                     </ul>

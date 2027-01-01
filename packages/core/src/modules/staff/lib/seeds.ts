@@ -6,7 +6,7 @@ import { CustomFieldEntityConfig, CustomFieldValue } from '@open-mercato/core/mo
 import { ensureCustomFieldDefinitions } from '@open-mercato/core/modules/entities/lib/field-definitions'
 import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
-import { isStaffOptionalPeerEnabled } from './optionalModules'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import {
   StaffTeam,
   StaffTeamMember,
@@ -518,7 +518,7 @@ export async function seedStaffActivityTypes(
   em: EntityManager,
   scope: StaffSeedScope,
 ) {
-  if (!isStaffOptionalPeerEnabled('dictionaries')) return
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('dictionaries')) return
   const dictionary = await ensureStaffDictionary(em, scope, {
     key: STAFF_ACTIVITY_TYPE_DICTIONARY_KEY,
     name: 'Staff activity types',
@@ -579,7 +579,7 @@ export async function seedStaffAddressTypes(
   em: EntityManager,
   scope: StaffSeedScope,
 ) {
-  if (!isStaffOptionalPeerEnabled('dictionaries')) return
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('dictionaries')) return
   const dictionary = await ensureStaffDictionary(em, scope, {
     key: STAFF_ADDRESS_TYPE_DICTIONARY_KEY,
     name: 'Staff address types',

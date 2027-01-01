@@ -202,7 +202,7 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
 }
 
 export const openApi = {
-  tags: ['Calendar Sync'],
+  tag: 'Calendar Sync',
   summary: 'List caller pending calendar setups and org-less connections',
   methods: {
     GET: {

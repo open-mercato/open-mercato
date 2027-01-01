@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 /**
  * Turning a computed report into the three deliverables of US-G4.
  *
@@ -15,7 +16,7 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { serializeExport, type PreparedExport } from '@open-mercato/shared/lib/crud/exporters'
 import { buildPdf, PDF_CONTENT_TYPE, type PdfLine } from './pdf'
-import { buildXlsx, XLSX_CONTENT_TYPE } from './xlsx'
+import { buildXlsx, buildXlsxAsync, XLSX_CONTENT_TYPE } from './xlsx'
 import { formatReportMinutes, type ReportGroup, type ReportLine } from './reportTotals'
 import type { ReportRow } from './reportRows'
 import {
@@ -140,7 +141,7 @@ function pdfLinesForLine(
   labels: ReportExportLabels,
   decimalPlaces: number,
 ): PdfLine[] {
-  const label = line.hasOverride ? `${line.label} (${labels.overrideBadge})` : line.label
+  const label = canSeeMoney && showRates && line.hasOverride ? `${line.label} (${labels.overrideBadge})` : line.label
   const cells = [
     { text: `${'    '.repeat(depth)}${label}`, x: COLUMN_LABEL_X, muted: depth > 0 },
     { text: formatReportMinutes(line.minutes), x: COLUMN_TIME_X, align: 'right' as const },
@@ -370,30 +371,51 @@ registerBuiltInReportExportFormat({
   },
 })
 
+function xlsxSheet(input: ReportExportInput) {
+  const table = buildReportTable(input)
+  const rows = [
+    table.columns.map((column) => column.header),
+    ...table.rows.map((row) =>
+      table.columns.map((column) => {
+        const value = row[column.field]
+        if (column.field === 'rate' || column.field === 'amount') return xlsxAmountCell(value)
+        return typeof value === 'number' ? value : value === null || value === undefined ? '' : String(value)
+      }),
+    ),
+  ]
+  return { name: exportBaseName(input), rows }
+}
+
+function xlsxFile(input: ReportExportInput, body: Buffer): SerializedReportExport {
+  return { body, contentType: XLSX_CONTENT_TYPE, filename: `${exportBaseName(input)}.xlsx` }
+}
+
 registerBuiltInReportExportFormat({
   id: 'xlsx',
   labelKey: 'staff.time_tracking.reports.export.format.xlsx',
   mimeType: XLSX_CONTENT_TYPE,
   extension: 'xlsx',
-  serialize: (input) => {
-    const table = buildReportTable(input)
-    const rows = [
-      table.columns.map((column) => column.header),
-      ...table.rows.map((row) =>
-        table.columns.map((column) => {
-          const value = row[column.field]
-          if (column.field === 'rate' || column.field === 'amount') return xlsxAmountCell(value)
-          return typeof value === 'number' ? value : value === null || value === undefined ? '' : String(value)
-        }),
-      ),
-    ]
-    return {
-      body: buildXlsx({ name: exportBaseName(input).slice(0, 31), rows }),
-      contentType: XLSX_CONTENT_TYPE,
-      filename: `${exportBaseName(input)}.xlsx`,
-    }
-  },
+  serialize: input => xlsxFile(input, buildXlsx(xlsxSheet(input))),
+  serializeAsync: async input => xlsxFile(input, await buildXlsxAsync(xlsxSheet(input))),
 })
+
+function reportSerializationFailure(format: string, err: unknown): never {
+  logger.error('a report export format failed to serialize', { format, err })
+  getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.report_serialization_failed' })
+  throw new Error(`[internal] report export format ${format} failed to serialize`)
+}
+
+export async function serializeReportExportAsync(
+  format: ReportExportFormat, input: ReportExportInput,
+): Promise<SerializedReportExport> {
+  const definition = getReportExportFormat(format)
+  if (!definition?.serializeAsync) return serializeReportExport(format, input)
+  try {
+    return await definition.serializeAsync(input)
+  } catch (error) {
+    return reportSerializationFailure(definition.id, error)
+  }
+}
 
 /**
  * A contributed `serialize` is the one strategy whose failure cannot be absorbed:
@@ -414,7 +436,6 @@ export function serializeReportExport(
   try {
     return definition.serialize(input)
   } catch (err) {
-    logger.error('a report export format failed to serialize', { format: definition.id, err })
-    throw new Error(`[internal] report export format ${definition.id} failed to serialize`)
+    return reportSerializationFailure(definition.id, err)
   }
 }

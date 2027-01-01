@@ -1,5 +1,7 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+
 import * as React from 'react'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
@@ -9,7 +11,8 @@ import type { SortingState } from '@tanstack/react-table'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
-import { Badge } from '@open-mercato/ui/primitives/badge'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { leaveStatusBadgeVariant } from '../../../lib/leaveRequestHelpers'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -38,6 +41,7 @@ type LeaveRequestsResponse = {
 
 export default function StaffLeaveRequestsPage() {
   const t = useT()
+  const plannerEnabled = useModuleEnabled('planner') !== false
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const [rows, setRows] = React.useState<LeaveRequestRow[]>([])
@@ -47,6 +51,7 @@ export default function StaffLeaveRequestsPage() {
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [search, setSearch] = useUrlSearchState()
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'startDate', desc: true }])
 
   const labels = React.useMemo(() => ({
@@ -87,16 +92,17 @@ export default function StaffLeaveRequestsPage() {
       header: labels.table.status,
       meta: { priority: 3 },
       cell: ({ row }) => (
-        <Badge variant={resolveStatusVariant(row.original.status)}>
+        <StatusBadge variant={leaveStatusBadgeVariant(row.original.status)}>
           {t(`staff.leaveRequests.status.${row.original.status}`, row.original.status)}
-        </Badge>
+        </StatusBadge>
       ),
     },
     {
       accessorKey: 'reason',
+      enableSorting: false,
       header: labels.table.reason,
       meta: { priority: 4, truncate: true, maxWidth: '240px' },
-      cell: ({ row }) => (row.original.reason ? localizeUnavailabilityReasonLabel(t, row.original.reason) : '-'),
+      cell: ({ row }) => (row.original.reason ? (plannerEnabled ? localizeUnavailabilityReasonLabel(t, row.original.reason) : row.original.reason) : '-'),
     },
     {
       accessorKey: 'updatedAt',
@@ -104,10 +110,11 @@ export default function StaffLeaveRequestsPage() {
       meta: { priority: 5 },
       cell: ({ row }) => formatDateLabel(row.original.updatedAt),
     },
-  ], [labels, t])
+  ], [labels, plannerEnabled, t])
 
   const loadRows = React.useCallback(async () => {
     setIsLoading(true)
+    setLoadError(null)
     try {
       const params = new URLSearchParams({
         page: String(page),
@@ -130,6 +137,7 @@ export default function StaffLeaveRequestsPage() {
       setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
       setTotalIsCapped(payload?.totalIsCapped === true)
     } catch {
+      setLoadError(labels.errors.load)
       setRows([])
       setTotal(0)
       setTotalPages(1)
@@ -145,7 +153,7 @@ export default function StaffLeaveRequestsPage() {
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value)
     setPage(1)
-  }, [])
+  }, [setSearch])
 
   return (
     <Page>
@@ -156,6 +164,7 @@ export default function StaffLeaveRequestsPage() {
           data={rows}
           columns={columns}
           isLoading={isLoading}
+          error={loadError}
           searchValue={search}
           onSearchChange={handleSearchChange}
           searchPlaceholder={labels.table.search}
@@ -234,10 +243,4 @@ function mapLeaveRequest(item: Record<string, unknown>): LeaveRequestRow {
     reason,
     updatedAt,
   }, item)
-}
-
-function resolveStatusVariant(status: 'pending' | 'approved' | 'rejected') {
-  if (status === 'approved') return 'default'
-  if (status === 'rejected') return 'destructive'
-  return 'secondary'
 }

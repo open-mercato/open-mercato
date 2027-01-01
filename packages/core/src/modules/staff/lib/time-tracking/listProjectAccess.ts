@@ -18,7 +18,7 @@ type ListAccessCtx = Pick<CrudCtx, 'container' | 'auth' | 'selectedOrganizationI
 /** One access decision per request, shared by every filter that needs it. */
 const accessByRequest = new WeakMap<Request, Promise<ProjectAccess>>()
 
-async function resolveAssignmentGraceDays(container: ContainerLike, tenantId: string): Promise<number | null> {
+export async function resolveAssignmentGraceDays(container: ContainerLike, tenantId: string): Promise<number | null> {
   try {
     const configService = container.resolve('moduleConfigService') as ModuleConfigService
     const settings = await readTimeTrackingSettings(configService, { tenantId })

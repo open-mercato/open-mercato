@@ -8,6 +8,7 @@
 import type { AwilixContainer } from 'awilix'
 
 const mockFindOneWithDecryption = jest.fn()
+const mockReadCustomerReferences = jest.fn()
 const mockEmitCrudSideEffects = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => {
@@ -53,6 +54,7 @@ type CreateCall = { cls: unknown; data: Record<string, unknown> }
 function makeEm(createCalls: CreateCall[] = []) {
   const em: Record<string, jest.Mock> = {
     fork: jest.fn(),
+    transactional: jest.fn(async (run: (manager: unknown) => Promise<unknown>) => run(em)),
     create: jest.fn((cls: unknown, data: Record<string, unknown>) => {
       createCalls.push({ cls, data })
       return { id: PROJECT_ID, ...data }
@@ -75,6 +77,8 @@ function createCtx(em: unknown) {
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
+        if (name === 'core.customerDisplayReferences') return mockReadCustomerReferences
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         if (name === 'dataEngine') return null
         return null
       },
@@ -100,17 +104,15 @@ const CUSTOMERS: Record<string, Record<string, unknown>> = {
   },
 }
 
-type CustomerLookup = { where: Record<string, unknown>; scope: Record<string, unknown> }
+type CustomerLookup = { ids: string[]; scope: Record<string, unknown> }
 
 function stubLookups(project: Record<string, unknown> | null): CustomerLookup[] {
   const customerLookups: CustomerLookup[] = []
-  mockFindOneWithDecryption.mockImplementation(
-    async (_em: unknown, entity: unknown, where: Record<string, unknown>, _options: unknown, scope: Record<string, unknown>) => {
-      const entityName = typeof entity === 'function' ? entity.name : String(entity)
-      if (entityName !== 'CustomerEntity') return project
-      customerLookups.push({ where, scope })
-      const id = typeof where.id === 'string' ? where.id : ''
-      return CUSTOMERS[id] ?? null
+  mockFindOneWithDecryption.mockResolvedValue(project)
+  mockReadCustomerReferences.mockImplementation(
+    async (_em: unknown, scope: Record<string, unknown>, { ids }: { ids: string[] }) => {
+      customerLookups.push({ ids, scope })
+      return ids.flatMap((id) => CUSTOMERS[id] ? [CUSTOMERS[id]] : [])
     },
   )
   return customerLookups
@@ -175,12 +177,7 @@ describe('staff.timesheets.time_projects customer snapshot denormalization', () 
     })
     // Reading the customer stays inside the caller's tenant and organization.
     expect(lookups).toHaveLength(1)
-    expect(lookups[0].where).toMatchObject({
-      id: CUSTOMER_ID,
-      tenantId: TENANT_ID,
-      organizationId: ORG_ID,
-      deletedAt: null,
-    })
+    expect(lookups[0].ids).toEqual([CUSTOMER_ID])
     expect(lookups[0].scope).toMatchObject({ tenantId: TENANT_ID, organizationId: ORG_ID })
   })
 

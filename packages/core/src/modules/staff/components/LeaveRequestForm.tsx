@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { LookupSelect, type LookupSelectItem } from '@open-mercato/ui/backend/inputs'
 import { DictionaryEntrySelect, type DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
@@ -48,6 +49,7 @@ export type LeaveRequestFormProps = {
   isLoading?: boolean
   loadingMessage?: string
   allowMemberSelect?: boolean
+  readOnly?: boolean
   memberLabel?: string | null
   extraActions?: React.ReactNode
 }
@@ -88,6 +90,8 @@ export function LeaveRequestForm(props: LeaveRequestFormProps) {
   } = props
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
+  const plannerEnabled = useModuleEnabled('planner') !== false
+  const dictionariesEnabled = useModuleEnabled('dictionaries') !== false && plannerEnabled
   const [memberOptions, setMemberOptions] = React.useState<LookupSelectItem[]>([])
   const [reasonEntriesById, setReasonEntriesById] = React.useState<Record<string, UnavailabilityReasonEntry>>({})
   const [canManageReasons, setCanManageReasons] = React.useState(false)
@@ -186,6 +190,11 @@ export function LeaveRequestForm(props: LeaveRequestFormProps) {
   React.useEffect(() => {
     let cancelled = false
     async function loadPermissions() {
+      if (!dictionariesEnabled) {
+        setCanManageReasons(false)
+        setCanViewReasons(false)
+        return
+      }
       try {
         const call = await apiCall<FeatureCheckResponse>('/api/auth/feature-check', {
           method: 'POST',
@@ -206,7 +215,7 @@ export function LeaveRequestForm(props: LeaveRequestFormProps) {
     }
     void loadPermissions()
     return () => { cancelled = true }
-  }, [scopeVersion])
+  }, [dictionariesEnabled, scopeVersion])
 
   React.useEffect(() => {
     const selected = typeof initialValues.memberId === 'string' ? initialValues.memberId : null
@@ -336,6 +345,8 @@ export function LeaveRequestForm(props: LeaveRequestFormProps) {
       submitLabel={submitLabel}
       backHref={backHref}
       cancelHref={cancelHref}
+      readOnly={props.readOnly}
+      readOnlyDisplay="readable"
       onSubmit={onSubmit}
       onDelete={onDelete}
       extraActions={extraActions}

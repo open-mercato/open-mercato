@@ -244,8 +244,11 @@ describe('POST /api/staff/timesheets/time-entries/bulk honours every field its s
     }))
     mockTrxFlush.mockResolvedValue(undefined)
     mockTrxFind.mockResolvedValue([])
-    mockUserHasAllFeatures.mockResolvedValue(true)
-    mockGetGrantedFeatures.mockResolvedValue(['staff.timesheets.manage_own', 'staff.timesheets.rates.view'])
+    const grantedFeatures = ['staff.timesheets.manage_own', 'staff.timesheets.rates.view']
+    mockUserHasAllFeatures.mockImplementation(
+      async (_userId, features) => Array.isArray(features) && features.every((feature) => grantedFeatures.includes(feature)),
+    )
+    mockGetGrantedFeatures.mockResolvedValue(grantedFeatures)
     wireEntityManagerFind()
   })
 

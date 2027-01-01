@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { taskIdListSchema } from '../../../lib/time-tracking/taskListAccess'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { staffTimeTagCrudEvents } from '../../../lib/crud'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -47,7 +48,7 @@ const listSchema = z
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(50),
     q: z.string().optional(),
-    ids: z.string().optional(),
+    ids: taskIdListSchema.optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
   })

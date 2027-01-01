@@ -1,3 +1,4 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges, requireId, normalizeAuthorUserId } from '@open-mercato/shared/lib/commands/helpers'
@@ -16,7 +17,7 @@ import {
 import { staffTeamMemberCommentCrudEvents } from '../lib/crud'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -25,6 +26,8 @@ import {
   requireAuthorUserInScope,
   requireTeamMember,
   scopedStaffSnapshotWhere,
+  scopeForDecryption,
+  staffSnapshotDecryptionScope,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
   type StaffSnapshotScope,
@@ -53,7 +56,7 @@ type CommentUndoPayload = {
 }
 
 async function loadCommentSnapshot(em: EntityManager, id: string, scope?: StaffSnapshotScope | null): Promise<CommentSnapshot | null> {
-  const comment = await em.findOne(StaffTeamMemberComment, scopedStaffSnapshotWhere(id, scope))
+  const comment = await findOneWithDecryption(em, StaffTeamMemberComment, scopedStaffSnapshotWhere(id, scope), undefined, staffSnapshotDecryptionScope(scope))
   if (!comment) return null
   return {
     id: comment.id,
@@ -156,10 +159,19 @@ const createCommentCommand: CommandHandler<
     const commentId = after?.id ?? logEntry?.resourceId ?? null
     if (!commentId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const existing = await em.findOne(StaffTeamMemberComment, scopedStaffSnapshotWhere(commentId, staffSnapshotScopeFromSnapshot(after)))
+    const scope = staffSnapshotScopeFromSnapshot(after) ?? staffSnapshotScopeFromContext(ctx)
+    const existing = await findOneWithDecryption(em, StaffTeamMemberComment, scopedStaffSnapshotWhere(commentId, scope), undefined, staffSnapshotDecryptionScope(scope))
     if (existing) {
       em.remove(existing)
       await em.flush()
+      await emitCrudUndoSideEffects({
+        dataEngine: ctx.container.resolve<DataEngine>('dataEngine'),
+        action: 'deleted',
+        entity: existing,
+        identifiers: { id: existing.id, tenantId: existing.tenantId, organizationId: existing.organizationId },
+        events: staffTeamMemberCommentCrudEvents,
+        indexer: commentCrudIndexer,
+      })
     }
   },
   redo: makeCreateRedo<
@@ -204,11 +216,8 @@ const updateCommentCommand: CommandHandler<StaffTeamMemberCommentUpdateInput, { 
   async execute(rawInput, ctx) {
     const parsed = staffTeamMemberCommentUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
-    const comment = await em.findOne(
-      StaffTeamMemberComment,
-      applyScopeToWhere<StaffTeamMemberComment>({ id: parsed.id }, scope),
-    )
+    const scope = await resolveCommandActorScope(ctx)
+    const comment = await findOneWithDecryption(em, StaffTeamMemberComment, applyScopeToWhere<StaffTeamMemberComment>({ id: parsed.id }, scope), undefined, scopeForDecryption(scope))
     if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
     ensureTenantScope(ctx, comment.tenantId)
     ensureOrganizationScope(ctx, comment.organizationId)
@@ -291,7 +300,7 @@ const updateCommentCommand: CommandHandler<StaffTeamMemberCommentUpdateInput, { 
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshotScope = staffSnapshotScopeFromSnapshot(before)
-    let comment = await em.findOne(StaffTeamMemberComment, scopedStaffSnapshotWhere(before.id, snapshotScope))
+    let comment = await findOneWithDecryption(em, StaffTeamMemberComment, scopedStaffSnapshotWhere(before.id, snapshotScope), undefined, staffSnapshotDecryptionScope(snapshotScope))
     const member = await requireTeamMember(
       em,
       before.memberId,
@@ -350,11 +359,8 @@ const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; que
     async execute(input, ctx) {
       const id = requireId(input, 'Comment id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const scope = commandActorScope(ctx)
-      const comment = await em.findOne(
-        StaffTeamMemberComment,
-        applyScopeToWhere<StaffTeamMemberComment>({ id }, scope),
-      )
+      const scope = await resolveCommandActorScope(ctx)
+      const comment = await findOneWithDecryption(em, StaffTeamMemberComment, applyScopeToWhere<StaffTeamMemberComment>({ id }, scope), undefined, scopeForDecryption(scope))
       if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
       ensureTenantScope(ctx, comment.tenantId)
       ensureOrganizationScope(ctx, comment.organizationId)
@@ -407,7 +413,7 @@ const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; que
         before.memberId,
         explicitStaffCommandScope(before.tenantId, before.organizationId),
       )
-      let comment = await em.findOne(StaffTeamMemberComment, scopedStaffSnapshotWhere(before.id, snapshotScope))
+      let comment = await findOneWithDecryption(em, StaffTeamMemberComment, scopedStaffSnapshotWhere(before.id, snapshotScope), undefined, staffSnapshotDecryptionScope(snapshotScope))
       if (!comment) {
         comment = em.create(StaffTeamMemberComment, {
           id: before.id,

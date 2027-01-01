@@ -5,6 +5,7 @@ import { Client } from 'pg'
 import type { StartedTestContainer } from 'testcontainers'
 import { Migration20260809183926_staff } from '../Migration20260809183926_staff'
 import { Migration20260826193000_staff_segment_orphan_backfill } from '../Migration20260826193000_staff_segment_orphan_backfill'
+import { Migration20261226160500_staff_personal_data_encryption } from '../Migration20261226160500_staff_personal_data_encryption'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -13,7 +14,7 @@ const DATABASE_USER = 'staff_migration'
 const DATABASE_PASSWORD = 'staff_migration'
 const PREFERENCE_INDEX = 'staff_timesheet_preferences_unique_idx'
 
-type MigrationClass = { prototype: { up(): Promise<void>; down(): Promise<void> } }
+type MigrationClass = { prototype: { up(): Promise<void> | void; down(): Promise<void> | void } }
 
 type SegmentRow = {
   id: string
@@ -23,7 +24,7 @@ type SegmentRow = {
   deleted_at: Date | null
 }
 
-describeWithPostgres('staff timer-correctness migrations against PostgreSQL', () => {
+describeWithPostgres('staff migrations against PostgreSQL', () => {
   let postgres: StartedTestContainer | undefined
   let client: Client | undefined
   let schema: string
@@ -88,6 +89,41 @@ describeWithPostgres('staff timer-correctness migrations against PostgreSQL', ()
       await postgres?.stop()
     }
   }, 30_000)
+
+  it('retains protected coordinates and custom rules on rollback and reapplication', async () => {
+    const tenantId = randomUUID()
+    const addressId = randomUUID()
+    const addressEntity = 'staff:staff_team_member_address'
+    const customRule = { field: 'name', hashField: 'custom_name_hash' }
+    const migration = Migration20261226160500_staff_personal_data_encryption
+    await database().query('create table staff_team_member_addresses (id uuid primary key)')
+    await database().query('insert into staff_team_member_addresses (id) values ($1)', [addressId])
+    await database().query(`create table encryption_maps (
+      id uuid, tenant_id uuid, organization_id uuid, entity_id text, fields_json jsonb,
+      is_active boolean, created_at timestamptz, updated_at timestamptz, deleted_at timestamptz
+    )`)
+    await database().query(
+      'insert into encryption_maps (tenant_id, entity_id, fields_json, is_active) values ($1, $2, $3::jsonb, true)',
+      [tenantId, addressEntity, JSON.stringify([customRule])],
+    )
+    await migrate(migration, 'up')
+    const address = () => database().query('select coordinates from staff_team_member_addresses where id = $1', [addressId])
+    expect((await address()).rows).toEqual([{ coordinates: null }])
+    const sealed = { protected: 'fixture' }
+    await database().query('update staff_team_member_addresses set coordinates = $1::jsonb where id = $2', [sealed, addressId])
+    const readMaps = async () => (await database().query(
+      'select entity_id, fields_json from encryption_maps where tenant_id = $1 order by entity_id', [tenantId],
+    )).rows
+    const initial = await readMaps()
+    expect(initial).toHaveLength(9)
+    expect(initial.find(row => row.entity_id === addressEntity)?.fields_json)
+      .toEqual(expect.arrayContaining([customRule, { field: 'coordinates' }]))
+    for (const direction of ['down', 'up'] as const) {
+      await migrate(migration, direction)
+      expect((await address()).rows).toEqual([{ coordinates: sealed }])
+      expect(await readMaps()).toEqual(initial)
+    }
+  })
 
   describe('Migration20260809183926_staff (timesheet preferences)', () => {
     const tenantId = randomUUID()

@@ -118,7 +118,7 @@ export function AddRowDropdown({
   const dropdown = open && position && typeof document !== 'undefined' ? createPortal(
     <div
       ref={dropdownRef}
-      className="fixed z-50 rounded-lg border bg-popover shadow-lg"
+      className="fixed z-dropdown rounded-lg border bg-popover shadow-lg"
       style={{ top: position.top, left: position.left, width: DROPDOWN_WIDTH }}
     >
       <div className="flex items-center border-b px-3">
@@ -127,6 +127,7 @@ export function AddRowDropdown({
           ref={searchInputRef}
           type="text"
           className="w-full px-3 py-2 text-sm bg-transparent outline-none placeholder:text-muted-foreground"
+          aria-label={t('staff.timesheets.my.addRow.searchPlaceholder', 'Search by project')}
           placeholder={t('staff.timesheets.my.addRow.searchPlaceholder', 'Search by project')}
           value={search}
           onChange={(event) => setSearch(event.target.value)}
@@ -176,6 +177,7 @@ export function AddRowDropdown({
           type="button"
           variant="ghost"
           className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground cursor-pointer px-3 py-2"
+          aria-expanded={open}
           onClick={handleToggle}
         >
           <Plus className="h-4 w-4" />

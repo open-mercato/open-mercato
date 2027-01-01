@@ -65,9 +65,9 @@ function makeLeaveRequest(startDate: string, endDate: string): LeaveRequestFixtu
 function createCtx() {
   const em = {
     fork: jest.fn().mockReturnThis(),
+    transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>) => run(em)),
     findOne: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
-    transactional: jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb(em)),
   }
   const ctx = {
     auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID, isSuperAdmin: false },

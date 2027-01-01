@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { searchReindexRequest } from '@open-mercato/shared/lib/search/reindexRequest'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/query_index/extension-points'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -455,14 +456,10 @@ export default function QueryIndexesTable() {
       try {
         await runMutation({
           operation: () =>
-            apiCallOrThrow('/api/search/embeddings/reindex', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                entityId,
-                purgeFirst: action === 'purge',
-              }),
-            }, { errorMessage }),
+            apiCallOrThrow(
+              ...searchReindexRequest({ backend: 'vector', entityId, purgeFirst: action === 'purge' }),
+              { errorMessage },
+            ),
           context: {
             formId: MUTATION_CONTEXT_ID,
             resourceKind: 'query_index.vector',
@@ -498,14 +495,10 @@ export default function QueryIndexesTable() {
       try {
         await runMutation({
           operation: () =>
-            apiCallOrThrow('/api/search/reindex', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                action: action === 'purge' ? 'clear' : 'reindex',
-                entityId,
-              }),
-            }, { errorMessage }),
+            apiCallOrThrow(
+              ...searchReindexRequest({ backend: 'fulltext', action: action === 'purge' ? 'clear' : 'reindex', entityId }),
+              { errorMessage },
+            ),
           context: {
             formId: MUTATION_CONTEXT_ID,
             resourceKind: 'query_index.fulltext',

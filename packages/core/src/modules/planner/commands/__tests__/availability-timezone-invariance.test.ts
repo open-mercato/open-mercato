@@ -73,6 +73,7 @@ const WEEKLY = 'planner.availability.weekly.replace'
 function makeEm() {
   const created: Record<string, unknown>[] = []
   const em: Record<string, unknown> = {
+    execute: jest.fn(async () => undefined),
     find: jest.fn(async () => []),
     findOne: jest.fn(async () => null),
     create: jest.fn((_cls: unknown, data: Record<string, unknown>) => {
@@ -123,6 +124,7 @@ function matchesWhere(row: StoredRule, where: Record<string, unknown>): boolean 
 function makeStoreEm(rows: StoredRule[]) {
   let sequence = 0
   const em: Record<string, unknown> = {
+    execute: jest.fn(async () => undefined),
     find: jest.fn(async (_cls: unknown, where: Record<string, unknown>) => rows.filter((row) => matchesWhere(row, where))),
     findOne: jest.fn(async (_cls: unknown, where: Record<string, unknown>) => rows.find((row) => matchesWhere(row, where)) ?? null),
     create: jest.fn((_cls: unknown, data: Record<string, unknown>) => {
@@ -147,7 +149,7 @@ function liveRules(rows: StoredRule[]): StoredRule[] {
 
 function makeCtx(em: unknown, headers: Record<string, string> = {}) {
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
-  container.register({ em: asValue(em) })
+  container.register({ em: asValue(em), dataEngine: asValue({ markOrmEntityChange: jest.fn() }) })
   return {
     container,
     auth: { tenantId: TENANT_ID, orgId: ORG_ID, sub: 'user-1' },

@@ -22,6 +22,8 @@ import {
   undoOk,
 } from '@open-mercato/core/helpers/integration/undoHarness'
 
+export const integrationMeta = { dependsOnModules: ['resources', 'audit_logs'] }
+
 /**
  * TC-RESO-012: a live resource never points at a deleted resource type.
  *

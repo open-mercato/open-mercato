@@ -1,5 +1,6 @@
 "use client"
 
+import { customerAssignmentFeatures } from '@open-mercato/core/helpers/customerReferences'
 import { pipelinesQueryOptions, pipelineStagesQueryOptions } from '../../../../components/pipelineQueries'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
@@ -442,8 +443,8 @@ export default function DealsKanbanPage(): React.ReactElement {
   const canManageInteractions = hasFeature(features, 'customers.interactions.manage')
   const canViewPeople = hasFeature(features, 'customers.people.view')
   const canViewCompanies = hasFeature(features, 'customers.companies.view')
-  const canViewAssignableStaff = hasFeature(features, 'customers.roles.view')
-    && (hasFeature(features, 'customers.roles.manage') || hasFeature(features, 'customers.activities.manage'))
+  const canViewAssignableStaff = hasFeature(features, customerAssignmentFeatures.viewRoles)
+    && (hasFeature(features, customerAssignmentFeatures.manageRoles) || hasFeature(features, customerAssignmentFeatures.manageActivities))
   const canChangeOwner = canManageDeals && canViewAssignableStaff
   // Resolved through the component registry so downstream apps can replace,
   // wrap, or props-transform the quick-add dialog without forking this page.

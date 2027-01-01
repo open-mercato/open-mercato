@@ -199,9 +199,18 @@ describe('reapplyRoundingWithProgress', () => {
     expect(world.progressService.completeJob).toHaveBeenCalled()
   })
 
+  it('does not execute the first batch after cancellation', async () => {
+    const world = makeWorld(rowsFor(1))
+    world.progressService.isCancellationRequested.mockResolvedValueOnce(true)
+    const summary = await reapplyRoundingWithProgress({ container: world.container, progressJobId: PROGRESS_JOB_ID, scope })
+    expect(summary.cancelled).toBe(true)
+    expect(world.commandBus.execute).not.toHaveBeenCalled()
+    expect(world.progressService.markCancelled).toHaveBeenCalled()
+  })
+
   it('stops between batches when cancellation is requested', async () => {
     const world = makeWorld(rowsFor(REAPPLY_ROUNDING_BATCH_SIZE + 5))
-    world.progressService.isCancellationRequested.mockResolvedValueOnce(true)
+    world.progressService.isCancellationRequested.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
 
     const summary = await reapplyRoundingWithProgress({
       container: world.container,

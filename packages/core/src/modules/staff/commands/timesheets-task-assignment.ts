@@ -26,7 +26,7 @@ import {
 } from './timesheets-tasks'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -100,7 +100,7 @@ function alreadyClaimed(translate: Translate): CrudHttpError {
 async function loadDoneStatusIds(em: EntityManager, task: StaffTimeTask): Promise<string[]> {
   const statuses = await em.find(
     StaffTimeTaskStatus,
-    { timeProjectId: task.timeProjectId, tenantId: task.tenantId, organizationId: task.organizationId, isDone: true },
+    { timeProjectId: task.timeProjectId, tenantId: task.tenantId, organizationId: task.organizationId, isDone: true, deletedAt: null },
     { fields: ['id'] },
   )
   return statuses.map((status) => status.id)
@@ -122,7 +122,7 @@ async function resolveActorStaffMemberId(em: EntityManager, ctx: CommandRuntimeC
 async function loadScopedTask(em: EntityManager, ctx: CommandRuntimeContext, id: string, translate: Translate): Promise<StaffTimeTask> {
   const task = await em.findOne(
     StaffTimeTask,
-    applyScopeToWhere<StaffTimeTask>({ id, deletedAt: null }, commandActorScope(ctx)),
+    applyScopeToWhere<StaffTimeTask>({ id, deletedAt: null }, await resolveCommandActorScope(ctx)),
   )
   if (!task) throw notFound(translate)
   ensureTenantScope(ctx, task.tenantId)

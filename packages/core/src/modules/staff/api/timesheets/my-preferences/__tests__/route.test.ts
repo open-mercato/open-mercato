@@ -149,7 +149,7 @@ describe('staff timesheets my-preferences route', () => {
       // The member is resolved from the session, never from the request.
       expect(mockLoadTimesheetPreference).toHaveBeenCalledWith(
         mockEm,
-        { tenantId: 'tenant-1', organizationId: 'org-1' },
+        { tenantId: 'tenant-1', organizationId: 'org-1', assignmentGraceDays: null },
         'member-1',
       )
     })
@@ -237,6 +237,8 @@ describe('staff timesheets my-preferences route', () => {
           requestMethod: 'PUT',
           mutationPayload: { lastProjectId: CLIENT_PROJECT_ID },
         }),
+        [],
+        expect.objectContaining({ selectedId: 'org-1', filterIds: ['org-1'], tenantId: 'tenant-1' }),
       )
       expect(mockSaveTimesheetPreference).not.toHaveBeenCalled()
       expect(mockRunStaffMutationGuardAfterSuccess).not.toHaveBeenCalled()
@@ -263,7 +265,7 @@ describe('staff timesheets my-preferences route', () => {
       expect(response.status).toBe(200)
       expect(mockSaveTimesheetPreference).toHaveBeenCalledWith(
         mockEm,
-        { tenantId: 'tenant-1', organizationId: 'org-1' },
+        { tenantId: 'tenant-1', organizationId: 'org-1', assignmentGraceDays: null },
         'member-1',
         GUARD_PROJECT_ID,
       )
@@ -271,7 +273,7 @@ describe('staff timesheets my-preferences route', () => {
       // unassigned project.
       expect(mockIsProjectAssignedToMember).toHaveBeenCalledWith(
         mockEm,
-        { tenantId: 'tenant-1', organizationId: 'org-1' },
+        { tenantId: 'tenant-1', organizationId: 'org-1', assignmentGraceDays: null },
         'member-1',
         GUARD_PROJECT_ID,
       )
@@ -420,7 +422,7 @@ describe('staff timesheets my-preferences route', () => {
       expect(mockIsProjectAssignedToMember).not.toHaveBeenCalled()
       expect(mockSaveTimesheetPreference).toHaveBeenCalledWith(
         mockEm,
-        { tenantId: 'tenant-1', organizationId: 'org-1' },
+        { tenantId: 'tenant-1', organizationId: 'org-1', assignmentGraceDays: null },
         'member-1',
         null,
       )

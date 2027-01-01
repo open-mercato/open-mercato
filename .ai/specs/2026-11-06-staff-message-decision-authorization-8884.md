@@ -30,6 +30,12 @@ ACL, including delegated restrictions. No data migration or credential rotation 
 required. Previously unauthorized finalized decisions are not retroactively undone;
 operators should audit them. No compatibility bypass or emergency waiver is proposed.
 
+The public decision schema and TypeScript input continue to accept the optional
+legacy decidedByUserId field. It is deprecated and ignored. Routes and commands
+strip it before a mutation, and the authenticated principal determines the
+recorded author. Clients should omit the deprecated field. No stored records
+require migration.
+
 ## Regression coverage
 
 - Command tests: deny ordinary recipients and forged payload/auth grant hints;

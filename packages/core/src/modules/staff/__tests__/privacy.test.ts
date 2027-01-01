@@ -5,6 +5,14 @@ import {
   StaffTeamMember,
   StaffTeamMemberAddress,
   StaffTimeEntry,
+  StaffTimeEntrySegment,
+  StaffTimeEntryTag,
+  StaffTimeProject,
+  StaffTimeProjectMember,
+  StaffTimeReport,
+  StaffTimeReportEntry,
+  StaffTimeReportEvent,
+  StaffTimeTask,
   StaffTimeTaskComment,
   StaffTimesheetPreference,
 } from '../data/entities'
@@ -43,6 +51,7 @@ describe('staff privacy', () => {
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
       addressLine1: '123 Main St',
+      addressLine2: 'Third floor', flatNumber: '22', latitude: 52.1, longitude: 21.1,
     })
     const pref = Object.assign(new StaffTimesheetPreference(), {
       id: '66666666-6666-4666-8666-666666666662',
@@ -68,14 +77,26 @@ describe('staff privacy', () => {
       staffMemberId: MEMBER_ID,
       date: new Date(),
       durationMinutes: 480,
+      notes: 'Personal notes',
     })
 
+    const pending = Object.assign(new StaffLeaveRequest(), leave, {
+      id: '66666666-6666-4666-8666-666666666668', status: 'pending', unavailabilityReasonValue: 'Private',
+    })
+    const authored = Object.assign(new StaffTimeTaskComment(), {
+      id: '66666666-6666-4666-8666-666666666669', authorUserId: USER_ID, body: 'Private comment', organizationId: ORG_ID,
+    })
     const em = {
       find: jest.fn(async (entity: unknown) => {
         if (entity === StaffTeamMember) return [member]
         if (entity === StaffTeamMemberAddress) return [address]
         if (entity === StaffTimesheetPreference) return [pref]
-        if (entity === StaffLeaveRequest) return [leave]
+        if (entity === StaffLeaveRequest) return [leave, pending]
+        if (entity === StaffTimeTaskComment) return [authored]
+        if (entity === StaffTimeReportEntry) return [{ id: 'report-entry', reportId: 'report' }]
+        if (entity === StaffTimeProjectMember || entity === StaffTimeEntryTag || entity === StaffTimeEntrySegment) return [{ id: 'row' }]
+        if (entity === StaffTimeReportEvent) return [{ id: 'event', reportId: 'report' }]
+        if (entity === StaffTimeReport) return [{ id: 'report', customerSnapshot: { name: 'Other customer' } }]
         if (entity === StaffTimeEntry) return [entry]
         return []
       }),
@@ -93,6 +114,16 @@ describe('staff privacy', () => {
     const exported = await handler.exportSubject(userRequest)
     expect(exported.related).toEqual([{ kind: 'staff:team_member', id: MEMBER_ID }])
 
+    const counts = await handler.countSubject!(userRequest)
+    expect(counts.sections).toContainEqual({ key: 'staff_time_report_events', records: 1 })
+    expect(exported.sections.map(section => section.key)).toEqual(expect.arrayContaining([
+      'staff_timesheet_preferences', 'staff_time_project_members', 'staff_time_entry_tags',
+      'staff_time_entry_segments', 'staff_time_report_entries', 'staff_time_report_events',
+      'staff_time_reports', 'staff_time_task_comments',
+    ]))
+    expect(JSON.stringify(exported)).toContain('Third floor')
+    expect(JSON.stringify(exported)).toContain('unavailabilityReasonValue')
+    expect(JSON.stringify(exported)).not.toContain('Other customer')
     const strictBlocked = await handler.eraseSubject!(userRequest, { dryRun: false, mode: 'hard_delete' })
     expect(strictBlocked.blockers).toEqual([
       expect.objectContaining({
@@ -109,13 +140,65 @@ describe('staff privacy', () => {
       fallbackToAnonymize: true,
     })
     expect(anonymized.blockers).toEqual([])
-    expect(anonymized.deleted).toBe(2) // address + pref
-    expect(anonymized.anonymized).toBe(1) // decided leave request notes
+    expect(anonymized.deleted).toBe(4) // address, preference, project membership, tag
+    expect(anonymized.anonymized).toBe(5)
+    expect(member).toMatchObject({ userId: null, displayName: '[redacted]', isActive: false })
+    expect(pending).toMatchObject({ note: null, decisionComment: null, unavailabilityReasonValue: null })
+    expect(entry.notes).toBeNull()
+    expect(authored).toMatchObject({ authorUserId: null, body: '' })
     expect(leave.note).toBeNull()
     expect(leave.decisionComment).toBeNull()
     expect(anonymized.retained.map((r) => r.table)).toEqual(
       expect.arrayContaining(['staff_team_members', 'staff_leave_requests', 'staff_time_entries']),
     )
+  })
+
+  it('finds a person by ID or email and scrubs only their scoped portal copies and customer snapshots', async () => {
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const personId = '77777777-7777-4777-8777-777777777779'
+    const subject = { kind: 'customers:person', id: personId }
+    const customer = { ...scope, customerId: personId, customerSnapshot: { kind: 'person', email: 'person@example.test' } }
+    const project = Object.assign(new StaffTimeProject(), customer, { id: 'project' })
+    const report = Object.assign(new StaffTimeReport(), customer, { id: 'report' })
+    const task = Object.assign(new StaffTimeTask(), {
+      ...scope, customerId: personId, id: 'task', source: 'portal', title: 'Edited internally', description: 'Private',
+    })
+    const ticket = Object.assign(new StaffSupportTicket(), {
+      ...scope, id: 'ticket', taskId: task.id, customerRequestSnapshot: { subject: 'Original request', body: 'Original body' },
+    })
+    const em = {
+      find: jest.fn(async (entity: unknown) => {
+        if (entity === StaffTimeProject) return [project]
+        if (entity === StaffTimeReport) return [report]
+        if (entity === StaffTimeTask) return [task]
+        if (entity === StaffSupportTicket) return [ticket]
+        return []
+      }),
+      flush: jest.fn(),
+    }
+    const handler = createStaffPrivacyHandler(em as never)
+    const lookup = { identifiers: [{ kind: 'person_id', value: personId }] }
+    expect(await handler.findSubjects(scope, lookup)).toContainEqual(subject)
+    expect(await handler.findSubjects(scope, { emails: ['Person@example.test'] })).toContainEqual(subject)
+    expect(em.find).toHaveBeenCalledWith(StaffTimeProject, expect.objectContaining(scope),
+      expect.objectContaining({ limit: 100, disableIdentityMap: true }))
+    expect(em.find).toHaveBeenCalledWith(StaffTimeTask,
+      expect.objectContaining({ ...scope, source: 'portal', customerId: { $in: [personId] } }), undefined)
+    const request = { subject, scope, lookup }
+    const exported = await handler.exportSubject(request)
+    expect(exported.sections.map(section => section.key)).toEqual(expect.arrayContaining([
+      'staff_time_projects', 'staff_time_reports', 'staff_time_tasks', 'staff_support_tickets',
+    ]))
+    expect(JSON.stringify(exported)).toContain('Original request')
+    expect(JSON.stringify(exported)).not.toContain('Edited internally')
+    const preview = await handler.eraseSubject!(request, { dryRun: true })
+    expect(preview.anonymized).toBe(4)
+    expect(task.title).toBe('Edited internally')
+    const result = await handler.eraseSubject!(request, { dryRun: false })
+    expect(result.anonymized).toBe(preview.anonymized)
+    expect(task).toMatchObject({ title: '[redacted]', description: null, customerId: null })
+    expect(report.customerSnapshot).toBeNull()
+    expect(project.customerSnapshot).toBeNull()
   })
 
   it('clears customer reporter and author copies on support tickets and task comments', async () => {

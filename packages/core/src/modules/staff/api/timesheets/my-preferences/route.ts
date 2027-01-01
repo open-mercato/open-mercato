@@ -1,9 +1,10 @@
+import { resolveAssignmentGraceDaysFromContainer } from '../../../lib/time-tracking/projectAssignment'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../lib/time-tracking/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -92,7 +93,7 @@ async function resolveRequestContext(req: Request) {
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+  const organizationId = resolveTimesheetOrganizationId(scope, auth) ?? null
   if (!tenantId || !organizationId) {
     throw new CrudHttpError(400, {
       error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
@@ -100,6 +101,7 @@ async function resolveRequestContext(req: Request) {
   }
 
   const em = (container.resolve('em') as EntityManager).fork()
+  if (auth.isApiKey || auth.sub?.startsWith('api_key:')) throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
   const staffMember = await resolveOwnStaffMember(em, auth.sub, tenantId, organizationId)
   if (!staffMember) {
     throw new CrudHttpError(403, {
@@ -107,7 +109,8 @@ async function resolveRequestContext(req: Request) {
     })
   }
 
-  return { container, auth, translate, em, staffMember, scope: { tenantId, organizationId } }
+  const assignmentGraceDays = await resolveAssignmentGraceDaysFromContainer(container, tenantId)
+  return { container, auth, translate, em, staffMember, organizationScope: scope, scope: { tenantId, organizationId, assignmentGraceDays } }
 }
 
 /**
@@ -158,7 +161,7 @@ export async function GET(req: Request) {
  */
 export async function PUT(req: Request) {
   try {
-    const { container, auth, translate, em, staffMember, scope } = await resolveRequestContext(req)
+    const { container, auth, translate, em, staffMember, scope, organizationScope } = await resolveRequestContext(req)
 
     const interceptors = await runTimesheetInterceptors({
       request: req,
@@ -209,6 +212,7 @@ export async function PUT(req: Request) {
         requestHeaders: req.headers,
         mutationPayload: parsed.data as unknown as Record<string, unknown>,
       },
+      [], organizationScope,
     )
     if (!guardResult.ok) {
       return NextResponse.json(

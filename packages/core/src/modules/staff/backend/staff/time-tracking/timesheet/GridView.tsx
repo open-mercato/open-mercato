@@ -53,6 +53,7 @@
  * above, and the batch's own gate is the closed-report lock.
  */
 
+import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell, TableFooter } from '@open-mercato/ui/primitives/table'
 import * as React from 'react'
 import { z } from 'zod'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
@@ -133,6 +134,7 @@ export type GridViewProps = {
   onRemoveProject: (project: TimesheetProjectRef) => void | Promise<void>
   onCreateProject: () => void
   onSaved: () => void | Promise<void>
+  onShowDay?: (date: string) => void
 }
 
 type GridRow = TimesheetLogTarget & {
@@ -177,7 +179,7 @@ export function buildGridRows(
   rowMode: GridRowMode,
   extraTaskKeys: ReadonlySet<string>,
 ): GridRow[] {
-  if (rowMode === 'projects') {
+  if (rowMode === 'projects' && !entries.some((entry) => entry.taskId)) {
     return projects.map((project) => ({
       key: buildTargetKey(project.id, null),
       timeProjectId: project.id,
@@ -198,7 +200,7 @@ export function buildGridRows(
     bucket.add(entry.taskId)
     usedTaskIds.set(entry.timeProjectId, bucket)
   }
-  for (const key of extraTaskKeys) {
+  for (const key of rowMode === 'tasks' ? extraTaskKeys : []) {
     const separator = key.indexOf(':')
     if (separator < 0) continue
     const projectId = key.slice(0, separator)
@@ -242,15 +244,12 @@ export function buildGridRows(
 
 export function buildGridCells(
   entries: readonly TimesheetEntry[],
-  rowMode: GridRowMode,
+  _rowMode: GridRowMode,
 ): Map<string, GridCell> {
   const cells = new Map<string, GridCell>()
   for (const entry of entries) {
     if (!entry.timeProjectId) continue
-    const rowKey =
-      rowMode === 'projects'
-        ? buildTargetKey(entry.timeProjectId, null)
-        : buildTargetKey(entry.timeProjectId, entry.taskId)
+    const rowKey = buildTargetKey(entry.timeProjectId, entry.taskId)
     const key = cellKey(rowKey, entry.date)
     const current = cells.get(key) ?? { minutes: 0, entryIds: [], lockedEntryIds: [], entryVersions: {} }
     current.minutes += Number.isFinite(entry.durationMinutes) ? entry.durationMinutes : 0
@@ -279,6 +278,7 @@ function DefaultGridView({
   onRemoveProject,
   onCreateProject,
   onSaved,
+  onShowDay,
 }: GridViewProps) {
   const t = useT()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -335,7 +335,7 @@ function DefaultGridView({
     (key: string) => {
       const cell = cells.get(key)
       if (!cell) return false
-      if (cell.lockedEntryIds.length > 0) return true
+      if (cell.entryIds.length > 1 || cell.lockedEntryIds.length > 0) return true
       return cell.entryIds.some((id) => extraLockedEntryIds[id])
     },
     [cells, extraLockedEntryIds],
@@ -529,6 +529,10 @@ function DefaultGridView({
     for (const cell of Object.values(dirty)) {
       const row = rowsByKey.get(cell.rowKey)
       if (!row) continue
+      if (isCellLocked(cellKey(row.key, cell.date))) {
+        flash(t('staff.time_tracking.timesheet.grid.openDay', 'Open the day in list view to edit individual entries.'), 'error')
+        return
+      }
       if (row.taskId) {
         taskChanges.push({ row, cell })
         continue
@@ -611,6 +615,7 @@ function DefaultGridView({
     dirty,
     hasChanges,
     invalidCount,
+    isCellLocked,
     mutationContext,
     onSaved,
     reportSaveFailure,
@@ -715,7 +720,7 @@ function DefaultGridView({
       ) : null}
 
       <div className="isolate overflow-x-auto rounded-lg border">
-        <table
+        <Table
           className={cn('w-full text-sm table-fixed', dense ? null : 'min-w-4xl')}
           aria-busy={isLoading || undefined}
         >
@@ -732,11 +737,11 @@ function DefaultGridView({
             ))}
             <col className={dense ? 'w-[56px] min-w-[56px]' : 'w-[72px]'} />
           </colgroup>
-          <thead>
-            <tr className="border-b bg-muted/50">
-              <th scope="col" className="sticky left-0 z-10 bg-muted px-3 py-2 text-left font-medium">
+          <TableHeader>
+            <TableRow className="border-b bg-muted/50">
+              <TableHead scope="col" className="sticky left-0 z-sticky bg-muted px-3 py-2 text-left font-medium">
                 {t('staff.timesheets.my.project', 'Project')}
-              </th>
+              </TableHead>
               {days.map((date) => {
                 const { weekday, dayOfMonth } = dayHeaderParts(date)
                 const weekend = isWeekendIso(date)
@@ -745,51 +750,51 @@ function DefaultGridView({
                 // the meaning now also travels as a title and an sr-only word.
                 const weekendLabel = t('staff.time_tracking.timesheet.grid.weekend', 'Weekend day')
                 return (
-                  <th
+                  <TableHead
                     scope="col"
                     key={date}
-                    title={weekend ? `${date} · ${weekendLabel}` : date}
+                    title={weekend ? `${date}, ${weekendLabel}` : date}
                     className={cn(
                       'relative py-2 text-center font-medium px-1',
                       weekend ? 'bg-muted/80 text-muted-foreground' : null,
                     )}
                   >
-                    <div className="text-xs uppercase text-muted-foreground">{weekday}</div>
+                    <div className="text-xs text-muted-foreground">{weekday}</div>
                     <div className="text-xs">{dayOfMonth}</div>
                     {weekend ? <span className="sr-only">{weekendLabel}</span> : null}
-                  </th>
+                  </TableHead>
                 )
               })}
-              <th scope="col" className="px-3 py-2 text-right font-medium">
+              <TableHead scope="col" className="px-3 py-2 text-right font-medium">
                 {t('staff.timesheets.my.total', 'Total')}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {isLoading
               ? Array.from({ length: SKELETON_ROW_COUNT }).map((_, index) => (
-                  <tr key={`grid-skeleton-${index}`} data-testid="grid-skeleton-row" className="border-b">
-                    <th scope="row" className="sticky left-0 z-10 bg-background px-3 py-1.5 text-left font-medium">
+                  <TableRow key={`grid-skeleton-${index}`} data-testid="grid-skeleton-row" className="border-b">
+                    <TableHead scope="row" className="sticky left-0 z-sticky bg-background px-3 py-1.5 text-left font-medium">
                       {index === 0 ? <span className="sr-only">{loadingLabel}</span> : null}
                       <span aria-hidden="true" className="block h-4 w-32 animate-pulse rounded bg-muted" />
-                    </th>
+                    </TableHead>
                     {days.map((date) => (
-                      <td key={date} className="px-0.5 py-0.5">
+                      <TableCell key={date} className="px-0.5 py-0.5">
                         <span
                           aria-hidden="true"
                           className={cn('mx-auto block h-6 animate-pulse rounded bg-muted', dense ? 'w-10' : 'w-16')}
                         />
-                      </td>
+                      </TableCell>
                     ))}
-                    <td className="px-3 py-1.5">
+                    <TableCell className="px-3 py-1.5">
                       <span aria-hidden="true" className="ml-auto block h-4 w-8 animate-pulse rounded bg-muted" />
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))
               : null}
             {!isLoading && rows.length === 0 ? (
-              <tr data-testid="grid-empty-row" className="border-b">
-                <td colSpan={days.length + 2} className="px-3 py-10 text-center">
+              <TableRow data-testid="grid-empty-row" className="border-b">
+                <TableCell colSpan={days.length + 2} className="px-3 py-10 text-center">
                   <p className="text-sm font-medium text-foreground">
                     {t('staff.time_tracking.timesheet.grid.empty.title', 'This grid has no rows yet')}
                   </p>
@@ -799,15 +804,15 @@ function DefaultGridView({
                       'Add a project row to start filling the grid.',
                     )}
                   </p>
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ) : null}
             {isLoading ? null : rows.map((row) => (
-              <tr key={row.key} className="group border-b hover:bg-muted/30">
-                <th
+              <TableRow key={row.key} className="group border-b hover:bg-muted/30">
+                <TableHead
                   scope="row"
                   className={cn(
-                    'sticky left-0 z-10 bg-background px-3 py-1.5 text-left font-medium text-foreground',
+                    'sticky left-0 z-sticky bg-background px-3 py-1.5 text-left font-medium text-foreground',
                     row.taskId ? 'pl-6' : null,
                   )}
                 >
@@ -866,7 +871,7 @@ function DefaultGridView({
                       </button>
                     ) : null}
                   </div>
-                </th>
+                </TableHead>
                 {days.map((date) => {
                   const key = cellKey(row.key, date)
                   const weekend = isWeekendIso(date)
@@ -876,7 +881,7 @@ function DefaultGridView({
                   const rejection = rejectedCells[key]
                   const isInvalid = Boolean(invalidCells[key]) || Boolean(rejection)
                   return (
-                    <td
+                    <TableCell
                       key={date}
                       className={cn(
                         'px-0.5 py-0.5',
@@ -894,6 +899,16 @@ function DefaultGridView({
                     >
                       {weekend && minutes === 0 ? (
                         <div className="rounded px-1 py-1 text-center text-xs text-muted-foreground/50">-</div>
+                      ) : (cells.get(key)?.entryIds.length ?? 0) > 1 ? (
+                        <button
+                          type="button"
+                          className="w-full rounded p-1 text-xs tabular-nums underline"
+                          title={t('staff.time_tracking.timesheet.grid.openDay', 'Open the day in list view to edit individual entries.')}
+                          onClick={() => onShowDay?.(date)}
+                          disabled={!onShowDay || hasChanges}
+                        >
+                          {formatTrimmedDecimalDuration(minutes) || '-'}
+                        </button>
                       ) : locked || !editable ? (
                         <div
                           className="flex items-center justify-center gap-1 rounded px-1 py-1 text-center text-xs tabular-nums text-muted-foreground"
@@ -920,7 +935,7 @@ function DefaultGridView({
                             handleCellChange(row, date, nextMinutes, state.status === 'invalid')
                           }
                           placeholder={t('staff.timesheets.my.durationPlaceholder', '0')}
-                          ariaLabel={`${targetLabel(row)} · ${date}`}
+                          ariaLabel={`${targetLabel(row)}, ${date}`}
                           className={cn('mx-auto', dense ? 'w-10' : 'w-16')}
                           inputClassName={cn(
                             'text-center px-1 tabular-nums',
@@ -929,17 +944,17 @@ function DefaultGridView({
                           )}
                         />
                       )}
-                    </td>
+                    </TableCell>
                   )
                 })}
-                <td className="px-3 py-1.5 text-right font-semibold text-xs tabular-nums">
+                <TableCell className="px-3 py-1.5 text-right font-semibold text-xs tabular-nums">
                   {formatTrimmedDecimalDuration(rowTotal(row.key)) || '0'}
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ))}
             {editable && !isLoading ? (
-              <tr className="border-b">
-                <td colSpan={days.length + 2} className="sticky left-0 bg-background px-1 py-0.5">
+              <TableRow className="border-b">
+                <TableCell colSpan={days.length + 2} className="sticky left-0 bg-background px-1 py-0.5">
                   <AddRowDropdown
                     assignedProjects={allAssignedProjects.map((project) => ({
                       id: project.id,
@@ -959,20 +974,20 @@ function DefaultGridView({
                     }}
                     onCreateProject={onCreateProject}
                   />
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ) : null}
-          </tbody>
-          <tfoot>
-            <tr className="border-t bg-muted/50 font-semibold">
-              <th scope="row" className="sticky left-0 z-10 bg-muted px-3 py-2 text-left">
+          </TableBody>
+          <TableFooter>
+            <TableRow className="border-t bg-muted/50 font-semibold">
+              <TableHead scope="row" className="sticky left-0 z-sticky bg-muted px-3 py-2 text-left">
                 {t('staff.timesheets.my.daily_total', 'Daily Total')}
-              </th>
+              </TableHead>
               {days.map((date) => {
                 const weekend = isWeekendIso(date)
                 const minutes = dayTotal(date)
                 return (
-                  <td
+                  <TableCell
                     key={date}
                     className={cn(
                       'py-2 text-center text-xs tabular-nums',
@@ -980,15 +995,15 @@ function DefaultGridView({
                     )}
                   >
                     {weekend && minutes === 0 ? '-' : formatTrimmedDecimalDuration(minutes) || '-'}
-                  </td>
+                  </TableCell>
                 )
               })}
-              <td className="px-3 py-2 text-right tabular-nums font-semibold">
+              <TableCell className="px-3 py-2 text-right tabular-nums font-semibold">
                 {formatTrimmedDecimalDuration(grandTotal) || '0'}
-              </td>
-            </tr>
-          </tfoot>
-        </table>
+              </TableCell>
+            </TableRow>
+          </TableFooter>
+        </Table>
       </div>
 
       {ConfirmDialogElement}
@@ -1013,6 +1028,7 @@ const gridViewPropsSchema: z.ZodType<GridViewProps> = z.object({
   onRemoveProject: callbackProp<(project: TimesheetProjectRef) => void | Promise<void>>(),
   onCreateProject: callbackProp<() => void>(),
   onSaved: callbackProp<() => void | Promise<void>>(),
+  onShowDay: callbackProp<(date: string) => void>().optional(),
 })
 
 registerComponent<GridViewProps>({

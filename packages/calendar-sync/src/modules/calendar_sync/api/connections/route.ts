@@ -110,7 +110,7 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       if (providerAvailable === undefined) {
         providerAvailable = await isCalendarProviderAvailable(container, conn.providerKey, {
           tenantId: auth.tenantId!,
-          organizationId: conn.organizationId ?? rbacOrganizationId ?? auth.orgId ?? null,
+          organizationId: conn.organizationId ?? rbacOrganizationId ?? null,
         })
         availabilityCache.set(availKey, providerAvailable)
       }
@@ -258,7 +258,7 @@ const connectionItemSchema = z.object({
 })
 
 export const openApi = {
-  tags: ['Calendar Sync'],
+  tag: 'Calendar Sync',
   summary: 'List and update the caller calendar sync connections',
   methods: {
     GET: {

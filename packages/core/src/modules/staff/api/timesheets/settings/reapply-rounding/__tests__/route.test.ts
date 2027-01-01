@@ -13,6 +13,7 @@ const progressJobId = '44444444-4444-4444-8444-444444444444'
 
 let candidateCount = 5
 const enqueue = jest.fn(async () => 'queued-1')
+const failJob = jest.fn(async () => undefined)
 const createJob = jest.fn(async () => ({ id: progressJobId }))
 const emitStaffEvent = jest.fn<Promise<void>, unknown[]>(async () => undefined)
 
@@ -35,7 +36,7 @@ let grantedFeatures: string[] = ['staff.timesheets.settings.manage']
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return { fork: () => ({}) }
-    if (name === 'progressService') return { createJob }
+    if (name === 'progressService') return { createJob, failJob }
     if (name === 'rbacService') return {
       getGrantedFeatures: async () => grantedFeatures,
       // Same grants, asked the way the code now asks — a test that grants a
@@ -92,6 +93,7 @@ describe('reapply rounding route', () => {
     candidateCount = 5
     enqueue.mockClear()
     createJob.mockClear()
+    failJob.mockClear()
     emitStaffEvent.mockClear()
     container.resolve.mockClear()
     registerMutationGuards([])
@@ -212,5 +214,8 @@ describe('reapply rounding route', () => {
 
     const response = await POST(request())
     expect(response.status).toBe(500)
+    expect(failJob).toHaveBeenCalledWith(progressJobId, { errorMessage: 'Failed to start the recalculation.' },
+      { tenantId, organizationId, userId })
+    expect(emitStaffEvent).not.toHaveBeenCalled()
   })
 })

@@ -1,7 +1,7 @@
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { PUT as updateConnection } from '../connections/route'
-import { PUT as updateEventLink } from '../interactions/[interactionId]/link/route'
+import { GET as getEventLink, PUT as updateEventLink } from '../interactions/[interactionId]/link/route'
 import { PUT as updateSettings } from '../settings/route'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -14,6 +14,8 @@ const otherId = '66666666-6666-4666-8666-666666666666'
 const mockExecute = jest.fn()
 const mockAfterSuccess = jest.fn()
 const mockDescribeForUser = jest.fn()
+const mockFind = jest.fn()
+let mockMissingCustomers = false
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => ({ sub: userId, tenantId, orgId: organizationId }),
@@ -34,9 +36,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (name: string) => {
-      if (name === 'em') return { fork: () => ({ findOne: async () => ({ id: connectionId }) }) }
+      if (name === 'em') return { fork: () => ({ findOne: async () => ({ id: connectionId }), find: mockFind }) }
       if (name === 'commandBus') return { execute: mockExecute }
-      if (name === 'customerInteractionAccess') return { describeForUser: mockDescribeForUser }
+      if (name === 'customerInteractionAccess') return mockMissingCustomers ? undefined : { describeForUser: mockDescribeForUser }
       return undefined
     },
   }),
@@ -173,4 +175,35 @@ it('binds event-link checks to the authorized path and retains explicit opt-outs
   } finally {
     registerMutationGuards([])
   }
+})
+
+it('fails closed on both link endpoints if customers is unavailable', async () => {
+  mockMissingCustomers = true
+  try {
+    const context = { params: { interactionId } }
+    expect((await getEventLink(request({}), context)).status).toBe(404)
+    expect((await updateEventLink(request({ interactionId, connectionId, pushEnabled: true }), context)).status).toBe(404)
+  } finally {
+    mockMissingCustomers = false
+  }
+})
+
+it('only serializes the viewing attendee link and hides unrelated primary details', async () => {
+  mockDescribeForUser.mockResolvedValue({ visible: true, baseKind: 'meeting' })
+  const other = {
+    id: 'foreign-link', isPrimary: true, isOrganizer: true, lastError: 'private-error',
+    connection: { id: otherId, userId: otherId }, intentUpdatedAt: new Date(),
+  }
+  const own = {
+    id: 'own-link', isPrimary: false, isOrganizer: false, connection: { id: connectionId, userId },
+    htmlLink: 'data:text/plain,not-a-calendar', intentUpdatedAt: new Date(),
+  }
+  mockFind.mockResolvedValueOnce([]).mockResolvedValueOnce([other, own])
+  const result = await (await getEventLink(request({}), { params: { interactionId } })).json()
+  expect(result).toMatchObject({ readOnly: true, link: { id: 'own-link', htmlLink: null } })
+  expect(JSON.stringify(result)).not.toContain(otherId)
+  mockFind.mockResolvedValueOnce([]).mockResolvedValueOnce([other])
+  expect(await (await getEventLink(request({}), { params: { interactionId } })).json()).toMatchObject({
+    readOnly: true, link: null,
+  })
 })

@@ -30,8 +30,8 @@ export async function resolveAvailabilityWriteAccess(
 ): Promise<AvailabilityWriteAccess> {
   const auth = ctx.auth
   const tenantId = auth?.tenantId ?? null
-  const organizationId = ctx.organizationId ?? ctx.selectedOrganizationId ?? auth?.orgId ?? null
-  if (!auth || !auth.sub || auth.isApiKey) {
+  const organizationId = ctx.organizationId ?? ctx.selectedOrganizationId ?? null
+  if (!auth?.sub || !tenantId || !organizationId) {
     return {
       canManageAll: false,
       canManageSelf: false,
@@ -56,6 +56,9 @@ export async function resolveAvailabilityWriteAccess(
       tenantId,
       organizationId,
     }
+  }
+  if (auth.isApiKey) {
+    return { canManageAll: false, canManageSelf: false, canManageUnavailability: false, memberId: null, tenantId, organizationId }
   }
   const [canManageSelf, canManageUnavailability] = await Promise.all([
     rbac.userHasAllFeatures(auth.sub, [SELF_MANAGE_FEATURE], { tenantId, organizationId }),

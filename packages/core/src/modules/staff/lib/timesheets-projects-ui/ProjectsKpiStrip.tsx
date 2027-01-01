@@ -1,6 +1,6 @@
 "use client"
 
-import * as React from 'react'
+import { KpiCard as DashboardKpiCard } from '@open-mercato/ui/backend/charts/KpiCard'
 import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react'
 
 type Delta = { current: number; previous: number; deltaPct: number | null }
@@ -44,12 +44,12 @@ type KpiLabels = {
 
 function DeltaBadge({ pct, labels }: { pct: number | null; labels: KpiLabels }) {
   if (pct === null) {
-    return <span className="text-[11px] text-muted-foreground/70">{labels.noPrevious}</span>
+    return <span className="text-xs text-muted-foreground/70">{labels.noPrevious}</span>
   }
   if (pct > 0) {
     return (
       <span
-        className="inline-flex items-center gap-0.5 text-[11px] font-medium text-emerald-600 tabular-nums"
+        className="inline-flex items-center gap-0.5 text-xs font-medium text-status-success-text tabular-nums"
         aria-label={labels.deltaUp(pct)}
       >
         <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
@@ -60,7 +60,7 @@ function DeltaBadge({ pct, labels }: { pct: number | null; labels: KpiLabels }) 
   if (pct < 0) {
     return (
       <span
-        className="inline-flex items-center gap-0.5 text-[11px] font-medium text-rose-600 tabular-nums"
+        className="inline-flex items-center gap-0.5 text-xs font-medium text-status-error-text tabular-nums"
         aria-label={labels.deltaDown(Math.abs(pct))}
       >
         <ArrowDownRight className="h-3 w-3" aria-hidden="true" />
@@ -70,7 +70,7 @@ function DeltaBadge({ pct, labels }: { pct: number | null; labels: KpiLabels }) 
   }
   return (
     <span
-      className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground/70"
+      className="inline-flex items-center gap-0.5 text-xs text-muted-foreground/70"
       aria-label={labels.deltaFlat}
     >
       <Minus className="h-3 w-3" aria-hidden="true" />
@@ -87,20 +87,19 @@ function KpiCard({
   labels,
 }: {
   label: string
-  value: React.ReactNode
+  value: number
   subtext?: string
   delta?: Delta
   labels: KpiLabels
 }) {
   return (
-    <div className="flex flex-col gap-1 rounded-lg border border-border bg-card p-4">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</p>
-        {delta ? <DeltaBadge pct={delta.deltaPct} labels={labels} /> : null}
-      </div>
-      <p className="text-2xl font-semibold tabular-nums text-foreground">{value}</p>
-      {subtext ? <p className="text-xs text-muted-foreground">{subtext}</p> : null}
-    </div>
+    <DashboardKpiCard
+      title={label}
+      value={value}
+      suffix={delta ? 'h' : undefined}
+      headerAction={delta ? <DeltaBadge pct={delta.deltaPct} labels={labels} /> : undefined}
+      footer={subtext ? <p className="text-xs text-muted-foreground">{subtext}</p> : undefined}
+    />
   )
 }
 
@@ -132,14 +131,14 @@ export function ProjectsKpiStrip({ kpis, labels, isLoading }: ProjectsKpiStripPr
         />
         <KpiCard
           label={labels.hoursWeek}
-          value={`${kpis.hoursWeek.current}h`}
+          value={kpis.hoursWeek.current}
           subtext={labels.hoursWeekSub}
           delta={kpis.hoursWeek}
           labels={labels}
         />
         <KpiCard
           label={labels.hoursMonth}
-          value={`${kpis.hoursMonth.current}h`}
+          value={kpis.hoursMonth.current}
           subtext={labels.hoursMonthSub}
           delta={kpis.hoursMonth}
           labels={labels}
@@ -170,13 +169,13 @@ export function ProjectsKpiStrip({ kpis, labels, isLoading }: ProjectsKpiStripPr
       />
       <KpiCard
         label={labels.myHoursWeek}
-        value={`${kpis.myHoursWeek.current}h`}
+        value={kpis.myHoursWeek.current}
         delta={kpis.myHoursWeek}
         labels={labels}
       />
       <KpiCard
         label={labels.myHoursMonth}
-        value={`${kpis.myHoursMonth.current}h`}
+        value={kpis.myHoursMonth.current}
         delta={kpis.myHoursMonth}
         labels={labels}
       />

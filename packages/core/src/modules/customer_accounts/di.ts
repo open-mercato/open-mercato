@@ -12,6 +12,7 @@ import {
   resolveCustomerSessionRetentionConfig,
 } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { CustomerTokenService } from '@open-mercato/core/modules/customer_accounts/services/customerTokenService'
+import { customerPortalAccessKey, type CustomerPortalAccess } from '@open-mercato/core/helpers/customerPortalAccess'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { CustomerInvitationService } from '@open-mercato/core/modules/customer_accounts/services/customerInvitationService'
 import { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
@@ -77,6 +78,17 @@ export function register(container: AppContainer) {
   container.register({ customerRbacService: asClass(CustomerRbacService).scoped() })
   container.register({ customerInvitationService: asClass(CustomerInvitationService).scoped() })
   container.register({
+    [customerPortalAccessKey]: asScopedService<CustomerPortalAccess>((scope) => async (request) => {
+      const { getCustomerAuthFromRequest, requireCustomerFeature } = await import('./lib/customerAuth')
+      const auth = await getCustomerAuthFromRequest(request)
+      if (!auth) return null
+      return {
+        auth,
+        requireFeatures: (features) => requireCustomerFeature(
+          auth, features, scope.resolve<CustomerRbacService>('customerRbacService'),
+        ),
+      }
+    }),
     customerAccountsPrivacyHandler: asScopedService((scope) => {
       const em = scope.resolve<EntityManager>('em')
       const customerUserService = scope.hasRegistration('customerUserService')

@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { normalizeDictionaryValue } from '@open-mercato/core/modules/dictionaries/lib/utils'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
-import { isStaffOptionalPeerEnabled } from '../optionalModules'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 
 export const SUPPORT_TICKET_CATEGORY_DICTIONARY_KEY = 'staff.support_ticket_category'
 
@@ -34,7 +34,7 @@ export async function findSupportCategoryDictionary(
   em: EntityManager,
   scope: SupportScope,
 ): Promise<Dictionary | null> {
-  if (!isStaffOptionalPeerEnabled('dictionaries')) return null
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('dictionaries')) return null
   return em.findOne(Dictionary, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
@@ -75,7 +75,7 @@ export async function findSupportTicketCategory(
  * dictionaries module is disabled.
  */
 export async function seedSupportTicketCategories(em: EntityManager, scope: SupportScope): Promise<boolean> {
-  if (!isStaffOptionalPeerEnabled('dictionaries')) return false
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('dictionaries')) return false
   const forked = em.fork()
   const existing = await forked.findOne(Dictionary, {
     tenantId: scope.tenantId,

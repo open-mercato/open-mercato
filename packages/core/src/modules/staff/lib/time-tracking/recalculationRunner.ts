@@ -14,6 +14,7 @@
  * places would write the failure twice.
  */
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ProgressService, ProgressServiceContext } from '../../../progress/lib/progressService'
@@ -71,6 +72,10 @@ export async function runTimeTrackingRecalculations(params: {
 
   try {
     for (const hook of hooks) {
+      if (progress && await progress.service.isCancellationRequested(progress.jobId, scope.tenantId, progressContext.organizationId)) {
+        summary.cancelled = true
+        break
+      }
       const hookSummary = await hook.run({
         container,
         scope,
@@ -108,6 +113,7 @@ export async function runTimeTrackingRecalculations(params: {
       if (hookSummary.cancelled) break
     }
   } catch (err) {
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.recalculation_failed' })
     logger.error('staff.timesheets recalculation failed', { progressJobId, ...summary, err })
     throw err
   }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type {
   CommandHandler,
   CommandReplayOperation,
@@ -18,14 +19,15 @@ import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { PlannerAvailabilityRule } from '@open-mercato/core/modules/planner/data/entities'
-import { zonedDayBounds } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
+import { warnOnUnresolvableTimeZone, zonedDayBounds } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
 import { StaffLeaveRequest, StaffTeamMember, type StaffLeaveRequestStatus } from '../data/entities'
 import {
   exceedsStaffLeaveRequestMaxDays,
   staffLeaveRequestCreateSchema,
   staffLeaveRequestDecisionSchema,
+  staffLeaveRequestDecisionWriteSchema,
   staffLeaveRequestUpdateSchema,
   type StaffLeaveRequestCreateInput,
   type StaffLeaveRequestDecisionInput,
@@ -33,7 +35,7 @@ import {
 } from '../data/validators'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -62,15 +64,21 @@ import { buildFeatureNotificationFromType, buildNotificationFromType } from '../
 import { notificationTypes } from '../notifications'
 import { staffLeaveRequestCrudEvents } from '../lib/crud'
 import { plannerAvailabilityRuleCrudEvents } from '../../planner/lib/crud'
-import { isStaffOptionalPeerEnabled } from '../lib/optionalModules'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+
+function canMirrorLeave(): boolean {
+  return !hasEnabledModulesRegistry() || isModuleEnabled('planner')
+}
 
 const leaveRequestCrudIndexer: CrudIndexerConfig<StaffLeaveRequest> = {
   entityType: E.staff.staff_leave_request,
 }
 
-function availabilityRuleCrudIndexer(): CrudIndexerConfig<PlannerAvailabilityRule> {
+function availabilityRuleCrudIndexer(): CrudIndexerConfig<PlannerAvailabilityRule> | undefined {
+  const entityType = E.planner?.planner_availability_rule
+  if (!entityType) return undefined
   return {
-    entityType: E.planner.planner_availability_rule,
+    entityType,
     cacheAliases: ['planner.availability'],
   }
 }
@@ -113,10 +121,9 @@ function resolveAuthUserId(ctx: { auth?: { sub?: string | null; isApiKey?: boole
   return parseUuidCandidate(ctx.auth.sub ?? null)
 }
 
-async function requireLeaveDecisionPermission(ctx: CommandRuntimeContext): Promise<void> {
+async function requireLeaveDecisionPermission(ctx: CommandRuntimeContext, organizationId: string): Promise<void> {
   const auth = ctx.auth
   const tenantId = auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? auth?.orgId ?? null
   if (auth?.sub && tenantId && organizationId) {
     const rbac = ctx.container.resolve<RbacService | null>('rbacService')
     if (rbac && await rbac.userHasAllFeatures(auth.sub, ['staff.leave_requests.manage'], { tenantId, organizationId })) {
@@ -222,8 +229,6 @@ function leaveRequestSeedFromSnapshot(snapshot: LeaveRequestSnapshot): Record<st
   }
 }
 
-const LEAVE_REQUEST_WRITE_LOCK = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
-
 function nextUpdatedAt(previous?: Date | null, now = new Date()): Date {
   const prevMs = previous instanceof Date ? previous.getTime() : NaN
   if (Number.isFinite(prevMs) && now.getTime() <= prevMs) {
@@ -236,13 +241,12 @@ async function requireLeaveRequest(
   em: EntityManager,
   id: string,
   scope: ReturnType<typeof explicitStaffCommandScope>,
-  options?: { lockMode?: LockMode; refresh?: boolean },
 ): Promise<StaffLeaveRequest> {
   const request = await findOneWithDecryption(
     em,
     StaffLeaveRequest,
     applyScopeToWhere<StaffLeaveRequest>({ id, deletedAt: null }, scope),
-    options,
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
     scopeForDecryption(scope),
   )
   if (request) return request
@@ -250,6 +254,47 @@ async function requireLeaveRequest(
   throw new CrudHttpError(404, {
     error: translate('staff.leaveRequests.errors.notFound', 'Leave request not found.'),
   })
+}
+
+async function mutatePendingLeave(
+  ctx: CommandRuntimeContext,
+  id: string,
+  action: 'update' | 'delete' | 'accept' | 'reject',
+  change: (request: StaffLeaveRequest, trx: EntityManager) => Promise<void> | void,
+): Promise<StaffLeaveRequest> {
+  const scope = await resolveCommandActorScope(ctx)
+  const decision = action === 'accept' || action === 'reject'
+  // Reject ordinary message recipients before loading business data whenever
+  // a target organization is known. All-org requests authorize the locked row.
+  if (decision && (!ctx.auth?.sub || !ctx.auth.tenantId || scope.organizationId)) {
+    await requireLeaveDecisionPermission(ctx, scope.organizationId ?? '')
+  }
+  const em = ctx.container.resolve<EntityManager>('em').fork()
+  return em.transactional(async (trx) => {
+    const request = await requireLeaveRequest(trx, id, scope)
+    ensureTenantScope(ctx, request.tenantId)
+    ensureOrganizationScope(ctx, request.organizationId)
+    if (decision && scope.organizationId !== request.organizationId) {
+      await requireLeaveDecisionPermission(ctx, request.organizationId)
+    }
+    await enforceCommandOptimisticLockWithGuards(ctx.container, {
+      resourceKind: 'staff.leave_request',
+      resourceId: request.id,
+      current: request.updatedAt,
+      request: ctx.request,
+    })
+    await ensurePendingStatus(request)
+    await change(request, trx)
+    request.updatedAt = nextUpdatedAt(request.updatedAt)
+    await trx.flush()
+    return request
+  })
+}
+
+async function loadUndoRequest(em: EntityManager, ctx: CommandRuntimeContext, snapshot: LeaveRequestSnapshot) {
+  const scope = commandInputScope(ctx, snapshot.tenantId, snapshot.organizationId)
+  return findOneWithDecryption(em, StaffLeaveRequest, applyScopeToWhere<StaffLeaveRequest>({ id: snapshot.id }, scope),
+    undefined, scopeForDecryption(scope))
 }
 
 async function ensurePendingStatus(request: StaffLeaveRequest): Promise<void> {
@@ -319,15 +364,12 @@ async function createUnavailabilityRules(params: {
   memberId: string
   timezone: string
   dates: string[]
-  note: string | null
-  reasonEntryId: string | null
-  reasonValue: string | null
 }): Promise<string[]> {
   const now = new Date()
   const createdIds: string[] = []
-  params.dates.forEach((date) => {
+  for (const date of params.dates) {
     const rrule = buildFullDayRrule(date, params.timezone)
-    if (!rrule) return
+    if (!rrule) return throwDateRangeError('staff.leaveRequests.errors.invalidDateRange', 'Invalid date range.')
     const ruleId = randomUUID()
     const rule = params.em.create(PlannerAvailabilityRule, {
       id: ruleId,
@@ -339,16 +381,17 @@ async function createUnavailabilityRules(params: {
       rrule,
       exdates: [],
       kind: 'unavailability',
-      note: params.note,
-      unavailabilityReasonEntryId: params.reasonEntryId,
-      unavailabilityReasonValue: params.reasonValue,
+      // Planner needs a busy interval only. Leave reasons and notes stay in HR.
+      note: null,
+      unavailabilityReasonEntryId: null,
+      unavailabilityReasonValue: null,
       createdAt: now,
       updatedAt: now,
       deletedAt: null,
     })
     params.em.persist(rule)
     createdIds.push(ruleId)
-  })
+  }
   return createdIds
 }
 
@@ -484,6 +527,7 @@ const createLeaveRequestCommand: CommandHandler<StaffLeaveRequestCreateInput, { 
   authorizeReplay: authorizeLeaveRequestReplay,
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestCreateSchema.parse(rawInput)
+    warnOnUnresolvableTimeZone(parsed.timezone, 'staff.leave-requests.create')
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const scope = commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
@@ -533,12 +577,13 @@ const createLeaveRequestCommand: CommandHandler<StaffLeaveRequestCreateInput, { 
 
     // Create notification for users who can approve/reject leave requests
     try {
-      const notificationService = resolveNotificationService(ctx.container)
+      const notificationService = !hasEnabledModulesRegistry() || isModuleEnabled('notifications')
+        ? resolveNotificationService(ctx.container) : null
       const typeDef = notificationTypes.find((type) => type.type === 'staff.leave_request.pending')
-      if (typeDef) {
+      if (typeDef && notificationService) {
         const memberName = member.displayName || 'Team member'
-        const startDateStr = request.startDate.toLocaleDateString()
-        const endDateStr = request.endDate.toLocaleDateString()
+        const startDateStr = formatDateKey(request.startDate)
+        const endDateStr = formatDateKey(request.endDate)
 
         const notificationInput = buildFeatureNotificationFromType(typeDef, {
           requiredFeature: 'staff.leave_requests.manage',
@@ -557,8 +602,8 @@ const createLeaveRequestCommand: CommandHandler<StaffLeaveRequestCreateInput, { 
           organizationId: request.organizationId,
         })
       }
-    } catch {
-      // Notification creation is non-critical, don't fail the command
+    } catch (error) {
+      reportTelemetryError(error, { module: 'staff', code: 'staff.leave_notification_failed' })
     }
 
     return { requestId: request.id }
@@ -592,7 +637,7 @@ const createLeaveRequestCommand: CommandHandler<StaffLeaveRequestCreateInput, { 
     const after = payload?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await em.findOne(StaffLeaveRequest, scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after)))
+    const request = await loadUndoRequest(em, ctx, after)
     if (!request || request.deletedAt) return
     await ensureUndoablePending(request)
     request.deletedAt = new Date()
@@ -643,37 +688,21 @@ const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { 
   },
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestUpdateSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
-
-    const request = await em.transactional(async (trx) => {
-      const lockedRequest = await requireLeaveRequest(trx, parsed.id, scope, LEAVE_REQUEST_WRITE_LOCK)
-      ensureTenantScope(ctx, lockedRequest.tenantId)
-      ensureOrganizationScope(ctx, lockedRequest.organizationId)
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: 'staff.leave_request',
-        resourceId: lockedRequest.id,
-        current: lockedRequest.updatedAt,
-        request: ctx.request,
-      })
-      await ensurePendingStatus(lockedRequest)
-
+    const request = await mutatePendingLeave(ctx, parsed.id, 'update', async (record, trx) => {
       if (parsed.memberId !== undefined) {
-        const member = await requireTeamMember(trx, parsed.memberId, scope)
-        ensureTenantScope(ctx, member.tenantId)
-        ensureOrganizationScope(ctx, member.organizationId)
-        lockedRequest.member = member
+        const scope = explicitStaffCommandScope(record.tenantId, record.organizationId)
+        record.member = await requireTeamMember(trx, parsed.memberId, scope)
       }
-      if (parsed.startDate !== undefined) lockedRequest.startDate = parsed.startDate
-      if (parsed.endDate !== undefined) lockedRequest.endDate = parsed.endDate
-      if (parsed.startDate !== undefined || parsed.endDate !== undefined) await ensureValidDateRange(lockedRequest)
-      if (parsed.timezone !== undefined) lockedRequest.timezone = parsed.timezone
-      if (parsed.unavailabilityReasonEntryId !== undefined) lockedRequest.unavailabilityReasonEntryId = parsed.unavailabilityReasonEntryId ?? null
-      if (parsed.unavailabilityReasonValue !== undefined) lockedRequest.unavailabilityReasonValue = parsed.unavailabilityReasonValue ?? null
-      if (parsed.note !== undefined) lockedRequest.note = parsed.note ?? null
-      lockedRequest.updatedAt = nextUpdatedAt(lockedRequest.updatedAt)
-      await trx.flush()
-      return lockedRequest
+      if (parsed.startDate !== undefined) record.startDate = parsed.startDate
+      if (parsed.endDate !== undefined) record.endDate = parsed.endDate
+      if (parsed.startDate !== undefined || parsed.endDate !== undefined) await ensureValidDateRange(record)
+      if (parsed.timezone !== undefined) {
+        warnOnUnresolvableTimeZone(parsed.timezone, 'staff.leave-requests.update')
+        record.timezone = parsed.timezone
+      }
+      if (parsed.unavailabilityReasonEntryId !== undefined) record.unavailabilityReasonEntryId = parsed.unavailabilityReasonEntryId ?? null
+      if (parsed.unavailabilityReasonValue !== undefined) record.unavailabilityReasonValue = parsed.unavailabilityReasonValue ?? null
+      if (parsed.note !== undefined) record.note = parsed.note ?? null
     })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -734,7 +763,7 @@ const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { 
     const after = payload?.after
     if (!before || !after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await em.findOne(StaffLeaveRequest, scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after)))
+    const request = await loadUndoRequest(em, ctx, after)
     if (!request || request.deletedAt) return
     await ensureUndoablePending(request)
     const currentMemberId = typeof request.member === 'string' ? request.member : request.member.id
@@ -770,28 +799,15 @@ const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: str
   id: 'staff.leave-requests.delete',
   replayAuthorization: leaveRequestReplayAuthorization,
   authorizeReplay: authorizeLeaveRequestReplay,
+  async prepare(rawInput, ctx) {
+    const { id } = staffLeaveRequestDecisionSchema.pick({ id: true }).parse(rawInput)
+    const snapshot = await loadLeaveRequestSnapshot(ctx.container.resolve<EntityManager>('em'), id, staffSnapshotScopeFromContext(ctx))
+    return snapshot ? { before: snapshot } : {}
+  },
   async execute(rawInput, ctx) {
-    const parsed = staffLeaveRequestDecisionSchema.pick({ id: true }).parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
-
-    const request = await em.transactional(async (trx) => {
-      const lockedRequest = await requireLeaveRequest(trx, parsed.id, scope, LEAVE_REQUEST_WRITE_LOCK)
-      ensureTenantScope(ctx, lockedRequest.tenantId)
-      ensureOrganizationScope(ctx, lockedRequest.organizationId)
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: 'staff.leave_request',
-        resourceId: lockedRequest.id,
-        current: lockedRequest.updatedAt,
-        request: ctx.request,
-      })
-      await ensurePendingStatus(lockedRequest)
-
-      const now = new Date()
-      lockedRequest.deletedAt = now
-      lockedRequest.updatedAt = nextUpdatedAt(lockedRequest.updatedAt, now)
-      await trx.flush()
-      return lockedRequest
+    const { id } = staffLeaveRequestDecisionSchema.pick({ id: true }).parse(rawInput)
+    const request = await mutatePendingLeave(ctx, id, 'delete', (record) => {
+      record.deletedAt = new Date()
     })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -814,7 +830,8 @@ const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: str
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return await loadLeaveRequestSnapshot(em, result.requestId, staffSnapshotScopeFromContext(ctx))
   },
-  buildLog: async ({ result, ctx }) => {
+  buildLog: async ({ result, ctx, snapshots }) => {
+    const before = snapshots.before as LeaveRequestSnapshot | undefined
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadLeaveRequestSnapshot(em, result.requestId, staffSnapshotScopeFromContext(ctx))
@@ -826,9 +843,11 @@ const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: str
       parentResourceId: snapshot?.memberId ?? null,
       tenantId: snapshot?.tenantId ?? null,
       organizationId: snapshot?.organizationId ?? null,
+      snapshotBefore: before ?? null,
       snapshotAfter: snapshot ?? null,
       payload: {
         undo: {
+          before: before ?? null,
           after: snapshot ?? null,
         } satisfies LeaveRequestUndoPayload,
       },
@@ -839,8 +858,9 @@ const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: str
     const after = payload?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await em.findOne(StaffLeaveRequest, scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after)))
+    const request = await loadUndoRequest(em, ctx, after)
     if (!request) return
+    request.member = await requireUndoMember(em, payload?.before ?? after)
     request.deletedAt = null
     request.updatedAt = new Date()
     await em.flush()
@@ -865,53 +885,24 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
   id: 'staff.leave-requests.accept',
   replayAuthorization: { features: ['staff.leave_requests.manage'] },
   async execute(rawInput, ctx) {
-    await requireLeaveDecisionPermission(ctx)
-    const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
-    const decidedByUserId = resolveAuthUserId(ctx)
-    const plannerEnabled = isStaffOptionalPeerEnabled('planner')
-
-    const { request, createdRuleIds } = await em.transactional(async (trx) => {
-      const lockedRequest = await requireLeaveRequest(trx, parsed.id, scope, LEAVE_REQUEST_WRITE_LOCK)
-      ensureTenantScope(ctx, lockedRequest.tenantId)
-      ensureOrganizationScope(ctx, lockedRequest.organizationId)
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: 'staff.leave_request',
-        resourceId: lockedRequest.id,
-        current: lockedRequest.updatedAt,
-        request: ctx.request,
-      })
-      await ensurePendingStatus(lockedRequest)
-      await ensureDateRangeWithinMaximum(lockedRequest)
-
-      const memberId = typeof lockedRequest.member === 'string' ? lockedRequest.member : lockedRequest.member.id
-      const now = new Date()
-      const dates = listDateKeysInRange(lockedRequest.startDate, lockedRequest.endDate)
-
-      lockedRequest.status = 'approved'
-      lockedRequest.decisionComment = parsed.decisionComment ?? null
-      lockedRequest.decidedByUserId = decidedByUserId
-      lockedRequest.decidedAt = now
-      lockedRequest.updatedAt = nextUpdatedAt(lockedRequest.updatedAt, now)
-      trx.persist(lockedRequest)
-
-      let ruleIds: string[] = []
-      if (plannerEnabled) {
-        ruleIds = await createUnavailabilityRules({
+    const parsed = staffLeaveRequestDecisionWriteSchema.parse(rawInput)
+    let createdRuleIds: string[] = []
+    const request = await mutatePendingLeave(ctx, parsed.id, 'accept', async (record, trx) => {
+      await ensureValidDateRange(record)
+      record.status = 'approved'
+      record.decisionComment = parsed.decisionComment ?? null
+      record.decidedByUserId = resolveAuthUserId(ctx)
+      record.decidedAt = new Date()
+      if (canMirrorLeave()) {
+        createdRuleIds = await createUnavailabilityRules({
           em: trx,
-          tenantId: lockedRequest.tenantId,
-          organizationId: lockedRequest.organizationId,
-          memberId,
-          timezone: lockedRequest.timezone,
-          dates,
-          note: lockedRequest.note ?? null,
-          reasonEntryId: lockedRequest.unavailabilityReasonEntryId ?? null,
-          reasonValue: lockedRequest.unavailabilityReasonValue ?? null,
+          tenantId: record.tenantId,
+          organizationId: record.organizationId,
+          memberId: typeof record.member === 'string' ? record.member : record.member.id,
+          timezone: record.timezone,
+          dates: listDateKeysInRange(record.startDate, record.endDate),
         })
       }
-      await trx.flush()
-      return { request: lockedRequest, createdRuleIds: ruleIds }
     })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -928,7 +919,9 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
       indexer: leaveRequestCrudIndexer,
     })
     if (createdRuleIds.length) {
-      const rules = await em.find(PlannerAvailabilityRule, { id: { $in: createdRuleIds } })
+      const em = ctx.container.resolve<EntityManager>('em').fork()
+      const scope = { tenantId: request.tenantId, organizationId: request.organizationId }
+      const rules = await findWithDecryption(em, PlannerAvailabilityRule, { id: { $in: createdRuleIds }, ...scope }, undefined, scope)
       for (const rule of rules) {
         await emitCrudSideEffects({
           dataEngine: de,
@@ -954,11 +947,12 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     // Send notification to the requester
     if (request.submittedByUserId) {
       try {
-        const notificationService = resolveNotificationService(ctx.container)
+        const notificationService = !hasEnabledModulesRegistry() || isModuleEnabled('notifications')
+        ? resolveNotificationService(ctx.container) : null
         const typeDef = notificationTypes.find((type) => type.type === 'staff.leave_request.approved')
-        if (typeDef) {
-          const startDateStr = request.startDate.toLocaleDateString()
-          const endDateStr = request.endDate.toLocaleDateString()
+        if (typeDef && notificationService) {
+          const startDateStr = formatDateKey(request.startDate)
+          const endDateStr = formatDateKey(request.endDate)
 
           const notificationInput = buildNotificationFromType(typeDef, {
             recipientUserId: request.submittedByUserId,
@@ -968,7 +962,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
             },
             sourceEntityType: 'staff:leave_request',
             sourceEntityId: request.id,
-            linkHref: `/backend/staff/leave-requests/${request.id}`,
+            linkHref: `/backend/staff/my-leave-requests/${request.id}`,
           })
 
           await notificationService.create(notificationInput, {
@@ -976,8 +970,8 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
             organizationId: request.organizationId,
           })
         }
-      } catch {
-        // Notification creation is non-critical, don't fail the command
+      } catch (error) {
+        reportTelemetryError(error, { module: 'staff', code: 'staff.leave_notification_failed' })
       }
     }
 
@@ -1012,7 +1006,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     }
   },
   async prepare(rawInput, ctx) {
-    const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
+    const parsed = staffLeaveRequestDecisionWriteSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadLeaveRequestSnapshot(em, parsed.id, staffSnapshotScopeFromContext(ctx))
     return snapshot ? { before: snapshot } : {}
@@ -1020,16 +1014,17 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
   undo: async ({ logEntry, ctx }) => {
     const payload = extractUndoPayload<LeaveRequestUndoPayload>(logEntry)
     const before = payload?.before
-    const availabilityRuleIds = isStaffOptionalPeerEnabled('planner') ? payload?.availabilityRuleIds ?? [] : []
+    const availabilityRuleIds = canMirrorLeave() ? payload?.availabilityRuleIds ?? [] : []
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await em.findOne(StaffLeaveRequest, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
+    const request = await loadUndoRequest(em, ctx, before)
     if (!request) return
 
     // Fetch rules before mutating so the query cannot reset unit-of-work tracking
     // between the request scalar mutations and the flush (SPEC-018 Problem 1).
+    const scope = { tenantId: request.tenantId, organizationId: request.organizationId }
     const rules = availabilityRuleIds.length
-      ? await em.find(PlannerAvailabilityRule, { id: { $in: availabilityRuleIds } })
+      ? await findWithDecryption(em, PlannerAvailabilityRule, { id: { $in: availabilityRuleIds }, ...scope }, undefined, scope)
       : []
 
     await withAtomicFlush(em, [
@@ -1091,32 +1086,12 @@ const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
   id: 'staff.leave-requests.reject',
   replayAuthorization: { features: ['staff.leave_requests.manage'] },
   async execute(rawInput, ctx) {
-    await requireLeaveDecisionPermission(ctx)
-    const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
-    const decidedByUserId = resolveAuthUserId(ctx)
-
-    const request = await em.transactional(async (trx) => {
-      const lockedRequest = await requireLeaveRequest(trx, parsed.id, scope, LEAVE_REQUEST_WRITE_LOCK)
-      ensureTenantScope(ctx, lockedRequest.tenantId)
-      ensureOrganizationScope(ctx, lockedRequest.organizationId)
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: 'staff.leave_request',
-        resourceId: lockedRequest.id,
-        current: lockedRequest.updatedAt,
-        request: ctx.request,
-      })
-      await ensurePendingStatus(lockedRequest)
-
-      const now = new Date()
-      lockedRequest.status = 'rejected'
-      lockedRequest.decisionComment = parsed.decisionComment ?? null
-      lockedRequest.decidedByUserId = decidedByUserId
-      lockedRequest.decidedAt = now
-      lockedRequest.updatedAt = nextUpdatedAt(lockedRequest.updatedAt, now)
-      await trx.flush()
-      return lockedRequest
+    const parsed = staffLeaveRequestDecisionWriteSchema.parse(rawInput)
+    const request = await mutatePendingLeave(ctx, parsed.id, 'reject', (record) => {
+      record.status = 'rejected'
+      record.decisionComment = parsed.decisionComment ?? null
+      record.decidedByUserId = resolveAuthUserId(ctx)
+      record.decidedAt = new Date()
     })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -1136,11 +1111,12 @@ const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     // Send notification to the requester
     if (request.submittedByUserId) {
       try {
-        const notificationService = resolveNotificationService(ctx.container)
+        const notificationService = !hasEnabledModulesRegistry() || isModuleEnabled('notifications')
+        ? resolveNotificationService(ctx.container) : null
         const typeDef = notificationTypes.find((type) => type.type === 'staff.leave_request.rejected')
-        if (typeDef) {
-          const startDateStr = request.startDate.toLocaleDateString()
-          const endDateStr = request.endDate.toLocaleDateString()
+        if (typeDef && notificationService) {
+          const startDateStr = formatDateKey(request.startDate)
+          const endDateStr = formatDateKey(request.endDate)
 
           const notificationInput = buildNotificationFromType(typeDef, {
             recipientUserId: request.submittedByUserId,
@@ -1151,7 +1127,7 @@ const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
             },
             sourceEntityType: 'staff:leave_request',
             sourceEntityId: request.id,
-            linkHref: `/backend/staff/leave-requests/${request.id}`,
+            linkHref: `/backend/staff/my-leave-requests/${request.id}`,
           })
 
           await notificationService.create(notificationInput, {
@@ -1159,15 +1135,15 @@ const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
             organizationId: request.organizationId,
           })
         }
-      } catch {
-        // Notification creation is non-critical, don't fail the command
+      } catch (error) {
+        reportTelemetryError(error, { module: 'staff', code: 'staff.leave_notification_failed' })
       }
     }
 
     return { requestId: request.id }
   },
   async prepare(rawInput, ctx) {
-    const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
+    const parsed = staffLeaveRequestDecisionWriteSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadLeaveRequestSnapshot(em, parsed.id, staffSnapshotScopeFromContext(ctx))
     return snapshot ? { before: snapshot } : {}
@@ -1204,7 +1180,7 @@ const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await em.findOne(StaffLeaveRequest, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
+    const request = await loadUndoRequest(em, ctx, before)
     if (!request) return
     request.status = before.status
     request.decisionComment = before.decisionComment

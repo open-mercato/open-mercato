@@ -20,6 +20,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(async () => []),
   findOneWithDecryption: jest.fn((...args: unknown[]) => mockFindOneWithDecryption(...args)),
 }))
 
@@ -86,10 +87,12 @@ function buildRuleSet(overrides: Record<string, unknown> = {}) {
 function createEm() {
   const em = {
     fork: jest.fn(),
+    transactional: jest.fn(async (run) => run(em)),
     findOne: jest.fn().mockResolvedValue(null),
     flush: jest.fn().mockResolvedValue(undefined),
   }
   em.fork.mockReturnValue(em)
+  mockFindOneWithDecryption.mockImplementation((_em, cls, where) => em.findOne(cls, where))
   return em
 }
 
@@ -188,7 +191,7 @@ describe('planner command target scoping', () => {
         organizationId: ORG_ID,
         deletedAt: null,
       }),
-      undefined,
+      expect.objectContaining({ refresh: true }),
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
     expect(ruleSet.name).toBe('After')

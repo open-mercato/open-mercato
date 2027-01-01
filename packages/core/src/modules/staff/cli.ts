@@ -1,3 +1,5 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { z } from 'zod'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -27,6 +29,8 @@ const TIMESHEETS_DASHBOARD_WIDGET_IDS = [
   'staff.timesheets.hoursByProject',
 ]
 
+const scopeId = z.string().uuid()
+
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest, { flagValue: undefined })
 }
@@ -37,7 +41,7 @@ const seedExamplesCommand: ModuleCli = {
     const args = parseArgs(rest)
     const tenantId = String(args.tenantId ?? args.tenant ?? '')
     const organizationId = String(args.organizationId ?? args.org ?? args.orgId ?? '')
-    if (!tenantId || !organizationId) {
+    if (!scopeId.safeParse(tenantId).success || !scopeId.safeParse(organizationId).success) {
       console.error('Usage: mercato staff seed-examples --tenant <tenantId> --org <organizationId>')
       return
     }
@@ -64,7 +68,7 @@ const seedTimeTrackingExamplesCommand: ModuleCli = {
     const args = parseArgs(rest)
     const tenantId = String(args.tenantId ?? args.tenant ?? '')
     const organizationId = String(args.organizationId ?? args.org ?? args.orgId ?? '')
-    if (!tenantId || !organizationId) {
+    if (!scopeId.safeParse(tenantId).success || !scopeId.safeParse(organizationId).success) {
       console.error('Usage: mercato staff seed-time-tracking-examples --tenant <tenantId> --org <organizationId>')
       console.error('Seeds demo projects, tasks, logged hours and reports for the time-tracking suite.')
       process.exit(1)
@@ -76,7 +80,7 @@ const seedTimeTrackingExamplesCommand: ModuleCli = {
       const em = container.resolve<EntityManager>('em')
       const seeded = await em.transactional(async (tem) => {
         await seedStaffTeamExamples(tem, scope)
-        return seedStaffTimeTrackingExamples(tem, scope)
+        return seedStaffTimeTrackingExamples(tem, scope, container)
       })
       if (seeded) {
         console.log('⏱️  Time-tracking demo data seeded for organization', organizationId)
@@ -107,7 +111,7 @@ const migrateProjectCodesCommand: ModuleCli = {
     // trailing flag never lands in it — read the argv directly rather than
     // silently running a dry run when the caller asked to apply.
     const dryRun = !rest.includes('--apply') && args.apply !== 'true' && args.apply !== '1'
-    if (!tenantId || !organizationId) {
+    if (!scopeId.safeParse(tenantId).success || !scopeId.safeParse(organizationId).success) {
       console.error('Usage: mercato staff migrate-project-codes --tenant <tenantId> --org <organizationId> [--apply]')
       console.error('Shortens project codes to the 3-letter form and re-derives every task reference.')
       console.error('Runs as a dry run unless --apply is given.')
@@ -145,7 +149,7 @@ const seedActivityTypesCommand: ModuleCli = {
     const args = parseArgs(rest)
     const tenantId = String(args.tenantId ?? args.tenant ?? '')
     const organizationId = String(args.organizationId ?? args.org ?? args.orgId ?? '')
-    if (!tenantId || !organizationId) {
+    if (!scopeId.safeParse(tenantId).success || !scopeId.safeParse(organizationId).success) {
       console.error('Usage: mercato staff seed-activity-types --tenant <tenantId> --org <organizationId>')
       return
     }
@@ -172,7 +176,7 @@ const seedAddressTypesCommand: ModuleCli = {
     const args = parseArgs(rest)
     const tenantId = String(args.tenantId ?? args.tenant ?? '')
     const organizationId = String(args.organizationId ?? args.org ?? args.orgId ?? '')
-    if (!tenantId || !organizationId) {
+    if (!scopeId.safeParse(tenantId).success || !scopeId.safeParse(organizationId).success) {
       console.error('Usage: mercato staff seed-address-types --tenant <tenantId> --org <organizationId>')
       return
     }
@@ -199,7 +203,7 @@ const seedSupportDefaultsCommand: ModuleCli = {
     const args = parseArgs(rest)
     const tenantId = String(args.tenantId ?? args.tenant ?? '')
     const organizationId = String(args.organizationId ?? args.org ?? args.orgId ?? '')
-    if (!tenantId || !organizationId) {
+    if (!scopeId.safeParse(tenantId).success || !scopeId.safeParse(organizationId).success) {
       console.error('Usage: mercato staff seed-support-defaults --tenant <tenantId> --org <organizationId>')
       return
     }
@@ -225,7 +229,7 @@ const seedTimesheetsWidgetsCommand: ModuleCli = {
     const args = parseArgs(rest)
     const tenantId = String(args.tenantId ?? args.tenant ?? '')
     const organizationId = String(args.organizationId ?? args.org ?? args.orgId ?? '')
-    if (!tenantId || !organizationId) {
+    if (!scopeId.safeParse(tenantId).success || !scopeId.safeParse(organizationId).success) {
       console.error('Usage: mercato staff seed-timesheets-widgets --tenant <tenantId> --org <organizationId>')
       console.error('Backfills timesheets dashboard widgets (timeReporting, hoursByProject) to existing tenant roles.')
       process.exit(1)
@@ -234,6 +238,7 @@ const seedTimesheetsWidgetsCommand: ModuleCli = {
     const container = await createRequestContainer()
     try {
       const em = container.resolve<EntityManager>('em')
+      if (hasEnabledModulesRegistry() && !isModuleEnabled('dashboards')) return
       await em.transactional(async (tem) => {
         await appendWidgetsToRoles(tem, {
           tenantId,
@@ -298,7 +303,9 @@ const recalculateCommand: ModuleCli = {
     }
 
     const tenantId = String(args.tenantId ?? args.tenant ?? '')
-    if (!tenantId) {
+    const organizationId = args.organizationId ?? args.org ?? args.orgId
+    const hasOrganizationFlag = rest.some((token) => /^--(?:organizationId|org|orgId)(?:=|$)/.test(token))
+    if (!scopeId.safeParse(tenantId).success || (hasOrganizationFlag && !scopeId.safeParse(organizationId).success)) {
       console.error('Usage: mercato staff timesheets:recalculate --tenant <tenantId> [--org <organizationId>] [--hook <id>]')
       console.error('       mercato staff timesheets:recalculate --list')
       console.error('Enqueues the registered recalculation hooks as a progress job. Locked entries are never touched.')
@@ -306,14 +313,20 @@ const recalculateCommand: ModuleCli = {
       return
     }
 
-    const organizationId = String(args.organizationId ?? args.org ?? args.orgId ?? '')
-    const hookIds = String(args.hook ?? '')
-      .split(',')
-      .map((value) => value.trim())
-      .filter((value) => value.length > 0)
-
     let resolvedHookIds: string[]
     try {
+      // The shared option parser keeps only the last value for each flag.
+      const hookIds: string[] = []
+      for (const [index, token] of rest.entries()) {
+        if (token !== '--hook' && !token.startsWith('--hook=')) continue
+        const value = token === '--hook' ? rest[index + 1] : token.slice('--hook='.length)
+        const hooks = value?.split(',').map((id) => id.trim()).filter(Boolean)
+        if (!hooks?.length || value?.startsWith('--')) {
+          const { translate } = await resolveTranslations()
+          throw new Error(translate('staff.time_tracking.recalculate.missingHookId', 'Expected an id after --hook.'))
+        }
+        hookIds.push(...hooks)
+      }
       resolvedHookIds = resolveTimeTrackingRecalculations(hookIds.length ? hookIds : null).map((hook) => hook.id)
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err))
@@ -371,7 +384,7 @@ const seedPerfCommand: ModuleCli = {
   },
 }
 
-export default [
+const commands: ModuleCli[] = [
   seedActivityTypesCommand,
   seedAddressTypesCommand,
   seedExamplesCommand,
@@ -382,3 +395,5 @@ export default [
   recalculateCommand,
   seedPerfCommand,
 ]
+
+export default commands

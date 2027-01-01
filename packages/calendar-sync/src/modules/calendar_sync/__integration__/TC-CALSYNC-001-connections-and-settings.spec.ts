@@ -38,7 +38,19 @@ test.describe('TC-CALSYNC-001 connections, setups, and org settings APIs', () =>
         [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
       }
       const data = { autoCreateEnabled: true, autoCreateExcludedDomains: ['internal.example.test'], autoCreateMaxAttendees: 20 }
-      const saved = await apiRequest(request, 'PUT', path, { token: firstAdmin.token, headers, data })
+      const foreignScope = await apiRequest(request, 'PUT', path, {
+        token: firstAdmin.token,
+        headers,
+        data: { ...data, tenantId: randomUUID(), organizationId: randomUUID(), userId: randomUUID() },
+      })
+      expect(foreignScope.status(), 'a foreign tenant in the request body is forbidden').toBe(403)
+      expect((await readSettings(secondAdmin))?.updatedAt).toBeNull()
+
+      const saved = await apiRequest(request, 'PUT', path, {
+        token: firstAdmin.token,
+        headers,
+        data: { ...data, clientRequestId: 'legacy-client' },
+      })
       expect(saved.status()).toBe(200)
       const currentUpdatedAt = (await readJsonSafe<SettingsResponse>(saved))?.updatedAt
       expect(currentUpdatedAt).toBeTruthy()

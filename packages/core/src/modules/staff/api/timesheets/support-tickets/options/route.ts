@@ -22,7 +22,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTaskListAccess } from '../../../../lib/time-tracking/taskListAccess'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -31,8 +31,6 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTeamMember, StaffTimeProjectMember } from '../../../../data/entities'
 import { loadSupportTicketCategories } from '../../../../lib/support/dictionaries'
-import { resolveFeatureAccess } from '../../../../lib/time-tracking/featureAccess'
-import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess } from '../../../../lib/time-tracking/access'
 import {
   isActiveAssignment,
   normalizeAssignmentGraceDays,
@@ -110,47 +108,44 @@ export async function GET(req: Request) {
 
     const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = orgScope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(orgScope, auth) ?? null
-    if (!tenantId || !organizationId) {
-      throw new CrudHttpError(400, {
-        error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
-      })
+    if (!tenantId || orgScope?.selectionRejected) {
+      throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
     }
-
-    const interceptors = await runTimesheetInterceptors({
-      request: req,
-      method: 'GET',
-      scope: { container, userId: auth.sub, tenantId, organizationId },
-      query: readSearchParamsRecord(req.url),
+    const access = await resolveTaskListAccess({
+      auth: { ...auth, tenantId }, container, organizationScope: orgScope,
+      organizationIds: orgScope?.filterIds ?? orgScope?.allowedIds ?? null,
+      selectedOrganizationId: orgScope?.selectedId ?? null,
     })
-    if (!interceptors.ok) return interceptors.response
-    const { session } = interceptors
-
-    const scope: Scope = { tenantId, organizationId }
     const em = (container.resolve('em') as EntityManager).fork()
-    const manageAccess = await resolveFeatureAccess(container, auth.sub ?? null, [MANAGE_PROJECTS_FEATURE], scope)
     const graceDays = await resolveAssignmentGraceDaysFromContainer(container, tenantId)
-    const access = await resolveProjectAccess({
-      em,
-      userId: auth.sub ?? null,
-      tenantId,
-      organizationId,
-      canManageAll: manageAccess.allowed,
-      userFeatures: manageAccess.grantedFeatures,
-      assignmentGraceDays: graceDays,
-    })
-
-    const assignableIds = access.canManageAll
-      ? null
-      : await loadAssignableStaffMemberIds(em, scope, access.projectIds, graceDays)
-
-    const [categories, assignees] = await Promise.all([
-      loadSupportTicketCategories(em, scope),
-      loadAssignees(em.fork(), scope, assignableIds),
-    ])
-
-    const payload: SupportInboxOptions = optionsResponseSchema.parse({ categories, assignees })
-    return session.respond(200, payload)
+    const categories = new Map<string, SupportInboxOptions['categories'][number]>()
+    const assignees = new Map<string, SupportInboxOptions['assignees'][number]>()
+    // Every organization gets its own authorization, dictionary, decryption
+    // and interceptor scope. Only combine the already scoped responses.
+    for (const organizationId of access.organizationIds) {
+      const scope = { tenantId, organizationId }
+      const interceptors = await runTimesheetInterceptors({
+        request: req,
+        method: 'GET',
+        scope: { container, userId: auth.sub, ...scope },
+        query: readSearchParamsRecord(req.url),
+      })
+      if (!interceptors.ok) return interceptors.response
+      const assignableIds = access.managedOrganizationIds.includes(organizationId)
+        ? null
+        : await loadAssignableStaffMemberIds(em, scope, access.projectIds, graceDays)
+      const [localCategories, localAssignees] = await Promise.all([
+        loadSupportTicketCategories(em, scope),
+        loadAssignees(em.fork(), scope, assignableIds),
+      ])
+      const payload = optionsResponseSchema.parse({ categories: localCategories, assignees: localAssignees })
+      const response = await interceptors.session.respond(200, payload)
+      if (!response.ok || access.organizationIds.length === 1) return response
+      const filtered = optionsResponseSchema.parse(await response.json())
+      for (const category of filtered.categories) categories.set(category.value, category)
+      for (const assignee of filtered.assignees) assignees.set(assignee.id, assignee)
+    }
+    return NextResponse.json({ categories: [...categories.values()], assignees: [...assignees.values()] })
   } catch (err) {
     if (err instanceof CrudHttpError) {
       return NextResponse.json(err.body, { status: err.status })
