@@ -29,6 +29,7 @@ let mockOrgScope: {
   tenantId: string | null
   selectionRejected?: boolean
 } = { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [ORG_ID], tenantId: TENANT_ID }
+let mockFeatureRejectedScope = false
 let mockGuardAllowedOrgIds: string[] | null = null
 const mockCanReadSpy = jest.fn()
 
@@ -90,6 +91,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: async () => mockOrgScope,
+  isSelectionRejectedByFeatureScope: () => mockFeatureRejectedScope,
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -122,6 +124,7 @@ describe('catalog direct reads — record access', () => {
     mockReadableProductIds = null
     mockAuth = { sub: 'user-1', userId: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID }
     mockOrgScope = { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [ORG_ID], tenantId: TENANT_ID }
+    mockFeatureRejectedScope = false
     mockGuardAllowedOrgIds = null
     mockContainer = createMockContainer()
   })
@@ -212,7 +215,7 @@ describe('catalog direct reads — record access', () => {
         CatalogProduct,
         { id: PRODUCT_ID, organizationId: { $in: [ORG_ID, SECOND_ORG_ID] }, tenantId: TENANT_ID },
         { fields: ['id', 'organizationId', 'tenantId'] },
-        { tenantId: TENANT_ID, organizationId: ORG_ID },
+        { tenantId: TENANT_ID, organizationId: null },
       )
       expect(mockCanReadSpy).toHaveBeenCalledWith(PRODUCT_ENTITY, PRODUCT_ID, { organizationId: SECOND_ORG_ID })
     })
@@ -244,7 +247,83 @@ describe('catalog direct reads — record access', () => {
       const where = mockFindOneWithDecryption.mock.calls[0][2] as Record<string, unknown>
       expect(where).toEqual({ id: PRODUCT_ID, tenantId: TENANT_ID })
       expect(Object.prototype.hasOwnProperty.call(where, 'organizationId')).toBe(false)
+      expect(mockFindOneWithDecryption.mock.calls[0][4]).toEqual({ tenantId: TENANT_ID, organizationId: null })
       expect(mockCanReadSpy).toHaveBeenCalledWith(PRODUCT_ENTITY, PRODUCT_ID, { organizationId: SECOND_ORG_ID })
+    })
+
+    it('product media uses the single authorized organizationId in decryptionScope when selectedId is null (never raw home auth.orgId)', async () => {
+      mockAuth = { sub: 'user-1', userId: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID }
+      mockOrgScope = { selectedId: null, filterIds: [SECOND_ORG_ID], allowedIds: [SECOND_ORG_ID], tenantId: TENANT_ID }
+      mockFindOneWithDecryption.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: SECOND_ORG_ID, tenantId: TENANT_ID })
+      mockFindWithDecryption.mockResolvedValueOnce([])
+
+      const response = await getProductMedia(
+        new Request(`http://localhost/api/catalog/product-media?productId=${PRODUCT_ID}`),
+      )
+
+      expect(response.status).toBe(200)
+      expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+        mockEm,
+        CatalogProduct,
+        { id: PRODUCT_ID, organizationId: SECOND_ORG_ID, tenantId: TENANT_ID },
+        { fields: ['id', 'organizationId', 'tenantId'] },
+        { tenantId: TENANT_ID, organizationId: SECOND_ORG_ID },
+      )
+    })
+
+    it('product media returns 403 without clearing cookie when selection is rejected by feature scope', async () => {
+      mockFeatureRejectedScope = true
+      mockOrgScope = { selectedId: null, filterIds: [], allowedIds: [SECOND_ORG_ID], tenantId: TENANT_ID, selectionRejected: true }
+
+      await expect(
+        getProductMedia(
+          new Request(`http://localhost/api/catalog/product-media?productId=${PRODUCT_ID}`, {
+            headers: { cookie: `om_selected_org=${ORG_ID}` },
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 403 })
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    })
+
+    it('product media intersects filterIds against narrower allowedIds and validates selectedId in decryptionScope', async () => {
+      mockAuth = { sub: 'user-1', userId: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID }
+      mockOrgScope = {
+        selectedId: ORG_ID,
+        filterIds: [ORG_ID, SECOND_ORG_ID],
+        allowedIds: [SECOND_ORG_ID],
+        tenantId: TENANT_ID,
+      }
+      mockFindOneWithDecryption.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: SECOND_ORG_ID, tenantId: TENANT_ID })
+      mockFindWithDecryption.mockResolvedValueOnce([])
+
+      const response = await getProductMedia(
+        new Request(`http://localhost/api/catalog/product-media?productId=${PRODUCT_ID}`),
+      )
+
+      expect(response.status).toBe(200)
+      expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+        mockEm,
+        CatalogProduct,
+        { id: PRODUCT_ID, organizationId: SECOND_ORG_ID, tenantId: TENANT_ID },
+        { fields: ['id', 'organizationId', 'tenantId'] },
+        { tenantId: TENANT_ID, organizationId: SECOND_ORG_ID },
+      )
+    })
+
+    it('product media fails closed with 404 when filterIds/selectedId are disjoint from allowedIds or blank', async () => {
+      for (const deniedScope of [
+        { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [SECOND_ORG_ID], tenantId: TENANT_ID },
+        { selectedId: ORG_ID, filterIds: null, allowedIds: [SECOND_ORG_ID], tenantId: TENANT_ID },
+        { selectedId: '   ', filterIds: ['  '], allowedIds: null, tenantId: TENANT_ID },
+      ]) {
+        mockOrgScope = deniedScope
+        mockFindOneWithDecryption.mockReset()
+
+        await expect(
+          getProductMedia(new Request(`http://localhost/api/catalog/product-media?productId=${PRODUCT_ID}`)),
+        ).rejects.toMatchObject({ status: 404 })
+        expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      }
     })
 
     it('product media includes descendant organizations from filterIds when a parent organization is selected', async () => {

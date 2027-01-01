@@ -3,11 +3,17 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   CatalogOffer,
   CatalogPriceKind,
@@ -20,7 +26,10 @@ import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/rou
 import { E } from '#generated/entities.ids.generated'
 import { omnibusBlockSchema } from '../../../lib/omnibusTypes'
 import { resolveOmnibusPresentedEntries } from '../../../lib/omnibusPresentedEntry'
-import { resolvePriceHistoryOrganizationIds } from '../../../lib/priceHistoryQuery'
+import {
+  resolveCatalogDecryptionOrganizationId,
+  resolvePriceHistoryOrganizationIds,
+} from '../../../lib/priceHistoryQuery'
 import { filterRowsForVariant, selectBestPrice, type PriceRow } from '../../../lib/pricing'
 import { serializeCatalogOmnibusBlock, type CatalogOmnibusService } from '../../../services/catalogOmnibusService'
 
@@ -56,13 +65,35 @@ export async function GET(req: Request) {
 
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    if (scope.selectionRejected) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: translate(
+            'directory.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        {
+          status: 422,
+          headers: { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` },
+        },
+      )
+    }
     const tenantId = scope.tenantId ?? auth.tenantId
-    const organizationIds = resolvePriceHistoryOrganizationIds(scope, auth.orgId)
-    if (organizationIds !== null && organizationIds.length === 0) {
+    const organizationIds = resolvePriceHistoryOrganizationIds(scope)
+    if (isExplicitlyEmptyOrganizationScope(scope) || (organizationIds !== null && organizationIds.length === 0)) {
       return NextResponse.json(NOT_FOUND, { status: 404 })
     }
     const organizationFilter = organizationIds === null ? {} : { organizationId: { $in: organizationIds } }
-    const decryptionScope = { tenantId, organizationId: scope.selectedId ?? auth.orgId ?? null }
+    const decryptionScope = {
+      tenantId,
+      organizationId: resolveCatalogDecryptionOrganizationId(scope.selectedId, organizationIds),
+    }
     const em = (container.resolve('em') as EntityManager).fork()
 
     const offer = query.offerId
@@ -193,7 +224,7 @@ export async function GET(req: Request) {
   }
 }
 
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Catalog',
@@ -216,6 +247,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Missing catalog.price_history.view', schema: errorSchema },
         { status: 404, description: 'Product, variant, offer or price kind not found in scope', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },

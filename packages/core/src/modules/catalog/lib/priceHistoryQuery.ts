@@ -3,6 +3,11 @@ import type { FilterQuery } from '@mikro-orm/postgresql'
 import type { CatalogPriceHistoryEntry } from '../data/entities'
 import type { PriceHistoryQuery } from '../data/validators'
 import type { PriceHistoryChangeType, PriceHistorySource } from './omnibusTypes'
+import {
+  resolveCatalogDecryptionOrganizationId,
+  resolveCatalogOrganizationIds,
+  type CatalogOrganizationScopeInput,
+} from './organizationScope'
 
 export type PriceHistoryCursor = {
   recordedAt: string
@@ -35,20 +40,15 @@ export type PriceHistoryScope = {
   organizationIds: string[] | null
 }
 
-export type PriceHistoryOrganizationScopeInput = {
-  selectedId: string | null
-  filterIds: string[] | null
-  allowedIds: string[] | null
-}
+export type PriceHistoryOrganizationScopeInput = CatalogOrganizationScopeInput
+
+export { resolveCatalogDecryptionOrganizationId }
 
 export function resolvePriceHistoryOrganizationIds(
   scope: PriceHistoryOrganizationScopeInput,
-  authOrganizationId: string | null | undefined,
+  _authOrganizationId?: string | null,
 ): string[] | null {
-  if (scope.selectedId) return [scope.selectedId]
-  if (Array.isArray(scope.filterIds) && scope.filterIds.length > 0) return Array.from(new Set(scope.filterIds))
-  if (scope.filterIds === null && scope.allowedIds === null) return null
-  return authOrganizationId ? [authOrganizationId] : []
+  return resolveCatalogOrganizationIds(scope, _authOrganizationId)
 }
 
 export function buildPriceHistoryWhere(
