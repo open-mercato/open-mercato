@@ -73,6 +73,12 @@ export async function POST(req: Request) {
       throw new CrudHttpError(400, { error: translate('staff.timesheets.errors.missingEntryId', 'Missing entry ID.') })
     }
 
+    const rawBody = assertExplicitBodyScopeMatches(
+      await readJsonSafe<Record<string, unknown>>(req, {}),
+      { tenantId, organizationId },
+      translate,
+    ) as Record<string, unknown>
+
     const entry = await findOneWithDecryption(
       em,
       StaffTimeEntry,
@@ -88,12 +94,6 @@ export async function POST(req: Request) {
     if (!ownStaffMemberIds.includes(entry.staffMemberId)) {
       throw new CrudHttpError(403, { error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.') })
     }
-
-    const rawBody = assertExplicitBodyScopeMatches(
-      await readJsonSafe<Record<string, unknown>>(req, {}),
-      { tenantId, organizationId },
-      translate,
-    ) as Record<string, unknown>
 
     const interceptors = await runTimesheetInterceptors({
       request: req,
@@ -129,7 +129,7 @@ export async function POST(req: Request) {
       {
         tenantId,
         organizationId,
-        userId: auth.sub ?? '',
+        userId: resolved.scopedAuth.sub,
         resourceKind: STAFF_TIME_TRACKING_RESOURCE_KINDS.timeEntrySegment,
         resourceId: entry.id,
         operation: 'create',
@@ -181,7 +181,7 @@ export async function POST(req: Request) {
       await runStaffMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {
         tenantId,
         organizationId,
-        userId: auth.sub ?? '',
+        userId: resolved.scopedAuth.sub,
         resourceKind: STAFF_TIME_TRACKING_RESOURCE_KINDS.timeEntrySegment,
         resourceId: segment.id,
         operation: 'create',

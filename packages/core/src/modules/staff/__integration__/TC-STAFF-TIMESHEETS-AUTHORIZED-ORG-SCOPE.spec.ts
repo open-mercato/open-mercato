@@ -351,6 +351,8 @@ test.describe('TC-STAFF-TIMESHEETS-AUTHORIZED-ORG-SCOPE', () => {
 
       // userOrgBOnly has home orgA (no staff grants) and full timesheet grants ONLY in orgB.
       const userOrgBOnly = await createScopedUser('orgb-only', orgA, [roleHomeNonStaff, roleOrgBStaff])
+      // userSelfOrgB has home orgB and full timesheet grants in orgB (linked to memberB for owner-only timer/segment routes).
+      const userSelfOrgB = await createScopedUser('self-orgb', orgB, [roleOrgBStaff])
       const userEmptyScope = await createScopedUser('empty-scope', orgA, [roleEmptyScope])
 
       // Seed fixtures in Org A.
@@ -383,13 +385,13 @@ test.describe('TC-STAFF-TIMESHEETS-AUTHORIZED-ORG-SCOPE', () => {
       })
       cleanup.reports.push({ id: reportA, organizationId: orgA })
 
-      // Seed fixtures in Org B linked to userOrgBOnly.
+      // Seed fixtures in Org B linked to userSelfOrgB (whose home org is Org B).
       const memberB = await createTeamMemberInOrg(
         request,
         superadminToken,
         orgB,
         `QA MemberB ${stamp}`,
-        userOrgBOnly.userId,
+        userSelfOrgB.userId,
       )
       cleanup.members.push({ id: memberB, organizationId: orgB })
       const customerB = await createCustomerInOrg(request, superadminToken, orgB, `QA CustB ${stamp}`)
@@ -484,25 +486,25 @@ test.describe('TC-STAFF-TIMESHEETS-AUTHORIZED-ORG-SCOPE', () => {
       cleanup.entries.push({ id: timerEntryB, organizationId: orgB })
 
       const stopTimerB = await apiRequestWithSelectedOrg(request, 'POST', `${ENTRIES_PATH}/${timerEntryB}/timer-stop`, {
-        token: userOrgBOnly.token,
+        token: userSelfOrgB.token,
         selectedOrgId: orgB,
       })
       expect(stopTimerB.status()).toBe(200)
 
       const restartTimerB = await apiRequestWithSelectedOrg(request, 'POST', `${ENTRIES_PATH}/${entryB}/timer-start`, {
-        token: userOrgBOnly.token,
+        token: userSelfOrgB.token,
         selectedOrgId: orgB,
       })
       expect(restartTimerB.status()).toBe(200)
 
       const stopRestartedB = await apiRequestWithSelectedOrg(request, 'POST', `${ENTRIES_PATH}/${entryB}/timer-stop`, {
-        token: userOrgBOnly.token,
+        token: userSelfOrgB.token,
         selectedOrgId: orgB,
       })
       expect(stopRestartedB.status()).toBe(200)
 
       const addSegmentB = await apiRequestWithSelectedOrg(request, 'POST', `${ENTRIES_PATH}/${entryB}/segments`, {
-        token: userOrgBOnly.token,
+        token: userSelfOrgB.token,
         selectedOrgId: orgB,
         data: {
           startedAt: '2026-05-12T08:00:00.000Z',
@@ -524,13 +526,25 @@ test.describe('TC-STAFF-TIMESHEETS-AUTHORIZED-ORG-SCOPE', () => {
       const copyDayB = await apiRequestWithSelectedOrg(request, 'POST', COPY_DAY_PATH, {
         token: userOrgBOnly.token,
         selectedOrgId: orgB,
-        data: { fromDate: '2026-05-12', toDate: '2026-05-15' },
+        data: { fromDate: '2026-05-12', toDate: '2026-05-15', staffMemberId: memberB },
       })
       expect(copyDayB.status()).toBe(200)
       const copyDayBody = await readJsonSafe<{ created?: Array<{ id?: string }> }>(copyDayB)
       for (const created of copyDayBody?.created ?? []) {
         if (created.id) cleanup.entries.push({ id: created.id, organizationId: orgB })
       }
+
+      const changeCurrencyB = await apiRequestWithSelectedOrg(
+        request,
+        'POST',
+        `${PROJECTS_PATH}/${projectB}/change-currency`,
+        {
+          token: userOrgBOnly.token,
+          selectedOrgId: orgB,
+          data: { currencyCode: 'EUR', acknowledged: true },
+        },
+      )
+      expect(changeCurrencyB.status()).toBe(200)
 
       const listReportsB = await apiRequestWithSelectedOrg(request, 'GET', `${REPORTS_PATH}?ids=${reportB}`, {
         token: userOrgBOnly.token,
