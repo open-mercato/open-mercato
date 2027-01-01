@@ -67,7 +67,6 @@
   "customer_groups.errors.noCompanyAssociation": "Ihr Konto ist mit keinem Unternehmen verknüpft.",
   "customer_groups.errors.no_account": "Für diesen Kunden und diese Währung gibt es kein aktives Kreditkonto.",
   "customer_groups.errors.notFound": "Nicht gefunden",
-  "customer_groups.errors.organization_required": "Wählen Sie eine Organisation aus, um auf diese Ressource zuzugreifen.",
   "customer_groups.errors.orphanCodeTaken": "Ein Platzhaltercode für eine verwaiste Gruppe wird bereits verwendet. Benennen Sie die betroffene Gruppe um und versuchen Sie es erneut.",
   "customer_groups.errors.orphanIdTaken": "Eine verwaiste Gruppen-ID wird bereits von einer anderen Kundengruppe verwendet und kann daher nicht übernommen werden.",
   "customer_groups.errors.parentCycle": "Die ausgewählte übergeordnete Gruppe ist ein Nachfahre dieser Gruppe, wodurch ein Zyklus entstehen würde.",

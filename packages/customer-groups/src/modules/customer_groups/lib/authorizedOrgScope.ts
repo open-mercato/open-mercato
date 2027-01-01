@@ -192,8 +192,8 @@ export function assertAuthorizedTenantId(
 export function organizationScopeRequiredError(translate?: ScopeTranslateFn): CrudHttpError {
   return new CrudHttpError(400, {
     error: translate
-      ? translate('customer_groups.errors.organization_required', 'Select an organization to access this resource.')
-      : 'Select an organization to access this resource.',
+      ? translate('api.errors.organizationRequired', 'Organization context is required')
+      : 'Organization context is required',
     code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
   })
 }
