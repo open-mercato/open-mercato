@@ -10,6 +10,7 @@ import {
   buildOrganizationSelectionInvalidResponse,
   cacheWebhookSecretAccess,
   resolveWebhookCrudListScope,
+  resolveWebhookCrudTenantId,
   serializeDeliveryListItem,
 } from '../helpers'
 
@@ -59,8 +60,14 @@ const crud = makeCrudRoute<never, never, z.infer<typeof webhookDeliveryQuerySche
     beforeList: async (query, ctx) => {
       const auth = ctx.auth
       const { translate } = await resolveTranslations()
-      const tenantId = ctx.organizationScope?.tenantId ?? auth?.tenantId ?? null
-      if (!tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      const resolvedTenant = resolveWebhookCrudTenantId(ctx)
+      if (resolvedTenant.kind === 'forbidden') {
+        throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (resolvedTenant.kind !== 'allow') {
+        throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      }
+      const { tenantId } = resolvedTenant
 
       const page = query.page ?? 1
       const pageSize = Math.min(query.pageSize ?? 50, 100)
@@ -156,6 +163,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Tenant context missing', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
       ],
     },
   },

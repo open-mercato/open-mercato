@@ -45,6 +45,11 @@ export type WebhookCrudCreateScopeResult =
   | { kind: 'forbidden' }
   | { kind: 'selection_rejected' }
 
+export type WebhookCrudTenantScopeResult =
+  | { kind: 'allow'; tenantId: string }
+  | { kind: 'tenant_required' }
+  | { kind: 'forbidden' }
+
 function normalizeOrganizationId(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -82,6 +87,21 @@ export function buildOrganizationSelectionInvalidResponse(
     },
     { status: 422, headers },
   )
+}
+
+export function resolveWebhookCrudTenantId(
+  ctx: Pick<CrudCtx, 'auth' | 'organizationScope'>,
+): WebhookCrudTenantScopeResult {
+  const scopeTenantId = normalizeOrganizationId(ctx.organizationScope?.tenantId)
+  const authTenantId = normalizeOrganizationId(ctx.auth?.tenantId)
+  if (!ctx.auth?.isSuperAdmin && scopeTenantId && authTenantId && scopeTenantId !== authTenantId) {
+    return { kind: 'forbidden' }
+  }
+  const tenantId = scopeTenantId ?? authTenantId
+  if (!tenantId) {
+    return { kind: 'tenant_required' }
+  }
+  return { kind: 'allow', tenantId }
 }
 
 export function resolveWebhookCrudListScope(

@@ -8,6 +8,7 @@ type MapToEntity = (input: WebhookCreateInput, ctx: Record<string, unknown>) => 
 type CapturedHooks = {
   beforeList?: (query: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<void>
   beforeCreate?: (input: WebhookCreateInput, ctx: Record<string, unknown>) => Promise<WebhookCreateInput>
+  beforeUpdate?: (input: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<Record<string, unknown>>
   beforeDelete?: (id: string, ctx: Record<string, unknown>) => Promise<void>
 }
 
@@ -375,6 +376,62 @@ describe('webhooks CRUD route authorized organization scope (GHSA-gc7f-6wj9-chc2
       expect(response.headers.get('set-cookie')).toBeNull()
       expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
       expect(resolve).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('PUT /api/webhooks (beforeUpdate) and tenant mismatch defense-in-depth', () => {
+    it('beforeUpdate fails closed with 403 when organizationScope is absent', async () => {
+      const thrown = await captured.hooks?.beforeUpdate?.({ id: VALID_ID, name: 'Updated' }, {
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+        organizationScope: null,
+        container: { resolve: jest.fn() },
+      }).catch((err: unknown) => err)
+
+      expect(thrown).toBeInstanceOf(Response)
+      expect((thrown as Response).status).toBe(403)
+    })
+
+    it('beforeUpdate fails closed with 400 organization_scope_required when no single org is selected', async () => {
+      const thrown = await captured.hooks?.beforeUpdate?.({ id: VALID_ID, name: 'Updated' }, {
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+        organizationScope: {
+          tenantId: TENANT_ID,
+          selectedId: null,
+          filterIds: [TARGET_ORG_ID],
+          allowedIds: [TARGET_ORG_ID],
+        },
+        container: { resolve: jest.fn() },
+      }).catch((err: unknown) => err)
+
+      expect(thrown).toBeInstanceOf(Response)
+      expect((thrown as Response).status).toBe(400)
+      await expect((thrown as Response).json()).resolves.toMatchObject({
+        code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+      })
+    })
+
+    it('rejects non-superadmin requests when organizationScope.tenantId mismatches auth.tenantId', async () => {
+      const mismatchedScope = {
+        tenantId: '99999999-9999-4999-8999-999999999999',
+        selectedId: TARGET_ORG_ID,
+        filterIds: [TARGET_ORG_ID],
+        allowedIds: [TARGET_ORG_ID],
+      }
+      const baseCtx = {
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+        organizationScope: mismatchedScope,
+        container: { resolve: jest.fn() },
+      }
+
+      const listThrown = await captured.hooks?.beforeList?.({ page: '1', pageSize: '20' }, baseCtx).catch((err: unknown) => err)
+      const createThrown = await captured.hooks?.beforeCreate?.(makeCreateInput(), baseCtx).catch((err: unknown) => err)
+      const updateThrown = await captured.hooks?.beforeUpdate?.({ id: VALID_ID }, baseCtx).catch((err: unknown) => err)
+      const deleteThrown = await captured.hooks?.beforeDelete?.(VALID_ID, baseCtx).catch((err: unknown) => err)
+
+      expect((listThrown as Response).status).toBe(403)
+      expect((createThrown as Response).status).toBe(403)
+      expect((updateThrown as Response).status).toBe(403)
+      expect((deleteThrown as Response).status).toBe(403)
     })
   })
 })

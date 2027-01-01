@@ -24,6 +24,7 @@ import {
   canRevealWebhookCredentialHeaders,
   resolveWebhookCrudCreateOrganizationId,
   resolveWebhookCrudListScope,
+  resolveWebhookCrudTenantId,
   serializeWebhookListItem,
   translateWebhookCustomHeadersRejection,
 } from '../helpers'
@@ -124,10 +125,16 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
           code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
         })
       }
-      const tenantId = scopedCtx.__tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
-      if (!tenantId) {
+      const resolvedTenant = scopedCtx.__tenantId
+        ? { kind: 'allow' as const, tenantId: scopedCtx.__tenantId }
+        : resolveWebhookCrudTenantId(ctx)
+      if (resolvedTenant.kind === 'forbidden') {
+        throw new CrudHttpError(403, { error: 'Forbidden' })
+      }
+      if (resolvedTenant.kind !== 'allow') {
         throw new CrudHttpError(400, { error: 'Tenant context required' })
       }
+      const tenantId = resolvedTenant.tenantId
       return {
         name: input.name,
         description: input.description ?? null,
@@ -188,8 +195,14 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
     beforeList: async (query, ctx) => {
       const auth = ctx.auth
       const { translate } = await resolveTranslations()
-      const tenantId = ctx.organizationScope?.tenantId ?? auth?.tenantId ?? null
-      if (!tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      const resolvedTenant = resolveWebhookCrudTenantId(ctx)
+      if (resolvedTenant.kind === 'forbidden') {
+        throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (resolvedTenant.kind !== 'allow') {
+        throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      }
+      const { tenantId } = resolvedTenant
 
       const page = Math.max(parseInt(query.page ?? '1', 10) || 1, 1)
       const pageSize = Math.min(Math.max(parseInt(query.pageSize ?? '20', 10) || 20, 1), 100)
@@ -267,8 +280,14 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
     beforeCreate: async (input, ctx) => {
       const auth = ctx.auth
       const { translate } = await resolveTranslations()
-      const tenantId = ctx.organizationScope?.tenantId ?? auth?.tenantId ?? null
-      if (!tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      const resolvedTenant = resolveWebhookCrudTenantId(ctx)
+      if (resolvedTenant.kind === 'forbidden') {
+        throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (resolvedTenant.kind !== 'allow') {
+        throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      }
+      const { tenantId } = resolvedTenant
 
       const resolvedOrg = resolveWebhookCrudCreateOrganizationId(ctx)
       if (resolvedOrg.kind === 'forbidden') {
@@ -298,6 +317,35 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
 
       return input
     },
+    beforeUpdate: async (input, ctx) => {
+      const { translate } = await resolveTranslations()
+      const resolvedTenant = resolveWebhookCrudTenantId(ctx)
+      if (resolvedTenant.kind === 'forbidden') {
+        throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (resolvedTenant.kind !== 'allow') {
+        throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      }
+
+      const resolvedOrg = resolveWebhookCrudCreateOrganizationId(ctx)
+      if (resolvedOrg.kind === 'forbidden') {
+        throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (resolvedOrg.kind === 'selection_rejected') {
+        throw buildOrganizationSelectionInvalidResponse(translate, { clearCookie: false })
+      }
+      if (resolvedOrg.kind === 'org_required') {
+        throw json(
+          {
+            error: translate('webhooks.errors.orgRequired', 'Organization context required'),
+            code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+          },
+          { status: 400 },
+        )
+      }
+
+      return input
+    },
     afterCreate: async (entity, ctx) => {
       const scopedCtx = ctx as WebhookCrudCtx
       if (scopedCtx.__webhookSecret) {
@@ -314,10 +362,15 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       await invalidateWebhookSubscriptionCacheFor(ctx.container, ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null)
     },
     beforeDelete: async (id, ctx) => {
-      const auth = ctx.auth
       const { translate } = await resolveTranslations()
-      const tenantId = ctx.organizationScope?.tenantId ?? auth?.tenantId ?? null
-      if (!tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      const resolvedTenant = resolveWebhookCrudTenantId(ctx)
+      if (resolvedTenant.kind === 'forbidden') {
+        throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (resolvedTenant.kind !== 'allow') {
+        throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      }
+      const { tenantId } = resolvedTenant
       if (!isGuidShape(id)) {
         throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
       }
@@ -370,6 +423,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Tenant context missing', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
       ],
     },
     POST: {
@@ -378,8 +433,10 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: webhookCreateSchema, description: 'Webhook configuration.' },
       responses: [{ status: 201, description: 'Webhook created', schema: webhookCreateResponseSchema }],
       errors: [
-        { status: 400, description: 'Invalid payload', schema: errorSchema },
+        { status: 400, description: 'Invalid payload or missing single organization scope', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
       ],
     },
     PUT: {
@@ -390,10 +447,12 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         {
           status: 400,
-          description: 'Invalid payload, a hidden header value with no stored value, or a URL change that keeps hidden header values for a caller without webhooks.secrets',
+          description: 'Invalid payload, missing organization scope, a hidden header value with no stored value, or a URL change that keeps hidden header values for a caller without webhooks.secrets',
           schema: errorSchema,
         },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'Not found', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
       ],
     },
     DELETE: {
@@ -404,6 +463,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 404, description: 'Not found', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
       ],
     },
   },

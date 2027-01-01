@@ -154,10 +154,11 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Test delivery result', schema: testResponseSchema }],
       errors: [
         { status: 400, description: 'Invalid request payload', schema: errorSchema },
-        { status: 403, description: 'Forbidden — custom non-test event type requires webhooks.manage', schema: errorSchema },
+        { status: 403, description: 'Forbidden — organization scope denied or custom non-test event type requires webhooks.manage', schema: errorSchema },
         { status: 409, description: 'Webhook integration disabled', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 404, description: 'Webhook not found', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
         { status: 429, description: 'Rate limit exceeded', schema: errorSchema },
       ],
     },
