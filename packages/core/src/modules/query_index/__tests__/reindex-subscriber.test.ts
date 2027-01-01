@@ -37,6 +37,35 @@ describe('query_index reindex subscriber', () => {
     jest.clearAllMocks()
   })
 
+  it.each([
+    ['column-probe-failed', 'failed', true],
+    ['no-tenant-column', 'failed', false],
+    ['configured-entity-exclusion', 'skipped', false],
+    [undefined, 'completed', false],
+  ] as const)('handles %s as %s and retries only a transient refusal', async (refused, outcome, retries) => {
+    const progress = {
+      createJob: jest.fn().mockResolvedValue({ id: 'job' }),
+      startJob: jest.fn(),
+      updateProgress: jest.fn(),
+      completeJob: jest.fn(),
+      failJob: jest.fn(),
+    }
+    const result = { processed: 0, total: 0, tenantScopes: [], scopes: [], refused }
+    mockReindexEntity.mockResolvedValueOnce(result)
+    const running = handleReindex({ entityType: 'catalog:product' }, {
+      eventScope: { tenantId: 'tenant', organizationId: 'organization' },
+      resolve: <Service,>(name: string) => (name === 'progressService' ? progress : {}) as Service,
+    })
+    if (retries) await expect(running).rejects.toThrow('columns could not be read')
+    else await running
+    expect(progress.completeJob).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0)
+    expect(progress.failJob).toHaveBeenCalledTimes(outcome === 'failed' ? 1 : 0)
+    if (outcome === 'skipped') {
+      expect(progress.createJob).not.toHaveBeenCalled()
+      expect(mockRecordIndexerLog).toHaveBeenLastCalledWith({ em: {} }, expect.objectContaining({ message: expect.stringContaining('skipped') }))
+    }
+  })
+
   it('uses a fresh EntityManager fork for reindex work', async () => {
     const forkedEm = { id: 'forked-em' }
     const sourceEm = {

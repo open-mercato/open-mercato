@@ -89,4 +89,4 @@ Sales documents are scoped to channels. Channel selection affects:
 
 ## CLI
 
-- `mercato sales seed-perf` — deterministic performance fixtures (`perf-v1`, `XS|S|M|L`, `manifest.json`/`catalog.json`, `TenantDataEncryptionService`); see `.ai/specs/2026-12-21-sales-performance-seeding.md`. Reindex afterwards (`search reindex` + `query_index reindex`).
+- `mercato sales seed-perf` — deterministic performance fixtures (`perf-v1`, `XS|S|M|L`, `@open-mercato/shared/lib/perfSeed`, optional `--link-existing` with `--customers-catalog` / `--catalog-catalog`, `manifest.json`/`catalog.json`, `TenantDataEncryptionService`); see `.ai/specs/2026-12-21-sales-performance-seeding.md`. Reindex afterwards (`search reindex` + `query_index reindex`).

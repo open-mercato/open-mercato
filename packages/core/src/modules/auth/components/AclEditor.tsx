@@ -174,12 +174,13 @@ export function AclEditor({
       aclQuery.set(kind === 'user' ? 'userId' : 'roleId', targetId)
       if (forTenantId) aclQuery.set('tenantId', forTenantId)
       const aclQueryString = aclQuery.toString()
-      const aclJson = await readJsonOr<AclPayload>(
+      const aclCall = await apiCall<AclPayload>(
         `/api/auth/${kind === 'user' ? 'users' : 'roles'}/acl${aclQueryString ? `?${aclQueryString}` : ''}`,
         undefined,
-        { hasCustomAcl: true, isSuperAdmin: false, features: [], organizations: null },
+        { fallback: { hasCustomAcl: true, isSuperAdmin: false, features: [], organizations: null } },
       )
-      if (cancelledRef.current) return
+      if (cancelledRef.current || !aclCall.ok || !aclCall.result) return
+      const aclJson = aclCall.result
       const customAclExists = aclJson.hasCustomAcl !== false
       setHasCustomAcl(customAclExists)
       setOverrideEnabled(customAclExists)

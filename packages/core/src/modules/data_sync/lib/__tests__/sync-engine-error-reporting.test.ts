@@ -319,7 +319,7 @@ describe('data sync error reporting', () => {
       updatedCount: 0,
       skippedCount: 0,
       failedCount: 0,
-    })
+    }, 'failed')
 
     await createSyncEngine(deps).runImport('run-1', 100, scope)
 

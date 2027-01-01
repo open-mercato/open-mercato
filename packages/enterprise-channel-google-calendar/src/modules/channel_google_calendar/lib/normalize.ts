@@ -323,7 +323,7 @@ export function buildGoogleEventBody(
 
   const body: Record<string, unknown> = {
     ...(options?.clientEventId ? { id: options.clientEventId } : {}),
-    ...(options?.patch ? { description: '', location: '', recurrence: [] } : {}),
+    ...(options?.patch ? { status: event.status, description: '', location: '', recurrence: [] } : {}),
     summary: event.title ?? '',
     ...(event.description?.value ? { description: event.description.value } : {}),
     ...(event.location ? { location: event.location } : {}),

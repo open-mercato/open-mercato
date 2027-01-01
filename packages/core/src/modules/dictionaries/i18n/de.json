@@ -110,6 +110,7 @@
   "dictionaries.entries.audit.update": "Wörterbucheintrag aktualisieren",
   "dictionaries.entries.create": "Wörterbucheintrag hinzufügen",
   "dictionaries.entries.delete": "Wörterbucheintrag löschen",
+  "dictionaries.entries.errors.defaultConflict": "Ein anderer Eintrag ist jetzt der Standard. Ändern Sie den Standard, bevor Sie diese Aktion rückgängig machen.",
   "dictionaries.entries.update": "Wörterbucheintrag aktualisieren",
   "dictionaries.errors.currency_protected": "Das Währungswörterbuch ist erforderlich und kann nicht geändert oder gelöscht werden.",
   "dictionaries.errors.duplicate": "Ein Wörterbuch mit diesem Schlüssel existiert bereits",

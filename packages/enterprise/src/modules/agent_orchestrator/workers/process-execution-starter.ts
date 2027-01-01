@@ -2,12 +2,13 @@ import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
 import { emitAgentOrchestratorEvent } from '../events'
 import { AGENT_ORCHESTRATOR_PROCESS_EXECUTION_QUEUE } from '../lib/queue'
-import { parseProcessTriggers, scheduleTriggers } from '../lib/tasks/triggers'
+import { activeProcessSchedules } from '../lib/tasks/schedule'
 import { isWorkflowExecutorAvailable } from '../lib/processes/workflowsAvailability'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -56,6 +57,10 @@ type ProcessExecutionJobPayload = {
   executionId?: string
   scheduledProcessDefinitionId?: string
   scheduleId?: string
+  scheduleRevision?: string
+  tenantId?: string
+  organizationId?: string
+  _idempotencyKey?: string
 }
 
 /**
@@ -116,18 +121,21 @@ async function emitFailedBeforeStart(execution: ProcessInstance): Promise<void> 
 async function handleScheduledTick(
   container: Awaited<ReturnType<typeof createRequestContainer>>,
   em: EntityManager,
-  payload: ProcessExecutionJobPayload,
+  job: QueuedJob<ProcessExecutionJobPayload>,
 ): Promise<void> {
+  const { payload } = job
   const definition = await em.findOne(ProcessDefinition, {
     id: payload.scheduledProcessDefinitionId,
+    ...(payload.tenantId ? { tenantId: payload.tenantId } : {}),
+    ...(payload.organizationId ? { organizationId: payload.organizationId } : {}),
     deletedAt: null,
   })
-  if (!definition || !definition.enabled) return
-  // The scheduler only holds registrations for enabled schedule triggers, but a
-  // tick can outrace an edit that disabled the last one — re-read the declared
-  // list rather than trusting the registration that produced this job.
-  const schedules = scheduleTriggers(parseProcessTriggers(definition.triggers))
-  if (!schedules.some((trigger) => trigger.enabled)) return
+  if (!definition) return
+  const schedule = activeProcessSchedules(definition).find((trigger) => trigger.scheduleId === payload.scheduleId)
+  if (!schedule) return
+  if (payload.scheduleRevision === undefined) {
+    if (Date.parse(job.createdAt) < definition.updatedAt.getTime()) return
+  } else if (schedule.scheduleRevision !== payload.scheduleRevision) return
   const commandBus = container.resolve('commandBus') as CommandBus
   const commandCtx: CommandRuntimeContext = {
     container: container as unknown as CommandRuntimeContext['container'],
@@ -143,11 +151,14 @@ async function handleScheduledTick(
         tenantId: definition.tenantId,
         organizationId: definition.organizationId,
         processDefinitionId: definition.id,
-        triggeredBy: { kind: 'schedule' as const, ref: payload.scheduleId ?? undefined },
+        triggeredBy: { kind: 'schedule' as const, ref: schedule.scheduleId },
+        scheduleRevision: schedule.scheduleRevision,
+        idempotencyKey: payload._idempotencyKey,
       },
       ctx: commandCtx,
     })
   } catch (error) {
+    if (isCrudHttpError(error) && error.body.code === 'stale_process_schedule') return
     logger.warn('scheduled process tick failed to start', {
       processDefinitionId: definition.id,
       error: error instanceof Error ? error.message : String(error),
@@ -187,7 +198,7 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
   const em = (container.resolve('em') as EntityManager).fork()
 
   if (!payload.executionId && payload.scheduledProcessDefinitionId) {
-    await handleScheduledTick(container, em, payload)
+    await handleScheduledTick(container, em, job)
     return
   }
   if (!payload.executionId) return
@@ -214,6 +225,10 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
       ? await findOneWithDecryption(trx, ProcessDefinition, { id: execution.processDefinitionId, ...scope }, undefined, scope)
       : null
     if (!definition) return markFailedBeforeStart(execution, 'Process definition missing')
+    if (!execution.workflowId) {
+      const { t } = await resolveTranslations()
+      return markFailedBeforeStart(execution, t('agent_orchestrator.errors.workflowStartNotFound'))
+    }
     if (!workflowExecutor) {
       const { t } = await resolveTranslations()
       return markFailedBeforeStart(
@@ -225,7 +240,7 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
     let instance: Awaited<ReturnType<WorkflowExecutorLike['startWorkflow']>>
     try {
       instance = await workflowExecutor.startWorkflow(trx, {
-        workflowId: definition.workflowId,
+        workflowId: execution.workflowId,
         initialContext: (execution.input ?? {}) as Record<string, unknown>,
         correlationKey: `process_execution:${execution.id}`,
         metadata: { initiatedBy },

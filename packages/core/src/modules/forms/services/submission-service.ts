@@ -33,6 +33,10 @@ import {
   type CompiledFormVersion,
 } from './form-version-compiler'
 import type { EncryptionService } from './encryption-service'
+import {
+  readDeclaredRoles,
+  resolveInitialActorRole,
+} from '../lib/form-definition-slicing'
 import { RolePolicyService } from './role-policy-service'
 import {
   resolveVisibleFieldKeys,
@@ -132,6 +136,12 @@ export type StartArgs = Scope & {
    * absent / empty ⇒ the initial revision payload stays `{}` as before.
    */
   prefill?: Record<string, unknown> | null
+  /**
+   * Optional sign-in distribution ID resolved at portal start. Persisted in
+   * server-owned `submitMetadata.distributionId` so final submit reserves the
+   * response slot and checks `allowMultipleSubmissions` on the same link.
+   */
+  distributionId?: string | null
 }
 
 export type SaveArgs = Scope & {
@@ -165,7 +175,7 @@ export type SubmitOptions = {
    * submitted and flushed. Throwing here rolls back the transaction (for
    * example, atomic distribution response-cap enforcement).
    */
-  beforeCommit?: (trx: EntityManager) => Promise<void>
+  beforeCommit?: (trx: EntityManager, submission: FormSubmission) => Promise<void>
 }
 
 export type ReopenArgs = Scope & {
@@ -419,10 +429,7 @@ export class SubmissionService {
           formKey: args.formKey,
         })
     const declaredRoles = readDeclaredRoles(formVersion)
-    const role = args.initialRole
-      ?? readDefaultActorRole(formVersion)
-      ?? declaredRoles[0]
-      ?? null
+    const role = resolveInitialActorRole(formVersion, args.initialRole)
     if (!role) {
       throw new SubmissionServiceError('INVALID_ROLE', 'Form version does not declare any roles.', 422)
     }
@@ -447,6 +454,7 @@ export class SubmissionService {
         subjectId: args.subjectId,
         status: 'draft',
         startedBy: args.startedBy,
+        ...(args.distributionId ? { submitMetadata: { distributionId: args.distributionId } } : {}),
         firstSavedAt: now,
         createdAt: now,
         updatedAt: now,
@@ -825,11 +833,22 @@ export class SubmissionService {
           currentRevisionId: submission.currentRevisionId,
         })
       }
-      await options?.beforeCommit?.(trx)
+      await options?.beforeCommit?.(trx, submission)
       submission.status = 'submitted'
       submission.submittedAt = this.now()
       submission.submittedBy = args.submittedBy
-      if (args.submitMetadata) submission.submitMetadata = args.submitMetadata
+      if (args.submitMetadata) {
+        const existingDistributionId =
+          submission.submitMetadata && typeof submission.submitMetadata.distributionId === 'string'
+            ? submission.submitMetadata.distributionId
+            : undefined
+        const nextMetadata = { ...args.submitMetadata }
+        delete nextMetadata.distributionId
+        delete nextMetadata.distribution_id
+        submission.submitMetadata = existingDistributionId
+          ? { ...nextMetadata, distributionId: existingDistributionId }
+          : nextMetadata
+      }
       await trx.flush()
       return submission
     }, { clear: true })
@@ -1220,28 +1239,6 @@ function ensureBuffer(value: Buffer | Uint8Array | string): Buffer {
   if (value instanceof Uint8Array) return Buffer.from(value)
   if (typeof value === 'string') return Buffer.from(value, 'binary')
   return Buffer.alloc(0)
-}
-
-function readDeclaredRoles(formVersion: FormVersion): string[] {
-  // Union the persisted `roles` column with the schema's `x-om-roles`. Both are
-  // authoritative declarations; the column can lag the schema if a publish
-  // predates the roles-sync, so a role declared in the published schema must
-  // never be rejected at runtime.
-  const declared = new Set<string>()
-  const roles = formVersion.roles
-  if (Array.isArray(roles)) {
-    for (const entry of roles) if (typeof entry === 'string') declared.add(entry)
-  }
-  const fromSchema = (formVersion.schema as Record<string, unknown> | null | undefined)?.['x-om-roles']
-  if (Array.isArray(fromSchema)) {
-    for (const entry of fromSchema) if (typeof entry === 'string') declared.add(entry)
-  }
-  return Array.from(declared)
-}
-
-function readDefaultActorRole(formVersion: FormVersion): string | null {
-  const value = (formVersion.schema as Record<string, unknown> | null | undefined)?.['x-om-default-actor-role']
-  return typeof value === 'string' && value.length > 0 ? value : null
 }
 
 function computeChangedFieldKeys(

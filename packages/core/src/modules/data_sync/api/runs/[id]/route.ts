@@ -5,6 +5,7 @@ import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveProgressService } from '../../../lib/resolve-progress-service'
+import { operatorParameters } from '../../../lib/run-input'
 import type { SyncRunService } from '../../../lib/sync-run-service'
 
 const paramsSchema = z.object({ id: z.string().uuid() })
@@ -70,7 +71,7 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
     batchesCompleted: run.batchesCompleted,
     lastError: run.lastError ?? null,
     progressJobId: run.progressJobId ?? null,
-    parameters: run.parameters ?? null,
+    parameters: operatorParameters(run.parameters),
     progressJob: progressJob
       ? {
         id: progressJob.id,

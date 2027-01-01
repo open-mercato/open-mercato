@@ -162,11 +162,35 @@ test.describe('session', () => {
 test('keeps authenticated sign-in return addresses on the storefront origin', async ({ page }) => {
   await signIn(page)
   const origin = new URL(page.url()).origin
-  for (const control of ['\t', '\r', '\n']) {
-    const response = await page.request.get(`/login?next=${encodeURIComponent(`/${control}/elsewhere.example`)}`, { maxRedirects: 0 })
+  const bypasses = [
+    '/\t/elsewhere.example',
+    '/\r/elsewhere.example',
+    '/\n/elsewhere.example',
+    '/..//elsewhere.example',
+    '/..//elsewhere.example/%',
+    '/%2e%2e//elsewhere.example',
+    '/%2e%2e//elsewhere.example/%',
+    '/%2e%2e%2f%2felsewhere.example',
+    '/products/%',
+  ]
+  for (const candidate of bypasses) {
+    const response = await page.request.get(`/login?next=${encodeURIComponent(candidate)}`, { maxRedirects: 0 })
     expect(response.status()).toBe(307)
     const target = new URL(response.headers().location, origin)
     expect(target.origin).toBe(origin)
     expect(target.pathname).toBe('/account')
   }
+})
+
+test('redirects unauthenticated sign-in with dot-segment open-redirect next to /account', async ({ page }) => {
+  await page.goto('/login?next=%2F..%2F%2Felsewhere.example%2F%25')
+  const origin = new URL(page.url()).origin
+  await expect(page.locator('input[name="next"]')).toHaveValue('/account')
+  await page.locator('input[name="next"]').evaluate((el: HTMLInputElement) => {
+    el.value = '/..//elsewhere.example/%'
+  })
+  await page.getByLabel('Email').fill(FIXTURE_BUYER.email)
+  await page.getByLabel('Password', { exact: true }).fill(FIXTURE_BUYER.password)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page).toHaveURL(new RegExp(`^${origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/account$`))
 })

@@ -18,7 +18,7 @@ export type Json = string | number | boolean | null | Json[] | { [key: string]: 
 export type ScorerRunView = {
   input: Json | null
   output: Json | null
-  resultKind: 'research' | 'proposal' | null
+  resultKind: 'research' | 'proposal' | 'artifact' | null
   /**
    * The agent's DECLARED type on this run (`agent_runs.agent_type`). Null for runs that
    * predate the declaration and for agents that never made one — an assertion narrowed

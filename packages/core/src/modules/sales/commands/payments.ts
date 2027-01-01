@@ -30,6 +30,7 @@ import {
 import {
   assertFound,
   cloneJson,
+  ensureOrderStatusWritePermission,
   ensureOrganizationScope,
   ensureSameScope,
   ensureTenantScope,
@@ -667,10 +668,14 @@ const createPaymentCommand: CommandHandler<
   { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number }; orderPaymentMethodIdBefore?: string | null; orderPaymentMethodCodeBefore?: string | null; duplicate?: boolean }
 > = {
   id: 'sales.payments.create',
+  replayAuthorization: { features: ['sales.payments.manage'] },
   async execute(rawInput, ctx) {
     const input = withExactAmounts(paymentCreateSchema.parse(rawInput ?? {}), rawInput, PAYMENT_EXACT_AMOUNT_FIELDS)
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
+    if (input.documentStatusEntryId !== undefined || input.lineStatusEntryId !== undefined) {
+      await ensureOrderStatusWritePermission(ctx, { tenantId: input.tenantId, organizationId: input.organizationId })
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
     const { orderId } = input
@@ -1120,20 +1125,41 @@ const updatePaymentCommand: CommandHandler<
   { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number } }
 > = {
   id: 'sales.payments.update',
+  replayAuthorization: { features: ['sales.payments.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = paymentUpdateSchema.parse(rawInput ?? {})
+    const requestsOrderStatusWrite =
+      parsed.documentStatusEntryId !== undefined || parsed.lineStatusEntryId !== undefined
+    if (requestsOrderStatusWrite && parsed.tenantId && parsed.organizationId) {
+      ensureTenantScope(ctx, parsed.tenantId, 'sales.payments.not_found')
+      ensureOrganizationScope(ctx, parsed.organizationId)
+      await ensureOrderStatusWritePermission(ctx, {
+        tenantId: parsed.tenantId,
+        organizationId: parsed.organizationId,
+      })
+    }
     if (!parsed.id) return {}
     const em = ctx.container.resolve('em') as EntityManager
     const scope = ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId, organizationId: ctx.auth?.orgId ?? null } : undefined
     const snapshot = await loadPaymentSnapshot(em, parsed.id, scope)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'sales.payments.not_found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
     const input = withExactAmounts(paymentUpdateSchema.parse(rawInput ?? {}), rawInput, PAYMENT_EXACT_AMOUNT_FIELDS)
+    const requestsOrderStatusWrite =
+      input.documentStatusEntryId !== undefined || input.lineStatusEntryId !== undefined
+    if (requestsOrderStatusWrite && input.tenantId && input.organizationId) {
+      ensureTenantScope(ctx, input.tenantId, 'sales.payments.not_found')
+      ensureOrganizationScope(ctx, input.organizationId)
+      await ensureOrderStatusWritePermission(ctx, {
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      })
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
     const scopeSeed = assertFound(
@@ -1142,8 +1168,14 @@ const updatePaymentCommand: CommandHandler<
     )
     const resolvedTenantId = input.tenantId ?? scopeSeed.tenantId
     const resolvedOrganizationId = input.organizationId ?? scopeSeed.organizationId
-    ensureTenantScope(ctx, resolvedTenantId)
+    ensureTenantScope(ctx, resolvedTenantId, 'sales.payments.not_found')
     ensureOrganizationScope(ctx, resolvedOrganizationId)
+    if (requestsOrderStatusWrite && (!input.tenantId || !input.organizationId)) {
+      await ensureOrderStatusWritePermission(ctx, {
+        tenantId: resolvedTenantId,
+        organizationId: resolvedOrganizationId,
+      })
+    }
     const payment = assertFound(
       await findOneWithDecryption(
         em,
@@ -1509,6 +1541,7 @@ const deletePaymentCommand: CommandHandler<
   { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number } }
 > = {
   id: 'sales.payments.delete',
+  replayAuthorization: { features: ['sales.payments.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = paymentUpdateSchema.parse(rawInput ?? {})
     if (!parsed.id) return {}
@@ -1516,7 +1549,7 @@ const deletePaymentCommand: CommandHandler<
     const scope = ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId, organizationId: ctx.auth?.orgId ?? null } : undefined
     const snapshot = await loadPaymentSnapshot(em, parsed.id, scope)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'sales.payments.not_found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}

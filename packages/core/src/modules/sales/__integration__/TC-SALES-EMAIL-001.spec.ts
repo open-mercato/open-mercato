@@ -22,9 +22,10 @@ import {
   seedSystemEmailChannel,
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['customers'],
+  dependsOnModules: ['customers', 'messages', 'configs'],
 }
 
 function extractQuoteToken(body: unknown): string {
@@ -41,6 +42,7 @@ function appBaseUrl(): string {
 }
 
 test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
+  useRaisedExternalEmailBudget()
   test('a Polish quote email keeps the precision of the localized total', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const seedingAvailable = await isChannelSeedingAvailable(request, token)
@@ -243,7 +245,10 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
   })
 })
 
-test('a quote viewer can open the detail page but cannot send the quote', async ({ page, request }) => {
+test.describe('TC-SALES-EMAIL-001: Quote send refresh and permissions', () => {
+  useRaisedExternalEmailBudget()
+
+  test('a quote viewer can open the detail page but cannot send the quote', async ({ page, request }) => {
   const admin = await getAuthToken(request, 'admin')
   const { organizationId } = getTokenScope(admin)
   expect(organizationId).toBeTruthy()
@@ -391,3 +396,4 @@ for (const emailFailed of [false, true]) {
     }
   })
 }
+})

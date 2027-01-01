@@ -11,6 +11,7 @@
 const getAuthFromRequestMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const loadAclMock = jest.fn()
+const resolveFeatureOrganizationAccessMock = jest.fn()
 const assertCanManageChannelMock = jest.fn()
 const getChannelAdapterMock = jest.fn()
 const validateRouteMutationGuardMock = jest.fn()
@@ -33,7 +34,12 @@ let externalEmailBudgetService: { reserve: jest.Mock } | null = {
 const container = {
   resolve: jest.fn((name: string, options?: { allowUnregistered?: boolean }) => {
     if (name === 'em') return em
-    if (name === 'rbacService') return { loadAcl: loadAclMock }
+    if (name === 'rbacService') {
+      return {
+        loadAcl: loadAclMock,
+        resolveFeatureOrganizationAccess: resolveFeatureOrganizationAccessMock,
+      }
+    }
     if (name === 'integrationCredentialsService' && credentialsService) return credentialsService
     if (name === 'externalEmailBudget') {
       if (externalEmailBudgetService) return externalEmailBudgetService
@@ -110,8 +116,12 @@ const testCaptureEnv = {
   SYSTEM_EMAIL_PROVIDER: TEST_SEED_PROVIDER_KEY,
 }
 
-function buildAdapter(recipientFormat: 'email' | 'provider-native' | undefined) {
+function buildAdapter(
+  recipientFormat: 'email' | 'provider-native' | undefined,
+  extras: { channelType?: string; channelScope?: 'tenant' | 'user' } = {},
+) {
   return {
+    ...extras,
     capabilities: recipientFormat ? { recipientFormat } : {},
     convertOutbound: jest.fn(async () => ({ content: 'converted' })),
     sendMessage: jest.fn(async () => ({ status: 'sent', externalMessageId: 'ext-1' })),
@@ -150,6 +160,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — recipient
       email: 'caller@example.com',
     })
     loadAclMock.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: true })
     assertCanManageChannelMock.mockImplementation(() => {})
     findOneWithDecryptionMock.mockResolvedValue(emailChannel)
     validateRouteMutationGuardMock.mockResolvedValue({ afterSuccess: afterSuccessMock })
@@ -310,6 +321,133 @@ describe('POST /api/communication_channels/channels/[id]/test-send — recipient
     expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
     expect(validateRouteMutationGuardMock).not.toHaveBeenCalled()
   })
+
+  describe('external email budget and tenant-scoped provider guard (#13915)', () => {
+    it('reserves the external email budget before sending on an email channel', async () => {
+      const adapter = buildAdapter('email', { channelType: 'email' })
+      getChannelAdapterMock.mockReturnValue(adapter)
+
+      const response = await invoke('qa@example.com')
+
+      expect(response.status).toBe(200)
+      expect(externalEmailBudgetService?.reserve).toHaveBeenCalledWith(
+        { tenantId: TENANT_ID, userId: USER_ID },
+        'qa@example.com',
+      )
+      expect(adapter.sendMessage).toHaveBeenCalledTimes(1)
+    })
+
+    it('returns 429 from externalEmailBudget without invoking the provider adapter', async () => {
+      externalEmailBudgetService = {
+        reserve: jest.fn(async () =>
+          Response.json(
+            { error: 'Daily external recipient limit reached. Try again tomorrow.' },
+            { status: 429, headers: { 'Retry-After': '3600' } },
+          ),
+        ),
+      }
+      const adapter = buildAdapter('email', { channelType: 'email' })
+      getChannelAdapterMock.mockReturnValue(adapter)
+
+      const response = await invoke('limited@example.com')
+
+      expect(response.status).toBe(429)
+      expect(response.headers.get('Retry-After')).toBe('3600')
+      await expect(response.json()).resolves.toEqual({
+        error: 'Daily external recipient limit reached. Try again tomorrow.',
+      })
+      expect(adapter.convertOutbound).not.toHaveBeenCalled()
+      expect(adapter.sendMessage).not.toHaveBeenCalled()
+      expect(afterSuccessMock).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 503 when externalEmailBudget is unavailable for an email channel', async () => {
+      externalEmailBudgetService = null
+      const adapter = buildAdapter('email', { channelType: 'email' })
+      getChannelAdapterMock.mockReturnValue(adapter)
+
+      const response = await invoke('qa@example.com')
+
+      expect(response.status).toBe(503)
+      expect(adapter.sendMessage).not.toHaveBeenCalled()
+      expect(afterSuccessMock).not.toHaveBeenCalled()
+    })
+
+    it('uses keyId when an API key authenticates with a non-UUID sub', async () => {
+      const apiKeyId = '55555555-5555-4555-8555-555555555555'
+      getAuthFromRequestMock.mockResolvedValue({
+        sub: `api_key:${apiKeyId}`,
+        isApiKey: true,
+        keyId: apiKeyId,
+        tenantId: TENANT_ID,
+        orgId: ORGANIZATION_ID,
+      })
+      const adapter = buildAdapter('email', { channelType: 'email' })
+      getChannelAdapterMock.mockReturnValue(adapter)
+
+      const response = await invoke('qa@example.com')
+
+      expect(response.status).toBe(200)
+      expect(externalEmailBudgetService?.reserve).toHaveBeenCalledWith(
+        { tenantId: TENANT_ID, userId: apiKeyId },
+        'qa@example.com',
+      )
+    })
+
+    it('does not charge externalEmailBudget for non-email channels', async () => {
+      findOneWithDecryptionMock.mockResolvedValue({
+        ...emailChannel,
+        providerKey: 'discord',
+        channelType: 'discord',
+      })
+      const adapter = buildAdapter('provider-native', { channelType: 'discord' })
+      getChannelAdapterMock.mockReturnValue(adapter)
+
+      const response = await invoke(DISCORD_SNOWFLAKE)
+
+      expect(response.status).toBe(200)
+      expect(externalEmailBudgetService?.reserve).not.toHaveBeenCalled()
+      expect(adapter.sendMessage).toHaveBeenCalledTimes(1)
+    })
+
+    it('refuses a legacy personal channel belonging to a tenant-scoped provider with 403', async () => {
+      findOneWithDecryptionMock.mockResolvedValue({
+        ...emailChannel,
+        providerKey: 'ses',
+        channelType: 'email',
+        userId: USER_ID,
+      })
+      const adapter = buildAdapter('email', { channelType: 'email', channelScope: 'tenant' })
+      getChannelAdapterMock.mockReturnValue(adapter)
+
+      const response = await invoke('qa@example.com')
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toEqual(
+        expect.objectContaining({ code: 'provider_is_tenant_scoped' }),
+      )
+      expect(externalEmailBudgetService?.reserve).not.toHaveBeenCalled()
+      expect(adapter.sendMessage).not.toHaveBeenCalled()
+      expect(afterSuccessMock).not.toHaveBeenCalled()
+    })
+
+    it('allows a tenant-wide channel belonging to a tenant-scoped provider', async () => {
+      findOneWithDecryptionMock.mockResolvedValue({
+        ...emailChannel,
+        providerKey: 'ses',
+        channelType: 'email',
+        userId: null,
+      })
+      const adapter = buildAdapter('email', { channelType: 'email', channelScope: 'tenant' })
+      getChannelAdapterMock.mockReturnValue(adapter)
+
+      const response = await invoke('qa@example.com')
+
+      expect(response.status).toBe(200)
+      expect(externalEmailBudgetService?.reserve).toHaveBeenCalledTimes(1)
+      expect(adapter.sendMessage).toHaveBeenCalledTimes(1)
+    })
+  })
 })
 
 // #6454: the system email env preset creates a tenant-wide channel with no
@@ -331,6 +469,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
       email: 'caller@example.com',
     })
     loadAclMock.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: true })
     assertCanManageChannelMock.mockImplementation(() => {})
     validateRouteMutationGuardMock.mockResolvedValue({ afterSuccess: afterSuccessMock })
     refreshCredentialsIfNeededMock.mockImplementation(async ({ credentials }) => ({ credentials }))
@@ -454,6 +593,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — external 
       email: 'caller@example.com',
     })
     loadAclMock.mockResolvedValue({ isSuperAdmin: false, features: ['communication_channels.manage'], organizations: null })
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: true })
     assertCanManageChannelMock.mockImplementation(() => {})
     findOneWithDecryptionMock.mockResolvedValue(emailChannel)
     validateRouteMutationGuardMock.mockResolvedValue({ afterSuccess: afterSuccessMock })

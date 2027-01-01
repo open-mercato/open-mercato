@@ -353,6 +353,7 @@ async function setRiskAssessmentCustomFields(
 
 const createRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentCreateInput, RiskAssessmentCommandResult> = {
   id: 'eudr.risk_assessments.create',
+  replayAuthorization: { features: ['eudr.risk.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(riskAssessmentCreateSchema, rawInput)
     const scope = parseScopedCommandInput(rawInput)
@@ -496,12 +497,13 @@ const updateRiskAssessmentSnapshots = new WeakMap<RiskAssessmentCommandResult, {
 
 const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInput, RiskAssessmentCommandResult> = {
   id: 'eudr.risk_assessments.update',
+  replayAuthorization: { features: ['eudr.risk.manage'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(riskAssessmentUpdateSchema, rawInput)
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadRiskAssessmentSnapshot(entityManager, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.riskAssessmentNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -512,7 +514,7 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
     const { result, lifecycleEvent } = await entityManager.transactional(async (entityManager) => {
       const unlockedRecord = await findRiskAssessment(entityManager, parsed.id, false)
       if (!unlockedRecord) throw new CrudHttpError(404, { error: 'eudr.errors.riskAssessmentNotFound' })
-      ensureTenantScope(ctx, unlockedRecord.tenantId)
+      ensureTenantScope(ctx, unlockedRecord.tenantId, 'eudr.errors.riskAssessmentNotFound')
       ensureOrganizationScope(ctx, unlockedRecord.organizationId)
       const record = await lockForUndo(entityManager, EudrRiskAssessment, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'eudr.errors.riskAssessmentNotFound' })
@@ -660,12 +662,13 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
 
 const deleteRiskAssessmentCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, RiskAssessmentCommandResult> = {
   id: 'eudr.risk_assessments.delete',
+  replayAuthorization: { features: ['eudr.risk.manage'] },
   async prepare(input, ctx) {
     const entityId = requireId(input, 'eudr.errors.riskAssessmentIdRequired')
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadRiskAssessmentSnapshot(entityManager, entityId)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.riskAssessmentNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -675,7 +678,7 @@ const deleteRiskAssessmentCommand: CommandHandler<{ body?: Record<string, unknow
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findRiskAssessment(entityManager, entityId, false)
     if (!record) throw new CrudHttpError(404, { error: 'eudr.errors.riskAssessmentNotFound' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'eudr.errors.riskAssessmentNotFound')
     ensureOrganizationScope(ctx, record.organizationId)
 
     const snapshot = await loadRiskAssessmentSnapshot(entityManager, entityId)

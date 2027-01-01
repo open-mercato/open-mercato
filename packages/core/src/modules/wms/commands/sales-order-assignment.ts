@@ -1,7 +1,7 @@
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { assertCommandFeatures, withRequiredFeatures } from './featureGuard'
-import type { CommandReplayAuthorizationArgs, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { withRequiredFeatures } from './featureGuard'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -16,7 +16,7 @@ import {
 } from '../lib/integrationLabels'
 import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
-import { ensureOrganizationScope, ensureTenantScope } from './shared'
+import { ensureOrganizationScope, ensureTenantScope, translateWarehouseNotFound } from './shared'
 
 const assignmentFeatures = [['wms.manage_reservations']] as const
 
@@ -139,24 +139,11 @@ function unwrapAssignmentSnapshot(
   return isAssignmentSnapshot(nested) ? nested : null
 }
 
-async function authorizeAssignmentReplay({
-  operation,
-  ctx,
-  logEntry,
-}: CommandReplayAuthorizationArgs<SalesOrderWarehouseUnassignInput>): Promise<void> {
-  if (operation !== 'undo') return
-  const payload = extractUndoPayload<AssignWarehouseUndoPayload>(logEntry)
-  const snapshot = unwrapAssignmentSnapshot(payload?.after, 'after') ?? unwrapAssignmentSnapshot(payload?.before, 'before')
-  if (!snapshot) return
-  await assertCommandFeatures(ctx, assignmentFeatures, resolveAssignmentFeatureScope(snapshot, ctx))
-}
-
 const assignWarehouseHandler: CommandHandler<
   SalesOrderWarehouseAssignInput,
   { assignmentId: string; warehouseId: string }
 > = {
   id: 'wms.sales-order.assign-warehouse',
-  authorizeReplay: authorizeAssignmentReplay,
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)
@@ -186,8 +173,9 @@ const assignWarehouseHandler: CommandHandler<
       undefined,
       scope as { organizationId: string; tenantId: string },
     )
-    if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-    ensureTenantScope(ctx, warehouse.tenantId)
+    const warehouseNotFoundMsg = await translateWarehouseNotFound()
+    if (!warehouse) throw new CrudHttpError(404, { error: warehouseNotFoundMsg })
+    ensureTenantScope(ctx, warehouse.tenantId, warehouseNotFoundMsg)
     ensureOrganizationScope(ctx, warehouse.organizationId)
     if (!warehouse.isActive) throw new CrudHttpError(422, { error: 'Warehouse is inactive.' })
 
@@ -324,7 +312,6 @@ const unassignWarehouseHandler: CommandHandler<
   { ok: true }
 > = {
   id: 'wms.sales-order.unassign-warehouse',
-  authorizeReplay: authorizeAssignmentReplay,
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)

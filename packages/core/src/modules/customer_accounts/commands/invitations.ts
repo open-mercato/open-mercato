@@ -22,10 +22,11 @@ export const cancelInvitationCommand: CommandHandler<CancelInvitationInput, Canc
     if (!auth?.sub) {
       throw new CrudHttpError(401, { error: translate('customer_accounts.errors.cancelInvitationAuth') })
     }
-    if (!auth.tenantId || !auth.orgId) {
+    const organizationId = ctx.selectedOrganizationId ?? ctx.organizationScope?.selectedId ?? auth.orgId
+    if (!auth.tenantId || !organizationId) {
       throw new CrudHttpError(403, { error: translate('customer_accounts.errors.cancelInvitationPermission') })
     }
-    const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+    const scope = { tenantId: auth.tenantId, organizationId }
     const rbacService = ctx.container.resolve('rbacService') as RbacService
     if (!await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.invite'], scope)) {
       throw new CrudHttpError(403, { error: translate('customer_accounts.errors.cancelInvitationPermission') })

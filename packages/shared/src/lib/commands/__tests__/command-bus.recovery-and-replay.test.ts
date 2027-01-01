@@ -434,11 +434,19 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
         em: asValue(txEm),
         dataEngine: asValue(dataEngine),
         actionLogService: asValue(actionLogService),
+        rbacService: asValue({
+          userHasAllFeatures: jest.fn(async () => true),
+          resolveFeatureOrganizationAccess: jest.fn(async () => ({
+            unrestricted: true,
+            filterOrganizationIds: () => [],
+          })),
+        }),
       })
 
       registerCommand({
         id: commandId,
         atomicReplay: true,
+        replayAuthorization: { features: ['catalog.settings.manage'] },
         execute: async () => ({ priceKindId: 'pk-1' }),
         undo: async () => undefined,
         redo: makeCreateRedo({
@@ -513,10 +521,18 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
       container.register({
         dataEngine: asValue(dataEngine),
         actionLogService: asValue(actionLogService),
+        rbacService: asValue({
+          userHasAllFeatures: jest.fn(async () => true),
+          resolveFeatureOrganizationAccess: jest.fn(async () => ({
+            unrestricted: true,
+            filterOrganizationIds: () => [],
+          })),
+        }),
       })
 
       registerCommand({
         id: commandId,
+        replayAuthorization: { features: ['catalog.settings.manage'] },
         execute: async () => ({ id: 'row-1' }),
         redo: async () => {
           restored.push('row-1')
@@ -600,10 +616,18 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
       container.register({
         dataEngine: asValue(dataEngine),
         actionLogService: asValue(actionLogService),
+        rbacService: asValue({
+          userHasAllFeatures: jest.fn(async () => true),
+          resolveFeatureOrganizationAccess: jest.fn(async () => ({
+            unrestricted: true,
+            filterOrganizationIds: () => [],
+          })),
+        }),
       })
 
       registerCommand({
         id: commandId,
+        replayAuthorization: { features: ['catalog.settings.manage'] },
         execute: async () => ({ id: 'pk-1' }),
         undo: async () => {
           undoneRows.push('pk-1')
@@ -657,9 +681,17 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
           releaseUndoClaim: jest.fn(async () => true),
           markUndone,
         }),
+        rbacService: asValue({
+          userHasAllFeatures: jest.fn(async () => true),
+          resolveFeatureOrganizationAccess: jest.fn(async () => ({
+            unrestricted: true,
+            filterOrganizationIds: () => [],
+          })),
+        }),
       })
       registerCommand({
         id: commandId,
+        replayAuthorization: { features: ['catalog.settings.manage'] },
         execute: async () => ({ id: 'pk-all' }),
         undo: async () => {},
       })

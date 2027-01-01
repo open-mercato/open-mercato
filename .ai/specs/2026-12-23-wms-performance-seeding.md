@@ -222,7 +222,7 @@ Following `.ai/qa/AGENTS.md` and `packages/core/src/modules/customers/__integrat
 | REQ-5 | Scope/tenant guards, default human user resolution, primary-warehouse check, `--allow-non-empty` | 2 | `setup.test.ts`, `run.test.ts`, `TC-WMS-SEED-PERF-001.spec.ts` |
 | REQ-6 | Explicit `ON CONFLICT (id) DO NOTHING`, advisory lock contention (exit `4`), atomic `--resume` | 2 | `state.test.ts`, `run.test.ts`, `TC-WMS-SEED-PERF-001.spec.ts` |
 | REQ-7 | Fail-closed encryption at rest (`jsonb` ciphertext encoding + `findWithDecryption` round-trip; integration test explicitly seeds scoped `encryption_maps` covering both a text field and a `jsonb` field, e.g. `wms:warehouse` + `wms:inventory_reservation.metadata`, since `wms` ships no default `encryption.ts`) | 2 | `encryption.test.ts`, `TC-WMS-SEED-PERF-001.spec.ts` |
-| REQ-8 | Bidirectional SQL reconciliation (0 mismatches, 0 orphan buckets), `quantity_available` parity, `verify-balances` CLI check (asserting stdout contains `No balance drift detected`, because `verify-balances` reports drift in text without setting a non-zero exit code) | 2 | `verify.test.ts`, `TC-WMS-SEED-PERF-001.spec.ts` |
+| REQ-8 | Bidirectional SQL reconciliation (bounded decrypted keyset reconciliation when serial numbers are encrypted; 0 mismatches, 0 orphan buckets), `quantity_available` parity, `verify-balances` CLI check (asserting stdout contains `No balance drift detected`, because `verify-balances` reports drift in text without setting a non-zero exit code) | 2 | `verify.test.ts`, `reconcile-encrypted.test.ts`, `TC-WMS-SEED-PERF-001.spec.ts` |
 | REQ-9 | `--link-existing` candidate ID extraction, scoped DB re-read, `linkedReferences` checksums, empty-pool / collision / pool-drift refusals (exit `2`) | 3 | `catalog.test.ts`, `state.test.ts`, `TC-WMS-SEED-PERF-001.spec.ts` |
 | REQ-10 | Existing WMS read APIs (`/warehouses`, `/inventory/balances`, `/asns`, `/putaway-tasks`, `/dashboard/operational`) return seeded rows & KPIs cleanly | 4 | `TC-WMS-SEED-PERF-001.spec.ts` |
 | REQ-11 | Bounded memory (<= 2 GB RSS) on `M`/`L` tiers without ORM OOM | 4 | `verify.test.ts` + tier `L` smoke verification |
@@ -288,5 +288,7 @@ Following `.ai/qa/AGENTS.md` and `packages/core/src/modules/customers/__integrat
 ---
 
 ## Changelog
+
+- **2026-12-28**: Keep full movement, reservation, available-quantity and orphan reconciliation for encrypted serial numbers through scoped decrypted keyset pages; cover encrypted serial fixture round-trips and bounded reconciliation regressions.
 
 - **2026-12-23**: Authored specification for `mercato wms seed-perf` deterministic performance fixtures (spec-only), aligned with `@open-mercato/shared/lib/perfSeed` (PR #14210), `unitResolution.ts` UoM dictionary resolution, full 9-type movement/ASN parity, bidirectional SQL reconciliation, and phased implementation plan.

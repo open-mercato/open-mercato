@@ -548,7 +548,7 @@ export default function IntegrationsMarketplacePage() {
                   </CardHeader>
                   <CardContent className="flex-1 space-y-2">
                     {item.description && (
-                      <p className="text-muted-foreground text-sm">{item.description}</p>
+                      <p className="text-muted-foreground text-sm">{t(`${item.id}.description`, item.description)}</p>
                     )}
                     {(item.company || item.author || item.version) && (
                       <p className="text-muted-foreground text-xs">

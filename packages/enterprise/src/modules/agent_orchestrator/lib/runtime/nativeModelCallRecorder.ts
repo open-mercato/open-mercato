@@ -7,7 +7,12 @@ import type {
   AiAgentModelCallUsage,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 import { computeManifestSha256 } from '../trace/runManifest'
-import type { ContentRedaction, LlmRequestCallInput, LlmResponseCallInput } from '../trace/contentCapture'
+import {
+  sanitizeFilePartsForRecorder,
+  type ContentRedaction,
+  type LlmRequestCallInput,
+  type LlmResponseCallInput,
+} from '../trace/contentCapture'
 import type { ContentStatus } from '../trace/genAiAttributes'
 
 export type NativeModelCallFidelity = 'exact' | 'reconstructed'
@@ -100,12 +105,15 @@ function stripProviderOptions(settings: AiAgentCallSettings): Omit<AiAgentCallSe
   return Object.fromEntries(entries) as Omit<AiAgentCallSettings, 'providerOptions'>
 }
 
-function buildRequestContent(event: AiAgentModelCallStartEvent): LlmRequestCallInput {
+function buildRequestContent(
+  event: AiAgentModelCallStartEvent,
+  sanitizedMessages: unknown[],
+): LlmRequestCallInput {
   return {
     provider: event.provider,
     modelId: event.modelId,
     system: event.system,
-    messages: Array.isArray(event.messages) ? [...event.messages] : [],
+    messages: [...sanitizedMessages],
     tools: event.tools ? [...event.tools] : undefined,
     responseFormat: event.responseFormat,
     callSettings: event.callSettings,
@@ -123,9 +131,12 @@ function buildResponseContent(event: AiAgentModelCallEndEvent): LlmResponseCallI
 
 function buildPendingCall(event: AiAgentModelCallStartEvent, retainContent: boolean): PendingModelCall {
   const callSettings = event.callSettings ?? {}
+  const sanitizedMessages = Array.isArray(event.messages)
+    ? sanitizeFilePartsForRecorder(event.messages)
+    : []
   const request = hashCanonical({
     system: event.system,
-    messages: event.messages,
+    messages: sanitizedMessages,
     tools: event.tools,
     responseFormat: event.responseFormat,
     callSettings,
@@ -144,8 +155,8 @@ function buildPendingCall(event: AiAgentModelCallStartEvent, retainContent: bool
     systemSha256: typeof event.system === 'string' ? computeManifestSha256(event.system) : null,
     toolsSha256: hashTools(event.tools),
     toolCount: event.tools?.length ?? 0,
-    messageCount: Array.isArray(event.messages) ? event.messages.length : 0,
-    ...(retainContent ? { requestContent: buildRequestContent(event) } : {}),
+    messageCount: sanitizedMessages.length,
+    ...(retainContent ? { requestContent: buildRequestContent(event, sanitizedMessages) } : {}),
   }
 }
 

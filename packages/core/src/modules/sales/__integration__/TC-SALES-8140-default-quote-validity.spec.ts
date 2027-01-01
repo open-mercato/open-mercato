@@ -12,7 +12,12 @@ import { deleteGeneralEntityIfExists, expectId, getTokenScope, readJsonSafe } fr
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 import { createOrganizationInDb, deleteOrganizationInDb, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { seedSystemEmailChannel, deleteChannelIfExists } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 import type { QuoteValiditySettings } from '../data/validators'
+
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
 
 const settingsPath = '/api/sales/settings/quote-validity'
 const versionHeader = 'x-om-ext-optimistic-lock-expected-updated-at'
@@ -297,29 +302,33 @@ test('the migration round-trips without changing numbering and editing settings'
   })
 })
 
-for (const explicitDays of [undefined, 7]) {
-  test(`send uses ${explicitDays === undefined ? 'configured fallback' : 'explicit duration'} and persists validity`, async ({ request, validity }) => {
-    let quoteId: string | null = null
-    let channelId: string | null = null
-    try {
-      channelId = await seedSystemEmailChannel(request, validity.token)
-      quoteId = await createQuoteWithRecipient(request, validity.token, new Date(Date.now() + 86400000).toISOString())
-      const before = Date.now()
-      const response = await apiRequest(request, 'POST', '/api/sales/quotes/send', {
-        token: validity.token, data: { quoteId, ...(explicitDays === undefined ? {} : { validForDays: explicitDays }) },
-      })
-      expect(response.status()).toBe(200)
-      const quote = await readQuote(request, validity.token, quoteId)
-      const expectedDays = explicitDays ?? 30
-      const validUntil = Date.parse(quote.validUntil ?? '')
-      expect(validUntil).toBeGreaterThanOrEqual(before + expectedDays * 86400000)
-      expect(validUntil).toBeLessThanOrEqual(Date.now() + expectedDays * 86400000)
-    } finally {
-      await deleteSalesEntityIfExists(request, validity.token, '/api/sales/quotes', quoteId)
-      await deleteChannelIfExists(request, validity.token, channelId)
-    }
-  })
-}
+test.describe('quote send validity', () => {
+  useRaisedExternalEmailBudget()
+
+  for (const explicitDays of [undefined, 7]) {
+    test(`send uses ${explicitDays === undefined ? 'configured fallback' : 'explicit duration'} and persists validity`, async ({ request, validity }) => {
+      let quoteId: string | null = null
+      let channelId: string | null = null
+      try {
+        channelId = await seedSystemEmailChannel(request, validity.token)
+        quoteId = await createQuoteWithRecipient(request, validity.token, new Date(Date.now() + 86400000).toISOString())
+        const before = Date.now()
+        const response = await apiRequest(request, 'POST', '/api/sales/quotes/send', {
+          token: validity.token, data: { quoteId, ...(explicitDays === undefined ? {} : { validForDays: explicitDays }) },
+        })
+        expect(response.status()).toBe(200)
+        const quote = await readQuote(request, validity.token, quoteId)
+        const expectedDays = explicitDays ?? 30
+        const validUntil = Date.parse(quote.validUntil ?? '')
+        expect(validUntil).toBeGreaterThanOrEqual(before + expectedDays * 86400000)
+        expect(validUntil).toBeLessThanOrEqual(Date.now() + expectedDays * 86400000)
+      } finally {
+        await deleteSalesEntityIfExists(request, validity.token, '/api/sales/quotes', quoteId)
+        await deleteChannelIfExists(request, validity.token, channelId)
+      }
+    })
+  }
+})
 
 test('sales configuration saves the default and reloads it', async ({ page, request, validity }, testInfo) => {
   await login(page, 'admin')
@@ -360,32 +369,36 @@ for (const futureDate of [false, true]) {
   })
 }
 
-test('send dialog submits a manual duration with Ctrl+Enter', async ({ page, request, validity }) => {
-  let quoteId: string | null = null
-  let channelId: string | null = null
-  try {
-    channelId = await seedSystemEmailChannel(request, validity.token)
-    quoteId = await createQuoteWithRecipient(request, validity.token)
-    await login(page, 'admin')
-    await page.goto(`/backend/sales/quotes/${quoteId}`)
-    const dialog = await openSendDialog(page)
-    const field = dialog.getByRole('spinbutton', { name: 'Valid for (days)' })
-    await expect(field).toHaveValue('30')
-    await field.press('ControlOrMeta+A')
-    await field.press('7')
-    await expect(field).toHaveValue('7')
-    const before = Date.now()
-    const sent = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/sales/quotes/send' && response.request().method() === 'POST')
-    await field.press('Control+Enter')
-    const response = await sent
-    expect(response.status()).toBe(200)
-    expect(response.request().postDataJSON()).toMatchObject({ quoteId, validForDays: 7 })
-    await expect(dialog).not.toBeVisible()
-    const quote = await readQuote(request, validity.token, quoteId)
-    expect(Date.parse(quote.validUntil ?? '')).toBeGreaterThanOrEqual(before + 7 * 86400000)
-    expect(Date.parse(quote.validUntil ?? '')).toBeLessThanOrEqual(Date.now() + 7 * 86400000)
-  } finally {
-    await deleteSalesEntityIfExists(request, validity.token, '/api/sales/quotes', quoteId)
-    await deleteChannelIfExists(request, validity.token, channelId)
-  }
+test.describe('send dialog manual validity submit', () => {
+  useRaisedExternalEmailBudget()
+
+  test('send dialog submits a manual duration with Ctrl+Enter', async ({ page, request, validity }) => {
+    let quoteId: string | null = null
+    let channelId: string | null = null
+    try {
+      channelId = await seedSystemEmailChannel(request, validity.token)
+      quoteId = await createQuoteWithRecipient(request, validity.token)
+      await login(page, 'admin')
+      await page.goto(`/backend/sales/quotes/${quoteId}`)
+      const dialog = await openSendDialog(page)
+      const field = dialog.getByRole('spinbutton', { name: 'Valid for (days)' })
+      await expect(field).toHaveValue('30')
+      await field.press('ControlOrMeta+A')
+      await field.press('7')
+      await expect(field).toHaveValue('7')
+      const before = Date.now()
+      const sent = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/sales/quotes/send' && response.request().method() === 'POST')
+      await field.press('Control+Enter')
+      const response = await sent
+      expect(response.status()).toBe(200)
+      expect(response.request().postDataJSON()).toMatchObject({ quoteId, validForDays: 7 })
+      await expect(dialog).not.toBeVisible()
+      const quote = await readQuote(request, validity.token, quoteId)
+      expect(Date.parse(quote.validUntil ?? '')).toBeGreaterThanOrEqual(before + 7 * 86400000)
+      expect(Date.parse(quote.validUntil ?? '')).toBeLessThanOrEqual(Date.now() + 7 * 86400000)
+    } finally {
+      await deleteSalesEntityIfExists(request, validity.token, '/api/sales/quotes', quoteId)
+      await deleteChannelIfExists(request, validity.token, channelId)
+    }
+  })
 })

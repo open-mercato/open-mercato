@@ -54,10 +54,12 @@ type MockEm = EntityManager & {
   create: jest.Mock
   persist: jest.Mock
   flush: jest.Mock
+  nativeUpdate: jest.Mock
 }
 
 function createMockEm(overrides: Record<string, unknown> = {}): MockEm {
   const flush = jest.fn().mockResolvedValue(undefined)
+  const nativeUpdate = jest.fn().mockResolvedValue(1)
   const persist = jest.fn(function persist(this: unknown) {
     return { flush }
   })
@@ -66,6 +68,7 @@ function createMockEm(overrides: Record<string, unknown> = {}): MockEm {
     create: jest.fn().mockImplementation((_entity: unknown, data: Record<string, unknown>) => data),
     persist,
     flush,
+    nativeUpdate,
     transactional: jest.fn(async (callback: (manager: EntityManager) => Promise<unknown>) => {
       const result = await callback(em)
       await flush()
@@ -194,6 +197,164 @@ describe('OnboardingService', () => {
       expect(em.flush).toHaveBeenCalledTimes(1)
     })
 
+    it('clears pre-seeded marketing consent when a later signup omits consent after the resend cooldown (#14966)', async () => {
+      const labelHash = createHash('sha256').update('Marketing consent label').digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const originalTokenHash = existing.tokenHash
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      const { request, token } = await service.createOrUpdateRequest(makeStartInput({
+        marketingConsent: false,
+      }))
+
+      expect(request).toMatchObject({
+        status: 'pending',
+        marketingConsent: false,
+        marketingLabelHash: null,
+        tokenHash: hashToken(token),
+      })
+      expect(request.tokenHash).not.toBe(originalTokenHash)
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears pre-seeded marketing consent and preserves resend throttling when a later signup omits consent within cooldown (#14966)', async () => {
+      const labelHash = createHash('sha256').update('Marketing consent label').digest('hex')
+      const originalTokenHash = hashToken('stranger-token')
+      const lastEmailSentAt = new Date(Date.now() - 2 * 60 * 1000)
+      const existing = makeRequest({
+        tokenHash: originalTokenHash,
+        lastEmailSentAt,
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      await expect(service.createOrUpdateRequest(makeStartInput({
+        marketingConsent: false,
+      }))).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        OnboardingRequest,
+        { id: existing.id, status: 'pending', expiresAt: { $gt: expect.any(Date) } },
+        { marketingConsent: false, marketingLabelHash: null, updatedAt: expect.any(Date) },
+      )
+      expect(existing).toMatchObject({
+        status: 'pending',
+        marketingConsent: false,
+        marketingLabelHash: null,
+        tokenHash: originalTokenHash,
+        lastEmailSentAt,
+      })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears pre-seeded marketing consent within cooldown without bumping updatedAt when lastEmailSentAt is null (#14966)', async () => {
+      const labelHash = createHash('sha256').update('Marketing consent label').digest('hex')
+      const originalUpdatedAt = new Date(Date.now() - 9 * 60 * 1000)
+      const existing = makeRequest({
+        lastEmailSentAt: null,
+        updatedAt: originalUpdatedAt,
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      await expect(service.createOrUpdateRequest(makeStartInput({
+        marketingConsent: false,
+      }))).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        OnboardingRequest,
+        { id: existing.id, status: 'pending', expiresAt: { $gt: expect.any(Date) } },
+        { marketingConsent: false, marketingLabelHash: null },
+      )
+      expect(existing).toMatchObject({
+        marketingConsent: false,
+        marketingLabelHash: null,
+        updatedAt: originalUpdatedAt,
+      })
+    })
+
+    it('clears pre-seeded marketing consent within cooldown when the wording hash differs (#14966)', async () => {
+      const strangerLabelHash = createHash('sha256').update('Stranger locale wording').digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 2 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: strangerLabelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      await expect(service.createOrUpdateRequest(
+        makeStartInput({ marketingConsent: true }),
+        { renderedMarketingLabel: 'Owner locale wording' },
+      )).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        OnboardingRequest,
+        { id: existing.id, status: 'pending', expiresAt: { $gt: expect.any(Date) } },
+        { marketingConsent: false, marketingLabelHash: null, updatedAt: expect.any(Date) },
+      )
+      expect(existing).toMatchObject({
+        marketingConsent: false,
+        marketingLabelHash: null,
+      })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('preserves marketing consent within cooldown when the resubmission agrees on the same wording hash (#14966)', async () => {
+      const label = 'Same marketing wording'
+      const labelHash = createHash('sha256').update(label).digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 2 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      await expect(service.createOrUpdateRequest(
+        makeStartInput({ marketingConsent: true }),
+        { renderedMarketingLabel: label },
+      )).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(existing).toMatchObject({
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('preserves marketing consent on resend after cooldown when both requests agree on the same wording hash (#14966)', async () => {
+      const label = 'Same marketing wording'
+      const labelHash = createHash('sha256').update(label).digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      const { request } = await service.createOrUpdateRequest(
+        makeStartInput({ marketingConsent: true }),
+        { renderedMarketingLabel: label },
+      )
+
+      expect(request).toMatchObject({
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
     it('allows a fresh signup without storing a passwordHash when the pending request has expired', async () => {
       const existing = makeRequest({
         lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
@@ -229,6 +390,39 @@ describe('OnboardingService', () => {
 
       await expect(new OnboardingService(em).createOrUpdateRequest(makeStartInput()))
         .rejects.toThrow('PENDING_REQUEST:1')
+    })
+
+    it('retries once after an email hash insert race and clears conflicting marketing consent on the winning row (#14966)', async () => {
+      const raceError = Object.assign(new Error('duplicate key value violates unique constraint "onboarding_requests_email_hash_unique"'), { code: '23505' })
+      const winner = makeRequest({
+        lastEmailSentAt: new Date(),
+        marketingConsent: true,
+        marketingLabelHash: createHash('sha256').update('Stranger wording').digest('hex'),
+      })
+      const findOne = jest.fn().mockResolvedValue(winner)
+      const em = createMockEm({ findOne })
+      let attempt = 0
+      em.transactional = jest.fn(async (callback: (manager: EntityManager) => Promise<unknown>) => {
+        attempt += 1
+        if (attempt === 1) throw raceError
+        const result = await callback(em)
+        await em.flush()
+        return result
+      }) as unknown as EntityManager['transactional']
+
+      await expect(new OnboardingService(em).createOrUpdateRequest(makeStartInput({ marketingConsent: false })))
+        .rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(attempt).toBe(2)
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        OnboardingRequest,
+        { id: winner.id, status: 'pending', expiresAt: { $gt: expect.any(Date) } },
+        { marketingConsent: false, marketingLabelHash: null, updatedAt: expect.any(Date) },
+      )
+      expect(winner).toMatchObject({
+        marketingConsent: false,
+        marketingLabelHash: null,
+      })
     })
 
     it('rethrows other unique violations', async () => {
@@ -553,6 +747,103 @@ describe('OnboardingService', () => {
 })
 
 describe('deferred preparation lifecycle binding', () => {
+  function readyRequest() {
+    return makeRequest({ tenantId: 'tenant', organizationId: 'org', status: 'completed', preparationCompletedAt: new Date() })
+  }
+
+  function readyEmailManager(request: OnboardingRequest) {
+    const matches = (where: Record<string, unknown>): boolean => Object.entries(where).every(([key, expected]) => {
+      if (key === '$or') return (expected as Record<string, unknown>[]).some(matches)
+      const actual = (request as unknown as Record<string, unknown>)[key] ?? null
+      if (expected !== null && typeof expected === 'object' && !(expected instanceof Date)) {
+        if ('$ne' in expected) return !sameValue(actual, expected.$ne)
+        if ('$lt' in expected) return actual instanceof Date && expected.$lt instanceof Date && actual < expected.$lt
+      }
+      return sameValue(actual, expected)
+    })
+    const em = {
+      nativeUpdate: jest.fn(async (_entity: unknown, where: Record<string, unknown>, changes: Record<string, unknown>) => {
+        if (!matches(where)) return 0
+        Object.assign(request, changes)
+        return 1
+      }),
+      findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => matches(where) ? request : null),
+      fork: jest.fn(),
+      transactional: jest.fn(),
+    }
+    em.fork.mockReturnValue(em)
+    return em
+  }
+
+  it('claims a ready email without holding a transaction while delivery waits and rejects a duplicate sender', async () => {
+    const request = readyRequest()
+    const em = readyEmailManager(request)
+    const service = new OnboardingService(em as unknown as EntityManager)
+    const entered = Promise.withResolvers<void>()
+    const delivery = Promise.withResolvers<void>()
+    const deliver = jest.fn(async () => { entered.resolve(); await delivery.promise })
+    const pending = service.deliverReadyEmailOnce(request, deliver)
+    await entered.promise
+    try {
+      expect(request.processingStartedAt).toBeInstanceOf(Date)
+      expect(em.transactional).not.toHaveBeenCalled()
+      expect(await service.deliverReadyEmailOnce(request, deliver)).toBe(false)
+      expect(deliver).toHaveBeenCalledTimes(1)
+    } finally {
+      delivery.resolve()
+    }
+    expect(await pending).toBe(true)
+    expect(request.readyEmailSentAt).toBeInstanceOf(Date)
+    expect(request.processingStartedAt).toBeNull()
+    expect(await service.deliverReadyEmailOnce(request, deliver)).toBe(false)
+  })
+
+  it('releases only its own failed delivery claim so a retry can send', async () => {
+    const request = readyRequest()
+    const em = readyEmailManager(request)
+    const service = new OnboardingService(em as unknown as EntityManager)
+    const deliver = jest.fn().mockRejectedValueOnce(new Error('delivery failed')).mockResolvedValue(undefined)
+    await expect(service.deliverReadyEmailOnce(request, deliver)).rejects.toThrow('delivery failed')
+    expect(request.processingStartedAt).toBeNull()
+    expect(request.readyEmailSentAt).toBeNull()
+    expect(await service.deliverReadyEmailOnce(request, deliver)).toBe(true)
+  })
+
+  it('reclaims a crashed stale delivery and preserves a replacement claim after ownership loss', async () => {
+    const request = readyRequest()
+    request.processingStartedAt = new Date(0)
+    const em = readyEmailManager(request)
+    const service = new OnboardingService(em as unknown as EntityManager)
+    const replacement = new Date(Date.now() + 10_000)
+    await expect(service.deliverReadyEmailOnce(request, async () => {
+      request.processingStartedAt = replacement
+    })).rejects.toThrow('PROVISIONING_LEASE_LOST')
+    expect(request.processingStartedAt).toBe(replacement)
+    expect(request.readyEmailSentAt).toBeNull()
+  })
+
+  it('renews a slow delivery so another caller cannot reclaim it after the stale window', async () => {
+    jest.useFakeTimers()
+    const request = readyRequest()
+    const em = readyEmailManager(request)
+    const service = new OnboardingService(em as unknown as EntityManager)
+    const entered = Promise.withResolvers<void>()
+    const delivery = Promise.withResolvers<void>()
+    const deliver = jest.fn(async () => { entered.resolve(); await delivery.promise })
+    const pending = service.deliverReadyEmailOnce(request, deliver)
+    try {
+      await entered.promise
+      await jest.advanceTimersByTimeAsync(70_000)
+      expect(await service.deliverReadyEmailOnce(request, deliver)).toBe(false)
+      expect(deliver).toHaveBeenCalledTimes(1)
+    } finally {
+      delivery.resolve()
+      await pending
+      jest.useRealTimers()
+    }
+    expect(request.readyEmailSentAt).toBeInstanceOf(Date)
+  })
+
   it('binds claim and heartbeat updates to the persisted request generation and workspace', async () => {
     const nativeUpdate = jest.fn().mockResolvedValue(1)
     const service = new OnboardingService({ nativeUpdate } as unknown as EntityManager)

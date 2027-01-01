@@ -272,11 +272,11 @@ describe('POST /api/agent_orchestrator/eval-sets/import', () => {
     expect(response.status).toBe(200)
     const body = await response.json()
     expect(body.created).toEqual({ cases: 1, assertions: 0 })
-    expect(body.omitted).toEqual({ fixtures: [], mocks: [] })
+    expect(body.omitted).toEqual({ fixtures: [] })
     expect(body.warnings).toEqual([])
   })
 
-  it('returns additive omitted and warnings fields when cases declare file-only fixtures or mocks', async () => {
+  it('returns omitted and warnings fields only for file-only fixtures', async () => {
     const file = sampleFile({
       cases: [
         {
@@ -290,18 +290,32 @@ describe('POST /api/agent_orchestrator/eval-sets/import', () => {
     const response = await POST(importRequest({ file }))
     expect(response.status).toBe(200)
     const body = await response.json()
-    expect(body.omitted).toEqual({ fixtures: ['with-both'], mocks: ['with-both'] })
+    expect(body.omitted).toEqual({ fixtures: ['with-both'] })
     expect(body.warnings).toEqual([
       expect.objectContaining({ code: 'fixtures_omitted', caseKeys: ['with-both'] }),
-      expect.objectContaining({ code: 'mocks_omitted', caseKeys: ['with-both'] }),
     ])
+  })
+
+  it('accepts llm_judge assertions with severity gate on import', async () => {
+    const validWithJudgeGate = sampleFile({
+      assertions: [
+        { key: 'present', scorerKey: 'output_present', severity: 'gate', title: 'Output present', config: {} },
+        { key: 'judge', scorerKey: 'llm_judge', severity: 'gate', title: 'Judge', config: { rubric: 'x' } },
+      ],
+    })
+    const response = await POST(importRequest({ file: validWithJudgeGate }))
+    expect(response.status).toBe(200)
+    expect(fake.storeFor(AgentEvalAssertion).find((row) => row.key === 'judge')).toMatchObject({
+      type: 'llm_judge',
+      severity: 'gate',
+    })
   })
 
   it('returns 422 with field-level issues for an invalid file', async () => {
     const invalid = sampleFile({
       assertions: [
         { key: 'present', scorerKey: 'output_present', severity: 'gate', title: 'Output present', config: {} },
-        { key: 'judge', scorerKey: 'llm_judge', severity: 'gate', title: 'Judge', config: { rubric: 'x' } },
+        { key: 'bad_type', scorerKey: 'output_present', type: 'llm_judge', severity: 'warn', title: 'Mismatch', config: {} },
         { key: 'nope', scorerKey: 'no_such_scorer', severity: 'warn', title: 'Unknown' },
       ],
     })
@@ -311,7 +325,7 @@ describe('POST /api/agent_orchestrator/eval-sets/import', () => {
     expect(body.code).toBe('eval_set_file_invalid')
     expect(body.issues).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ code: 'judge_gate_refused', path: 'assertions.1.severity' }),
+        expect.objectContaining({ code: 'scorer_type_mismatch', path: 'assertions.1.type' }),
         expect.objectContaining({ code: 'unknown_scorer', path: 'assertions.2.scorerKey' }),
       ]),
     )
@@ -370,7 +384,7 @@ describe('GET /api/agent_orchestrator/eval-sets/:version/export', () => {
     expect(resolveSnapshotPinMock).not.toHaveBeenCalled()
   })
 
-  it('exports `current` as JSON scoped to the caller, downgrading judge gates with a warning header', async () => {
+  it('exports `current` as JSON scoped to the caller, preserving judge gate severity without downgrading', async () => {
     const manifest = judgeGateManifest()
     const updatedAt = '2026-12-01T10:00:00.000Z'
     resolveSnapshotPinMock.mockResolvedValue({
@@ -383,12 +397,12 @@ describe('GET /api/agent_orchestrator/eval-sets/:version/export', () => {
     expect(resolveSnapshotPinMock).toHaveBeenCalledWith(fake.em, { tenantId: TENANT, organizationId: ORG }, AGENT, 'latest', { includeCaseVersions: true })
     expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8')
     expect(response.headers.get('content-disposition')).toBe(`attachment; filename="eval-set-${AGENT}-current.json"`)
-    expect(response.headers.get(EVAL_SET_DOWNGRADED_HEADER)).toBe('rationale')
+    expect(response.headers.get(EVAL_SET_DOWNGRADED_HEADER)).toBeNull()
     expect(response.headers.get(EVAL_SET_SOURCE_VERSION_HEADER)).toBe(hashManifest(manifest))
 
     const text = await response.text()
     const file = parseEvalSetText(text)
-    expect(file.assertions[0]).toMatchObject({ key: 'rationale', severity: 'warn' })
+    expect(file.assertions[0]).toMatchObject({ key: 'rationale', severity: 'gate' })
     expect(file.cases[0]).toMatchObject({ key: manifest.cases[0].key, name: 'Case one', updatedAt })
     const { updatedAt: _updatedAt, ...caseWithoutVersion } = file.cases[0]
     expect(manifestFromFile(file).version).toBe(manifestFromFile({ ...file, cases: [caseWithoutVersion] }).version)

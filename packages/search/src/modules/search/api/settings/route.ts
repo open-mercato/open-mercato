@@ -3,6 +3,7 @@ import { reportSearchError } from '../../../../lib/debug'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import type { SearchService } from '@open-mercato/search'
 import type { FullTextSearchStrategy } from '@open-mercato/search/strategies'
 import type {
@@ -153,7 +154,7 @@ export async function GET(req: Request) {
         : (vectorStrategyStatus?.available ?? false)
     )
 
-    const tokensEnabled = process.env.OM_SEARCH_ENABLED !== 'false'
+    const tokensEnabled = resolveSearchConfig().enabled
 
     // Check for active reindex locks with heartbeat-based stale detection
     let fulltextReindexLock: ReindexLock | null = null
@@ -162,7 +163,6 @@ export async function GET(req: Request) {
     if (auth.tenantId && em && (organizationIds === null || organizationIds.length > 0)) {
       const db = em.getKysely()
 
-      // Check fulltext lock (auto-cleans stale locks based on heartbeat)
       const fulltextLockStatus = await getReindexLockStatus(db, auth.tenantId, { type: 'fulltext' })
       if (fulltextLockStatus && canReadReindexProgress(organizationIds, fulltextLockStatus.organizationId)) {
         const startedAt = new Date(fulltextLockStatus.startedAt)
@@ -176,7 +176,6 @@ export async function GET(req: Request) {
         }
       }
 
-      // Check vector lock (auto-cleans stale locks based on heartbeat)
       const vectorLockStatus = await getReindexLockStatus(db, auth.tenantId, { type: 'vector' })
       if (vectorLockStatus && canReadReindexProgress(organizationIds, vectorLockStatus.organizationId)) {
         const startedAt = new Date(vectorLockStatus.startedAt)

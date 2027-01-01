@@ -1,10 +1,16 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { GET, POST } from '../api/pull/route'
 
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     t: (key: string) => jest.requireActual('../i18n/pl.json')[key],
   }),
 }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(),
+}))
+const { resolveAuthorizedOrganizationIdForRequest } = jest.requireMock('@open-mercato/core/modules/directory/utils/organizationScope')
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({ runRouteMutationGuards: jest.fn() }))
@@ -43,7 +49,7 @@ function createEm() {
 
 function createProgressService(overrides: Record<string, jest.Mock> = {}) {
   return {
-    getActiveJobs: jest.fn().mockResolvedValue([]),
+    getActiveJobs: jest.fn(),
     createJob: jest.fn().mockResolvedValue({ id: 'job-1' }),
     failJob: jest.fn().mockResolvedValue(undefined),
     ...overrides,
@@ -56,6 +62,10 @@ function wire(progressService?: ReturnType<typeof createProgressService>) {
       if (name === 'progressService' && !progressService && !options?.allowUnregistered) throw new Error('Unregistered service')
       if (name === 'progressService') return progressService
       if (name === 'em') return createEm()
+      if (name === 'rbacService' || name === 'cache' || name === 'effectiveOrganizationResolver') {
+        if (options?.allowUnregistered) return undefined
+        throw new Error(`Unregistered service: ${name}`)
+      }
       return {}
     },
   })
@@ -64,13 +74,24 @@ function wire(progressService?: ReturnType<typeof createProgressService>) {
 beforeEach(() => {
   jest.clearAllMocks()
   getAuthFromRequest.mockResolvedValue(auth)
+  resolveAuthorizedOrganizationIdForRequest.mockResolvedValue('org')
   resolvePullContext.mockResolvedValue({ readiness: { blocker: null }, environment: {}, operator: {} })
   runRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess: jest.fn().mockResolvedValue(undefined) })
   getTillioQueue.mockReturnValue({ enqueue: jest.fn().mockResolvedValue(undefined) })
 })
 
 describe('POST /api/tillio/pull', () => {
+  it('rejects unresolved scope before readiness, guards or queueing', async () => {
+    wire(createProgressService())
+    resolveAuthorizedOrganizationIdForRequest.mockResolvedValue(null)
+    expect((await GET(new Request('http://localhost/api/tillio/pull'))).status).toBe(400)
+    expect((await POST(request({ from: '2026-08-01', to: '2026-08-02' }))).status).toBe(400)
+    expect(resolvePullContext).not.toHaveBeenCalled()
+    expect(getTillioQueue).not.toHaveBeenCalled()
+  })
+
   it('queues the pull and answers 202 with the progress job id', async () => {
+    resolveAuthorizedOrganizationIdForRequest.mockResolvedValue('selected')
     const progressService = createProgressService()
     wire(progressService)
     const enqueue = jest.fn().mockResolvedValue(undefined)
@@ -80,7 +101,13 @@ describe('POST /api/tillio/pull', () => {
 
     expect(response.status).toBe(202)
     await expect(response.json()).resolves.toMatchObject({ ok: true, progressJobId: 'job-1' })
-    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ from: '2026-08-01', to: '2026-08-02' }))
+    const scope = { tenantId: 'tn', organizationId: 'selected' }
+    expect(resolvePullContext.mock.calls[0][2]).toEqual(scope)
+    expect(runRouteMutationGuards.mock.calls[0][0].auth).toMatchObject(scope)
+    expect(progressService.createJob.mock.calls[0][1]).toMatchObject(scope)
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      from: '2026-08-01', to: '2026-08-02', scope: { ...scope, userId: 'user-1' },
+    }))
   })
 
   it('runs the pull on the range a guard rewrote, not the one the caller sent', async () => {
@@ -115,14 +142,18 @@ describe('POST /api/tillio/pull', () => {
   })
 
   it('refuses a second pull while one is already running', async () => {
-    const progressService = createProgressService({
-      getActiveJobs: jest.fn().mockResolvedValue([{ jobType: 'tillio.calls.pull' }]),
-    })
+    const progressService = createProgressService()
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ id: 'older-job' })
     wire(progressService)
 
     const response = await POST(request({ from: '2026-08-01', to: '2026-08-02' }))
 
     expect(response.status).toBe(429)
+    expect(progressService.getActiveJobs).not.toHaveBeenCalled()
+    expect(findOneWithDecryption).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
+      tenantId: 'tn', organizationId: 'org', jobType: 'tillio.calls.pull',
+      status: { $in: ['pending', 'running'] }, parentJobId: null,
+    }, expect.anything(), expect.anything())
     await expect(response.json()).resolves.toMatchObject({ code: 'pull_already_running' })
     expect(progressService.createJob).not.toHaveBeenCalled()
   })

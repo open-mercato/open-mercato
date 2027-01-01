@@ -11,6 +11,8 @@ import { resolveProgressService } from '../../../lib/resolve-progress-service'
 import { SYNC_RUN_OVERLAP_MESSAGE, isSyncRunOverlapError, type SyncRunService } from '../../../lib/sync-run-service'
 import { retrySyncSchema } from '../../../data/validators'
 import { startDataSyncRun } from '../../../lib/start-run'
+import { supportsSyncDirection, unsupportedDirectionError } from '../../../lib/direction'
+import { needsRunInput, operatorParameters, readRunInput, runInputAvailability, withRunInput } from '../../../lib/run-input'
 import { normalizeRunParameters } from '../../../lib/run-parameters'
 import { persistsSharedCursor, resolveAdapterForIntegration } from '../../../lib/start-cursor'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -28,6 +30,16 @@ export const openApi = {
 
 function invalidPayloadResponse(error: z.ZodError) {
   return NextResponse.json({ error: 'Invalid payload', details: error.flatten() }, { status: 422 })
+}
+
+class ExpiredRunInputError extends Error {}
+
+async function missingRunInputResponse() {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({
+    error: translate('data_sync.errors.missingRunInput', 'This run has no saved input. Reopen the integration and confirm the mapping before importing again.'),
+    code: 'missingRunInput',
+  }, { status: 422 })
 }
 
 export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }> | { id?: string } }) {
@@ -119,10 +131,15 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
   // would reject today. Undeclared keys fall away silently; values that are now
   // invalid stop the retry, because the operator has no form here to fix them.
   const retryAdapter = resolveAdapterForIntegration(previous.integrationId)
+  if (!retryAdapter || !supportsSyncDirection(retryAdapter, previous.direction)) {
+    return NextResponse.json(await unsupportedDirectionError(), { status: 422 })
+  }
+  const savedInput = readRunInput(previous)
+  if (needsRunInput(retryAdapter) && !savedInput) return missingRunInputResponse()
   const normalizedParameters = normalizeRunParameters(
-    retryAdapter?.runParameters,
+    retryAdapter.runParameters,
     previous.direction,
-    previous.parameters ?? null,
+    operatorParameters(previous.parameters),
     previous.entityType,
   )
   if (!normalizedParameters.ok) {
@@ -141,11 +158,12 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
     ? normalizedParameters.values
     : null
 
-  const cursor = parsedBody.data.fromBeginning ? null : previous.cursor ?? null
+  const cursor = parsedBody.data.fromBeginning ? null : previous.cursor ?? savedInput?.initialCursor ?? null
   const resolveCursorOnAdmission = !parsedBody.data.fromBeginning && cursor === null
     ? (persistsSharedCursor(retryAdapter, previous.entityType) ? 'shared' as const : 'resume' as const)
     : undefined
 
+  const inputAvailable = runInputAvailability(retryAdapter)
   const started = await startDataSyncRun({
     syncRunService,
     progressService,
@@ -153,6 +171,9 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
       ...scope,
       userId: auth.sub,
     },
+    onAdmitted: inputAvailable && savedInput ? async (tx) => {
+      if (!tx || !await inputAvailable(tx, savedInput.initialCursor, scope)) throw new ExpiredRunInputError()
+    } : undefined,
     input: {
       integrationId: previous.integrationId,
       entityType: previous.entityType,
@@ -163,15 +184,17 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
       // No page size: the run row does not record the one the original run used,
       // so a hardcoded value here was only ever core's default wearing a retry's
       // clothes. Left out, the adapter's declared default applies.
-      parameters: retryParameters,
+      parameters: savedInput ? withRunInput(retryParameters, savedInput) : retryParameters,
       progressJob: {
         name: `Retry data sync ${previous.integrationId} — ${previous.entityType}`,
       },
     },
   }).catch((error: unknown) => {
     if (isSyncRunOverlapError(error)) return null
+    if (error instanceof ExpiredRunInputError) return undefined
     throw error
   })
+  if (started === undefined) return missingRunInputResponse()
   if (!started) {
     return NextResponse.json({ error: SYNC_RUN_OVERLAP_MESSAGE }, { status: 409 })
   }

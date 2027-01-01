@@ -169,13 +169,16 @@ async function restoreSuggestionAfterUndo(
 
 const acceptCategorySuggestionCommand: CommandHandler<AcceptSuggestionInput, AcceptSuggestionResult> = {
   id: 'catalog.category_suggestions.accept',
+  replayAuthorization: { features: ['catalog.ai_categorization.use', 'catalog.products.manage'] },
   async execute(rawInput, ctx) {
     const parsed = acceptSuggestionInputSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const suggestion = await em.findOne(CatalogProductCategorySuggestion, { id: parsed.id }, { populate: ['product'] })
-    if (!suggestion) throw new CrudHttpError(404, { error: 'Catalog category suggestion not found' })
-    ensureTenantScope(ctx, suggestion.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('catalog.errors.categorySuggestionNotFound', 'Catalog category suggestion not found')
+    if (!suggestion) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, suggestion.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, suggestion.organizationId)
 
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
@@ -311,13 +314,16 @@ const acceptCategorySuggestionCommand: CommandHandler<AcceptSuggestionInput, Acc
 
 const rejectCategorySuggestionCommand: CommandHandler<RejectSuggestionInput, RejectSuggestionResult> = {
   id: 'catalog.category_suggestions.reject',
+  replayAuthorization: { features: ['catalog.ai_categorization.use'] },
   async execute(rawInput, ctx) {
     const parsed = rejectSuggestionInputSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const suggestion = await em.findOne(CatalogProductCategorySuggestion, { id: parsed.id })
-    if (!suggestion) throw new CrudHttpError(404, { error: 'Catalog category suggestion not found' })
-    ensureTenantScope(ctx, suggestion.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('catalog.errors.categorySuggestionNotFound', 'Catalog category suggestion not found')
+    if (!suggestion) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, suggestion.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, suggestion.organizationId)
 
     await enforceCommandOptimisticLockWithGuards(ctx.container, {

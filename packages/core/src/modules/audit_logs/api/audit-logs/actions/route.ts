@@ -18,7 +18,7 @@ import { crudFormSectionSinkSnapshotProtocol } from '@open-mercato/shared/lib/cr
 import { isRecord } from '@open-mercato/shared/lib/utils'
 import { ACTION_LOG_FILTER_TYPES } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
+import { resolveCanonicalAuthSubject } from '@open-mercato/shared/lib/commands/actor-subject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
 import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-runner'
@@ -309,7 +309,11 @@ export async function GET(req: Request) {
     tenantId: entry.tenantId,
     tenantName: entry.tenantId ? displayMaps.tenants[entry.tenantId] ?? null : null,
     organizationId: entry.organizationId,
-    organizationName: entry.organizationId ? displayMaps.organizations[entry.organizationId] ?? null : null,
+    organizationName: entry.organizationId
+      ? (displayMaps.organizationsByEntry
+          ? displayMaps.organizationsByEntry[entry.id] ?? null
+          : displayMaps.organizations[entry.organizationId] ?? null)
+      : null,
     resourceKind: entry.resourceKind,
     resourceId: entry.resourceId,
     parentResourceKind: entry.parentResourceKind,

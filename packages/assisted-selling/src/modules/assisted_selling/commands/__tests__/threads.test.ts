@@ -162,6 +162,20 @@ describe('assisted_selling.thread.open', () => {
     expect(resolveSettingsMock).toHaveBeenCalledWith(expect.anything(), { tenantId: TENANT_ID, organizationId: CART_ORG_ID, storeId: STORE_ID })
   })
 
+  it('opens as the user an API key acts for and refuses a key without a user (D-AS3-2)', async () => {
+    const { em, stores } = makeFakeEm({ users: [repUser] })
+    const ctx = makeCtx({ em, cartService: makeCartService(activeCart) })
+    const keyAuth = { sub: 'api_key:88888888-8888-4888-8888-888888888888', tenantId: TENANT_ID, orgId: ORG_ID, isApiKey: true }
+
+    await openThreadCommand.execute(baseInput, { ...ctx, auth: { ...keyAuth, userId: REP_USER_ID } } as CommandRuntimeContext)
+    expect(stores.threads).toEqual([expect.objectContaining({ assignedActorId: REP_USER_ID })])
+    expect(stores.participants).toEqual([expect.objectContaining({ actorId: REP_USER_ID })])
+
+    const error = await rejection(openThreadCommand.execute(baseInput, { ...ctx, auth: keyAuth } as CommandRuntimeContext))
+    expect(error.status).toBe(403)
+    expect(stores.threads).toHaveLength(1)
+  })
+
   it('assigns the opener as the thread owner (RL-67)', async () => {
     const { em, stores } = makeFakeEm({ users: [repUser] })
 
@@ -251,7 +265,7 @@ describe('assisted_selling.thread.open', () => {
     const { em } = makeFakeEm()
     const cartService = makeCartService(activeCart)
     const error = await rejection(openThreadCommand.execute({ ...baseInput, tenantId: OTHER_ORG_ID }, makeCtx({ em, cartService })))
-    expect(error.status).toBe(403)
+    expect(error.status).toBe(404)
     expect(cartService.getForOrganizations).not.toHaveBeenCalled()
   })
 
