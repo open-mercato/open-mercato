@@ -8,7 +8,7 @@ import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/opti
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { emitIntegrationsEvent } from '../../../events'
 import { updateStateSchema } from '../../../data/validators'
-import type { IntegrationStateService } from '../../../lib/state-service'
+import { upsertCheckedState, type IntegrationStateService } from '../../../lib/state-service'
 import {
   resolveUserFeatures,
   runIntegrationMutationGuardAfterSuccess,
@@ -90,29 +90,26 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
   const stateService = container.resolve('integrationStateService') as IntegrationStateService
   const stateScope = { organizationId: organizationId, tenantId: auth.tenantId }
 
+  let state
   try {
-    const current = await stateService.resolveState(integration.id, stateScope)
-    enforceCommandOptimisticLock({
-      resourceKind: 'integrations.integration',
-      resourceId: integration.id,
-      current: current.updatedAt,
-      request: req,
-    })
+    state = await upsertCheckedState(
+      stateService,
+      integration.id,
+      { isEnabled: payloadData.isEnabled, reauthRequired: payloadData.reauthRequired },
+      stateScope,
+      (current) => enforceCommandOptimisticLock({
+        resourceKind: 'integrations.integration',
+        resourceId: integration.id,
+        current: current?.updatedAt,
+        request: req,
+      }),
+    )
   } catch (error) {
     if (isCrudHttpError(error)) {
       return NextResponse.json(error.body, { status: error.status })
     }
     throw error
   }
-
-  const state = await stateService.upsert(
-    integration.id,
-    {
-      isEnabled: payloadData.isEnabled,
-      reauthRequired: payloadData.reauthRequired,
-    },
-    stateScope,
-  )
 
   await emitIntegrationsEvent('integrations.state.updated', {
     integrationId: integration.id,

@@ -52,3 +52,108 @@ export function collectCredentialUrlValidationErrors(
   }
   return fieldErrors
 }
+<<<<<<< HEAD
+=======
+
+/**
+ * Single-sourced validation for integration credential fields against the declared
+ * `IntegrationCredentialsSchema`. Never includes submitted values in error messages so
+ * secret-bearing inputs cannot leak through validation responses.
+ */
+export function collectCredentialFieldValidationErrors(
+  schema: IntegrationCredentialsSchema | undefined,
+  credentials: Record<string, unknown>,
+  options: CollectCredentialValidationErrorsOptions = {},
+): Record<string, string> {
+  const fieldErrors: Record<string, string> = {}
+  if (!schema?.fields) return fieldErrors
+
+  const {
+    requireAllVisibleFields = false,
+    rejectExplicitEmptyRequired = false,
+    preservedSecretFields = {},
+    buildMessage = defaultValidationMessageBuilder,
+  } = options
+
+  const addError = (field: IntegrationCredentialField, kind: CredentialValidationErrorKind) => {
+    if (!fieldErrors[field.key]) {
+      fieldErrors[field.key] = buildMessage({ key: field.key, label: field.label }, kind)
+    }
+  }
+
+  for (const field of schema.fields) {
+    if (!isFieldVisible(field, credentials)) continue
+    if (field.type === 'oauth' || field.type === 'ssh_keypair') continue
+
+    const hasKey = Object.prototype.hasOwnProperty.call(credentials, field.key)
+    const value = credentials[field.key]
+
+    if (field.type === 'boolean') {
+      if (value !== undefined && value !== null && typeof value !== 'boolean') {
+        addError(field, 'boolean')
+        continue
+      }
+      if (field.required && typeof value !== 'boolean') {
+        if (requireAllVisibleFields || (rejectExplicitEmptyRequired && hasKey && value === null)) {
+          addError(field, 'required')
+        }
+      }
+      continue
+    }
+
+    if (field.type === 'secret' && value === MASKED_SECRET_VALUE) continue
+
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      addError(field, 'text')
+      continue
+    }
+
+    const normalizedValue = typeof value === 'string' ? value : ''
+    const isPreservedSecret = field.type === 'secret'
+      && Object.prototype.hasOwnProperty.call(preservedSecretFields, field.key)
+      && Boolean(preservedSecretFields[field.key])
+
+    if (field.required && !isPreservedSecret && normalizedValue.trim().length === 0) {
+      if (
+        requireAllVisibleFields
+        || (rejectExplicitEmptyRequired && hasKey && field.type !== 'secret')
+      ) {
+        addError(field, 'required')
+      }
+    }
+
+    if (normalizedValue.length > MAX_CREDENTIAL_FIELD_LENGTH) {
+      addError(field, 'tooLong')
+    }
+
+    if (field.type === 'url' && normalizedValue.trim().length > 0 && !isValidCredentialUrl(normalizedValue)) {
+      addError(field, 'url')
+    }
+
+    if (isEmailCredentialField(field) && normalizedValue.trim().length > 0 && !isValidCredentialEmail(normalizedValue)) {
+      addError(field, 'email')
+    }
+
+    if (
+      field.type === 'select'
+      && normalizedValue.length > 0
+      && field.options
+      && !field.options.some((option) => option.value === normalizedValue)
+    ) {
+      addError(field, 'option')
+    }
+  }
+
+  return fieldErrors
+}
+
+/** @internal Server-side validation of credentials after masked fields are resolved. */
+export type EffectiveCredentialsValidator = (
+  credentials: Readonly<Record<string, unknown>>,
+) => { credentials: Record<string, unknown> } | { errorKey: string; field?: string }
+
+/** @internal The credentials route optionally resolves a provider-owned validator. */
+export function integrationCredentialsValidatorKey(integrationId: string): string {
+  return `integrationCredentialsValidator:${integrationId}`
+}
+>>>>>>> c559901d92 (fix(integrations): preserve customer identity, payments and prices on import retries (#14513) (#14514))
