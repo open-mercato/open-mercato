@@ -78,7 +78,8 @@ async function resolveEventContext(req: Request): Promise<EventRouteContext> {
     throw new CrudHttpError(401, { error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') })
   }
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { tenantId, organizationId, scopedAuth } = resolveAuthorizedSingleOrgScope({
+  const { tenantId, organizationId, scopedAuth } = await resolveAuthorizedSingleOrgScope({
+    container,
     scope: organizationScope,
     auth,
     request: req,

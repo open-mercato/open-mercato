@@ -90,21 +90,21 @@ const baseListFields = [
 
 const detailFields = [...baseListFields, F.contact_email]
 
-function scopeFromContext(ctx: CrudCtx): { organizationId: string; tenantId: string } {
-  return resolveCrudWriteOrganizationScope(ctx)
+function scopeFromContext(ctx: CrudCtx, input?: unknown): { organizationId: string; tenantId: string } {
+  return resolveCrudWriteOrganizationScope(ctx, input)
 }
 
 function parseCreateInput(input: RawVendorPolicyInput, ctx: CrudCtx): VendorPolicyCreateInput {
   return vendorPolicyCreateSchema.parse({
     ...input,
-    ...scopeFromContext(ctx),
+    ...scopeFromContext(ctx, input),
   })
 }
 
 function parseUpdateInput(input: RawVendorPolicyInput, ctx: CrudCtx): VendorPolicyUpdateInput {
   return vendorPolicyUpdateSchema.parse({
     ...input,
-    ...scopeFromContext(ctx),
+    ...scopeFromContext(ctx, input),
   })
 }
 

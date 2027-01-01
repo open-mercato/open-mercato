@@ -42,6 +42,7 @@ type WarrantyClaimsStatsDb = {
 
 type StatsRouteContext = {
   tenantId: string
+  selectedOrganizationId: string | null
   organizationIds: string[] | undefined
   userId: string | null
   em: EntityManager
@@ -135,6 +136,7 @@ async function resolveStatsContext(req: Request): Promise<StatsRouteContext> {
   const authorizedScope = resolveAuthorizedMultiOrgReadScope({ scope, auth, request: req, translate })
   return {
     tenantId: authorizedScope.tenantId,
+    selectedOrganizationId: authorizedScope.selectedOrganizationId,
     organizationIds: authorizedScope.organizationIds ?? undefined,
     userId: typeof auth.sub === 'string' ? auth.sub : null,
     em: (container.resolve('em') as EntityManager).fork(),
@@ -152,7 +154,9 @@ export async function GET(req: Request) {
     const policies = await loadSlaPolicies(context.em, context.tenantId, context.organizationIds)
     const configuredIds = [...policies.byOrganization.keys()]
     const riskWindows = slaRiskWindows(policies, now)
-    const effectiveSettings = policies.byOrganization.get(context.organizationIds?.[0] ?? '') ?? policies.defaults
+    const settingsOrgId = context.selectedOrganizationId
+      ?? (context.organizationIds?.length === 1 ? context.organizationIds[0] : '')
+    const effectiveSettings = policies.byOrganization.get(settingsOrgId) ?? policies.defaults
 
     const openRows = await baseClaimsQuery(
       db

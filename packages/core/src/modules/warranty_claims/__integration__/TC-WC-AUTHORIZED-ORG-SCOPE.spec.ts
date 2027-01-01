@@ -52,9 +52,15 @@ function selectedOrgHeaders(tenantId: string, organizationId: string): Record<st
 async function runCleanup(request: APIRequestContext, cleanup: CleanupState): Promise<void> {
   if (cleanup.superadminToken && cleanup.tenantId) {
     for (const item of [...cleanup.claimIds].reverse()) {
+      const headers = selectedOrgHeaders(cleanup.tenantId, item.organizationId)
+      await apiRequest(request, 'POST', '/api/warranty_claims/transition', {
+        token: cleanup.superadminToken,
+        headers,
+        data: { id: item.id, toStatus: 'cancelled' },
+      }).catch(() => undefined)
       await apiRequest(request, 'DELETE', `/api/warranty_claims?id=${encodeURIComponent(item.id)}`, {
         token: cleanup.superadminToken,
-        headers: selectedOrgHeaders(cleanup.tenantId, item.organizationId),
+        headers,
       }).catch(() => undefined)
     }
     for (const item of [...cleanup.registrationIds].reverse()) {
@@ -150,7 +156,25 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
       const claimBId = expectId((await readJsonSafe<{ id?: string }>(claimBRes))?.id, 'Org B claim id')
       cleanup.claimIds.push({ id: claimBId, organizationId: orgB })
 
-      // Seed Org A and Org B vendor policies with distinct encrypted contact emails.
+      // Seed Org A registration, guide, and vendor policies (Org A + Org B) for PUT/DELETE/read isolation.
+      const regARes = await apiRequest(request, 'POST', '/api/warranty_claims/registrations', {
+        token: superadminToken,
+        headers: selectedOrgHeaders(tenantId, orgA),
+        data: { serialNumber: `SN-SEED-REG-A-${stamp}`, productName: `Seed Reg A ${stamp}` },
+      })
+      expect(regARes.status(), 'Seed Org A registration should succeed').toBe(201)
+      const regAId = expectId((await readJsonSafe<{ id?: string }>(regARes))?.id, 'Org A registration id')
+      cleanup.registrationIds.push({ id: regAId, organizationId: orgA })
+
+      const guideARes = await apiRequest(request, 'POST', '/api/warranty_claims/troubleshooting-guides', {
+        token: superadminToken,
+        headers: selectedOrgHeaders(tenantId, orgA),
+        data: { title: `Seed Guide A ${stamp}` },
+      })
+      expect(guideARes.status(), 'Seed Org A guide should succeed').toBe(201)
+      const guideAId = expectId((await readJsonSafe<{ id?: string }>(guideARes))?.id, 'Org A guide id')
+      cleanup.guideIds.push({ id: guideAId, organizationId: orgA })
+
       const orgAPolicyEmail = `vendor-a-${stamp}@example.com`
       const orgBPolicyEmail = `vendor-b-${stamp}@example.com`
 
@@ -229,8 +253,16 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
       const dualToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, dualEmail, password))
 
       // 1. Registrations, troubleshooting-guides, and vendor-policies must fail closed under __all__
-      //    (never creating records in home Org A), reject Org A selection, and succeed when Org B is selected.
+      //    and missing cookie (never writing to home Org A), reject Org A selection, and reject foreign body orgId.
       for (const actorToken of [scopedToken, dualToken]) {
+        const regNoCookieRes = await withCredentialIsolatedRequest((isolated) =>
+          apiRequest(isolated, 'POST', '/api/warranty_claims/registrations', {
+            token: actorToken,
+            data: { serialNumber: `SN-NOCOOKIE-${randomUUID().slice(0, 8)}`, productName: 'Leak Probe' },
+          }),
+        )
+        expect([400, 403], 'POST registrations without om_selected_org must fail closed').toContain(regNoCookieRes.status())
+
         const regAllRes = await withCredentialIsolatedRequest((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/registrations', {
             token: actorToken,
@@ -239,6 +271,23 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
           }),
         )
         expect([400, 403], 'POST registrations under __all__ must fail closed').toContain(regAllRes.status())
+
+        const regPutAllRes = await withCredentialIsolatedRequest((isolated) =>
+          apiRequestWithSelectedOrg(isolated, 'PUT', '/api/warranty_claims/registrations', {
+            token: actorToken,
+            selectedOrgId: ALL_ORGS,
+            data: { id: regAId, productName: 'Tampered Org A Reg' },
+          }),
+        )
+        expect([400, 403, 404], 'PUT registrations under __all__ must fail closed').toContain(regPutAllRes.status())
+
+        const regDeleteOrgARes = await withCredentialIsolatedRequest((isolated) =>
+          apiRequestWithSelectedOrg(isolated, 'DELETE', `/api/warranty_claims/registrations?id=${encodeURIComponent(regAId)}`, {
+            token: actorToken,
+            selectedOrgId: orgB,
+          }),
+        )
+        expect([403, 404], 'DELETE Org A registration while scoped to Org B must fail').toContain(regDeleteOrgARes.status())
 
         const regOrgARes = await withCredentialIsolatedRequest((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/registrations', {
@@ -258,6 +307,15 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
         )
         expect([400, 403], 'POST troubleshooting-guides under __all__ must fail closed').toContain(guideAllRes.status())
 
+        const guidePutAllRes = await withCredentialIsolatedRequest((isolated) =>
+          apiRequestWithSelectedOrg(isolated, 'PUT', '/api/warranty_claims/troubleshooting-guides', {
+            token: actorToken,
+            selectedOrgId: ALL_ORGS,
+            data: { id: guideAId, title: 'Tampered Org A Guide' },
+          }),
+        )
+        expect([400, 403, 404], 'PUT troubleshooting-guides under __all__ must fail closed').toContain(guidePutAllRes.status())
+
         const policyAllRes = await withCredentialIsolatedRequest((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/vendor-policies', {
             token: actorToken,
@@ -266,7 +324,26 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
           }),
         )
         expect([400, 403], 'POST vendor-policies under __all__ must fail closed').toContain(policyAllRes.status())
+
+        const policyPutAllRes = await withCredentialIsolatedRequest((isolated) =>
+          apiRequestWithSelectedOrg(isolated, 'PUT', '/api/warranty_claims/vendor-policies', {
+            token: actorToken,
+            selectedOrgId: ALL_ORGS,
+            data: { id: policyAId, vendorName: 'Tampered Org A Vendor' },
+          }),
+        )
+        expect([400, 403, 404], 'PUT vendor-policies under __all__ must fail closed').toContain(policyPutAllRes.status())
       }
+
+      // Foreign body organizationId must be rejected with 403 even when Org B is selected.
+      const foreignBodyOrgRes = await withCredentialIsolatedRequest((isolated) =>
+        apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/registrations', {
+          token: scopedToken,
+          selectedOrgId: orgB,
+          data: { serialNumber: `SN-FOREIGN-BODY-${stamp}`, productName: 'Foreign Body Probe', organizationId: orgA },
+        }),
+      )
+      expect(foreignBodyOrgRes.status(), 'POST registrations with mismatched body organizationId must return 403').toBe(403)
 
       // Authorized Org B creates succeed and land strictly in Org B.
       const regOrgBSerial = `SN-OK-REG-${stamp}`
@@ -345,8 +422,37 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
       const searchOrgABody = await readJsonSafe<{ items?: Array<{ id?: string }> }>(searchOrgARes)
       expect(searchOrgABody?.items ?? [], 'Org A claim line search must not leak under __all__').toHaveLength(0)
 
-      // 4. Single-org custom routes fail closed under __all__ (never targeting home Org A),
+      // 4. Multi-org reads (stats & assignees) under __all__ stay strictly scoped to Org B.
+      const statsAllRes = await withCredentialIsolatedRequest((isolated) =>
+        apiRequestWithSelectedOrg(isolated, 'GET', '/api/warranty_claims/stats', {
+          token: scopedToken,
+          selectedOrgId: ALL_ORGS,
+        }),
+      )
+      expect(statsAllRes.status(), 'GET stats under __all__ for Org-B-scoped user should return 200').toBe(200)
+
+      const assigneesAllRes = await withCredentialIsolatedRequest((isolated) =>
+        apiRequestWithSelectedOrg(isolated, 'GET', `/api/warranty_claims/assignees?ids=${encodeURIComponent(scopedUserId)}`, {
+          token: scopedToken,
+          selectedOrgId: ALL_ORGS,
+        }),
+      )
+      expect(assigneesAllRes.status(), 'GET assignees under __all__ should return 200').toBe(200)
+      const assigneesAllBody = await readJsonSafe<{ items?: Array<{ id?: string }> }>(assigneesAllRes)
+      expect(
+        assigneesAllBody?.items?.some((item) => item.id === scopedUserId),
+        'Org A home user must not leak through Org-B-scoped assignees lookup under __all__',
+      ).toBe(false)
+
+      // 5. Single-org custom routes fail closed under __all__ and missing selection (never targeting home Org A),
       //    succeed under Org B, and fail closed with 422 on stale nonexistent org selection.
+      const settingsNoCookieRes = await withCredentialIsolatedRequest((isolated) =>
+        apiRequest(isolated, 'GET', '/api/warranty_claims/settings-general', {
+          token: scopedToken,
+        }),
+      )
+      expect(settingsNoCookieRes.status(), 'GET settings-general without om_selected_org must fail closed with 400').toBe(400)
+
       const settingsAllRes = await withCredentialIsolatedRequest((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', '/api/warranty_claims/settings-general', {
           token: scopedToken,
@@ -381,6 +487,7 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
       expect(transitionAllRes.status(), 'POST transition under __all__ must fail closed with 400').toBe(400)
 
       // Stale/nonexistent selected org fails closed with 422 for admin (unrestricted) instead of falling back to home org A.
+      // GET clears the stale cookie; POST does not.
       const staleOrgId = randomUUID()
       const staleStatsRes = await withCredentialIsolatedRequest((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'GET', '/api/warranty_claims/stats', {
@@ -389,6 +496,7 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
         }),
       )
       expect(staleStatsRes.status(), 'GET stats with nonexistent org selection must return 422').toBe(422)
+      expect(staleStatsRes.headers()['set-cookie'] ?? '', 'GET 422 must clear stale om_selected_org cookie').toContain('om_selected_org=;')
       const staleStatsBody = await readJsonSafe<{ code?: string }>(staleStatsRes)
       expect(staleStatsBody?.code).toBe('organization_selection_invalid')
 
@@ -399,8 +507,19 @@ test.describe('TC-WC-AUTHORIZED-ORG-SCOPE: warranty_claims admin API organizatio
         }),
       )
       expect(staleSettingsRes.status(), 'GET settings-general with nonexistent org selection must return 422').toBe(422)
+      expect(staleSettingsRes.headers()['set-cookie'] ?? '', 'GET settings-general 422 must clear stale om_selected_org cookie').toContain('om_selected_org=;')
       const staleSettingsBody = await readJsonSafe<{ code?: string }>(staleSettingsRes)
       expect(staleSettingsBody?.code).toBe('organization_selection_invalid')
+
+      const staleTransitionRes = await withCredentialIsolatedRequest((isolated) =>
+        apiRequestWithSelectedOrg(isolated, 'POST', '/api/warranty_claims/transition', {
+          token: adminToken,
+          selectedOrgId: staleOrgId,
+          data: { id: claimAId, toStatus: 'submitted' },
+        }),
+      )
+      expect(staleTransitionRes.status(), 'POST transition with nonexistent org selection must return 422').toBe(422)
+      expect(staleTransitionRes.headers()['set-cookie'] ?? '', 'POST 422 must not clear om_selected_org cookie').not.toContain('om_selected_org=;')
     } finally {
       await runCleanup(request, cleanup)
     }

@@ -1,7 +1,8 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 
@@ -115,6 +116,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import {
+  isOrganizationAllowedByScope,
   resolveAuthorizedMultiOrgReadScope,
   resolveAuthorizedSingleOrgScope,
   resolveCrudReadOrganizationScope,
@@ -144,8 +146,12 @@ import { POST as creditMemoPOST } from '../api/credit-memo/route'
 import { POST as aiDraftReplyPOST } from '../api/ai/draft-reply/route'
 import { POST as aiAssessPOST } from '../api/ai/assess/route'
 import { GET as externalClaimsGET, POST as externalClaimsPOST } from '../api/external/claims/route'
+import { createClaimCommand } from '../commands/claims'
+import { createClaimLineCommand } from '../commands/claim-lines'
+import { saveWarrantyClaimSettingsCommand } from '../commands/settings'
 
 const translate = (_key: string, fallback?: string) => fallback ?? _key
+const containerArg = mockContainer as unknown as AwilixContainer
 
 function makeAuth(overrides: Partial<NonNullable<AuthContext>> = {}): NonNullable<AuthContext> {
   return {
@@ -183,26 +189,49 @@ describe('warranty_claims authorized organization scope helpers', () => {
   })
 
   describe('resolveAuthorizedSingleOrgScope', () => {
-    it('fails closed with 400 organization_scope_required when scope is null instead of falling back to home auth.orgId', () => {
-      expect(() => resolveAuthorizedSingleOrgScope({
+    it('fails closed with 401 when auth.sub is missing or blank', async () => {
+      await expect(resolveAuthorizedSingleOrgScope({
+        container: containerArg,
+        scope: { tenantId: TENANT_ID, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B] },
+        auth: makeAuth({ sub: '' }),
+        request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
+        translate,
+      })).rejects.toMatchObject({ status: 401 })
+    })
+
+    it('fails closed with 400 organization_scope_required when scope is null or unresolved sentinel (tenantId: null)', async () => {
+      await expect(resolveAuthorizedSingleOrgScope({
+        container: containerArg,
         scope: null,
         auth: makeAuth({ orgId: ORG_A }),
         request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
         translate,
-      })).toThrow(expect.objectContaining({
+      })).rejects.toMatchObject({
         status: 400,
         body: expect.objectContaining({ code: 'organization_scope_required' }),
-      }))
+      })
+
+      await expect(resolveAuthorizedSingleOrgScope({
+        container: containerArg,
+        scope: { tenantId: null, selectedId: null, filterIds: null, allowedIds: null },
+        auth: makeAuth({ isSuperAdmin: true, orgId: ORG_A }),
+        request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
+        translate,
+      })).rejects.toMatchObject({
+        status: 400,
+        body: expect.objectContaining({ code: 'organization_scope_required' }),
+      })
     })
 
-    it('fails closed with 400 organization_scope_required under All organizations (selectedId null) instead of home org A', () => {
+    it('fails closed with 400 organization_scope_required under All organizations (selectedId null) instead of home org A', async () => {
       const scope: OrganizationScope = {
         tenantId: TENANT_ID,
         selectedId: null,
         filterIds: [ORG_B],
         allowedIds: [ORG_B],
       }
-      expect(() => resolveAuthorizedSingleOrgScope({
+      await expect(resolveAuthorizedSingleOrgScope({
+        container: containerArg,
         scope,
         auth: makeAuth({ orgId: ORG_A }),
         request: new Request('http://localhost/api/warranty_claims/transition', {
@@ -210,13 +239,13 @@ describe('warranty_claims authorized organization scope helpers', () => {
           headers: { cookie: 'om_selected_org=__all__' },
         }),
         translate,
-      })).toThrow(expect.objectContaining({
+      })).rejects.toMatchObject({
         status: 400,
         body: expect.objectContaining({ code: 'organization_scope_required' }),
-      }))
+      })
     })
 
-    it('fails closed with 422 organization_selection_invalid on rejected stale selection and clears cookie only on GET', () => {
+    it('fails closed with 422 organization_selection_invalid on rejected stale selection and clears cookie only on GET', async () => {
       const staleScope: OrganizationScope = {
         tenantId: TENANT_ID,
         selectedId: ORG_A,
@@ -227,7 +256,8 @@ describe('warranty_claims authorized organization scope helpers', () => {
 
       let getError: unknown
       try {
-        resolveAuthorizedSingleOrgScope({
+        await resolveAuthorizedSingleOrgScope({
+          container: containerArg,
           scope: staleScope,
           auth: makeAuth({ orgId: ORG_A }),
           request: new Request('http://localhost/api/warranty_claims/settings-general', { method: 'GET' }),
@@ -244,7 +274,8 @@ describe('warranty_claims authorized organization scope helpers', () => {
 
       let postError: unknown
       try {
-        resolveAuthorizedSingleOrgScope({
+        await resolveAuthorizedSingleOrgScope({
+          container: containerArg,
           scope: staleScope,
           auth: makeAuth({ orgId: ORG_A }),
           request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
@@ -260,7 +291,7 @@ describe('warranty_claims authorized organization scope helpers', () => {
       expect((postError as { headers?: Record<string, string> }).headers).toBeUndefined()
     })
 
-    it('fails closed with 403 when selection was rejected by feature scope or allowedIds is empty', () => {
+    it('fails closed with 403 when selection was rejected by feature scope or allowedIds is empty', async () => {
       const featureRejectedScope: OrganizationScope = {
         tenantId: TENANT_ID,
         selectedId: null,
@@ -269,39 +300,44 @@ describe('warranty_claims authorized organization scope helpers', () => {
         selectionRejected: true,
       }
       mockIsSelectionRejectedByFeatureScope.mockReturnValueOnce(true)
-      expect(() => resolveAuthorizedSingleOrgScope({
+      await expect(resolveAuthorizedSingleOrgScope({
+        container: containerArg,
         scope: featureRejectedScope,
         auth: makeAuth({ orgId: ORG_A }),
         request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
         translate,
-      })).toThrow(expect.objectContaining({ status: 403 }))
+      })).rejects.toMatchObject({ status: 403 })
 
-      expect(() => resolveAuthorizedSingleOrgScope({
+      await expect(resolveAuthorizedSingleOrgScope({
+        container: containerArg,
         scope: { tenantId: TENANT_ID, selectedId: null, filterIds: [], allowedIds: [] },
         auth: makeAuth({ orgId: ORG_A }),
         request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
         translate,
-      })).toThrow(expect.objectContaining({ status: 403 }))
+      })).rejects.toMatchObject({ status: 403 })
     })
 
-    it('rejects cross-tenant scope mismatch and out-of-scope selectedId with 403', () => {
-      expect(() => resolveAuthorizedSingleOrgScope({
+    it('rejects cross-tenant scope mismatch and out-of-scope selectedId with 403', async () => {
+      await expect(resolveAuthorizedSingleOrgScope({
+        container: containerArg,
         scope: { tenantId: OTHER_TENANT_ID, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B] },
         auth: makeAuth({ orgId: ORG_A }),
         request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
         translate,
-      })).toThrow(expect.objectContaining({ status: 403 }))
+      })).rejects.toMatchObject({ status: 403 })
 
-      expect(() => resolveAuthorizedSingleOrgScope({
+      await expect(resolveAuthorizedSingleOrgScope({
+        container: containerArg,
         scope: { tenantId: TENANT_ID, selectedId: ORG_A, filterIds: [ORG_B], allowedIds: [ORG_B] },
         auth: makeAuth({ orgId: ORG_A }),
         request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
         translate,
-      })).toThrow(expect.objectContaining({ status: 403 }))
+      })).rejects.toMatchObject({ status: 403 })
     })
 
-    it('returns authorized selectedId and rewrites scopedAuth.orgId so downstream code never sees raw home org A', () => {
-      const resolved = resolveAuthorizedSingleOrgScope({
+    it('returns authorized selectedId and rewrites scopedAuth.orgId so downstream code never sees raw home org A', async () => {
+      const resolved = await resolveAuthorizedSingleOrgScope({
+        container: containerArg,
         scope: { tenantId: TENANT_ID, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B] },
         auth: makeAuth({ orgId: ORG_A }),
         request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
@@ -312,14 +348,21 @@ describe('warranty_claims authorized organization scope helpers', () => {
       expect(resolved.scopedAuth.orgId).toBe(ORG_B)
     })
 
-    it('supports superadmin without om_selected_org cookie on own tenant, but fails closed under explicit __all__ or foreign tenant', () => {
+    it('re-validates superadmin default home org when no om_selected_org cookie is sent, and fails closed if deleted, explicit __all__, or foreign tenant', async () => {
       const unrestricted: OrganizationScope = {
         tenantId: TENANT_ID,
         selectedId: null,
         filterIds: null,
         allowedIds: null,
       }
-      const noCookie = resolveAuthorizedSingleOrgScope({
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        tenantId: TENANT_ID,
+        selectedId: ORG_A,
+        filterIds: [ORG_A],
+        allowedIds: null,
+      })
+      const noCookie = await resolveAuthorizedSingleOrgScope({
+        container: containerArg,
         scope: unrestricted,
         auth: makeAuth({ isSuperAdmin: true, orgId: ORG_A }),
         request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
@@ -327,7 +370,24 @@ describe('warranty_claims authorized organization scope helpers', () => {
       })
       expect(noCookie.organizationId).toBe(ORG_A)
 
-      expect(() => resolveAuthorizedSingleOrgScope({
+      // Deleted/non-existent home org fails closed instead of writing to a dead org ID.
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        tenantId: TENANT_ID,
+        selectedId: null,
+        filterIds: [],
+        allowedIds: null,
+        selectionRejected: true,
+      })
+      await expect(resolveAuthorizedSingleOrgScope({
+        container: containerArg,
+        scope: unrestricted,
+        auth: makeAuth({ isSuperAdmin: true, orgId: ORG_A }),
+        request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
+        translate,
+      })).rejects.toMatchObject({ status: 400 })
+
+      await expect(resolveAuthorizedSingleOrgScope({
+        container: containerArg,
         scope: unrestricted,
         auth: makeAuth({ isSuperAdmin: true, orgId: ORG_A }),
         request: new Request('http://localhost/api/warranty_claims/transition', {
@@ -335,19 +395,26 @@ describe('warranty_claims authorized organization scope helpers', () => {
           headers: { cookie: 'om_selected_org=__all__' },
         }),
         translate,
-      })).toThrow(expect.objectContaining({ status: 400 }))
+      })).rejects.toMatchObject({ status: 400 })
 
-      expect(() => resolveAuthorizedSingleOrgScope({
+      await expect(resolveAuthorizedSingleOrgScope({
+        container: containerArg,
         scope: { tenantId: OTHER_TENANT_ID, selectedId: null, filterIds: null, allowedIds: null },
         auth: makeAuth({ isSuperAdmin: true, tenantId: OTHER_TENANT_ID, actorTenantId: TENANT_ID, orgId: null, actorOrgId: ORG_A }),
         request: new Request('http://localhost/api/warranty_claims/transition', { method: 'POST' }),
         translate,
-      })).toThrow(expect.objectContaining({ status: 400 }))
+      })).rejects.toMatchObject({ status: 400 })
     })
   })
 
-  describe('resolveCrudWriteOrganizationScope & resolveCrudReadOrganizationScope', () => {
-    it('never falls back to ctx.auth.orgId on write when selectedOrganizationId is null', () => {
+  describe('resolveCrudWriteOrganizationScope, resolveCrudReadOrganizationScope & resolveAuthorizedMultiOrgReadScope', () => {
+    it('isOrganizationAllowedByScope fails closed on null/unresolved scope', () => {
+      expect(isOrganizationAllowedByScope(null, ORG_A)).toBe(false)
+      expect(isOrganizationAllowedByScope(undefined, ORG_A)).toBe(false)
+      expect(isOrganizationAllowedByScope({ tenantId: null, selectedId: null, filterIds: null, allowedIds: null }, ORG_A)).toBe(false)
+    })
+
+    it('never falls back to ctx.auth.orgId on write when selectedOrganizationId or organizationScope is null', () => {
       expect(() => resolveCrudWriteOrganizationScope(makeCrudCtx({
         auth: makeAuth({ orgId: ORG_A }),
         selectedOrganizationId: null,
@@ -357,9 +424,33 @@ describe('warranty_claims authorized organization scope helpers', () => {
         status: 400,
         body: expect.objectContaining({ code: 'organization_scope_required' }),
       }))
+
+      expect(() => resolveCrudWriteOrganizationScope(makeCrudCtx({
+        auth: makeAuth({ orgId: ORG_A }),
+        selectedOrganizationId: ORG_A,
+        organizationIds: [ORG_A],
+        organizationScope: null,
+      }))).toThrow(expect.objectContaining({
+        status: 400,
+        body: expect.objectContaining({ code: 'organization_scope_required' }),
+      }))
     })
 
-    it('rejects empty write scope with 403 and stale selection with 422', () => {
+    it('rejects mismatched explicit body organizationId in resolveCrudWriteOrganizationScope with 403', () => {
+      expect(() => resolveCrudWriteOrganizationScope(makeCrudCtx({
+        selectedOrganizationId: ORG_B,
+        organizationIds: [ORG_B],
+        organizationScope: { tenantId: TENANT_ID, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B] },
+      }), { organizationId: ORG_A })).toThrow(expect.objectContaining({ status: 403 }))
+
+      expect(resolveCrudWriteOrganizationScope(makeCrudCtx({
+        selectedOrganizationId: ORG_B,
+        organizationIds: [ORG_B],
+        organizationScope: { tenantId: TENANT_ID, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B] },
+      }), { organizationId: ORG_B })).toEqual({ organizationId: ORG_B, tenantId: TENANT_ID })
+    })
+
+    it('rejects empty write scope with 403 and stale selection with 422 carrying i18n key', () => {
       expect(() => resolveCrudWriteOrganizationScope(makeCrudCtx({
         selectedOrganizationId: null,
         organizationIds: [],
@@ -372,8 +463,60 @@ describe('warranty_claims authorized organization scope helpers', () => {
         organizationScope: { tenantId: TENANT_ID, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null, selectionRejected: true },
       }))).toThrow(expect.objectContaining({
         status: 422,
-        body: expect.objectContaining({ code: 'organization_selection_invalid' }),
+        body: expect.objectContaining({
+          error: 'directory.errors.organizationSelectionInvalid',
+          code: 'organization_selection_invalid',
+        }),
       }))
+    })
+
+    it('never widens concrete selectedId to all allowedIds when filterIds is null', () => {
+      expect(resolveAuthorizedMultiOrgReadScope({
+        scope: { tenantId: TENANT_ID, selectedId: ORG_B, filterIds: null, allowedIds: [ORG_A, ORG_B] },
+        auth: makeAuth({ orgId: ORG_A }),
+        translate,
+      })).toEqual({
+        tenantId: TENANT_ID,
+        selectedOrganizationId: ORG_B,
+        organizationIds: [ORG_B],
+        isEmpty: false,
+      })
+
+      expect(resolveCrudReadOrganizationScope(makeCrudCtx({
+        selectedOrganizationId: ORG_B,
+        organizationIds: null,
+        organizationScope: { tenantId: TENANT_ID, selectedId: ORG_B, filterIds: null, allowedIds: [ORG_A, ORG_B] },
+      }))).toEqual({
+        tenantId: TENANT_ID,
+        organizationIds: [ORG_B],
+      })
+    })
+
+    it('fails closed on unresolved sentinel (tenantId: null) and null scope in multi-org and CRUD read helpers', () => {
+      expect(resolveAuthorizedMultiOrgReadScope({
+        scope: { tenantId: null, selectedId: null, filterIds: null, allowedIds: null },
+        auth: makeAuth({ isSuperAdmin: true, orgId: ORG_A }),
+        translate,
+      })).toEqual({
+        tenantId: TENANT_ID,
+        selectedOrganizationId: null,
+        organizationIds: [],
+        isEmpty: true,
+      })
+
+      expect(resolveCrudReadOrganizationScope(makeCrudCtx({
+        auth: makeAuth({ isSuperAdmin: true, orgId: ORG_A }),
+        selectedOrganizationId: null,
+        organizationIds: null,
+        organizationScope: { tenantId: null, selectedId: null, filterIds: null, allowedIds: null },
+      }))).toBeNull()
+
+      expect(resolveCrudReadOrganizationScope(makeCrudCtx({
+        auth: makeAuth({ orgId: ORG_A }),
+        selectedOrganizationId: ORG_A,
+        organizationIds: [ORG_A],
+        organizationScope: null,
+      }))).toBeNull()
     })
 
     it('resolves read scope using visibleOrganizationIds under All organizations without falling back to home auth.orgId', () => {
@@ -386,7 +529,7 @@ describe('warranty_claims authorized organization scope helpers', () => {
       expect(readScope).toEqual({ tenantId: TENANT_ID, organizationIds: [ORG_B] })
     })
 
-    it('returns null (fail closed) on empty, rejected, or unscoped read contexts', () => {
+    it('returns null (fail closed) on empty or rejected read contexts', () => {
       expect(resolveCrudReadOrganizationScope(makeCrudCtx({
         selectedOrganizationId: null,
         organizationIds: [],
@@ -398,37 +541,78 @@ describe('warranty_claims authorized organization scope helpers', () => {
         organizationIds: [ORG_A],
         organizationScope: { tenantId: TENANT_ID, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null, selectionRejected: true },
       }))).toBeNull()
+    })
+  })
 
-      expect(resolveCrudReadOrganizationScope(makeCrudCtx({
+  describe('command scope enforcement (claims, claim-lines, settings)', () => {
+    function makeCmdCtx(scope: OrganizationScope): CommandRuntimeContext {
+      return {
+        container: containerArg,
         auth: makeAuth({ orgId: ORG_A }),
-        selectedOrganizationId: null,
-        organizationIds: null,
-        organizationScope: null,
-      }))).toBeNull()
+        organizationScope: scope,
+        selectedOrganizationId: scope.selectedId,
+        organizationIds: scope.filterIds,
+        request: new Request('http://localhost/api/warranty_claims', { method: 'POST' }),
+      }
+    }
+
+    it('blocks foreign body organizationId outside scope.filterIds even for multi-org/superadmin callers', async () => {
+      const selectedOrgBScope: OrganizationScope = {
+        tenantId: TENANT_ID,
+        selectedId: ORG_B,
+        filterIds: [ORG_B],
+        allowedIds: [ORG_A, ORG_B],
+      }
+
+      await expect(createClaimCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_A,
+        claimType: 'warranty',
+        reasonCode: 'defective',
+        currencyCode: 'USD',
+      } as Parameters<typeof createClaimCommand.execute>[0], makeCmdCtx(selectedOrgBScope))).rejects.toMatchObject({ status: 403 })
+
+      await expect(createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_A,
+        claimId: CLAIM_ID,
+        lineNo: 1,
+        qtyClaimed: 1,
+      } as Parameters<typeof createClaimLineCommand.execute>[0], makeCmdCtx(selectedOrgBScope))).rejects.toMatchObject({ status: 403 })
+
+      await expect(saveWarrantyClaimSettingsCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_A,
+        slaHours: 24,
+      } as Parameters<typeof saveWarrantyClaimSettingsCommand.execute>[0], makeCmdCtx(selectedOrgBScope))).rejects.toMatchObject({ status: 403 })
     })
 
-    it('resolves multi-org read scope safely on empty, rejected, and all-orgs inputs', () => {
-      expect(resolveAuthorizedMultiOrgReadScope({
-        scope: null,
-        auth: makeAuth({ orgId: ORG_A }),
-        translate,
-      })).toEqual({
+    it('rejects selectionRejected and explicitly empty organizationScope in settings, claims, and claim-lines commands', async () => {
+      const staleScope: OrganizationScope = {
         tenantId: TENANT_ID,
-        selectedOrganizationId: null,
-        organizationIds: [],
-        isEmpty: true,
-      })
+        selectedId: ORG_A,
+        filterIds: [ORG_A],
+        allowedIds: null,
+        selectionRejected: true,
+      }
+      const emptyScope: OrganizationScope = {
+        tenantId: TENANT_ID,
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+      }
 
-      expect(resolveAuthorizedMultiOrgReadScope({
-        scope: { tenantId: TENANT_ID, selectedId: null, filterIds: [ORG_B], allowedIds: [ORG_B] },
-        auth: makeAuth({ orgId: ORG_A }),
-        translate,
-      })).toEqual({
+      await expect(saveWarrantyClaimSettingsCommand.execute({
         tenantId: TENANT_ID,
-        selectedOrganizationId: null,
-        organizationIds: [ORG_B],
-        isEmpty: false,
-      })
+        organizationId: ORG_A,
+        slaHours: 24,
+      } as Parameters<typeof saveWarrantyClaimSettingsCommand.execute>[0], makeCmdCtx(staleScope))).rejects.toMatchObject({ status: 422 })
+
+      await expect(saveWarrantyClaimSettingsCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_A,
+        slaHours: 24,
+      } as Parameters<typeof saveWarrantyClaimSettingsCommand.execute>[0], makeCmdCtx(emptyScope))).rejects.toMatchObject({ status: 403 })
     })
   })
 })
@@ -449,7 +633,7 @@ describe('warranty_claims admin API routes fail closed on unauthorized home-org 
     mockUpdateOrmEntity.mockResolvedValue({ id: randomUUID() })
   })
 
-  it('registrations, troubleshooting-guides, and vendor-policies POST/PUT fail closed under All organizations instead of writing to home org A', async () => {
+  it('registrations, troubleshooting-guides, and vendor-policies POST/PUT fail closed under All organizations and reject foreign body organizationId', async () => {
     mockResolveOrganizationScopeForRequest.mockResolvedValue({
       tenantId: TENANT_ID,
       selectedId: null,
@@ -463,7 +647,6 @@ describe('warranty_claims admin API routes fail closed on unauthorized home-org 
       body: JSON.stringify({ serialNumber: 'SN-1', productName: 'Pump' }),
     }))
     expect(regPost.status).toBe(400)
-    expect(mockCreateOrmEntity).not.toHaveBeenCalled()
 
     const regPut = await registrationsPUT(new Request('http://localhost/api/warranty_claims/registrations', {
       method: 'PUT',
@@ -471,7 +654,6 @@ describe('warranty_claims admin API routes fail closed on unauthorized home-org 
       body: JSON.stringify({ id: randomUUID(), productName: 'Pump Updated' }),
     }))
     expect(regPut.status).toBe(400)
-    expect(mockUpdateOrmEntity).not.toHaveBeenCalled()
 
     const guidePost = await guidesPOST(new Request('http://localhost/api/warranty_claims/troubleshooting-guides', {
       method: 'POST',
@@ -500,6 +682,20 @@ describe('warranty_claims admin API routes fail closed on unauthorized home-org 
       body: JSON.stringify({ id: POLICY_ID, vendorName: 'Acme Vendor Updated' }),
     }))
     expect(policyPut.status).toBe(400)
+
+    // Foreign body organizationId must be rejected with 403 rather than silently overwritten.
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      tenantId: TENANT_ID,
+      selectedId: ORG_B,
+      filterIds: [ORG_B],
+      allowedIds: [ORG_B],
+    })
+    const foreignRegPost = await registrationsPOST(new Request('http://localhost/api/warranty_claims/registrations', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: `om_selected_org=${ORG_B}` },
+      body: JSON.stringify({ serialNumber: 'SN-FOREIGN', organizationId: ORG_A }),
+    }))
+    expect(foreignRegPost.status).toBe(403)
     expect(mockCreateOrmEntity).not.toHaveBeenCalled()
     expect(mockUpdateOrmEntity).not.toHaveBeenCalled()
   })

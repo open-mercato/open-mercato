@@ -1,7 +1,15 @@
 import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  isExplicitlyEmptyOrganizationScope,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  isOrganizationAllowedByScope,
+  throwIfSelectionRejected,
+} from '../lib/authorizedOrgScope'
 import { buildOptimisticLockConflictBody } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { WarrantyClaimSettings } from '../data/entities'
 import {
@@ -132,6 +140,21 @@ const saveWarrantyClaimSettingsCommand: CommandHandler<
   id: 'warranty_claims.settings.save',
   async execute(rawInput, ctx) {
     const input = parseCommandInput(rawInput)
+    if (ctx.organizationScope) {
+      if (ctx.organizationScope.tenantId === null) {
+        throw new CrudHttpError(400, {
+          error: 'warranty_claims.errors.organization_required',
+          code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+        })
+      }
+      throwIfSelectionRejected(ctx.organizationScope, ctx.request)
+      if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
+        throw forbidden()
+      }
+      if (!isOrganizationAllowedByScope(ctx.organizationScope, input.organizationId)) {
+        throw forbidden()
+      }
+    }
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
 

@@ -88,21 +88,21 @@ const baseListFields = [
 
 const detailFields = [...baseListFields, F.steps]
 
-function scopeFromContext(ctx: CrudCtx): { organizationId: string; tenantId: string } {
-  return resolveCrudWriteOrganizationScope(ctx)
+function scopeFromContext(ctx: CrudCtx, input?: unknown): { organizationId: string; tenantId: string } {
+  return resolveCrudWriteOrganizationScope(ctx, input)
 }
 
 function parseCreateInput(input: RawTroubleshootingGuideInput, ctx: CrudCtx): TroubleshootingGuideCreateInput {
   return troubleshootingGuideCreateSchema.parse({
     ...input,
-    ...scopeFromContext(ctx),
+    ...scopeFromContext(ctx, input),
   })
 }
 
 function parseUpdateInput(input: RawTroubleshootingGuideInput, ctx: CrudCtx): TroubleshootingGuideUpdateInput {
   return troubleshootingGuideUpdateSchema.parse({
     ...input,
-    ...scopeFromContext(ctx),
+    ...scopeFromContext(ctx, input),
   })
 }
 

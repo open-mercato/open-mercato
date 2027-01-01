@@ -77,7 +77,8 @@ async function resolveSuggestionsContext(req: Request): Promise<SuggestionsRoute
     throw new CrudHttpError(401, { error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') })
   }
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { tenantId, organizationId } = resolveAuthorizedSingleOrgScope({
+  const { tenantId, organizationId } = await resolveAuthorizedSingleOrgScope({
+    container,
     scope: organizationScope,
     auth,
     request: req,
