@@ -1056,6 +1056,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
   id: 'cart.lines.add',
   // §3.1a's undo table: reverses a buyer-visible content change.
   isUndoable: true,
+  replayAuthorization: { features: ['cart.carts.manage'] },
   async execute(input, ctx): Promise<CartLinesAddOutcome> {
     const { tenantId, organizationId, rawScope } = resolveLineAuthScopeIds(input)
     const scope: CartLineScope = { tenantId, organizationId }
@@ -1599,6 +1600,7 @@ const removeLineCommand: CommandHandler<CartLinesRemoveInput, CartLinesRemoveRes
   id: 'cart.lines.remove',
   // §3.1a's undo table: reverses a buyer-visible content change.
   isUndoable: true,
+  replayAuthorization: { features: ['cart.carts.manage'] },
   async execute(input, ctx) {
     const { tenantId, organizationId, rawScope } = resolveLineAuthScopeIds(input)
     const scope: CartLineScope = { tenantId, organizationId }
@@ -1733,6 +1735,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
   id: 'cart.lines.bulkAdd',
   // §3.1a's undo table: reverses a buyer-visible content change.
   isUndoable: true,
+  replayAuthorization: { features: ['cart.carts.manage'] },
   async execute(input, ctx) {
     if (input.lines.length > MAX_BULK_ADD_ENTRIES) {
       throw badRequest(`[internal] cart.lines.bulkAdd accepts at most ${MAX_BULK_ADD_ENTRIES} entries`)

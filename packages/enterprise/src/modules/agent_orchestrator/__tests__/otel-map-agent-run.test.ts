@@ -1071,4 +1071,65 @@ describe('mapAgentRunToOtlp content', () => {
     expect(attr(toolSpan, 'om.truncated')).toBe(true)
     expect(attr(toolSpan, 'gen_ai.tool.call.result')).toBeUndefined()
   })
+
+  test('exports llm_judge system span GenAI, eval, cost, and latency attributes while stripping free text', () => {
+    const output = mapAgentRunToOtlp(
+      buildBundle({
+        spans: [
+          buildSpan({
+            id: SYSTEM_SPAN_ID,
+            kind: 'system',
+            name: 'eval.llm_judge',
+            sequence: 3,
+            durationMs: 420,
+            attributes: {
+              'gen_ai.operation.name': 'chat',
+              'gen_ai.provider.name': 'openai',
+              'gen_ai.request.model': 'openai/gpt-4o-mini',
+              'gen_ai.response.model': 'gpt-4o-mini',
+              'gen_ai.usage.input_tokens': 6000,
+              'gen_ai.usage.output_tokens': 1500,
+              'gen_ai.usage.reasoning.output_tokens': 600,
+              'gen_ai.usage.cache_read.input_tokens': 1500,
+              'gen_ai.evaluation.name': 'faithfulness',
+              'gen_ai.evaluation.score.value': 0.95,
+              'om.step.kind': 'llm_judge',
+              'om.eval.assertion_key': 'faithfulness',
+              'om.eval.samples': 3,
+              'om.cost.micros': 1688,
+              'om.cost.currency': 'USD',
+              'om.cost.pricing_source': 'builtin',
+              'om.latency.ms': 420,
+              evidence: FREE_TEXT_SENTINEL,
+              prompt: FREE_TEXT_SENTINEL,
+            },
+          }),
+        ],
+      }),
+      OPTIONS,
+    )
+    expectExportSafe(output)
+    const judgeSpan = spanByName(output, 'om.eval.llm_judge')
+    expect(judgeSpan).toMatchObject({ kind: 'internal', parentSpanId: runSpanId(RUN_ID) })
+    expect(judgeSpan.attributes).toEqual({
+      'om.span.name': 'eval.llm_judge',
+      'gen_ai.operation.name': 'chat',
+      'gen_ai.provider.name': 'openai',
+      'gen_ai.request.model': 'openai/gpt-4o-mini',
+      'gen_ai.response.model': 'gpt-4o-mini',
+      'gen_ai.usage.input_tokens': 6000,
+      'gen_ai.usage.output_tokens': 1500,
+      'gen_ai.usage.reasoning.output_tokens': 600,
+      'gen_ai.usage.cache_read.input_tokens': 1500,
+      'gen_ai.evaluation.name': 'faithfulness',
+      'gen_ai.evaluation.score.value': 0.95,
+      'om.step.kind': 'llm_judge',
+      'om.eval.assertion_key': 'faithfulness',
+      'om.eval.samples': 3,
+      'om.cost.micros': 1688,
+      'om.cost.currency': 'USD',
+      'om.cost.pricing_source': 'builtin',
+      'om.latency.ms': 420,
+    })
+  })
 })

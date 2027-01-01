@@ -5,6 +5,7 @@ import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard
 import { POST as sendQuote } from '../modules/sales/api/quotes/send/route'
 import { POST as convertQuote } from '../modules/sales/api/quotes/convert/route'
 import { POST as purgeCache } from '../modules/configs/api/cache/route'
+import { POST as purgeSystemStatusCache } from '../modules/configs/api/system-status/route'
 import { POST as sendCustomPush } from '../modules/push_notifications/api/custom-send/route'
 import { loadSalesSettings } from '../modules/sales/commands/settings'
 import { SalesSettings } from '../modules/sales/data/entities'
@@ -23,10 +24,16 @@ const mockEntityManagerFork = jest.fn()
 const mockCacheClear = jest.fn()
 const mockSendCustomPush = jest.fn()
 
+const mockResolveFeatureOrganizationAccess = jest.fn()
 const mockContainer = {
   hasRegistration: (name: string) => name === 'rbacService',
   resolve: (name: string) => {
-    if (name === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures }
+    if (name === 'rbacService') {
+      return {
+        getGrantedFeatures: mockGetGrantedFeatures,
+        resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
+      }
+    }
     if (name === 'commandBus') return { execute: mockCommandExecute }
     if (name === 'em') return { fork: mockEntityManagerFork }
     if (name === 'cache') return { clear: mockCacheClear }
@@ -60,6 +67,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     filterIds: [organizationId],
     allowedIds: [organizationId],
   })),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => organizationId),
 }))
 
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
@@ -90,6 +98,7 @@ describe('standalone custom write route mutation guards', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockGetGrantedFeatures.mockResolvedValue([requiredFeature])
+    mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
     jest.mocked(loadSalesSettings).mockResolvedValue(null)
     registerMutationGuards([{ moduleId: 'test', guards: [createBlockingGuard()] }])
   })
@@ -112,6 +121,11 @@ describe('standalone custom write route mutation guards', () => {
     {
       name: 'cache purge',
       run: () => purgeCache(post('http://localhost/api/configs/cache', { action: 'purgeAll' })),
+      mutation: mockCacheClear,
+    },
+    {
+      name: 'system-status cache purge',
+      run: () => purgeSystemStatusCache(post('http://localhost/api/configs/system-status', {})),
       mutation: mockCacheClear,
     },
     {

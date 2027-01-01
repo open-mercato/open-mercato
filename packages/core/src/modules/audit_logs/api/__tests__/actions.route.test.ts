@@ -12,9 +12,14 @@ import {
 import { registerResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-registry'
 import type { ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
 
-const mockRbac = { userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn(), resolveFeatureOrganizationAccess: jest.fn() }
+const mockRbac = {
+  userHasAllFeatures: jest.fn(),
+  getGrantedFeatures: jest.fn(),
+  resolveFeatureOrganizationAccess: jest.fn(),
+  loadAcl: jest.fn(),
+}
 const mockActionLogs = { list: jest.fn() }
-const mockEm = {}
+const mockEm: Record<string, unknown> = {}
 // Mirrors the real DI registration in `customers/di.ts` against the generic
 // `actionLogRedactionProvider` extension point (see
 // `audit_logs/lib/actionLogRedaction.ts`) — a missing token simulates the
@@ -49,9 +54,13 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   })),
 }))
 
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveFeatureCheckContext: jest.fn(),
-}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => {
+  const actual = jest.requireActual('@open-mercato/core/modules/directory/utils/organizationScope')
+  return {
+    ...actual,
+    resolveFeatureCheckContext: jest.fn(),
+  }
+})
 
 jest.mock('@open-mercato/core/modules/audit_logs/api/audit-logs/display', () => ({
   loadAuditLogDisplayMaps: jest.fn(),
@@ -91,9 +100,12 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
     mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: [], organizations: null })
     customersModuleEnabled = true
     mockActionLogRedactors = null
     delete (mockEm as Record<string, unknown>).find
+    delete (mockEm as Record<string, unknown>).findOne
+    delete (mockEm as Record<string, unknown>).fork
     const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
     ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
       organizationId: 'org-1',
@@ -1197,6 +1209,21 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       registerAppDictionaryLoader(async () => ({}))
       invalidateDictionaryCache()
     }
+  })
+
+  it('omits pre-click canUndo/canRedo eligibility flags on GET /actions items', async () => {
+    mockActionLogs.list.mockResolvedValue({
+      items: [makeActionLogEntry({ id: 'entry-1', commandId: 'catalog.products.create' })],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+    })
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.items[0]).not.toHaveProperty('canUndo')
+    expect(data.items[0]).not.toHaveProperty('canRedo')
   })
 })
 

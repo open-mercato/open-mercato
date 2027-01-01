@@ -93,8 +93,9 @@ const undoneLog = {
 }
 
 function seedPersonalMailboxLookups(options: { granted: boolean; assigneeExists?: boolean }): void {
-  const mapping = { id: MAPPING_ID, assignedUserId: null, externalConversationId: CONVERSATION_ID, channelId: 'channel-1', tenantId: TENANT }
+  const mapping = { id: MAPPING_ID, assignedUserId: null, externalConversationId: CONVERSATION_ID, channelId: 'channel-1', tenantId: TENANT, organizationId: ORG }
   mockFindOne
+    .mockResolvedValueOnce(mapping)
     .mockResolvedValueOnce(mapping)
     .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER })
   if (options.granted) {
@@ -120,6 +121,11 @@ describe('audit_logs redo of a personal-mailbox reassignment', () => {
     mockFindOne.mockReset()
     mockFind.mockReset()
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    mockRbac.loadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: ['audit_logs.redo_self', 'audit_logs.redo_tenant', 'communication_channels.assign'],
+      organizations: null,
+    })
     mockLogs.findById.mockResolvedValue(undoneLog)
     mockLogs.latestUndoneForActor.mockResolvedValue(undoneLog)
     mockLogs.markRedone.mockResolvedValue(undefined)
@@ -178,9 +184,10 @@ describe('audit_logs redo of a personal-mailbox reassignment', () => {
     { mappingOwner: null, conversationOwner: OTHER_ADMIN },
   ])('returns 409 and leaves the log undone when the locked owners are $mappingOwner and $conversationOwner', async ({ mappingOwner, conversationOwner }) => {
     mockGetAuth.mockResolvedValue({ sub: OWNER, tenantId: TENANT, orgId: ORG })
-    const mapping = { id: MAPPING_ID, assignedUserId: mappingOwner, externalConversationId: CONVERSATION_ID, channelId: 'channel-1', tenantId: TENANT }
+    const mapping = { id: MAPPING_ID, assignedUserId: mappingOwner, externalConversationId: CONVERSATION_ID, channelId: 'channel-1', tenantId: TENANT, organizationId: ORG }
     const conversation = { id: CONVERSATION_ID, assignedUserId: conversationOwner }
     mockFindOne
+      .mockResolvedValueOnce({ ...mapping, assignedUserId: null })
       .mockResolvedValueOnce({ ...mapping, assignedUserId: null })
       .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER })
       .mockResolvedValueOnce({ id: ASSIGNEE })
@@ -279,7 +286,7 @@ describe('audit_logs redo of a personal-mailbox reassignment', () => {
 
   it('keeps the log undone if the thread is no longer linked', async () => {
     mockGetAuth.mockResolvedValue({ sub: OWNER, tenantId: TENANT, orgId: ORG })
-    mockFindOne.mockResolvedValueOnce(null)
+    mockFindOne.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
 
     const res = await redoRoute(redoRequest())
 

@@ -15,7 +15,13 @@ import { isDeepStrictEqual } from "node:util";
 import { asValue } from "awilix";
 import { z } from "zod";
 import { registerCommand } from "@open-mercato/shared/lib/commands";
-import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from "@open-mercato/shared/lib/commands";
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+  ReplayRbacService,
+} from "@open-mercato/shared/lib/commands";
 import { withAtomicFlush } from "@open-mercato/shared/lib/commands/flush";
 import {
   buildChanges,
@@ -30,7 +36,7 @@ import type { EntityManager } from "@mikro-orm/postgresql";
 import { deferAfterTransactionCommit } from "@open-mercato/shared/lib/db/afterCommit";
 import type { EventBus } from "@open-mercato/events";
 import type { DataEngine } from "@open-mercato/shared/lib/data/engine";
-import { CrudHttpError, badRequest, notFound } from "@open-mercato/shared/lib/crud/errors";
+import { CrudHttpError, badRequest, forbidden, notFound } from "@open-mercato/shared/lib/crud/errors";
 import {
   deriveResourceFromCommandId,
   invalidateCrudCache,
@@ -646,6 +652,8 @@ type QuoteGraphSnapshot = {
     organizationId: string;
     tenantId: string;
     quoteNumber: string;
+    externalReference?: string | null;
+    customerReference?: string | null;
     statusEntryId: string | null;
     status: string | null;
     customerEntityId: string | null;
@@ -758,6 +766,8 @@ type OrderGraphSnapshot = {
     organizationId: string;
     tenantId: string;
     orderNumber: string;
+    externalReference?: string | null;
+    customerReference?: string | null;
     statusEntryId: string | null;
     status: string | null;
     fulfillmentStatusEntryId: string | null;
@@ -2142,6 +2152,8 @@ async function loadQuoteSnapshot(
       organizationId: quote.organizationId,
       tenantId: quote.tenantId,
       quoteNumber: quote.quoteNumber,
+      externalReference: quote.externalReference ?? null,
+      customerReference: quote.customerReference ?? null,
       statusEntryId: quote.statusEntryId ?? null,
       status: quote.status ?? null,
       customerEntityId: quote.customerEntityId ?? null,
@@ -2442,6 +2454,8 @@ async function loadOrderSnapshot(
       organizationId: order.organizationId,
       tenantId: order.tenantId,
       orderNumber: order.orderNumber,
+      externalReference: order.externalReference ?? null,
+      customerReference: order.customerReference ?? null,
       statusEntryId: order.statusEntryId ?? null,
       status: order.status ?? null,
       fulfillmentStatusEntryId: order.fulfillmentStatusEntryId ?? null,
@@ -4463,6 +4477,293 @@ async function resolveDocumentCreateNumber(
   return (await generator.generate({ ...scope, kind })).number;
 }
 
+const SALES_DOCUMENT_NUMBER_EDIT_FEATURE = "sales.documents.number.edit";
+
+type SalesDocumentNumberReplayConfig = {
+  entityClass: typeof SalesOrder | typeof SalesQuote | typeof SalesInvoice | typeof SalesCreditMemo;
+  snapshotKey: "order" | "quote" | "invoice" | "creditMemo";
+  numberField: "orderNumber" | "quoteNumber" | "invoiceNumber" | "creditMemoNumber";
+};
+
+const SALES_DOCUMENT_NUMBER_REPLAY_CONFIG: Record<SalesDocumentNumberKind, SalesDocumentNumberReplayConfig> = {
+  order: { entityClass: SalesOrder, snapshotKey: "order", numberField: "orderNumber" },
+  quote: { entityClass: SalesQuote, snapshotKey: "quote", numberField: "quoteNumber" },
+  invoice: { entityClass: SalesInvoice, snapshotKey: "invoice", numberField: "invoiceNumber" },
+  credit_memo: { entityClass: SalesCreditMemo, snapshotKey: "creditMemo", numberField: "creditMemoNumber" },
+};
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function readRedoInputRecord(
+  logEntry: CommandUndoLogEntry | null | undefined,
+  explicitInput?: unknown,
+): Record<string, unknown> | null {
+  const direct = asPlainRecord(explicitInput);
+  if (direct && Object.keys(direct).length > 0) return direct;
+  const payload = asPlainRecord(logEntry?.commandPayload);
+  if (!payload) return null;
+  const redoInput = asPlainRecord(payload.__redoInput);
+  if (redoInput) return redoInput;
+  if ("undo" in payload || "value" in payload) return null;
+  return payload;
+}
+
+function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager {
+  if (explicitEm && typeof explicitEm === "object") {
+    return explicitEm as EntityManager;
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm;
+  const baseEm = ctx.container.resolve("em") as EntityManager;
+  return typeof baseEm.fork === "function" ? baseEm.fork() : baseEm;
+}
+
+async function hasLiveNumberEditFeature(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  if (ctx.systemActor === true && !ctx.auth) return true;
+  const actorId = readNonEmptyString(ctx.auth?.sub);
+  if (!actorId) return false;
+  let rbac: ReplayRbacService | null = null;
+  try {
+    rbac = (ctx.container.resolve("rbacService", { allowUnregistered: true }) as ReplayRbacService | undefined) ?? null;
+  } catch {
+    rbac = null;
+  }
+  if (!rbac) return false;
+  if (typeof rbac.userHasAllFeaturesWithEntityManager === "function") {
+    return rbac.userHasAllFeaturesWithEntityManager(em, actorId, [SALES_DOCUMENT_NUMBER_EDIT_FEATURE], scope);
+  }
+  if (typeof rbac.userHasAllFeatures === "function") {
+    return rbac.userHasAllFeatures(actorId, [SALES_DOCUMENT_NUMBER_EDIT_FEATURE], scope);
+  }
+  return false;
+}
+
+async function throwDocumentNumberEditForbidden(): Promise<never> {
+  const { translate } = await resolveTranslations();
+  throw forbidden(translate("sales.documents.errors.number_edit_forbidden", "Document number cannot be edited."));
+}
+
+function extractDocumentHeaderRecord(
+  snapshot: unknown,
+  snapshotKey: SalesDocumentNumberReplayConfig["snapshotKey"],
+): Record<string, unknown> | null {
+  const container = asPlainRecord(snapshot);
+  if (!container) return null;
+  const nested = asPlainRecord(container[snapshotKey]);
+  return nested ?? container;
+}
+
+async function evaluateDocumentUpdateNumberReplayAccess(
+  kind: SalesDocumentNumberKind,
+  params: {
+    operation: "undo" | "redo";
+    ctx: CommandRuntimeContext;
+    logEntry: CommandUndoLogEntry;
+    em: EntityManager;
+    input?: unknown;
+  },
+): Promise<boolean> {
+  const { operation, ctx, logEntry, em, input } = params;
+  if (ctx.systemActor === true && !ctx.auth) return true;
+
+  const config = SALES_DOCUMENT_NUMBER_REPLAY_CONFIG[kind];
+  const undoPayload = asPlainRecord(extractUndoPayload<Record<string, unknown>>(logEntry));
+  const beforeHeader = extractDocumentHeaderRecord(undoPayload?.before ?? logEntry.snapshotBefore, config.snapshotKey);
+  const afterHeader = extractDocumentHeaderRecord(undoPayload?.after ?? logEntry.snapshotAfter, config.snapshotKey);
+  const redoInput = operation === "redo" ? readRedoInputRecord(logEntry, input) : null;
+
+  const documentId =
+    readNonEmptyString(beforeHeader?.id) ??
+    readNonEmptyString(afterHeader?.id) ??
+    readNonEmptyString(redoInput?.id) ??
+    readNonEmptyString(logEntry.resourceId);
+  const beforeTenantId = readNonEmptyString(beforeHeader?.tenantId);
+  const afterTenantId = readNonEmptyString(afterHeader?.tenantId);
+  const beforeOrgId = readNonEmptyString(beforeHeader?.organizationId);
+  const afterOrgId = readNonEmptyString(afterHeader?.organizationId);
+  if (
+    (beforeTenantId && afterTenantId && beforeTenantId !== afterTenantId) ||
+    (beforeOrgId && afterOrgId && beforeOrgId !== afterOrgId)
+  ) {
+    return false;
+  }
+
+  const tenantId =
+    beforeTenantId ??
+    afterTenantId ??
+    readNonEmptyString(redoInput?.tenantId) ??
+    readNonEmptyString(logEntry.tenantId) ??
+    readNonEmptyString(ctx.auth?.tenantId);
+  const organizationId =
+    beforeOrgId ??
+    afterOrgId ??
+    readNonEmptyString(redoInput?.organizationId) ??
+    readNonEmptyString(logEntry.organizationId);
+
+  if (!tenantId || !organizationId) return false;
+  if (operation === "redo" && redoInput) {
+    const redoTenantId = readNonEmptyString(redoInput.tenantId);
+    const redoOrganizationId = readNonEmptyString(redoInput.organizationId);
+    const redoId = readNonEmptyString(redoInput.id);
+    if (redoTenantId && redoTenantId !== tenantId) return false;
+    if (redoOrganizationId && redoOrganizationId !== organizationId) return false;
+    if (redoId && documentId && redoId !== documentId) return false;
+  }
+  try {
+    ensureTenantScope(ctx, tenantId);
+    ensureOrganizationScope(ctx, organizationId);
+  } catch {
+    return false;
+  }
+
+  const liveDoc =
+    documentId && tenantId && organizationId
+      ? await findOneWithDecryption(
+          em,
+          config.entityClass,
+          { id: documentId, tenantId, organizationId },
+          undefined,
+          { tenantId, organizationId },
+        )
+      : null;
+
+  const beforeNumber = readNonEmptyString(beforeHeader?.[config.numberField]);
+  const afterNumber = readNonEmptyString(afterHeader?.[config.numberField]);
+  const liveNumber = readNonEmptyString(asPlainRecord(liveDoc)?.[config.numberField]);
+  const payloadNumber = operation === "redo" ? readNonEmptyString(redoInput?.[config.numberField]) : null;
+  const targetNumber = operation === "undo" ? beforeNumber : (payloadNumber ?? afterNumber);
+
+  const requiresNumberEdit =
+    !liveNumber ||
+    !targetNumber ||
+    liveNumber !== targetNumber ||
+    (beforeNumber !== null && afterNumber !== null && beforeNumber !== afterNumber) ||
+    (operation === "redo" &&
+      payloadNumber !== null &&
+      (payloadNumber !== liveNumber ||
+        (beforeNumber !== null && payloadNumber !== beforeNumber) ||
+        (afterNumber !== null && payloadNumber !== afterNumber)));
+
+  if (!requiresNumberEdit) return true;
+  if (!readNonEmptyString(ctx.auth?.sub)) return false;
+  if (!tenantId || !organizationId) return false;
+  try {
+    ensureTenantScope(ctx, tenantId);
+    ensureOrganizationScope(ctx, organizationId);
+  } catch {
+    return false;
+  }
+  return hasLiveNumberEditFeature(ctx, em, { tenantId, organizationId });
+}
+
+
+function createDocumentUpdateAuthorizeReplay(kind: SalesDocumentNumberKind) {
+  return async ({ operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
+    const allowed = await evaluateDocumentUpdateNumberReplayAccess(kind, {
+      operation,
+      ctx,
+      logEntry,
+      em: resolveReplayEm(ctx),
+      input,
+    });
+    if (!allowed) {
+      await throwDocumentNumberEditForbidden();
+    }
+  };
+}
+
+async function evaluateDocumentCreateNumberReplayAccess(
+  kind: SalesDocumentNumberKind | "convert_to_order",
+  params: {
+    operation: "undo" | "redo";
+    ctx: CommandRuntimeContext;
+    logEntry: CommandUndoLogEntry;
+    em: EntityManager;
+    input?: unknown;
+  },
+): Promise<boolean> {
+  const { operation, ctx, logEntry, em, input } = params;
+  if (operation !== "redo") return true;
+  if (ctx.systemActor === true && !ctx.auth) return true;
+
+  const numberField =
+    kind === "convert_to_order" ? "orderNumber" : SALES_DOCUMENT_NUMBER_REPLAY_CONFIG[kind].numberField;
+  const redoInput = readRedoInputRecord(logEntry, input);
+  const suppliedNumber = readNonEmptyString(redoInput?.[numberField]);
+  if (!suppliedNumber) return true;
+  if (!readNonEmptyString(ctx.auth?.sub)) return false;
+
+  const undoPayload = asPlainRecord(extractUndoPayload<Record<string, unknown>>(logEntry));
+  let header: Record<string, unknown> | null = null;
+  if (kind === "convert_to_order") {
+    header =
+      extractDocumentHeaderRecord(undoPayload?.order ?? logEntry.snapshotAfter, "order") ??
+      extractDocumentHeaderRecord(undoPayload?.quote ?? logEntry.snapshotBefore, "quote");
+  } else {
+    header = extractDocumentHeaderRecord(
+      undoPayload?.after ?? logEntry.snapshotAfter,
+      SALES_DOCUMENT_NUMBER_REPLAY_CONFIG[kind].snapshotKey,
+    );
+  }
+
+  const tenantId =
+    readNonEmptyString(header?.tenantId) ??
+    readNonEmptyString(redoInput?.tenantId) ??
+    readNonEmptyString(logEntry.tenantId) ??
+    readNonEmptyString(ctx.auth?.tenantId);
+  const organizationId =
+    readNonEmptyString(header?.organizationId) ??
+    readNonEmptyString(redoInput?.organizationId) ??
+    readNonEmptyString(logEntry.organizationId);
+
+  if (!tenantId || !organizationId) return false;
+  if (redoInput) {
+    const redoTenantId = readNonEmptyString(redoInput.tenantId);
+    const redoOrganizationId = readNonEmptyString(redoInput.organizationId);
+    const headerId = readNonEmptyString(header?.id) ?? readNonEmptyString(logEntry.resourceId);
+    const redoId = readNonEmptyString(redoInput.id);
+    if (redoTenantId && redoTenantId !== tenantId) return false;
+    if (redoOrganizationId && redoOrganizationId !== organizationId) return false;
+    if (redoId && headerId && redoId !== headerId) return false;
+  }
+  try {
+    ensureTenantScope(ctx, tenantId);
+    ensureOrganizationScope(ctx, organizationId);
+  } catch {
+    return false;
+  }
+  return hasLiveNumberEditFeature(ctx, em, { tenantId, organizationId });
+}
+
+
+function createDocumentCreateAuthorizeReplay(kind: SalesDocumentNumberKind | "convert_to_order") {
+  return async ({ operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
+    const allowed = await evaluateDocumentCreateNumberReplayAccess(kind, {
+      operation,
+      ctx,
+      logEntry,
+      em: resolveReplayEm(ctx),
+      input,
+    });
+    if (!allowed) {
+      await throwDocumentNumberEditForbidden();
+    }
+  };
+}
+
 function normalizeTagIds(tags?: Array<string | null | undefined>): string[] {
   if (!Array.isArray(tags)) return [];
   const set = new Set<string>();
@@ -4553,6 +4854,8 @@ function buildDocumentUpdateChangeKeys(kind: SalesDocumentKind, input: DocumentU
   }
   if (input.customerSnapshot !== undefined) keys.add("customerSnapshot");
   if (input.metadata !== undefined) keys.add("metadata");
+  if (input.externalReference !== undefined) keys.add("externalReference");
+  if (input.customerReference !== undefined) keys.add("customerReference");
   if (input.comment !== undefined) keys.add("comments");
   if (input.comments !== undefined) keys.add("comments");
   if (input.currencyCode !== undefined) keys.add("currencyCode");
@@ -4725,6 +5028,12 @@ function applyQuoteSnapshot(
   quote.organizationId = snapshot.organizationId;
   quote.tenantId = snapshot.tenantId;
   quote.quoteNumber = snapshot.quoteNumber;
+  if (snapshot.externalReference !== undefined) {
+    quote.externalReference = snapshot.externalReference ?? null;
+  }
+  if (snapshot.customerReference !== undefined) {
+    quote.customerReference = snapshot.customerReference ?? null;
+  }
   quote.statusEntryId = snapshot.statusEntryId ?? null;
   quote.status = snapshot.status ?? null;
   quote.customerEntityId = snapshot.customerEntityId ?? null;
@@ -4787,6 +5096,12 @@ function applyOrderSnapshot(
   order.organizationId = snapshot.organizationId;
   order.tenantId = snapshot.tenantId;
   order.orderNumber = snapshot.orderNumber;
+  if (snapshot.externalReference !== undefined) {
+    order.externalReference = snapshot.externalReference ?? null;
+  }
+  if (snapshot.customerReference !== undefined) {
+    order.customerReference = snapshot.customerReference ?? null;
+  }
   order.statusEntryId = snapshot.statusEntryId ?? null;
   order.status = snapshot.status ?? null;
   order.fulfillmentStatusEntryId = snapshot.fulfillmentStatusEntryId ?? null;
@@ -5008,6 +5323,8 @@ async function restoreQuoteGraph(
       organizationId: snapshot.quote.organizationId,
       tenantId: snapshot.quote.tenantId,
       quoteNumber: snapshot.quote.quoteNumber,
+      externalReference: snapshot.quote.externalReference ?? null,
+      customerReference: snapshot.quote.customerReference ?? null,
       statusEntryId: snapshot.quote.statusEntryId ?? null,
       status: snapshot.quote.status ?? null,
       customerEntityId: snapshot.quote.customerEntityId ?? null,
@@ -5688,6 +6005,8 @@ async function restoreOrderGraph(
       organizationId: snapshot.order.organizationId,
       tenantId: snapshot.order.tenantId,
       orderNumber: snapshot.order.orderNumber,
+      externalReference: snapshot.order.externalReference ?? null,
+      customerReference: snapshot.order.customerReference ?? null,
       statusEntryId: snapshot.order.statusEntryId ?? null,
       status: snapshot.order.status ?? null,
       fulfillmentStatusEntryId: snapshot.order.fulfillmentStatusEntryId ?? null,
@@ -6082,6 +6401,10 @@ async function resolveCreatedQuoteApprovalRequirement(
 
 const createQuoteCommand = {
   id: "sales.quotes.create",
+  replayAuthorization: {
+    features: ["sales.quotes.manage"],
+  },
+  authorizeReplay: createDocumentCreateAuthorizeReplay("quote"),
   async execute(
     rawInput: QuoteCreateCommandInput,
     ctx: CommandRuntimeContext,
@@ -6529,6 +6852,7 @@ const deleteQuoteCommand: CommandHandler<
   { quoteId: string }
 > = {
   id: "sales.quotes.delete",
+  replayAuthorization: { features: ["sales.quotes.manage"] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, "Quote id is required");
@@ -6944,6 +7268,10 @@ type UpdateQuoteResult = { quote: SalesQuote; recurrence: QuoteRecurrenceSnapsho
 
 const updateQuoteCommand = {
   id: "sales.quotes.update",
+  replayAuthorization: {
+    features: ["sales.quotes.manage"],
+  },
+  authorizeReplay: createDocumentUpdateAuthorizeReplay("quote"),
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const parsed = documentUpdateSchema.parse(input ?? {});
@@ -7297,6 +7625,10 @@ async function assertOrderStatusFence(
 
 const updateOrderCommand = {
   id: "sales.orders.update",
+  replayAuthorization: {
+    features: ["sales.orders.manage"],
+  },
+  authorizeReplay: createDocumentUpdateAuthorizeReplay("order"),
   outputSchema: orderUpdateOutputSchema,
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
@@ -7769,6 +8101,10 @@ async function queueOrderGraphDeletionSideEffects(
 
 const createOrderCommand = {
   id: "sales.orders.create",
+  replayAuthorization: {
+    features: ["sales.orders.manage"],
+  },
+  authorizeReplay: createDocumentCreateAuthorizeReplay("order"),
   outputSchema: orderIdOutputSchema,
   async execute(
     rawInput: OrderCreateInput,
@@ -8270,6 +8606,7 @@ const deleteOrderCommand: CommandHandler<
   { orderId: string }
 > = {
   id: "sales.orders.delete",
+  replayAuthorization: { features: ["sales.orders.manage"] },
   outputSchema: orderIdOutputSchema,
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
@@ -8377,6 +8714,10 @@ type ConvertQuoteToOrderInput = { body?: Record<string, unknown>; query?: Record
 
 const convertQuoteToOrderCommand = {
   id: "sales.quotes.convert_to_order",
+  replayAuthorization: {
+    features: ["sales.quotes.manage", "sales.orders.manage"],
+  },
+  authorizeReplay: createDocumentCreateAuthorizeReplay("convert_to_order"),
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const parsed = quoteConvertToOrderSchema.safeParse(input ?? {});
@@ -9744,6 +10085,7 @@ const orderLineUpsertCommand: CommandHandler<
   { orderId: string; lineId: string }
 > = {
   id: "sales.orders.lines.upsert",
+  replayAuthorization: { features: ["sales.orders.manage"] },
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -9925,6 +10267,7 @@ const orderLineDeleteCommand: CommandHandler<
   { orderId: string; lineId: string }
 > = {
   id: "sales.orders.lines.delete",
+  replayAuthorization: { features: ["sales.orders.manage"] },
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -10118,6 +10461,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
   { orderId: string; lineIds: string[] }
 > = {
   id: "sales.orders.lines.upsert_many",
+  replayAuthorization: { features: ["sales.orders.manage"] },
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -10400,6 +10744,7 @@ const quoteLineUpsertCommand: CommandHandler<
   { quoteId: string; lineId: string }
 > = {
   id: "sales.quotes.lines.upsert",
+  replayAuthorization: { features: ["sales.quotes.manage"] },
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -10766,6 +11111,7 @@ const quoteLineDeleteCommand: CommandHandler<
   { quoteId: string; lineId: string }
 > = {
   id: "sales.quotes.lines.delete",
+  replayAuthorization: { features: ["sales.quotes.manage"] },
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -10871,6 +11217,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
   { orderId: string; adjustmentId: string }
 > = {
   id: "sales.orders.adjustments.upsert",
+  replayAuthorization: { features: ["sales.orders.manage"] },
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -11148,6 +11495,7 @@ const orderAdjustmentDeleteCommand: CommandHandler<
   { orderId: string; adjustmentId: string }
 > = {
   id: "sales.orders.adjustments.delete",
+  replayAuthorization: { features: ["sales.orders.manage"] },
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -11263,6 +11611,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
   { quoteId: string; adjustmentId: string }
 > = {
   id: "sales.quotes.adjustments.upsert",
+  replayAuthorization: { features: ["sales.quotes.manage"] },
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -11537,6 +11886,7 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
   { quoteId: string; adjustmentId: string }
 > = {
   id: "sales.quotes.adjustments.delete",
+  replayAuthorization: { features: ["sales.quotes.manage"] },
   async prepare(input) {
     return markLockedGraphWrite(input);
   },
@@ -12045,6 +12395,10 @@ const createInvoiceCommand: CommandHandler<
   { invoiceId: string }
 > = {
   id: "sales.invoices.create",
+  replayAuthorization: {
+    features: ["sales.invoices.manage"],
+  },
+  authorizeReplay: createDocumentCreateAuthorizeReplay("invoice"),
   async execute(rawInput, ctx) {
     const initial = invoiceCreateInputSchema.parse(rawInput ?? {});
     const invoiceNumber = await resolveDocumentCreateNumber(ctx, initial, "invoice", initial.invoiceNumber);
@@ -12391,6 +12745,10 @@ const updateInvoiceCommand: CommandHandler<
   { invoiceId: string }
 > = {
   id: "sales.invoices.update",
+  replayAuthorization: {
+    features: ["sales.invoices.manage"],
+  },
+  authorizeReplay: createDocumentUpdateAuthorizeReplay("invoice"),
   async prepare(input, ctx) {
     const id = requireId(input);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
@@ -12680,6 +13038,7 @@ const deleteInvoiceCommand: CommandHandler<
   { invoiceId: string }
 > = {
   id: "sales.invoices.delete",
+  replayAuthorization: { features: ["sales.invoices.manage"] },
   async prepare(input, ctx) {
     const id = requireId(input);
     const em = ctx.container.resolve("em") as EntityManager;
@@ -12817,6 +13176,10 @@ const createCreditMemoCommand: CommandHandler<
   { creditMemoId: string }
 > = {
   id: "sales.credit_memos.create",
+  replayAuthorization: {
+    features: ["sales.credit_memos.manage"],
+  },
+  authorizeReplay: createDocumentCreateAuthorizeReplay("credit_memo"),
   async execute(rawInput, ctx) {
     const initial = creditMemoCreateSchema.parse(rawInput ?? {});
     const creditMemoNumber = await resolveDocumentCreateNumber(ctx, initial, "credit_memo", initial.creditMemoNumber);
@@ -13159,6 +13522,10 @@ const updateCreditMemoCommand: CommandHandler<
   { creditMemoId: string }
 > = {
   id: "sales.credit_memos.update",
+  replayAuthorization: {
+    features: ["sales.credit_memos.manage"],
+  },
+  authorizeReplay: createDocumentUpdateAuthorizeReplay("credit_memo"),
   async execute(rawInput, ctx) {
     const parsed = withExactAmounts(
       creditMemoUpdateSchema.parse(rawInput ?? {}),
@@ -13323,6 +13690,7 @@ const deleteCreditMemoCommand: CommandHandler<
   { creditMemoId: string }
 > = {
   id: "sales.credit_memos.delete",
+  replayAuthorization: { features: ["sales.credit_memos.manage"] },
   async prepare(input, ctx) {
     const id = requireId(input);
     const em = ctx.container.resolve("em") as EntityManager;

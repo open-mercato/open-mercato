@@ -96,7 +96,9 @@ services:
     image: open-mercato/app:${DEPLOY_ENV:-local}
     container_name: mercato-mcp-${DEPLOY_ENV:-local}
     restart: unless-stopped
-    user: "0"
+    # Runs as image default omuser (1001); group 54817 allows chgrp 54817 on the shared MCP transport key.
+    group_add:
+      - "54817"
     command:
       - /bin/sh
       - -lc
@@ -203,7 +205,9 @@ services:
     # Without a restart policy the app stays down after a daemon/host reboot
     # while mcp (restart: unless-stopped) waits on it forever.
     restart: unless-stopped
-    user: "0"
+    # Runs as image default omuser (1001); group 54817 grants read-only access to the shared MCP transport key.
+    group_add:
+      - "54817"
     command:
       - /bin/sh
       - -lc
@@ -314,7 +318,7 @@ services:
       OM_INSTANCE_COUNT: ${OM_INSTANCE_COUNT:-1}
       ENABLE_CRUD_API_CACHE: ${ENABLE_CRUD_API_CACHE:-true}
       OM_AI_PROVIDER: ${OM_AI_PROVIDER:-openai}
-      OM_AI_MODEL: ${OM_AI_MODEL:-gpt-5-mini}
+      OM_AI_MODEL: ${OM_AI_MODEL:-gpt-5.4-mini}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}

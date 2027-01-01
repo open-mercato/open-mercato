@@ -137,6 +137,15 @@ describe('OpenAIAdapter (OpenAI-compatible provider factory)', () => {
     expect(modelOverride).toBeDefined()
   })
 
+  it('openai preset defaults to a model it lists and not to the retired gpt-5-mini', () => {
+    const openaiPreset = OPENAI_COMPATIBLE_PRESETS.find((p) => p.id === 'openai')!
+    const modelIds = openaiPreset.defaultModels.map((model) => model.id)
+    expect(openaiPreset.defaultModel).toBe('gpt-5.4-mini')
+    expect(modelIds).toContain(openaiPreset.defaultModel)
+    expect(modelIds).not.toContain('gpt-5-mini')
+    expect(openaiPreset.defaultModels.find((model) => model.id === openaiPreset.defaultModel)?.contextWindow).toBe(400000)
+  })
+
   it('openai preset declares OPENAI_BASE_URL in baseURLEnvKeys', () => {
     const openaiPreset = OPENAI_COMPATIBLE_PRESETS.find((p) => p.id === 'openai')!
     expect(openaiPreset.baseURLEnvKeys).toContain('OPENAI_BASE_URL')
@@ -399,7 +408,12 @@ describe('Cheaper Inference preset', () => {
     expect(cheaperInferencePreset.envKeys).toEqual(['CHEAPER_INFERENCE_API_KEY'])
     expect(cheaperInferencePreset.defaultModel).toBe('gpt-5.4-mini')
     expect(cheaperInferencePreset.defaultModels).toEqual([
-      { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', contextWindow: 400000 },
+      {
+        id: 'gpt-5.4-mini',
+        name: 'GPT-5.4 Mini',
+        contextWindow: 400000,
+        inputModalities: ['text', 'image'],
+      },
     ])
   })
 

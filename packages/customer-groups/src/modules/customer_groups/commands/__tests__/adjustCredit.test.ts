@@ -244,12 +244,40 @@ describe('customer_groups.credit.adjust', () => {
     await expect(adjustCreditCommand.authorizeReplay!(replay)).resolves.toBeUndefined()
   })
 
-  it('is an undoable, atomic command with a redo handler', () => {
+  it('is an undoable, atomic command with a redo handler and declarative replayAuthorization', () => {
     expect(adjustCreditCommand.id).toBe('customer_groups.credit.adjust')
     expect(adjustCreditCommand.isUndoable).toBe(true)
+    expect(adjustCreditCommand.replayAuthorization).toEqual({
+      features: ['customer_groups.credit.adjust'],
+    })
     expect(adjustCreditCommand.atomicWrite).toBe(true)
     expect(adjustCreditCommand.atomicReplay).toBe(true)
     expect(typeof adjustCreditCommand.redo).toBe('function')
+  })
+
+  it('prefers transactional RBAC in authorizeReplay when available', async () => {
+    const harness = makeHarness()
+    const userHasAllFeaturesWithEntityManager = jest.fn(async () => false)
+    const userHasAllFeatures = jest.fn(async () => true)
+    const resolve = harness.ctx.container.resolve.bind(harness.ctx.container)
+    harness.ctx.container.resolve = ((name: string) =>
+      name === 'rbacService' ? { userHasAllFeaturesWithEntityManager, userHasAllFeatures } : resolve(name)
+    ) as typeof harness.ctx.container.resolve
+    await expect(
+      adjustCreditCommand.authorizeReplay!({
+        operation: 'undo',
+        input: adjustInput({ amount: '10', currencyCode: 'EUR' }),
+        ctx: harness.ctx,
+        logEntry: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      } as Parameters<NonNullable<typeof adjustCreditCommand.authorizeReplay>>[0]),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
+      harness.transactionalEm,
+      USER_ID,
+      ['customer_groups.credit.adjust'],
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
   })
 
   it('posts through the factory service bound to the command transaction and namespaces a client key', async () => {

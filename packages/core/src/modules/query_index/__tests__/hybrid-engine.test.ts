@@ -3,6 +3,7 @@ import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryption
 import { expressionBuilder, type OperationNode } from 'kysely'
 import { createCaptureDb } from '@open-mercato/shared/lib/testing/captureKysely'
 import { HybridQueryEngine, coerceSortDirection, clearBaseColumnsCache, clearBaseTableExistsCache } from '../../query_index/lib/engine'
+import { ensureColumns, serializeExport } from '@open-mercato/shared/lib/crud/exporters'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
 import { queryExportContinuation, registerExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import { SortDir, type Filter } from '@open-mercato/shared/lib/query/types'
@@ -5563,6 +5564,158 @@ describe('HybridQueryEngine deferred LEFT JOIN entity_indexes (#14404)', () => {
       else process.env.OM_QUERY_INDEX_DEBUG = prevDebug
       if (prevSqlDebug === undefined) delete process.env.QUERY_ENGINE_DEBUG_SQL
       else process.env.QUERY_ENGINE_DEBUG_SQL = prevSqlDebug
+    }
+  })
+
+  test('includeCustomFields hides keys defined only in another organization', async () => {
+    const db = createFakeKysely({
+      baseTable: 'todos',
+      hasIndexAny: true,
+      baseCount: 1,
+      indexCount: 1,
+      customFieldDefs: [
+        { entity_id: 'example:todo', key: 'shared_note', kind: 'text', organization_id: null, tenant_id: 't1' },
+        { entity_id: 'example:todo', key: 'org_a_only', kind: 'text', organization_id: 'org-a', tenant_id: 't1' },
+        { entity_id: 'example:todo', key: 'org_b_only', kind: 'text', organization_id: 'org-b', tenant_id: 't1' },
+      ],
+      rows: {
+        todos: [{
+          id: 'todo-1',
+          tenant_id: 't1',
+          organization_id: 'org-a',
+          cf_shared_note: null,
+          cf_org_a_only: null,
+          cf_org_b_only: null,
+        }],
+      },
+    })
+    const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as any, () => ({ emitEvent: jest.fn() }))
+    const result = await engine.query('example:todo', {
+      fields: ['id'],
+      includeCustomFields: true,
+      organizationId: 'org-a',
+      tenantId: 't1',
+      page: { page: 1, pageSize: 10 },
+    })
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]).toEqual(expect.objectContaining({ id: 'todo-1', cf_org_a_only: null }))
+    expect(result.items[0]).not.toHaveProperty('cf_org_b_only')
+
+    const listRows = result.items as Array<Record<string, unknown>>
+    const csv = serializeExport({ columns: ensureColumns(listRows), rows: listRows }, 'csv').body
+    expect(csv.split('\n')[0]).not.toContain('Org B Only')
+  })
+
+  test('custom entity includeCustomFields hides keys defined only in another organization', async () => {
+    const db = createFakeKysely({
+      baseTable: 'custom_entities_storage',
+      hasIndexAny: false,
+      baseCount: 1,
+      indexCount: 0,
+      customFieldDefs: [
+        { entity_id: 'example:custom_thing', key: 'org_a_only', kind: 'text', organization_id: 'org-a', tenant_id: 't1' },
+        { entity_id: 'example:custom_thing', key: 'org_b_only', kind: 'text', organization_id: 'org-b', tenant_id: 't1' },
+      ],
+      rows: {
+        custom_entities: [{ id: 'reg1' }],
+        custom_entities_storage: [{
+          id: 'doc-1',
+          entity_id: 'doc-1',
+          tenant_id: 't1',
+          organization_id: 'org-a',
+          cf_org_a_only: null,
+          cf_org_b_only: null,
+        }],
+      },
+    })
+    const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as any, () => ({ emitEvent: jest.fn() }))
+    jest.spyOn(engine as any, 'isCustomEntity').mockResolvedValue(true)
+    const result = await engine.query('example:custom_thing', {
+      fields: ['id'],
+      includeCustomFields: true,
+      organizationId: 'org-a',
+      tenantId: 't1',
+      page: { page: 1, pageSize: 10 },
+    })
+    expect(result.items[0]).toEqual(expect.objectContaining({ cf_org_a_only: null }))
+    expect(result.items[0]).not.toHaveProperty('cf_org_b_only')
+    const listRows = result.items as Array<Record<string, unknown>>
+    expect(serializeExport({ columns: ensureColumns(listRows), rows: listRows }, 'csv').body.split('\n')[0]).not.toContain('Org B Only')
+  })
+
+  test('multi-org includeCustomFields drops cf keys the record organization cannot see', async () => {
+    const db = createFakeKysely({
+      baseTable: 'todos',
+      hasIndexAny: true,
+      baseCount: 2,
+      indexCount: 2,
+      customFieldDefs: [
+        { entity_id: 'example:todo', key: 'org_a_only', kind: 'text', organization_id: 'org-a', tenant_id: 't1' },
+        { entity_id: 'example:todo', key: 'org_b_only', kind: 'text', organization_id: 'org-b', tenant_id: 't1' },
+      ],
+      rows: {
+        todos: [
+          { id: 'a', tenant_id: 't1', organization_id: 'org-a', cf_org_a_only: null, cf_org_b_only: null },
+          { id: 'b', tenant_id: 't1', organization_id: 'org-b', cf_org_a_only: null, cf_org_b_only: null },
+        ],
+      },
+    })
+    const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as any, () => ({ emitEvent: jest.fn() }))
+    const result = await engine.query('example:todo', {
+      fields: ['id', 'organization_id'],
+      includeCustomFields: true,
+      organizationIds: ['org-a', 'org-b'],
+      tenantId: 't1',
+      page: { page: 1, pageSize: 10 },
+    })
+    const byId = Object.fromEntries((result.items as Array<Record<string, unknown>>).map((item) => [String(item.id), item]))
+    expect(byId.a).toHaveProperty('cf_org_a_only')
+    expect(byId.a).not.toHaveProperty('cf_org_b_only')
+    expect(byId.b).toHaveProperty('cf_org_b_only')
+    expect(byId.b).not.toHaveProperty('cf_org_a_only')
+  })
+
+  test('explicit empty organizationIds fails closed to shared custom fields and reports stripping errors', async () => {
+    const db = createFakeKysely({
+      baseTable: 'todos',
+      hasIndexAny: true,
+      baseCount: 1,
+      indexCount: 1,
+      customFieldDefs: [
+        { entity_id: 'example:todo', key: 'shared_note', kind: 'text', organization_id: null, tenant_id: 't1' },
+        { entity_id: 'example:todo', key: 'org_a_only', kind: 'text', organization_id: 'org-a', tenant_id: 't1' },
+      ],
+      rows: {
+        todos: [{
+          id: 'todo-1',
+          tenant_id: 't1',
+          organization_id: null,
+          cf_shared_note: null,
+          cf_org_a_only: null,
+        }],
+      },
+    })
+    const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as any, () => ({ emitEvent: jest.fn() }))
+    const resolvedKeys = await (engine as any).resolveAvailableCustomFieldKeys(['example:todo'], 't1', [])
+    expect(resolvedKeys).toEqual(['shared_note'])
+
+    const reportError = jest.fn()
+    const unregisterTelemetry = registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
+    try {
+      jest.spyOn(engine as any, 'resolveCustomFieldDefs').mockRejectedValueOnce(new Error('defs unavailable'))
+      await (engine as any).stripInvisibleCustomFieldKeys(
+        [{ id: 'todo-1', organization_id: 'org-a', cf_org_b_only: null }],
+        ['example:todo'],
+        { includeCustomFields: true, organizationId: 'org-a', tenantId: 't1' },
+        'org-a',
+      )
+      expect(reportError).toHaveBeenCalledWith(expect.any(Error), {
+        module: 'query_index',
+        code: 'query_index.custom_field_strip_failed',
+        attributes: { entityIds: 'example:todo' },
+      })
+    } finally {
+      unregisterTelemetry()
     }
   })
 })

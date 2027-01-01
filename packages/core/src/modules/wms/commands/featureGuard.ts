@@ -56,21 +56,49 @@ export function resolveInputFeatureScope(
   }
 }
 
-function extractReplayTargetScope(
+function readScopeFromRecord(value: unknown): { tenantId: string | null; organizationId: string | null } | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const tenantId = normalizeScopeId(record.tenantId)
+  const organizationId = normalizeScopeId(record.organizationId)
+  if (tenantId || organizationId) {
+    return { tenantId, organizationId }
+  }
+  return null
+}
+
+export function extractReplayTargetScope(
   logEntry: Parameters<typeof extractUndoPayload>[0],
 ): { tenantId?: string | null; organizationId?: string | null } {
   const payload = extractUndoPayload<Record<string, unknown>>(logEntry)
-  for (const candidate of [payload?.after, payload?.before]) {
-    if (!candidate || typeof candidate !== 'object') continue
-    const record = candidate as Record<string, unknown>
-    const tenantId = normalizeScopeId(record.tenantId)
-    const organizationId = normalizeScopeId(record.organizationId)
-    if (tenantId || organizationId) {
-      return { tenantId, organizationId }
-    }
+  const nestedAfter = payload?.after && typeof payload.after === 'object'
+    ? (payload.after as Record<string, unknown>).after
+    : undefined
+  const nestedBefore = payload?.before && typeof payload.before === 'object'
+    ? (payload.before as Record<string, unknown>).before
+    : undefined
+  const entry = logEntry && typeof logEntry === 'object' ? (logEntry as Record<string, unknown>) : null
+  let tenantId: string | null = null
+  let organizationId: string | null = null
+  for (const candidate of [
+    payload?.after,
+    nestedAfter,
+    payload?.before,
+    nestedBefore,
+    entry?.snapshotAfter,
+    entry?.snapshotBefore,
+    entry,
+  ]) {
+    const scope = readScopeFromRecord(candidate)
+    if (!scope) continue
+    if (tenantId === null && scope.tenantId !== null) tenantId = scope.tenantId
+    if (organizationId === null && scope.organizationId !== null) organizationId = scope.organizationId
+    if (tenantId !== null && organizationId !== null) break
   }
-  if (logEntry && typeof logEntry === 'object') {
-    const entry = logEntry as Record<string, unknown>
+  if (tenantId !== null || organizationId !== null) {
+    return { tenantId, organizationId }
+  }
+  if (entry) {
     return {
       tenantId: normalizeScopeId(entry.tenantId),
       organizationId: normalizeScopeId(entry.organizationId),
@@ -158,6 +186,16 @@ export function withRequiredFeatures<TInput, TResult>(
 
   const guarded: CommandHandler<TInput, TResult> = {
     ...handler,
+    replayAuthorization: {
+      features: requirement,
+      resolveScope: ({ ctx, logEntry }) => {
+        const target = extractReplayTargetScope(logEntry)
+        return {
+          tenantId: target.tenantId ?? (logEntry?.tenantId === undefined ? normalizeScopeId(ctx.auth?.tenantId) : null),
+          organizationId: target.organizationId ?? null,
+        }
+      },
+    },
     async execute(input, ctx) {
       await enforce(input, ctx)
       return handler.execute(input, ctx)
@@ -170,12 +208,19 @@ export function withRequiredFeatures<TInput, TResult>(
       return prepare.call(handler, input, ctx)
     }
   }
-  if (handler.undo && !handler.authorizeReplay) {
-    guarded.authorizeReplay = async ({ operation, ctx, logEntry }) => {
-      if (operation !== 'undo') return
-      if (!ctx.auth) return
-      const replayScope = resolveInputFeatureScope(extractReplayTargetScope(logEntry), ctx)
-      await assertCommandFeatures(ctx, requirement, replayScope)
+  const originalAuthorizeReplay = handler.authorizeReplay
+  if (handler.undo || handler.redo || originalAuthorizeReplay) {
+    guarded.authorizeReplay = async (args) => {
+      const { ctx, logEntry } = args
+      if (!ctx.auth && ctx.systemActor === true) return
+      const target = extractReplayTargetScope(logEntry)
+      if (ctx.auth) {
+        if (target.tenantId) ensureTenantScope(ctx, target.tenantId)
+        if (target.organizationId) ensureOrganizationScope(ctx, target.organizationId)
+      }
+      if (originalAuthorizeReplay) {
+        await originalAuthorizeReplay.call(handler, args)
+      }
     }
   }
   return guarded

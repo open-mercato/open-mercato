@@ -19,9 +19,11 @@ import {
   ensureAgentsLoaded,
   getAgentEntry,
   listAgentEntries,
+  type AgentAttachmentLimits,
   type AgentFact,
   type AgentRegistryEntry,
 } from './defineAgent'
+import type { AiAgentAcceptedMediaType } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import type { JsonSchemaNode } from './outcomeSchema'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'agent-registry' })
@@ -61,6 +63,8 @@ export interface CachedAgentDefinitionMeta {
   modelSettings: AiAgentHttpCallSettings | null
   maxSteps: number | null
   requiredFeatures: string[]
+  acceptedMediaTypes: AiAgentAcceptedMediaType[] | null
+  attachmentLimits: AgentAttachmentLimits | null
   updatedAt: string
 }
 
@@ -141,6 +145,8 @@ const NON_SENSITIVE_FIELDS = [
   'modelSettings',
   'maxSteps',
   'requiredFeatures',
+  'acceptedMediaTypes',
+  'attachmentLimits',
   'updatedAt',
 ] as const
 
@@ -191,6 +197,8 @@ function toCachedMeta(row: Pick<
   | 'modelSettings'
   | 'maxSteps'
   | 'requiredFeatures'
+  | 'acceptedMediaTypes'
+  | 'attachmentLimits'
   | 'updatedAt'
 >): CachedAgentDefinitionMeta {
   return {
@@ -214,6 +222,10 @@ function toCachedMeta(row: Pick<
     modelSettings: (row.modelSettings ?? null) as AiAgentHttpCallSettings | null,
     maxSteps: row.maxSteps ?? null,
     requiredFeatures: Array.isArray(row.requiredFeatures) ? [...row.requiredFeatures] : [],
+    acceptedMediaTypes: Array.isArray(row.acceptedMediaTypes) && row.acceptedMediaTypes.length > 0
+      ? ([...row.acceptedMediaTypes] as AiAgentAcceptedMediaType[])
+      : null,
+    attachmentLimits: row.attachmentLimits ? ({ ...row.attachmentLimits } as AgentAttachmentLimits) : null,
     updatedAt: toIsoString(row.updatedAt),
   }
 }
@@ -348,6 +360,8 @@ export function createAgentRegistryService(deps: CreateAgentRegistryServiceDeps 
           maxSteps: row.maxSteps ?? null,
           sampleInput,
           requiredFeatures: Array.isArray(row.requiredFeatures) ? row.requiredFeatures : [],
+          acceptedMediaTypes: Array.isArray(row.acceptedMediaTypes) ? row.acceptedMediaTypes : null,
+          attachmentLimits: row.attachmentLimits ?? null,
         },
         {
           mode: 'runtime',

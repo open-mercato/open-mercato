@@ -303,6 +303,10 @@ const instantiateDocumentCommand: CommandHandler<
   InstantiateDocumentCommandResult
 > = {
   id: 'documents.document.instantiate',
+  replayAuthorization: {
+    undoFeatures: ['documents.create', 'documents.edit', 'documents.delete'],
+    redoFeatures: ['documents.create', 'documents.edit'],
+  },
   async execute(rawInput, ctx) {
     const input = instantiateDocumentCommandSchema.parse(rawInput)
     const scope = resolveDocumentsCommandScope(ctx, input)
