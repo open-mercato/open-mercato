@@ -269,6 +269,7 @@ async function restoreAddressRecord(em: EntityManager, ctx: CommandRuntimeContex
 
 const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandResult> = {
   id: 'customers.addresses.create',
+  replayAuthorization: { features: ['customers.activities.manage'] },
   async execute(rawInput, ctx) {
     const parsed = addressCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -419,6 +420,7 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
 
 const updateAddressCommand = {
   id: 'customers.addresses.update',
+  replayAuthorization: { features: ['customers.activities.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = addressUpdateCommandSchema.parse(rawInput)
@@ -661,6 +663,7 @@ const updateAddressCommand = {
 const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { addressId: string }> =
   {
     id: 'customers.addresses.delete',
+    replayAuthorization: { features: ['customers.activities.manage'] },
     prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Address id required')

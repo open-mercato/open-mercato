@@ -161,6 +161,7 @@ export const invokeAgentCallSettingsSchema = z
     stopSequences: z.array(z.string().min(1).max(64)).max(4).optional(),
     presencePenalty: z.number().min(-2).max(2).optional(),
     frequencyPenalty: z.number().min(-2).max(2).optional(),
+    reasoningEffort: z.enum(['none', 'low', 'medium', 'high']).optional(),
   })
   .strict()
 export type InvokeAgentCallSettings = z.infer<typeof invokeAgentCallSettingsSchema>

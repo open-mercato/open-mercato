@@ -96,11 +96,6 @@ function readStoredSettings(value: unknown): OtelExportSettings | null {
   return parsed.success ? parsed.data : null
 }
 
-function requestsContentExport(value: unknown): boolean {
-  const parsed = otelExportSettingsSchema.safeParse(value)
-  return parsed.success && parsed.data.content === 'full'
-}
-
 /**
  * The settings apply to every organization of the tenant (an endpoint set here
  * receives every organization's traces), so a write needs the features in every
@@ -167,6 +162,9 @@ export const updateOtelExportSettingsCommand: CommandHandler<
 > = {
   id: UPDATE_OTEL_EXPORT_SETTINGS_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.manage'],
+  },
   async prepare(rawInput, ctx) {
     const input = updateOtelExportSettingsSchema.parse(rawInput)
     const record = await readTenantConfigRow(ctx.container, {
@@ -222,19 +220,27 @@ export const updateOtelExportSettingsCommand: CommandHandler<
       payload: { undo },
     }
   },
-  async authorizeReplay({ ctx, logEntry }) {
+  async authorizeReplay({ operation, ctx, logEntry }) {
     const payload = extractUndoPayload<OtelExportSettingsUndoPayload>(logEntry)
     if (!payload?.tenantId) {
       throw new CrudHttpError(400, { error: '[internal] otel export settings undo payload is missing' })
     }
     assertTenantMatchesActor(ctx, payload.tenantId)
     await assertTenantWideFeatures(ctx, payload.tenantId, OTEL_EXPORT_WRITE_FEATURES)
-    if (requestsContentExport(payload.before)) {
-      await assertTenantWideFeatures(ctx, payload.tenantId, OTEL_EXPORT_CONTENT_WRITE_FEATURES)
+    const targetState = operation === 'undo'
+      ? (payload.before ?? logEntry.snapshotBefore ?? null)
+      : (payload.after ?? logEntry.snapshotAfter ?? null)
+    const parsedTarget = readStoredSettings(targetState)
+    if (targetState !== null && !parsedTarget) {
+      throw new CrudHttpError(400, { error: '[internal] otel export settings replay state is invalid' })
     }
-    const before = readStoredSettings(payload.before)
-    if (before) {
-      const destinationError = resolveOtelExportDestinationSettingError(before, resolveOtelExportDeployment())
+    if (parsedTarget?.content === 'full') {
+      await assertTenantWideFeatures(ctx, payload.tenantId, OTEL_EXPORT_CONTENT_WRITE_FEATURES)
+      const contentError = resolveOtelExportContentError(parsedTarget, resolveOtelExportDeployment())
+      if (contentError) throw new CrudHttpError(422, { error: contentError })
+    }
+    if (parsedTarget) {
+      const destinationError = resolveOtelExportDestinationSettingError(parsedTarget, resolveOtelExportDeployment())
       if (destinationError) throw new CrudHttpError(422, { error: destinationError })
     }
   },

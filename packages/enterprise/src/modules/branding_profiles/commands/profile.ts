@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { invalidateTenantBrandingCache } from '@open-mercato/shared/lib/branding/tenantBranding'
 import type { BrandStyle } from '@open-mercato/shared/lib/branding/brand-style'
 import type { CommandHandler, CommandReplayAuthorizationArgs, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -272,13 +274,13 @@ async function authorizeBrandingReplay({
     && scopedTenantIds.every((candidate) => candidate == null || candidate === tenantId)
   ) {
     const rbac = ctx.container.resolve<RbacService>('rbacService')
-    const permitted = await rbac.userHasAllFeaturesWithEntityManager(
+    const access = await rbac.resolveFeatureOrganizationAccessWithEntityManager(
       resolveCommandEm(ctx),
       auth.sub,
       ['branding_profiles.manage'],
-      { tenantId, organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null },
+      { tenantId },
     )
-    if (permitted) return
+    if (access.unrestricted) return
   }
   const { translate } = await resolveTranslations()
   throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
@@ -382,8 +384,10 @@ export const saveBrandingProfileCommand: CommandHandler<
 > = {
   id: 'branding_profiles.profile.save',
   isUndoable: true,
+  replayAuthorization: { features: ['branding_profiles.manage'], tenantWide: true },
   authorizeReplay: authorizeBrandingReplay,
   async prepare(input, ctx) {
+    ensureTenantScope(ctx, input.tenantId)
     const em = resolveCommandEm(ctx)
     const existing = await findOneWithDecryption(
       em,
@@ -396,6 +400,14 @@ export const saveBrandingProfileCommand: CommandHandler<
   },
   async execute(input, ctx) {
     const tenantId = input.tenantId
+    ensureTenantScope(ctx, tenantId)
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId,
+      features: ['branding_profiles.manage'],
+      systemActor: ctx.systemActor === true && !ctx.auth,
+    })
     const derived = deriveBrandStyle({
       primaryColor: input.primaryColor,
       accentColor: input.accentColor,
@@ -677,8 +689,10 @@ export const resetBrandingProfileCommand: CommandHandler<
 > = {
   id: 'branding_profiles.profile.reset',
   isUndoable: true,
+  replayAuthorization: { features: ['branding_profiles.manage'], tenantWide: true },
   authorizeReplay: authorizeBrandingReplay,
   async prepare(input, ctx) {
+    ensureTenantScope(ctx, input.tenantId)
     const em = resolveCommandEm(ctx)
     const existing = await findOneWithDecryption(
       em,
@@ -691,6 +705,14 @@ export const resetBrandingProfileCommand: CommandHandler<
   },
   async execute(input, ctx) {
     const tenantId = input.tenantId
+    ensureTenantScope(ctx, tenantId)
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId,
+      features: ['branding_profiles.manage'],
+      systemActor: ctx.systemActor === true && !ctx.auth,
+    })
     const em = resolveCommandEm(ctx)
 
     const resetOutcome = await withBrandingAssetLock(em, tenantId, async (txEm) => {

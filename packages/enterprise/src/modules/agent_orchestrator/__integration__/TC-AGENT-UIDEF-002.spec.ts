@@ -5,8 +5,8 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
 
 /**
  * TC-AGENT-UIDEF-002: Authoring UI flows — create, Visual Field Builder <-> JSON
- * Schema sync, ToolPickerDrawer shortcuts, draft-only detail redirect, publish
- * and archive confirmation with workflow warning.
+ * Schema sync, inline Tools inspector filter/selection, draft-only detail redirect,
+ * publish and archive confirmation with workflow warning.
  * Source: .ai/specs/enterprise/agent-orchestrator/2026-12-24-ui-defined-agents.md (Phase 3, AC-7).
  */
 
@@ -62,6 +62,7 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
     page,
     request,
   }) => {
+    test.slow()
     const adminToken = await getAuthToken(request, 'admin')
     const probeRes = await apiRequest(request, 'GET', `${BASE_PATH}/catalog`, { token: adminToken })
     test.skip(probeRes.status() === 404, 'Enterprise agent_orchestrator authoring is disabled in this environment')
@@ -83,14 +84,21 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
       await newBtn.click()
       await expect(page).toHaveURL(/\/backend\/agents\/new/)
 
-      // 2. Fill identity & behavior fields
+      // 2. Fill identity & behavior fields (clicking slot tiles in the 10-slot orb stage)
       await expect(page.getByTestId('agent-definition-editor')).toBeVisible({ timeout: 15_000 })
+      const catalog = await readJsonSafe<{ tools: unknown[]; skills: unknown[] }>(probeRes)
+      const availableTools = Math.min(catalog?.tools.length ?? 0, 50)
+      const availableSkills = Math.min(catalog?.skills.length ?? 0, 20)
+      await expect(page.getByTestId('agent-slot-tools')).toContainText(`0 of ${availableTools}`)
+      await expect(page.getByTestId('agent-slot-skills')).toContainText(`0 of ${availableSkills}`)
       await page.locator('#agent-def-label').fill('E2E UI Agent')
       await page.locator('#agent-def-slug').fill(slug)
       await page.locator('#agent-def-description').fill('Created via Playwright UI test')
+      await page.getByTestId('agent-slot-instructions').click()
       await page.locator('#agent-def-instructions').fill('Analyze input and return structured summary.')
 
       // 3. Visual Field Builder -> add field and verify JSON Schema tab reflects it
+      await page.getByTestId('agent-slot-output').click()
       await page.getByTestId('visual-field-add').click()
       const fieldName = page.getByRole('textbox', { name: 'Field name', exact: true }).last()
       await fieldName.fill('')
@@ -120,26 +128,29 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
       await page.getByTestId('outcome-json-textarea').fill(jsonVal)
       await page.getByTestId('outcome-tab-visual').click()
 
-      // 4. Open ToolPickerDrawer, open nested module filter select, verify first Escape only closes select and second closes drawer
-      await page.getByTestId('browse-tools-button').click()
-      const toolDrawer = page.getByTestId('tool-picker-drawer')
-      await expect(toolDrawer).toBeVisible()
-      const moduleFilter = page.getByTestId('tool-picker-module-filter')
+      // 4. Open inline Tools inspector, test module filter select + Escape, search, and toggle a tool inline if available
+      await page.getByTestId('agent-slot-tools').click()
+      await expect(page.getByTestId('inspector-tools')).toBeVisible()
+      const moduleFilter = page.getByTestId('tools-module-filter')
       await moduleFilter.click()
       await expect(moduleFilter).toHaveAttribute('aria-expanded', 'true')
       await page.keyboard.press('Escape')
       await expect(moduleFilter).toHaveAttribute('aria-expanded', 'false')
-      await expect(toolDrawer).toBeVisible()
-      await page.keyboard.press('Escape')
-      await expect(toolDrawer).toBeHidden()
+      const firstToolCheckbox = page.getByTestId('tools-catalog-list').getByRole('checkbox').first()
+      if ((await firstToolCheckbox.count()) > 0) {
+        await firstToolCheckbox.click()
+        await expect(page.getByTestId('selected-tools-list')).toBeVisible()
+        await firstToolCheckbox.click()
+      }
 
-      // 5. Save draft -> redirects to /backend/agents/custom.<slug>/edit
+      // 5. Save draft -> promotes the URL to /backend/agents/custom.<slug>/edit in place, keeping the selected slot
       await page.getByTestId('save-draft-button').click()
       await expect(page).toHaveURL(new RegExp(`/backend/agents/${encodeURIComponent(agentId)}/edit`), {
         timeout: 15_000,
       })
 
       // 5a. Stale optimistic-lock conflict surfaces banner, reloads concurrent edit, and successful retry clears banner
+      await page.getByTestId('agent-slot-identity').click()
       await expect(page.locator('#agent-def-label')).toHaveValue('E2E UI Agent', { timeout: 15_000 })
       const currentRes = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
         token: adminToken,
@@ -306,10 +317,12 @@ test('TC-AGENT-UIDEF-002: keeps constrained schemas JSON-only and preserves hidd
     await login(page, 'admin')
     await page.goto(`/backend/agents/${encodeURIComponent(agentId)}/edit`, { waitUntil: 'domcontentloaded' })
     await expect(page.locator('#agent-def-label')).toHaveValue('Lossless schema fixture')
+    await page.getByTestId('agent-slot-output').click()
     await expect(page.getByText('Advanced schema (JSON-only mode)', { exact: true })).toBeVisible()
     await expect(page.getByRole('textbox', { name: 'Field name', exact: true })).toHaveCount(0)
     await page.getByTestId('outcome-tab-json').click()
     expect(JSON.parse(await page.getByTestId('outcome-json-textarea').inputValue())).toEqual(outcomeSchema)
+    await page.getByTestId('agent-slot-identity').click()
     await page.locator('#agent-def-label').fill('Only the label changed')
     const [saved] = await Promise.all([
       page.waitForResponse((response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === `${BASE_PATH}/${encodeURIComponent(agentId)}`),
@@ -321,6 +334,80 @@ test('TC-AGENT-UIDEF-002: keeps constrained schemas JSON-only and preserves hidd
     expect(body?.draft.label).toBe('Only the label changed')
     expect(body?.draft.outcomeSchema).toEqual(outcomeSchema)
     expect(body?.draft.modelSettings).toEqual(modelSettings)
+  } finally {
+    await cleanupAgentDefinition(request, token, agentId)
+  }
+})
+
+test('TC-AGENT-UIDEF-002: saves attachment limits and shows the inline Save & Test result', async ({ page, request }) => {
+  const token = await getAuthToken(request, 'admin')
+  const probeRes = await apiRequest(request, 'GET', `${BASE_PATH}/catalog`, { token })
+  test.skip(probeRes.status() === 404, 'Enterprise agent_orchestrator authoring is disabled in this environment')
+  const slug = uniqueSlug('ui_save_test')
+  const agentId = `custom.${slug}`
+  const runId = '7d0f6f0e-3a53-4b52-9d0c-0c6a3f0f6b11'
+  const runRequests: unknown[] = []
+  try {
+    await login(page, 'admin')
+    // The model call is the only stubbed part, so the flow needs no LLM provider.
+    await page.route('**/api/agent_orchestrator/agents/*/run', async (route) => {
+      runRequests.push(route.request().postDataJSON())
+      await route.fulfill({ json: { kind: 'research', data: { summary: 'Inline result' }, runId, proposalId: null, integrity: null } })
+    })
+    await page.goto('/backend/agents/new', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByTestId('agent-definition-editor')).toBeVisible({ timeout: 15_000 })
+    await page.locator('#agent-def-label').fill('Save and test agent')
+    await page.locator('#agent-def-slug').fill(slug)
+    await page.getByTestId('agent-slot-instructions').click()
+    await page.locator('#agent-def-instructions').fill('Return a structured summary.')
+
+    await page.getByTestId('agent-slot-output').click()
+    await page.getByTestId('visual-field-add').click()
+    await page.getByRole('textbox', { name: 'Field name', exact: true }).last().fill('')
+    await expect(page.getByTestId('save-and-test-button')).toBeDisabled()
+    await page.getByTestId('agent-slot-attachments').click()
+    await expect(page.getByTestId('save-and-test-button')).toBeDisabled()
+    await page.getByTestId('agent-slot-output').click()
+    await expect(page.getByRole('textbox', { name: 'Field name', exact: true }).last()).toHaveValue('')
+    await expect(page.getByTestId('outcome-schema-errors')).toBeVisible()
+    await expect(page.getByTestId('save-and-test-button')).toBeDisabled()
+    await page.getByRole('textbox', { name: 'Field name', exact: true }).last().fill('notes')
+    await expect(page.getByTestId('outcome-schema-errors')).toBeHidden()
+    await expect(page.getByTestId('save-and-test-button')).toBeEnabled()
+
+    await page.getByTestId('agent-slot-attachments').click()
+    await page.getByTestId('attachment-media-pdf').click()
+    await page.locator('#agent-att-max-count').fill('2')
+    await page.locator('#agent-att-max-pdf').fill('1.5')
+
+    await page.getByTestId('save-and-test-button').click()
+    const result = page.getByTestId('inline-draft-test-result')
+    await expect(result).toContainText('Inline result', { timeout: 15_000 })
+    await expect(result.getByRole('link', { name: 'Trace' })).toHaveAttribute('href', `/backend/traces/${runId}`)
+    await expect(page).toHaveURL(new RegExp(`/backend/agents/${encodeURIComponent(agentId)}/edit`))
+    expect(runRequests).toEqual([
+      {
+        input: {},
+        lifecycle: 'draft',
+        clientRunId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+      },
+    ])
+
+    const detail = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, { token })
+    const body = await readJsonSafe<{ draft: Record<string, unknown> }>(detail)
+    expect(body?.draft).toMatchObject({
+      acceptedMediaTypes: ['pdf'],
+      attachmentLimits: { maxCount: 2, maxPdfBytes: 1.5 * 1024 * 1024 },
+      outcomeSchema: {
+        properties: {
+          summary: { type: 'string' },
+          notes: { type: 'string' },
+        },
+      },
+    })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.getByTestId('agent-slot-attachments').click()
+    await expect(page.locator('#agent-att-max-pdf')).toHaveValue('1.5')
   } finally {
     await cleanupAgentDefinition(request, token, agentId)
   }
@@ -360,7 +447,9 @@ for (const failingDependency of ['detail', 'catalog'] as const) {
       await page.reload({ waitUntil: 'domcontentloaded' })
       await expect(page.locator('#agent-def-label')).toHaveValue('Load failure fixture')
       await expect(page.getByText('Failed to load the agent definition.', { exact: true })).toBeHidden()
+      await page.getByTestId('agent-slot-model').click()
       await expect(page.locator('#agent-def-temp')).toHaveValue('0.25')
+      await page.getByTestId('agent-slot-identity').click()
       await page.locator('#agent-def-label').fill('Recovered load fixture')
       const [saved] = await Promise.all([
         page.waitForResponse((response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === `${BASE_PATH}/${encodeURIComponent(agentId)}`),

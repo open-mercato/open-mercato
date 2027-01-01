@@ -56,6 +56,13 @@ import { CheckoutCurrencySelect } from './CheckoutCurrencySelect'
 import { CustomerFieldsEditor } from './CustomerFieldsEditor'
 import { GatewaySettingsFields } from './GatewaySettingsFields'
 import { LogoUploadField } from './LogoUploadField'
+import {
+  CartTemplateLinesField,
+  CheckoutTypeSection,
+  hydrateCartTemplateLines,
+  readCartTemplateLineDrafts,
+  toCartTemplateLinesPayload,
+} from './SimpleCheckoutFields'
 
 type Props = {
   mode: 'link' | 'template'
@@ -148,11 +155,17 @@ function isUnparseableAmount(value: unknown, locale?: string): boolean {
 // locale-aware parser cannot read, keyed by form path, so submission can stop with a field error.
 export function collectUnparseableAmountPaths(values: Record<string, unknown>, locale?: string): string[] {
   const pricingMode = readString(values.pricingMode) || 'fixed'
-  const candidates: Array<[string, unknown]> = pricingMode === 'custom_amount'
-    ? [['customAmountMin', values.customAmountMin], ['customAmountMax', values.customAmountMax]]
-    : pricingMode === 'price_list'
-      ? normalizePriceListItems(values.priceListItems).map((item, index) => [`priceListItems.${index}.amount`, item.amount])
-      : [['fixedPriceAmount', values.fixedPriceAmount], ['fixedPriceOriginalAmount', values.fixedPriceOriginalAmount]]
+  const candidates: Array<[string, unknown]> = values.checkoutType === 'simple_checkout'
+    ? [
+      ['flatRateShippingAmount', values.flatRateShippingAmount],
+      ['flatRateShippingTaxRate', values.flatRateShippingTaxRate],
+      ...readCartTemplateLineDrafts(values.cartTemplateLines).map((line, index): [string, unknown] => [`cartTemplateLines.${index}.unitPriceOverride`, line.unitPriceAmount]),
+    ]
+    : pricingMode === 'custom_amount'
+      ? [['customAmountMin', values.customAmountMin], ['customAmountMax', values.customAmountMax]]
+      : pricingMode === 'price_list'
+        ? normalizePriceListItems(values.priceListItems).map((item, index) => [`priceListItems.${index}.amount`, item.amount])
+        : [['fixedPriceAmount', values.fixedPriceAmount], ['fixedPriceOriginalAmount', values.fixedPriceOriginalAmount]]
   return candidates.filter(([, value]) => isUnparseableAmount(value, locale)).map(([path]) => path)
 }
 
@@ -186,6 +199,13 @@ function createDefaultValues(t?: TranslateFn): FormValues {
     ...DEFAULT_COLORS,
     themeMode: 'auto',
     displayCustomFieldsOnPage: false,
+    checkoutType: 'pay_link',
+    salesChannelId: null,
+    flatRateShippingAmount: null,
+    flatRateShippingCurrencyCode: 'USD',
+    flatRateShippingLabel: '',
+    flatRateShippingTaxRate: null,
+    cartTemplateLines: [],
     pricingMode: 'fixed',
     fixedPriceAmount: null,
     fixedPriceCurrencyCode: 'USD',
@@ -348,10 +368,50 @@ export function normalizeFormValues(value: FormValues | null | undefined, t?: Tr
     customAmountMax: toAmountInputValue(resolveExactDecimal(source.customAmountMaxExact, source.customAmountMax), locale),
     fixedPriceCurrencyCode: readString(source.fixedPriceCurrencyCode).trim().toUpperCase() || 'USD',
     customAmountCurrencyCode: readString(source.customAmountCurrencyCode).trim().toUpperCase() || 'USD',
+    checkoutType: source.checkoutType === 'simple_checkout' ? 'simple_checkout' : 'pay_link',
+    salesChannelId: readString(source.salesChannelId).trim() || null,
+    flatRateShippingAmount: isRecord(source.flatRateShipping)
+      ? toAmountInputValue(resolveExactDecimal(source.flatRateShipping.amount, null), locale)
+      : source.flatRateShippingAmount ?? null,
+    flatRateShippingCurrencyCode: (isRecord(source.flatRateShipping) ? readString(source.flatRateShipping.currencyCode) : readString(source.flatRateShippingCurrencyCode)).trim().toUpperCase() || 'USD',
+    flatRateShippingLabel: readString(source.flatRateShippingLabel),
+    flatRateShippingTaxRate: toAmountInputValue(resolveExactDecimal(source.flatRateShippingTaxRate, null), locale),
+    cartTemplateLines: hydrateCartTemplateLines(source.cartTemplateLines, locale),
     sendStartEmail: readBoolean(source.sendStartEmail, true),
     sendSuccessEmail: readBoolean(source.sendSuccessEmail, true),
     sendErrorEmail: readBoolean(source.sendErrorEmail, true),
   }
+}
+
+function buildSettingsPayload(values: FormValues, mode: Props['mode'], locale: string, publish: boolean): FormValues {
+  const { flatRateShippingAmount, flatRateShippingCurrencyCode, cartTemplateLines, ...formValues } = values
+  const flatRateAmount = toSubmittedAmountExact(flatRateShippingAmount, locale)
+  return {
+    ...formValues,
+    status: publish ? 'active' : values.status,
+    flatRateShipping: flatRateAmount === null
+      ? null
+      : { amount: flatRateAmount, currencyCode: readString(flatRateShippingCurrencyCode) || 'USD' },
+    flatRateShippingTaxRate: toSubmittedAmountExact(values.flatRateShippingTaxRate, locale),
+    ...(mode === 'link'
+      ? { cartTemplateLines: values.checkoutType === 'simple_checkout' ? toCartTemplateLinesPayload(readCartTemplateLineDrafts(cartTemplateLines), locale) : [] }
+      : {}),
+    fixedPriceAmount: toSubmittedAmountExact(values.fixedPriceAmount, locale),
+    fixedPriceOriginalAmount: toSubmittedAmountExact(values.fixedPriceOriginalAmount, locale),
+    customAmountMin: toSubmittedAmountExact(values.customAmountMin, locale),
+    customAmountMax: toSubmittedAmountExact(values.customAmountMax, locale),
+    priceListItems: normalizePriceListItems(values.priceListItems).map((item) => ({
+      ...item,
+      amount: toSubmittedAmountExact(item.amount, locale) ?? Number.NaN,
+    })),
+    customFields: collectCustomFieldValues(values),
+  }
+}
+
+function comparableSubmittedValue(value: unknown): string | undefined {
+  return JSON.stringify(value, (_key, entry: unknown) => isRecord(entry)
+    ? Object.fromEntries(Object.entries(entry).sort(([left], [right]) => left.localeCompare(right)))
+    : entry)
 }
 
 function readError(errors: Record<string, string>, path: string): string | undefined {
@@ -1464,9 +1524,12 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
     recordId ? null : normalizeFormValues(createDefaultValues(t), t, locale),
   )
   const [notFound, setNotFound] = React.useState(false)
+  const [checkoutType, setCheckoutType] = React.useState('pay_link')
+  const isSimpleCheckout = checkoutType === 'simple_checkout'
 
   const replaceInitialValues = React.useCallback((nextValues: FormValues) => {
     setInitialValues(nextValues)
+    setCheckoutType(readString(nextValues.checkoutType) || 'pay_link')
     setFormInstanceKey((current) => current + 1)
   }, [])
 
@@ -1652,6 +1715,25 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
       ),
     },
     {
+      id: 'checkoutType',
+      title: t('checkout.linkTemplateForm.groups.checkoutType'),
+      column: 1,
+      component: (ctx) => <CheckoutTypeSection {...ctx} onCheckoutTypeChange={setCheckoutType} />,
+    },
+    ...(mode === 'link' ? [{
+      id: 'cartLines',
+      title: t('checkout.linkTemplateForm.groups.cartLines'),
+      column: 1 as const,
+      component: (ctx: CrudFormGroupComponentProps) => (
+        <CartTemplateLinesField
+          value={readCartTemplateLineDrafts(ctx.values.cartTemplateLines)}
+          onChange={(next) => ctx.setValue('cartTemplateLines', next)}
+          errors={ctx.errors}
+          fallbackCurrencyCode={readString(ctx.values.flatRateShippingCurrencyCode) || readString(ctx.values.fixedPriceCurrencyCode) || 'USD'}
+        />
+      ),
+    }] : []),
+    {
       id: 'payment',
       title: t('checkout.linkTemplateForm.groups.payment'),
       column: 2,
@@ -1709,6 +1791,11 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
   ], [applyTemplate, attachmentDraftRecordId, entityId, isApplyingTemplate, loadTemplateSuggestions, mode, providers, t, templateOptions])
 
   const isLocked = mode === 'link' && Boolean(recordId) && readBoolean(initialValues?.isLocked)
+  const hiddenGroupIds = React.useMemo(
+    () => (isSimpleCheckout ? ['pricing'] : mode === 'link' ? ['cartLines'] : []),
+    [isSimpleCheckout, mode],
+  )
+  const canPreview = mode === 'template' || !isSimpleCheckout
   const formId = React.useMemo(
     () => `checkout-${mode}-editor-${recordId ?? 'new'}`,
     [mode, recordId],
@@ -1768,9 +1855,10 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
             cancelHref={mode === 'link' ? '/backend/checkout/pay-links' : '/backend/checkout/templates'}
             fields={fields}
             groups={groups}
+            hiddenGroupIds={hiddenGroupIds}
             extraActions={recordId ? (
               <>
-                {isLocked ? (
+                {!canPreview ? null : isLocked ? (
                   <Button asChild type="button" variant="outline">
                     <a
                       href={mode === 'link'
@@ -1831,19 +1919,17 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
                   Object.fromEntries(unparseableAmountPaths.map((path) => [path, invalidNumberMessage])),
                 )
               }
-              const payload = {
-                ...values,
-                status: submitIntent === 'publish' ? 'active' : values.status,
-                fixedPriceAmount: toSubmittedAmountExact(values.fixedPriceAmount, locale),
-                fixedPriceOriginalAmount: toSubmittedAmountExact(values.fixedPriceOriginalAmount, locale),
-                customAmountMin: toSubmittedAmountExact(values.customAmountMin, locale),
-                customAmountMax: toSubmittedAmountExact(values.customAmountMax, locale),
-                priceListItems: normalizePriceListItems(values.priceListItems).map((item) => ({
-                  ...item,
-                  amount: toSubmittedAmountExact(item.amount, locale) ?? Number.NaN,
-                })),
-                customFields: collectCustomFieldValues(values),
-              }
+              const submitted = buildSettingsPayload(values, mode, locale, submitIntent === 'publish')
+              const previous = buildSettingsPayload(initialValues, mode, locale, false)
+              const preserveUnchangedSettings = Boolean(recordId)
+                && mode === 'link'
+                && values.checkoutType === 'simple_checkout'
+                && initialValues.checkoutType === 'simple_checkout'
+                && values.pricingMode === initialValues.pricingMode
+              const payload = preserveUnchangedSettings
+                ? Object.fromEntries(Object.entries(submitted).filter(([key, value]) =>
+                    comparableSubmittedValue(value) !== comparableSubmittedValue(previous[key])))
+                : submitted
               const endpoint = `/api/checkout/${mode === 'link' ? 'links' : 'templates'}${recordId ? `/${encodeURIComponent(recordId)}` : ''}`
               let response: { id?: string; slug?: string; ok?: boolean; roundedAmounts?: RoundedAmountNotice[] }
               try {

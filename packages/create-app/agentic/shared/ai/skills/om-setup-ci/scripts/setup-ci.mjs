@@ -116,7 +116,7 @@ Options:
   --provider <name>        CI provider (default: github; supported: ${SUPPORTED_PROVIDERS.join(', ')})
   --target <dir>           App root to configure (default: current directory)
   --branches <a,b>         Branches CI protects (default: detected default branch, plus develop when it exists)
-  --node <version>         Node.js version when the app has no .nvmrc/.node-version (default: engines.node major, else 24)
+  --node <version|auto>    Pin Node.js version, or "auto" to clear a saved pin (default: .nvmrc/.node-version, else engines.node major, else 24)
   --runner <label>         runs-on label for every job (default: ubuntu-latest)
   --audit-severity <level> Lowest advisory severity that fails the audit (default: high)
   --audit-cron <expr>      Schedule of the nightly audit (default: "17 6 * * *")
@@ -259,10 +259,12 @@ export function resolveConfig(cliOptions, detected, manifest) {
   if (!SUPPORTED_PROVIDERS.includes(provider)) {
     throw new Error(`provider "${provider}" is not supported yet (supported: ${SUPPORTED_PROVIDERS.join(', ')})`)
   }
+  const rawNode = cliOptions.node !== undefined ? cliOptions.node : (recorded.node ?? null)
+  const resolvedNode = typeof rawNode === 'string' && rawNode.toLowerCase() === 'auto' ? null : rawNode
   const config = {
     provider,
     branches: cliOptions.branches ?? recorded.branches ?? detected.branches,
-    node: cliOptions.node ?? recorded.node ?? null,
+    node: resolvedNode,
     runner: cliOptions.runner ?? recorded.runner ?? 'ubuntu-latest',
     auditSeverity: cliOptions.auditSeverity ?? recorded.auditSeverity ?? 'high',
     auditCron: cliOptions.auditCron ?? recorded.auditCron ?? '17 6 * * *',
@@ -383,7 +385,11 @@ export function buildPlan(config, features, notes, detected) {
     RUNNER: config.runner,
     NODE_VERSION: node.version ?? '',
     NODE_VERSION_FILE: node.versionFile ?? '',
-    NODE_SOURCE: node.versionFile ? `\`${node.versionFile}\`` : `\`${node.version}\` (no \`.nvmrc\` found; change with \`--node\`)`,
+    NODE_SOURCE: node.versionFile
+      ? `\`${node.versionFile}\``
+      : config.node
+        ? `\`${node.version}\` (pinned with \`--node\`; reset with \`--node auto\`)`
+        : `\`${node.version}\` (no \`.nvmrc\` found; change with \`--node\`)`,
     AUDIT_SEVERITY: config.auditSeverity,
     AUDIT_CRON: config.auditCron,
     TEST_COMMAND: detected.testCommand,

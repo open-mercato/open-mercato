@@ -2,6 +2,7 @@
 
 import {
   assertActorCanGrantRoles,
+  assertActorCanManageUserTarget,
   assertActorCanModifySuperAdminUserTarget,
   assertActorCanModifySuperAdminRoleTarget,
   isUserEffectivelySuperAdmin,
@@ -598,5 +599,164 @@ describe('assertActorCanGrantRoles canonical live ACL', () => {
       em: makeEm(db) as never, rbacService: rbacService as never,
       actorUserId: actorId, tenantId, roles: [role as Role],
     })).resolves.toBeUndefined()
+  })
+})
+
+describe('assertActorCanManageUserTarget', () => {
+  const orgA = '77777777-7777-7777-7777-777777777777'
+
+  test('rejects when target holds a role with features the actor lacks', async () => {
+    const db = emptyDb()
+    const role = { id: targetRoleId, tenantId, name: 'tenant-admin', deletedAt: null }
+    db.users.push({ id: targetUserId, tenantId, organizationId: orgA, deletedAt: null })
+    db.roles.push(role)
+    db.userRoles.push({ id: 'link-1', user: targetUserId, role, deletedAt: null })
+    db.roleAcls.push({
+      id: 'racl-1', role: role.id, tenantId, isSuperAdmin: false,
+      featuresJson: ['auth.*', 'security.*'], organizationsJson: null, deletedAt: null,
+    })
+    const rbacService = {
+      loadAclWithEntityManager: jest.fn().mockResolvedValue({
+        isSuperAdmin: false, features: ['security.admin.manage'], organizations: [orgA],
+      }),
+    }
+
+    await expect(assertActorCanManageUserTarget({
+      em: makeEm(db) as never,
+      rbacService: rbacService as never,
+      requireBoundRbac: true,
+      actorUserId: actorId,
+      targetUserId,
+    })).rejects.toMatchObject({ status: 403 })
+  })
+
+  test('rejects when target holds a direct UserAcl with features the actor lacks', async () => {
+    const db = emptyDb()
+    db.users.push({ id: targetUserId, tenantId, organizationId: orgA, deletedAt: null })
+    db.userAcls.push({
+      id: 'uacl-1', user: targetUserId, tenantId, isSuperAdmin: false,
+      featuresJson: ['sales.orders.manage'], organizationsJson: [orgA], deletedAt: null,
+    })
+    const rbacService = {
+      loadAclWithEntityManager: jest.fn().mockResolvedValue({
+        isSuperAdmin: false, features: ['security.admin.manage'], organizations: [orgA],
+      }),
+    }
+
+    await expect(assertActorCanManageUserTarget({
+      em: makeEm(db) as never,
+      rbacService: rbacService as never,
+      requireBoundRbac: true,
+      actorUserId: actorId,
+      targetUserId,
+    })).rejects.toMatchObject({ status: 403 })
+  })
+
+  test('allows when actor holds every role feature, direct UserAcl feature, and organization scope of target', async () => {
+    const db = emptyDb()
+    const role = { id: targetRoleId, tenantId, name: 'staff', deletedAt: null }
+    db.users.push({ id: targetUserId, tenantId, organizationId: orgA, deletedAt: null })
+    db.roles.push(role)
+    db.userRoles.push({ id: 'link-1', user: targetUserId, role, deletedAt: null })
+    db.roleAcls.push({
+      id: 'racl-1', role: role.id, tenantId, isSuperAdmin: false,
+      featuresJson: ['customers.people.view'], organizationsJson: [orgA], deletedAt: null,
+    })
+    db.userAcls.push({
+      id: 'uacl-1', user: targetUserId, tenantId, isSuperAdmin: false,
+      featuresJson: ['customers.people.view'], organizationsJson: [orgA], deletedAt: null,
+    })
+    const rbacService = {
+      loadAclWithEntityManager: jest.fn().mockResolvedValue({
+        isSuperAdmin: false,
+        features: ['security.admin.manage', 'customers.people.view'],
+        organizations: [orgA],
+      }),
+    }
+
+    await expect(assertActorCanManageUserTarget({
+      em: makeEm(db) as never,
+      rbacService: rbacService as never,
+      requireBoundRbac: true,
+      actorUserId: actorId,
+      targetUserId,
+    })).resolves.toBeUndefined()
+  })
+
+  test('allows self-target without loading target roles or ACLs', async () => {
+    const db = emptyDb()
+    db.users.push({ id: actorId, tenantId, organizationId: orgA, deletedAt: null })
+    const rbacService = { loadAclWithEntityManager: jest.fn() }
+
+    await expect(assertActorCanManageUserTarget({
+      em: makeEm(db) as never,
+      rbacService: rbacService as never,
+      requireBoundRbac: true,
+      actorUserId: actorId,
+      targetUserId: actorId,
+    })).resolves.toBeUndefined()
+    expect(rbacService.loadAclWithEntityManager).not.toHaveBeenCalled()
+  })
+
+  test('allows superadmin actor against privileged target', async () => {
+    const db = dbWithRoleGrant()
+    const rbacService = {
+      loadAclWithEntityManager: jest.fn().mockResolvedValue({
+        isSuperAdmin: true, features: ['*'], organizations: null,
+      }),
+    }
+
+    await expect(assertActorCanManageUserTarget({
+      em: makeEm(db) as never,
+      rbacService: rbacService as never,
+      requireBoundRbac: true,
+      actorUserId: actorId,
+      targetUserId,
+    })).resolves.toBeUndefined()
+  })
+
+  test('throws 404 when target user is missing', async () => {
+    const db = emptyDb()
+    const rbacService = { loadAclWithEntityManager: jest.fn() }
+
+    await expect(assertActorCanManageUserTarget({
+      em: makeEm(db) as never,
+      rbacService: rbacService as never,
+      requireBoundRbac: true,
+      actorUserId: actorId,
+      targetUserId,
+    })).rejects.toMatchObject({ status: 404 })
+  })
+
+  test('refreshes target user with sealed reads kept and identity map disabled', async () => {
+    const { areSealedReadsKept } = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/tenantDataEncryptionService')>(
+      '@open-mercato/shared/lib/encryption/tenantDataEncryptionService',
+    )
+    const db = emptyDb()
+    db.users.push({ id: targetUserId, tenantId, organizationId: orgA, deletedAt: null })
+    const em = makeEm(db)
+    const originalFindOne = mockFindOneWithDecryption.getMockImplementation()
+    let sealedDuringUserLoad = false
+    mockFindOneWithDecryption.mockImplementation((...args: unknown[]) => {
+      if (args[1] === User) sealedDuringUserLoad = areSealedReadsKept()
+      return originalFindOne?.(...args)
+    })
+
+    await expect(assertActorCanManageUserTarget({
+      em: em as never,
+      rbacService: { loadAclWithEntityManager: jest.fn() } as never,
+      requireBoundRbac: true,
+      actorUserId: actorId,
+      targetUserId,
+    })).resolves.toBeUndefined()
+
+    expect(sealedDuringUserLoad).toBe(true)
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      User,
+      { id: targetUserId, deletedAt: null },
+      expect.objectContaining({ refresh: true, disableIdentityMap: true }),
+      { tenantId: null, organizationId: null },
+    )
   })
 })

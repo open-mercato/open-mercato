@@ -1,7 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve, type ResolvableContainer } from './tryResolve'
+
+export const CONTENT_LEGAL_DOCUMENTS_MANAGE_FEATURE = 'content.legal_documents.manage'
 
 type RbacServiceLike = {
   loadAcl(
@@ -14,6 +17,8 @@ export type ContentAuthLike = {
   sub?: string | null
   tenantId?: string | null
   orgId?: string | null
+  actorTenantId?: string | null
+  actorOrgId?: string | null
   isSuperAdmin?: boolean
   roles?: string[]
 }
@@ -29,18 +34,26 @@ export type ResolvedContentActorScope = {
   canManagePublicAccess: boolean
 }
 
+function normalizeScopeId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
 export async function resolveIsSuperAdminActor(
   container: ResolvableContainer,
   auth: ContentAuthLike | null | undefined,
 ): Promise<boolean> {
   if (!auth?.sub) return false
-  if (auth.isSuperAdmin === true) return true
   const rbac = tryResolve<RbacServiceLike>(container, 'rbacService')
   if (!rbac || typeof rbac.loadAcl !== 'function') return false
+  const tenantId = auth.actorTenantId !== undefined
+    ? normalizeScopeId(auth.actorTenantId)
+    : normalizeScopeId(auth.tenantId)
   try {
     const acl = await rbac.loadAcl(auth.sub, {
-      tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
+      tenantId,
+      organizationId: null,
     })
     return acl?.isSuperAdmin === true
   } catch (error) {
@@ -58,9 +71,7 @@ export async function resolveContentActorScope(
     throw new CrudHttpError(401, { error: 'content.legalDocuments.errors.unauthorized' })
   }
   const isSuperAdmin = await resolveIsSuperAdminActor(container, auth)
-  const rawTenantId = typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0
-    ? auth.tenantId.trim()
-    : null
+  const rawTenantId = normalizeScopeId(auth.tenantId)
 
   if (!isSuperAdmin && !rawTenantId) {
     throw forbidden('content.legalDocuments.errors.tenantRequired')
@@ -85,6 +96,27 @@ export async function resolveContentActorScope(
     isInstanceScope,
     canManagePublicAccess: isSuperAdmin,
   }
+}
+
+export async function requireTenantWideLegalDocumentWriteAccess(
+  container: ResolvableContainer,
+  auth: ContentAuthLike | null | undefined,
+  scope: ResolvedContentActorScope,
+  options?: { systemActor?: boolean },
+): Promise<void> {
+  if (options?.systemActor === true) return
+  if (scope.isInstanceScope || scope.tenantId === null) {
+    if (!scope.isSuperAdmin) {
+      throw forbidden('content.legalDocuments.errors.instanceScopeForbidden')
+    }
+    return
+  }
+  await requireTenantWideWriteAccess({
+    container,
+    userId: auth?.sub,
+    tenantId: scope.tenantId,
+    features: [CONTENT_LEGAL_DOCUMENTS_MANAGE_FEATURE],
+  })
 }
 
 export async function requirePublicAccessOperator(

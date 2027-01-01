@@ -4,6 +4,7 @@ import type {
   OperationNodeSource,
   QueryExecutorProvider,
   RawBuilder,
+  SelectQueryBuilder,
   Transaction,
 } from 'kysely'
 import { createPostgresSearchTokenProvider } from '@open-mercato/search-token-provider-postgres'
@@ -210,6 +211,17 @@ export type BuildSearchTokensSubqueryResult =
   | { kind: 'never' }
   | { kind: 'subquery'; subquery: SearchTokenSubqueryExpression; recordIdIsUuid: boolean }
 
+export type SearchTokenDynamicExpressionBuilder = ExpressionBuilder<
+  Record<string, Record<string, unknown>>,
+  string
+>
+
+export type SearchTokenOrganizationScopeQueryBuilder = SelectQueryBuilder<
+  Record<string, Record<string, unknown>>,
+  string,
+  Record<string, unknown>
+>
+
 export interface SearchTokenSubqueryInput<Q = any> {
   alias: string
   entity: string
@@ -221,6 +233,12 @@ export interface SearchTokenSubqueryInput<Q = any> {
   organizationScope?: SearchTokenOrganizationScope | null
   applyOrganizationScope: (query: Q, column: string, scope: SearchTokenOrganizationScope) => Q
   readContext?: SearchTokenReadContext | null
+}
+
+export interface SearchTokenMultiFieldSubqueryInput<
+  Q = SearchTokenOrganizationScopeQueryBuilder,
+> extends Omit<SearchTokenSubqueryInput<Q>, 'field'> {
+  fields: readonly string[]
 }
 
 export interface SearchTokenPredicateInput<Q = any> extends SearchTokenSubqueryInput<Q> {
@@ -448,6 +466,10 @@ export interface SearchTokenProvider {
   prepareReadContext(db: SearchTokenDbExecutor, input: PrepareSearchTokenReadInput): Promise<SearchTokenReadContext>
   hasTokens(db: SearchTokenDbExecutor, input: SearchTokenPresenceInput): Promise<boolean>
   buildPositiveSubquery(eb: ExpressionBuilder<any, any>, input: SearchTokenSubqueryInput): BuildSearchTokensSubqueryResult
+  buildMultiFieldPositiveSubquery?(
+    eb: SearchTokenDynamicExpressionBuilder,
+    input: SearchTokenMultiFieldSubqueryInput,
+  ): BuildSearchTokensSubqueryResult
   buildPositivePredicate(eb: ExpressionBuilder<any, any>, input: SearchTokenPredicateInput): RawBuilder<boolean>
   buildExclusionPredicate(input: SearchTokenExclusionInput): RawBuilder<boolean>
   findEntityIds(db: SearchTokenDbExecutor, input: LogicalTokenLookupInput): Promise<SearchTokenLookupResult>

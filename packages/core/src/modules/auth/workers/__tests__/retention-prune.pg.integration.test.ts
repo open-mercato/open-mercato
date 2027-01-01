@@ -22,8 +22,9 @@ import { setup as messagesSetup } from '../../../messages/setup'
 import messagesRetentionHandle, {
   handleMessagesRetentionPruneJob,
 } from '../../../messages/workers/retention-prune'
-import { PasswordReset, Role, Session, User, UserRole } from '../../data/entities'
+import { LoginToken, PasswordReset, Role, Session, User, UserRole } from '../../data/entities'
 import {
+  AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR,
   AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR,
   AUTH_RETENTION_SCHEDULE_KEY,
   AUTH_SESSIONS_RETENTION_ENV_VAR,
@@ -69,6 +70,7 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
   const savedEnv = {
     sessions: process.env[AUTH_SESSIONS_RETENTION_ENV_VAR],
     resets: process.env[AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR],
+    loginTokens: process.env[AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR],
     msgTokens: process.env[MESSAGE_ACCESS_TOKENS_RETENTION_ENV_VAR],
     encryption: process.env.TENANT_DATA_ENCRYPTION,
   }
@@ -192,7 +194,25 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
     return id
   }
 
-  async function readIds(table: 'sessions' | 'password_resets' | 'message_access_tokens'): Promise<string[]> {
+  async function insertLoginToken(input: {
+    userId: string
+    tenantId: string
+    organizationId?: string | null
+    rawToken: string
+    expiresAt: Date
+    usedAt?: Date | null
+  }): Promise<string> {
+    const id = randomUUID()
+    await fork().execute(
+      `insert into login_tokens
+        (id, user_id, tenant_id, organization_id, token, expires_at, used_at, embedded, created_at)
+       values (?, ?, ?, ?, ?, ?, ?, false, ?)`,
+      [id, input.userId, input.tenantId, input.organizationId ?? null, hashAuthToken(input.rawToken), input.expiresAt, input.usedAt ?? null, new Date()],
+    )
+    return id
+  }
+
+  async function readIds(table: 'sessions' | 'password_resets' | 'login_tokens' | 'message_access_tokens'): Promise<string[]> {
     const rows = await fork().execute<Array<{ id: string }>>(`select id from ${table} order by id asc`)
     return rows.map((row) => row.id)
   }
@@ -217,7 +237,7 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
       dbName: 'auth_ret_pg_test',
       user: 'auth_ret_pg_test',
       password: 'auth_ret_pg_test',
-      entities: [Tenant, Organization, User, Role, UserRole, Session, PasswordReset, Message, MessageRecipient, MessageAccessToken],
+      entities: [Tenant, Organization, User, Role, UserRole, Session, PasswordReset, LoginToken, Message, MessageRecipient, MessageAccessToken],
       debug: false,
     })
     await orm.schema.create()
@@ -226,11 +246,13 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
   beforeEach(async () => {
     delete process.env[AUTH_SESSIONS_RETENTION_ENV_VAR]
     delete process.env[AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR]
+    delete process.env[AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR]
     delete process.env[MESSAGE_ACCESS_TOKENS_RETENTION_ENV_VAR]
     const f = fork()
     await f.execute('delete from message_access_tokens')
     await f.execute('delete from message_recipients')
     await f.execute('delete from messages')
+    await f.execute('delete from login_tokens')
     await f.execute('delete from sessions')
     await f.execute('delete from password_resets')
     await f.execute('delete from user_roles')
@@ -245,6 +267,8 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
     else process.env[AUTH_SESSIONS_RETENTION_ENV_VAR] = savedEnv.sessions
     if (savedEnv.resets === undefined) delete process.env[AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR]
     else process.env[AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR] = savedEnv.resets
+    if (savedEnv.loginTokens === undefined) delete process.env[AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR]
+    else process.env[AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR] = savedEnv.loginTokens
     if (savedEnv.msgTokens === undefined) delete process.env[MESSAGE_ACCESS_TOKENS_RETENTION_ENV_VAR]
     else process.env[MESSAGE_ACCESS_TOKENS_RETENTION_ENV_VAR] = savedEnv.msgTokens
     if (savedEnv.encryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
@@ -281,6 +305,12 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
       const expYoungReset = await insertReset({ userId: t.userId, rawToken: `exp-yng-r-${tag}`, expiresAt: insideWindow })
       const delYoungReset = await insertReset({ userId: t.userId, rawToken: `del-yng-r-${tag}`, expiresAt: futureExpiry, deletedAt: insideWindow })
 
+      await insertLoginToken({ userId: t.userId, tenantId: t.tenantId, organizationId: t.organizationId, rawToken: `used-old-lt-${tag}`, expiresAt: futureExpiry, usedAt: pastWindow })
+      await insertLoginToken({ userId: t.userId, tenantId: t.tenantId, organizationId: t.organizationId, rawToken: `exp-old-lt-${tag}`, expiresAt: pastWindow })
+      const liveLoginToken = await insertLoginToken({ userId: t.userId, tenantId: t.tenantId, organizationId: t.organizationId, rawToken: `live-lt-${tag}`, expiresAt: futureExpiry })
+      const usedYoungLoginToken = await insertLoginToken({ userId: t.userId, tenantId: t.tenantId, organizationId: t.organizationId, rawToken: `used-yng-lt-${tag}`, expiresAt: olderStill, usedAt: insideWindow })
+      const expYoungLoginToken = await insertLoginToken({ userId: t.userId, tenantId: t.tenantId, organizationId: t.organizationId, rawToken: `exp-yng-lt-${tag}`, expiresAt: insideWindow })
+
       await insertMsgToken({ messageId: t.messageId, recipientUserId: t.userId, rawToken: `exp-old-m-${tag}`, expiresAt: pastWindow })
       const liveMsgToken = await insertMsgToken({ messageId: t.messageId, recipientUserId: t.userId, rawToken: `live-m-${tag}`, expiresAt: futureExpiry })
       const liveUsedMsgToken = await insertMsgToken({ messageId: t.messageId, recipientUserId: t.userId, rawToken: `live-used-m-${tag}`, expiresAt: futureExpiry, usedAt: olderStill, useCount: 1 })
@@ -293,6 +323,7 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
         liveMsgToken,
         keptSessions: [liveSession, expYoungSession, revYoungSession],
         keptResets: [liveReset, usedYoungReset, expYoungReset, delYoungReset],
+        keptLoginTokens: [liveLoginToken, usedYoungLoginToken, expYoungLoginToken],
         keptMsgTokens: [liveMsgToken, liveUsedMsgToken, expYoungMsgToken],
       }
     }
@@ -314,10 +345,12 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
 
     const expectedSessions = [...a.keptSessions, ...b.keptSessions].sort()
     const expectedResets = [...a.keptResets, ...b.keptResets].sort()
+    const expectedLoginTokens = [...a.keptLoginTokens, ...b.keptLoginTokens].sort()
     const expectedMsgTokens = [...a.keptMsgTokens, ...b.keptMsgTokens].sort()
 
     expect(await readIds('sessions')).toEqual(expectedSessions)
     expect(await readIds('password_resets')).toEqual(expectedResets)
+    expect(await readIds('login_tokens')).toEqual(expectedLoginTokens)
     expect(await readIds('message_access_tokens')).toEqual(expectedMsgTokens)
 
     // Live auth continues working in both tenants.
@@ -350,12 +383,14 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
     expect(msgSecond?.totalAffected).toBe(0)
     expect(await readIds('sessions')).toEqual(expectedSessions)
     expect(await readIds('password_resets')).toEqual(expectedResets)
+    expect(await readIds('login_tokens')).toEqual(expectedLoginTokens)
     expect(await readIds('message_access_tokens')).toEqual(expectedMsgTokens)
   })
 
-  it('honors 0 opt-off independently for sessions, password_resets, and message_access_tokens', async () => {
+  it('honors 0 opt-off independently for sessions, password_resets, login_tokens, and message_access_tokens', async () => {
     process.env[AUTH_SESSIONS_RETENTION_ENV_VAR] = '0'
     process.env[AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR] = '0'
+    process.env[AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR] = '0'
     process.env[MESSAGE_ACCESS_TOKENS_RETENTION_ENV_VAR] = '0'
 
     const tenantA = await seedTenant('opt-a')
@@ -370,6 +405,10 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
       await insertReset({ userId: tenantA.userId, rawToken: 'opt-r-a', expiresAt: oldAt, usedAt: oldAt }),
       await insertReset({ userId: tenantB.userId, rawToken: 'opt-r-b', expiresAt: oldAt, usedAt: oldAt }),
     ].sort()
+    const loginTokenIds = [
+      await insertLoginToken({ userId: tenantA.userId, tenantId: tenantA.tenantId, rawToken: 'opt-lt-a', expiresAt: oldAt, usedAt: oldAt }),
+      await insertLoginToken({ userId: tenantB.userId, tenantId: tenantB.tenantId, rawToken: 'opt-lt-b', expiresAt: oldAt, usedAt: oldAt }),
+    ].sort()
     const msgTokenIds = [
       await insertMsgToken({ messageId: tenantA.messageId, recipientUserId: tenantA.userId, rawToken: 'opt-m-a', expiresAt: oldAt }),
       await insertMsgToken({ messageId: tenantB.messageId, recipientUserId: tenantB.userId, rawToken: 'opt-m-b', expiresAt: oldAt }),
@@ -383,6 +422,7 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
     expect(msgRes?.results.every((r) => r.disabled)).toBe(true)
     expect(await readIds('sessions')).toEqual(sessionIds)
     expect(await readIds('password_resets')).toEqual(resetIds)
+    expect(await readIds('login_tokens')).toEqual(loginTokenIds)
     expect(await readIds('message_access_tokens')).toEqual(msgTokenIds)
   })
 
