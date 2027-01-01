@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { acquireAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -14,6 +15,7 @@ import type {
   TenantScope,
 } from '../../../data_sync/lib/adapter'
 import type { ExternalIdMappingService } from '../../../data_sync/lib/id-mapping'
+import { requireRunInput } from '../../../data_sync/lib/run-input'
 import { SyncMapping } from '../../../data_sync/data/entities'
 import { CustomerAddress, CustomerEntity } from '../../../customers/data/entities'
 import { CustomFieldDef } from '../../../entities/data/entities'
@@ -31,7 +33,8 @@ import {
   type ResolvedSyncExcelMapping,
   type SyncExcelDataMapping,
 } from '../source-mapping'
-import { scopedSyncExcelUpload } from '../upload-storage'
+import { createCursor, scopedSyncExcelUpload } from '../upload-storage'
+import { ConcurrentPersonCreated, personExists, preparePersonIdentity } from '../person-identity'
 import { E } from '#generated/entities.ids.generated'
 
 type SyncExcelCursor = {
@@ -91,7 +94,10 @@ type ImportCustomFieldDefinition = {
   updatedAt?: Date | string | null
 }
 
-type EmailDedupeIndex = Map<string, string>
+type EmailDedupeIndex = {
+  byEmail: Map<string, Set<string>>
+  byPerson: Map<string, string>
+}
 
 type BuiltPersonPayload = {
   values: PersonFieldValues
@@ -421,12 +427,7 @@ function buildCommandContext(container: Container, scope: TenantScope): CommandR
   }
 }
 
-export function createCursor(uploadId: string, offset: number): string {
-  return JSON.stringify({
-    uploadId,
-    offset,
-  })
-}
+export { createCursor } from '../upload-storage'
 
 export function parseCursor(value: string | null | undefined): SyncExcelCursor | null {
   if (!value) return null
@@ -687,17 +688,16 @@ export function buildPersonPayload(
   }
 }
 
-function hasAddressValues(addressValues: AddressFieldValues): boolean {
-  return Object.values(addressValues).some((value) => value !== null && value !== undefined)
+class ConcurrentPrimaryAddressCreated extends Error {
+  constructor(readonly addressId: string) {
+    super('[internal] Another delivery created a primary address')
+  }
 }
 
-function buildAddressCreateInput(addressValues: AddressFieldValues, entityId: string, scope: TenantScope) {
+function buildAddressFields(addressValues: AddressFieldValues) {
   if (!addressValues.addressLine1) return null
 
   return {
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    entityId,
     addressLine1: addressValues.addressLine1,
     isPrimary: true,
     ...(addressValues.name ? { name: addressValues.name } : {}),
@@ -715,7 +715,7 @@ function buildAddressCreateInput(addressValues: AddressFieldValues, entityId: st
   }
 }
 
-async function upsertPrimaryAddress(params: {
+export async function upsertPrimaryAddress(params: {
   entityId: string
   addressValues: AddressFieldValues
   scope: TenantScope
@@ -723,62 +723,47 @@ async function upsertPrimaryAddress(params: {
   commandContext: CommandRuntimeContext
   em: EntityManager
 }): Promise<void> {
-  if (!hasAddressValues(params.addressValues)) return
-  if (!params.addressValues.addressLine1) return
+  const fields = buildAddressFields(params.addressValues)
+  if (!fields) return
 
-  const [existingPrimaryAddress] = await findWithDecryption(
-    params.em,
-    CustomerAddress,
-    {
-      entity: params.entityId,
-      organizationId: params.scope.organizationId,
-      tenantId: params.scope.tenantId,
-      isPrimary: true,
-    },
-    {
-      orderBy: {
-        createdAt: 'asc',
-      },
-      limit: 1,
-    },
-    params.scope,
-  )
-
-  if (existingPrimaryAddress) {
-    await params.commandBus.execute('customers.addresses.update', {
-      input: {
-        id: existingPrimaryAddress.id,
-        isPrimary: true,
-        ...(params.addressValues.name ? { name: params.addressValues.name } : {}),
-        ...(params.addressValues.purpose ? { purpose: params.addressValues.purpose } : {}),
-        ...(params.addressValues.companyName ? { companyName: params.addressValues.companyName } : {}),
-        ...(params.addressValues.addressLine1 ? { addressLine1: params.addressValues.addressLine1 } : {}),
-        ...(params.addressValues.addressLine2 ? { addressLine2: params.addressValues.addressLine2 } : {}),
-        ...(params.addressValues.buildingNumber ? { buildingNumber: params.addressValues.buildingNumber } : {}),
-        ...(params.addressValues.flatNumber ? { flatNumber: params.addressValues.flatNumber } : {}),
-        ...(params.addressValues.city ? { city: params.addressValues.city } : {}),
-        ...(params.addressValues.region ? { region: params.addressValues.region } : {}),
-        ...(params.addressValues.postalCode ? { postalCode: params.addressValues.postalCode } : {}),
-        ...(params.addressValues.country ? { country: params.addressValues.country } : {}),
-        ...(params.addressValues.latitude !== null && params.addressValues.latitude !== undefined
-          ? { latitude: params.addressValues.latitude }
-          : {}),
-        ...(params.addressValues.longitude !== null && params.addressValues.longitude !== undefined
-          ? { longitude: params.addressValues.longitude }
-          : {}),
-      },
-      ctx: params.commandContext,
-    })
-    return
+  const { entityId, scope, commandBus, commandContext } = params
+  const findPrimaryId = async (em: EntityManager) => {
+    const [address] = await findWithDecryption(
+      em,
+      CustomerAddress,
+      { entity: entityId, organizationId: scope.organizationId, tenantId: scope.tenantId, isPrimary: true },
+      { orderBy: { createdAt: 'asc' }, limit: 1, fields: ['id'], disableIdentityMap: true },
+      scope,
+    )
+    return address?.id
   }
+  const updatePrimary = async (id: string) => {
+    await commandBus.execute('customers.addresses.update', {
+      input: { id, expectedEntityId: entityId, ...fields },
+      ctx: commandContext,
+    })
+  }
+  const existingId = await findPrimaryId(params.em)
+  if (existingId) return updatePrimary(existingId)
 
-  const createInput = buildAddressCreateInput(params.addressValues, params.entityId, params.scope)
-  if (!createInput) return
-
-  await params.commandBus.execute('customers.addresses.create', {
-    input: createInput,
-    ctx: params.commandContext,
-  })
+  try {
+    await commandBus.execute('customers.addresses.create', {
+      input: { entityId, organizationId: scope.organizationId, tenantId: scope.tenantId, ...fields },
+      ctx: {
+        ...commandContext,
+        beforeTransactionalWrite: async (tx, input) => {
+          await commandContext.beforeTransactionalWrite?.(tx, input)
+          const lockScope = [scope.tenantId, scope.organizationId, entityId].map((id) => id.toLowerCase())
+          await acquireAdvisoryXactLock(tx, `sync_excel:primary_address:${JSON.stringify(lockScope)}`)
+          const currentId = await findPrimaryId(tx)
+          if (currentId) throw new ConcurrentPrimaryAddressCreated(currentId)
+        },
+      },
+    })
+  } catch (error) {
+    if (!(error instanceof ConcurrentPrimaryAddressCreated)) throw error
+    await updatePrimary(error.addressId)
+  }
 }
 
 async function loadStoredMapping(em: EntityManager, entityType: string, scope: TenantScope): Promise<DataMapping> {
@@ -839,25 +824,47 @@ async function resolveUpload(em: EntityManager, runId: string | undefined, curso
   return null
 }
 
-async function personExists(em: EntityManager, personId: string, scope: TenantScope): Promise<boolean> {
-  const matches = await em.count(CustomerEntity, {
-    id: personId,
-    kind: 'person',
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    deletedAt: null,
-  })
-  return matches > 0
+function rememberEmail(index: EmailDedupeIndex, personId: string, email: string): void {
+  const previous = index.byPerson.get(personId)
+  if (previous === email) return
+  if (previous) {
+    const matches = index.byEmail.get(previous)
+    matches?.delete(personId)
+    if (!matches?.size) index.byEmail.delete(previous)
+  }
+  const matches = index.byEmail.get(email) ?? new Set<string>()
+  matches.add(personId)
+  index.byEmail.set(email, matches)
+  index.byPerson.set(personId, email)
 }
 
-async function resolveExistingPersonId(params: {
+async function resolvePersonIdentity(params: {
   em: EntityManager
   externalIdMappingService: ExternalIdMappingService
   externalId: string | null | undefined
   email: string | null | undefined
   emailDedupeIndex: EmailDedupeIndex
   scope: TenantScope
-}): Promise<string | null> {
+  matchStrategy: DataMapping['matchStrategy']
+}): Promise<{ id: string | null } | { errorCode: string; errorMessage: string }> {
+  if (!params.email && !params.externalId) {
+    const { translate } = await resolveTranslations()
+    return {
+      errorCode: 'sync_excel.missing_identity',
+      errorMessage: translate('sync_excel.import.errors.missingIdentity', 'Provide an email address or source record ID for this row.'),
+    }
+  }
+
+  const emailMatches = params.email ? params.emailDedupeIndex.byEmail.get(params.email) : undefined
+  if (emailMatches && emailMatches.size > 1) {
+    const { translate } = await resolveTranslations()
+    return {
+      errorCode: 'sync_excel.ambiguous_email',
+      errorMessage: translate('sync_excel.import.errors.ambiguousEmail', 'Multiple people use this email address. Resolve the duplicate before retrying.'),
+    }
+  }
+  const emailId = emailMatches?.values().next().value ?? null
+  let externalMatch: string | null = null
   if (params.externalId) {
     const mappedLocalId = await params.externalIdMappingService.lookupLocalId(
       'sync_excel',
@@ -865,11 +872,42 @@ async function resolveExistingPersonId(params: {
       params.externalId,
       params.scope,
     )
-    if (mappedLocalId && await personExists(params.em, mappedLocalId, params.scope)) return mappedLocalId
+    if (mappedLocalId && await personExists(params.em, mappedLocalId, params.scope)) externalMatch = mappedLocalId
   }
 
-  if (!params.email) return null
-  return params.emailDedupeIndex.get(params.email) ?? null
+  if (externalMatch && emailId && externalMatch !== emailId) {
+    const { translate } = await resolveTranslations()
+    return {
+      errorCode: 'sync_excel.identity_conflict',
+      errorMessage: translate('sync_excel.import.errors.identityConflict', 'The source record ID and email address match different people. Correct the row before retrying.'),
+    }
+  }
+  if (params.matchStrategy === 'email' && params.email) {
+    if (!emailId && externalMatch) {
+      const current = await findOneWithDecryption(
+        params.em,
+        CustomerEntity,
+        {
+          id: externalMatch,
+          kind: 'person',
+          organizationId: params.scope.organizationId,
+          tenantId: params.scope.tenantId,
+          deletedAt: null,
+          isActive: true,
+        },
+        { fields: ['id', 'primaryEmail', 'organizationId', 'tenantId'], disableIdentityMap: true },
+        params.scope,
+      )
+      if (current && normalizeEmail(current.primaryEmail) === params.email) return { id: current.id }
+      const { translate } = await resolveTranslations()
+      return {
+        errorCode: 'sync_excel.email_mismatch',
+        errorMessage: translate('sync_excel.import.errors.emailMismatch', 'The email does not match the person linked to this source record ID. Check the email or select source record ID matching to change it.'),
+      }
+    }
+    return { id: emailId }
+  }
+  return { id: externalMatch ?? emailId }
 }
 
 function mappingHasEmailField(mapping: DataMapping): boolean {
@@ -881,7 +919,8 @@ async function buildEmailDedupeIndex(params: {
   mapping: DataMapping
   scope: TenantScope
 }): Promise<EmailDedupeIndex> {
-  if (!mappingHasEmailField(params.mapping)) return new Map()
+  const index: EmailDedupeIndex = { byEmail: new Map(), byPerson: new Map() }
+  if (!mappingHasEmailField(params.mapping)) return index
 
   const candidates = await findWithDecryption(
     params.em,
@@ -901,11 +940,9 @@ async function buildEmailDedupeIndex(params: {
     params.scope,
   )
 
-  const index: EmailDedupeIndex = new Map()
   for (const candidate of candidates) {
     const email = normalizeEmail(candidate.primaryEmail)
-    if (!email || index.has(email)) continue
-    index.set(email, candidate.id)
+    if (email) rememberEmail(index, candidate.id, email)
   }
   return index
 }
@@ -916,6 +953,7 @@ function isEmptyRow(row: CsvPreviewRow | CsvPreviewRowValues): boolean {
 }
 
 async function processRow(params: {
+  uploadId: string
   row: CsvPreviewRow | CsvPreviewRowValues
   headers?: string[]
   resolvedMapping?: Extract<ResolvedSyncExcelMapping, { ok: true }>
@@ -958,7 +996,8 @@ async function processRow(params: {
       },
     }
   }
-  const existingId = await resolveExistingPersonId({
+  const identity = await resolvePersonIdentity({
+    matchStrategy: params.mapping.matchStrategy,
     em: params.em,
     externalIdMappingService: params.externalIdMappingService,
     externalId,
@@ -967,6 +1006,14 @@ async function processRow(params: {
     scope: params.scope,
   })
 
+  if ('errorCode' in identity) {
+    return {
+      externalId: externalId ?? sourceIdentifier,
+      action: 'failed',
+      data: { rowNumber: params.rowNumber, sourceIdentifier, ...identity },
+    }
+  }
+  const existingId = identity.id
   if (!existingId && !payload.createInput) {
     return {
       externalId: externalId ?? sourceIdentifier,
@@ -979,8 +1026,9 @@ async function processRow(params: {
     }
   }
 
-  const rememberPersonIdentity = async (personId: string): Promise<void> => {
-    if (externalId) {
+  const rememberPersonIdentity = async (personId: string, alreadyMapped = false): Promise<void> => {
+    if (payload.values.primaryEmail) rememberEmail(params.emailDedupeIndex, personId, payload.values.primaryEmail)
+    if (externalId && !alreadyMapped) {
       await params.externalIdMappingService.storeExternalIdMapping(
         'sync_excel',
         'customers.person',
@@ -988,9 +1036,6 @@ async function processRow(params: {
         externalId,
         params.scope,
       )
-    }
-    if (payload.values.primaryEmail && !params.emailDedupeIndex.has(payload.values.primaryEmail)) {
-      params.emailDedupeIndex.set(payload.values.primaryEmail, personId)
     }
   }
 
@@ -1028,6 +1073,12 @@ async function processRow(params: {
       }
     }
 
+    const transactionalIdentity = preparePersonIdentity(
+      params.externalIdMappingService,
+      externalId ?? { uploadId: params.uploadId, rowNumber: params.rowNumber },
+      params.scope,
+      payload.values.primaryEmail,
+    )
     const commandResult = await params.commandBus.execute<
       NonNullable<BuiltPersonPayload['createInput']>,
       { entityId: string; personId: string }
@@ -1036,13 +1087,17 @@ async function processRow(params: {
         ...payload.createInput!,
         ...(Object.keys(customFieldResult.values).length > 0 ? { customFields: customFieldResult.values } : {}),
       },
-      ctx: params.commandContext,
+      ctx: { ...params.commandContext, beforeTransactionalWrite: transactionalIdentity.beforeTransactionalWrite },
+    }).catch((error: unknown) => {
+      if (error instanceof ConcurrentPersonCreated) return { result: { entityId: error.personId, personId: null } }
+      throw error
     })
 
-    await rememberPersonIdentity(commandResult.result.entityId)
+    const { entityId, personId } = commandResult.result
+    await rememberPersonIdentity(entityId, personId === null || transactionalIdentity.isRecorded(entityId))
 
     await upsertPrimaryAddress({
-      entityId: commandResult.result.entityId,
+      entityId,
       addressValues: payload.addressValues,
       scope: params.scope,
       commandBus: params.commandBus,
@@ -1052,10 +1107,10 @@ async function processRow(params: {
 
     return {
       externalId: externalId ?? sourceIdentifier,
-      action: 'create',
+      action: personId === null ? 'update' : 'create',
       data: {
-        localId: commandResult.result.entityId,
-        personId: commandResult.result.personId,
+        localId: entityId,
+        ...(personId ? { personId } : {}),
         rowNumber: params.rowNumber,
         sourceIdentifier,
       },
@@ -1074,7 +1129,7 @@ async function processRow(params: {
   }
 }
 
-export const syncExcelCustomersAdapter: DataSyncAdapter = {
+export const syncExcelCustomersAdapter: DataSyncAdapter = requireRunInput({
   providerKey: 'excel',
   runMode: 'provider',
   operationalTelemetry: true,
@@ -1114,6 +1169,7 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
     upload.status = 'importing'
     await em.flush()
 
+    let completed = false
     let source: OpenedScopedAttachment | undefined
     try {
       const attachmentService = container.resolve<AttachmentService>('attachmentService')
@@ -1145,6 +1201,7 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
           // is exactly the case where the operator would otherwise wait out the whole batch.
           if (input.signal?.aborted) return
           items.push(await processRow({
+            uploadId: upload.id,
             row: batchRowValues[index],
             headers: batch.headers,
             resolvedMapping,
@@ -1173,16 +1230,27 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
         batchIndex += 1
       }
 
-      upload.status = 'completed'
-      await em.flush()
-    } catch (error) {
-      upload.status = 'failed'
-      await em.flush()
-      throw error
+      completed = true
     } finally {
       await source?.release().catch((error: unknown) => {
         getTelemetryRuntime()?.reportError(error, { module: 'sync_excel', code: 'sync_excel.upload_cleanup_failed' })
       })
+      await em.nativeUpdate(SyncExcelUpload, {
+        id: upload.id,
+        organizationId: input.scope.organizationId,
+        tenantId: input.scope.tenantId,
+        syncRunId: input.runId ?? upload.syncRunId ?? null,
+        status: 'importing',
+      }, { status: completed ? 'completed' : 'failed', updatedAt: new Date() })
     }
   },
-}
+}, async (tx, initialCursor, scope) => {
+  const cursor = parseCursor(initialCursor)
+  if (!cursor || cursor.offset !== 0) return false
+  return await tx.count(SyncExcelUpload, {
+    id: cursor.uploadId,
+    entityType: 'customers.person',
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  }) > 0
+})

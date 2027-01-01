@@ -71,6 +71,9 @@ export async function POST(req: Request, route: RouteContext) {
         blockers: error.blockers,
       })
     }
+    if (error instanceof DataExitError && error.code === 'already_in_progress') {
+      return apiError('already_in_progress', 409, { errorCode: 'data_exit.erasure.already_in_progress' })
+    }
     if (error instanceof DataExitError && error.code === 'not_retryable') {
       return apiError('not_retryable', 409)
     }
@@ -95,7 +98,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
         { status: 403, description: 'Missing mode feature or scope', schema: dataExitErrorSchema },
         { status: 404, description: 'Run not found', schema: dataExitErrorSchema },
-        { status: 409, description: 'Run is not retryable', schema: dataExitErrorSchema },
+        { status: 409, description: 'Run is not retryable or another active erasure overlaps', schema: dataExitErrorSchema },
       ],
     },
   },

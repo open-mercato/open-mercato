@@ -16,11 +16,13 @@ administrators modify account authority or replace a role or user ACL.
   existing checks on requested privileges.
 - A granted feature must be held in every organization where the grant takes
   effect. Holding it in the organization the request runs in is not enough. An
-  ACL without an organization restriction requires the feature through an
-  unrestricted role or override. A role with an empty organization list counts as
-  unrestricted here, because its features still apply wherever the holder's other
-  roles reach; an empty list on a per-user override denies access everywhere and
-  keeps the previous check.
+  ACL without an organization restriction (`null` or `['__all__']`) requires the
+  feature through an unrestricted role or override. An explicitly empty
+  organization list (`[]`) is a deny-all scope for both roles and per-user
+  overrides across all principals (human users, super-admin resolution, and API
+  keys): it contributes zero organizations, zero features, and no super-admin
+  authority, so it cannot activate through organizations granted by another role
+  and keeps the single-org grant check.
 - The reach of a role comes from the role itself. An API key bound to one
   organization is still checked against every organization its roles cover.
 - ACL lists keep the ids of deleted organizations. Those are compared like live
@@ -39,10 +41,15 @@ administrators modify account authority or replace a role or user ACL.
 Request and success response shapes stay compatible. Staff and ACL administrators
 outside the current target's grant ceiling receive the established HTTP 403
 response. Allowing the previous write alongside this check would preserve
-unauthorized modification of the target. The change has no data migration.
-Operators should route affected administrative changes through an authorized
-staff role. See the upgrade notes and the security exception in the
-compatibility contract.
+unauthorized modification of the target. Similarly, treating `RoleAcl.organizationsJson: []`
+as globally applicable for features, super-admin resolution, or API keys allowed
+cross-role privilege escalation by adding an organization to an unrelated role;
+a compatibility bridge would keep that escalation reachable throughout
+deprecation. The change has no data migration. Operators with roles storing
+`organizations_json = '[]'` that were intended to be unrestricted (including for
+API keys or super-admin roles) should update them to `null` ("Allow all
+organizations") or an explicit organization list. See the upgrade notes and the
+security exceptions in the compatibility contract.
 
 ## Integration coverage
 
@@ -55,10 +62,11 @@ a denied cross-tenant update and delete leave the target record intact.
 The command replay authorization suite covers the ceiling on sensitive user undo.
 
 `TC-AUTH-grant-target-organizations.spec.ts` covers user ACL, role ACL and role
-assignment for an administrator whose features differ between organizations, plus
-tenant-wide grants. `grantChecks.target-organizations.test.ts` covers the same
-rules against the real `RbacService`, including inherited organizations, empty
-organization lists and API keys.
+assignment for an administrator whose features differ between organizations,
+tenant-wide grants, and cross-role isolation when a role stores `organizations: []`.
+`grantChecks.target-organizations.test.ts` and `rbacService.test.ts` cover the
+same rules against the real `RbacService`, including inherited organizations,
+deny-all empty organization lists for users, super-admin roles, and API keys.
 
 `TC-AUTH-DELETE-TARGET-001.spec.ts` exercises both DELETE routes over HTTP
 with query-only, body-only and matching identifiers. Missing delete permissions

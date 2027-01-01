@@ -2,6 +2,7 @@ import {
   CalendarAuthError,
   CalendarExpansionRestartRequiredError,
   CalendarRateLimitError,
+  CalendarProviderUnavailableError,
   runCalendarProviderConformanceSuite,
   type CalendarProviderContext,
   type CalendarProviderTransport,
@@ -10,7 +11,7 @@ import { getGoogleOAuthClient } from '@open-mercato/google-auth'
 import { createGoogleCalendarProviderAdapter } from '../calendar-adapter'
 import { createGoogleCalendarChannelAdapter } from '../channel-adapter'
 import { GOOGLE_CALENDAR_SCOPES, readGoogleCalendarConfig } from '../config'
-import { GoogleCalendarApiError, mapGoogleHttpError } from '../google-calendar-client'
+import { GoogleCalendarApiError, GoogleCalendarClient, mapGoogleHttpError } from '../google-calendar-client'
 import { buildGoogleEventBody, normalizeGoogleEvent, type GoogleCalendarRawEvent } from '../normalize'
 import { ensureGoogleCalendarAdaptersRegistered } from '../../setup'
 
@@ -134,7 +135,7 @@ function createFakeGoogleTransport(): CalendarProviderTransport {
       if (method === 'DELETE') {
         if (!events.has(eventId)) return new Response('', { status: 404 })
         events.delete(eventId)
-        return new Response('', { status: 204 })
+        return new Response(null, { status: 204 })
       }
     }
 
@@ -289,6 +290,107 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
       deadline: Date.now() + deadlineMsFromNow,
     }
   }
+
+  it('restores a cancelled event and requests a conference in the Google patch', async () => {
+    const transport = jest.fn(createFakeGoogleTransport())
+    const adapter = createGoogleCalendarProviderAdapter({ transport })
+    const event = {
+      icalUid: null, status: 'confirmed' as const, title: 'Planning', description: null, location: null,
+      start: '2026-03-28T10:00:00.000Z', end: '2026-03-28T11:00:00.000Z',
+      allDay: false, timezone: 'UTC', recurrence: null, organizer: null, attendees: [], conference: null,
+      crmInteractionId: 'planning-1',
+    }
+    const created = await adapter.insertEvent(makeCtx(), {
+      event, idempotencyKey: 'planning', requestConference: false, notifyAttendees: false,
+    })
+    const externalId = created.externalId
+    const cancelled = await adapter.cancelEvent(makeCtx(), { externalId, notifyAttendees: false })
+    expect(cancelled?.status).toBe('cancelled')
+    const restored = await adapter.patchEvent(makeCtx(), {
+      event, externalId, expectedVersion: cancelled!.version, requestConference: true, notifyAttendees: false,
+    })
+    expect(restored.status).toBe('confirmed')
+    const [url, options] = transport.mock.calls[2]
+    expect(String(url)).toContain('conferenceDataVersion=1')
+    expect(JSON.parse(String(options?.body))).toMatchObject({
+      status: 'confirmed',
+      conferenceData: { createRequest: { requestId: `${externalId}-conf`, conferenceSolutionKey: { type: 'hangoutsMeet' } } },
+    })
+  })
+
+  function interruptedResponse(status = 200) {
+    return new Response(new ReadableStream({ start(controller) { controller.error(new Error('stream interrupted')) } }), { status })
+  }
+
+  it('retains the response status when an HTTP error body cannot be read', async () => {
+    const transport = jest.fn(async () => interruptedResponse(401))
+    const client = new GoogleCalendarClient({ transport, sleep: async () => {} })
+    await expect(client.request({ ...makeCtx(), path: '/events' })).rejects.toBeInstanceOf(CalendarAuthError)
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves the rate limit and Retry-After when the error body times out', async () => {
+    const transport = jest.fn(async () => new Response(new ReadableStream(), {
+      status: 429, headers: { 'Retry-After': '60' },
+    }))
+    const sleep = jest.fn(async () => {})
+    const client = new GoogleCalendarClient({ transport, sleep, requestTimeoutMs: 20 })
+    await expect(client.request({ ...makeCtx(), path: '/events' }))
+      .rejects.toMatchObject({ name: 'CalendarRateLimitError', retryAfter: 60 })
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(sleep).not.toHaveBeenCalled()
+  })
+
+  it('accepts a gone event after an interrupted DELETE committed', async () => {
+    const transport = jest.fn<ReturnType<CalendarProviderTransport>, Parameters<CalendarProviderTransport>>()
+      .mockRejectedValueOnce(new DOMException('Response timed out', 'TimeoutError'))
+      .mockResolvedValueOnce(new Response(null, { status: 410 }))
+    const adapter = createGoogleCalendarProviderAdapter({ transport, sleep: async () => {} })
+    await expect(adapter.deleteEvent(makeCtx(), { externalId: 'event-1', notifyAttendees: false }))
+      .resolves.toBeUndefined()
+    expect(transport.mock.calls.map(([, options]) => options?.method)).toEqual(['DELETE', 'DELETE'])
+  })
+
+  it('retries interrupted reads within the deadline and maps exhaustion to a provider outage', async () => {
+    const transport = jest.fn(async () => interruptedResponse())
+      .mockResolvedValueOnce(interruptedResponse())
+      .mockResolvedValueOnce(Response.json({ ready: true }))
+    const client = new GoogleCalendarClient({ transport, sleep: async () => {} })
+    await expect(client.request({ ...makeCtx(), path: '/events' })).resolves.toEqual({ ready: true })
+    expect(transport).toHaveBeenCalledTimes(2)
+    transport.mockClear()
+    await expect(client.request({ ...makeCtx(), path: '/events' })).rejects.toBeInstanceOf(CalendarProviderUnavailableError)
+    expect(transport).toHaveBeenCalledTimes(3)
+    transport.mockClear()
+    await expect(client.request({ ...makeCtx(200), path: '/events' })).rejects.toBeInstanceOf(CalendarProviderUnavailableError)
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not repeat uncertain writes or retry malformed JSON', async () => {
+    const transport = jest.fn(async () => interruptedResponse())
+    const client = new GoogleCalendarClient({ transport, sleep: async () => {} })
+    await expect(client.request({ ...makeCtx(), path: '/events', method: 'PATCH' })).rejects.toBeInstanceOf(CalendarProviderUnavailableError)
+    expect(transport).toHaveBeenCalledTimes(1)
+    transport.mockResolvedValueOnce(new Response('{'))
+    await expect(client.request({ ...makeCtx(), path: '/events' })).rejects.toBeInstanceOf(SyntaxError)
+    expect(transport).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops an interrupted body read on caller cancellation without retrying', async () => {
+    const controller = new AbortController()
+    const transport = jest.fn(async () => {
+      const response = new Response()
+      jest.spyOn(response, 'text').mockImplementation(() => {
+        controller.abort()
+        return new Promise<string>(() => {})
+      })
+      return response
+    })
+    const client = new GoogleCalendarClient({ transport, sleep: async () => {} })
+    await expect(client.request({ ...makeCtx(), signal: controller.signal, path: '/events' }))
+      .rejects.toBeInstanceOf(CalendarProviderUnavailableError)
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
 
   it('prefixes only bare recurrence rules and preserves existing recurrence lines', () => {
     const body = buildGoogleEventBody({
@@ -586,7 +688,7 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
             { status: 200 },
           )
         }
-        return new Response('', { status: 204 })
+        return new Response(null, { status: 204 })
       },
     })
 

@@ -9,17 +9,25 @@ export const TILLIO_ENVIRONMENT_IDENTITY_INTEGRATION_ID = 'tillio_environment'
 
 export const ENV_PROBE_TENANT_DOMAIN = 'test_connection'
 
+const timeZoneSchema = z.preprocess(
+  (value) => typeof value === 'string' && !value.trim() ? undefined : value,
+  z.string().trim().refine(isValidTimeZone).optional(),
+)
+
+export function validateTillioCredentials(credentials: Readonly<Record<string, unknown>>) {
+  const { timeZone, ...rest } = credentials
+  const parsed = timeZoneSchema.safeParse(timeZone)
+  if (!parsed.success) return { errorKey: 'tillio.credentials.timeZone.invalid', field: 'timeZone' } as const
+  return { credentials: parsed.data ? { ...rest, timeZone: parsed.data } : rest }
+}
+
 export const environmentSchema = z.object({
   apiUrl: z.string().trim().min(1),
   apiKey: z.string().trim().min(1),
   tenantSystemId: z.string().trim().optional(),
   // Optional so an environment saved before this field existed still parses; readers fall back to
   // TILLIO_TIMEZONE.
-  timeZone: z
-    .string()
-    .trim()
-    .refine(isValidTimeZone, { message: 'Expected an IANA time zone name' })
-    .optional(),
+  timeZone: timeZoneSchema,
 })
 
 export type TillioEnvironment = z.infer<typeof environmentSchema>

@@ -1,4 +1,5 @@
 {
+  "encryption_keys.cli.discardConflict": "Użyj --discard oddzielnie od --dry-run lub --resume.",
   "encryption_keys.cli.discarded": "Odrzucono punkt kontrolny {checkpointId} (liczba usuniętych przygotowanych kopert kluczy: {count}).",
   "encryption_keys.cli.noBinding": "brak",
   "encryption_keys.cli.rewrap": "[encryption_keys] {mode} {kind} ({sourceProfile} → {targetProfile}): {status}, zakresy={scopes}, epoka={baseEpoch}→{targetEpoch}{run}",

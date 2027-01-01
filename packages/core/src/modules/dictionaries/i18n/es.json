@@ -110,6 +110,7 @@
   "dictionaries.entries.audit.update": "Actualizar entrada de diccionario",
   "dictionaries.entries.create": "Agregar entrada de diccionario",
   "dictionaries.entries.delete": "Eliminar entrada de diccionario",
+  "dictionaries.entries.errors.defaultConflict": "Otra entrada es ahora la predeterminada. Cambie la entrada predeterminada antes de deshacer esta acción.",
   "dictionaries.entries.update": "Actualizar entrada de diccionario",
   "dictionaries.errors.currency_protected": "El diccionario de monedas es obligatorio y no puede modificarse ni eliminarse.",
   "dictionaries.errors.duplicate": "Ya existe un diccionario con esta clave",

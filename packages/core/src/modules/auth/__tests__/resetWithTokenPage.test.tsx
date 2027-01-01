@@ -128,6 +128,19 @@ describe('ResetWithTokenPage (staff password reset)', () => {
     expect(confirmCalls()).toHaveLength(0)
   })
 
+  it.each(['offline', '503'])('allows a deliberate retry after %s', async (failure) => {
+    const { getByLabelText, getByRole, findByRole } = await renderReadyForm()
+    if (failure === 'offline') apiCallMock.mockRejectedValueOnce(new TypeError('Network failure'))
+    else apiCallMock.mockResolvedValueOnce({ ok: false, status: 503, result: { error: 'Unavailable' } })
+    fillForm(getByLabelText, 'TestPassword1!', 'TestPassword1!')
+    const submit = getByRole('button', { name: /update password/i })
+    fireEvent.click(submit)
+    expect(await findByRole('alert')).toHaveTextContent(failure === 'offline' ? 'auth.reset.errors.transport' : 'Unavailable')
+    expect(submit).toBeEnabled()
+    fireEvent.click(submit)
+    await waitFor(() => expect(routerReplaceMock).toHaveBeenCalledWith('/login'))
+  })
+
   it('submits token + policy-compliant password to /api/auth/reset/confirm and redirects on success', async () => {
     const { getByLabelText, getByRole } = await renderReadyForm()
     fillForm(getByLabelText, 'TestPassword1!', 'TestPassword1!')

@@ -99,6 +99,18 @@ describe('runEncryptionMaintenance', () => {
     expect(h.coordinator!.exit).not.toHaveBeenCalled()
   })
 
+  it('propagates a failed release without announcing success or trying to reopen', async () => {
+    const context = harness({})
+    jest.mocked(context.hold.release).mockRejectedValueOnce(new Error('release failed'))
+    await expect(runEncryptionMaintenance(
+      context.container, { ...options, exitMaintenance: true }, context.writes, context.io,
+    )).rejects.toThrow('release failed')
+    expect(context.writes).toHaveBeenCalledTimes(1)
+    expect(context.coordinator!.exit).not.toHaveBeenCalled()
+    expect(context.output.join('\n')).toContain('stays ON')
+    expect(context.output.join('\n')).not.toContain('was released')
+  })
+
   it('stops cleanly when the hold is lost before the next batch', async () => {
     const h = harness({})
     await runEncryptionMaintenance(h.container, options, async () => { throw new MaintenanceHoldLostError() }, h.io)

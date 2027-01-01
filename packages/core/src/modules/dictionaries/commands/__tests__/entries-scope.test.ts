@@ -112,6 +112,40 @@ describe('dictionaries.entries commands selected-organization enforcement', () =
     expect(em.findOne).not.toHaveBeenCalled()
   })
 
+  it('persists capitalization changes without overwriting a custom label or bypassing duplicate checks', async () => {
+    const handler = registeredHandlers.get('dictionaries.entries.update')!
+    const em = buildEm()
+    const entry = {
+      id: entryId, tenantId, organizationId: orgBId, dictionary: { id: dictionaryId },
+      value: 'red', normalizedValue: 'red', label: 'Red apple',
+    }
+    findOneWithDecryptionMock.mockResolvedValueOnce(entry).mockResolvedValueOnce(entry)
+    await handler.execute({ id: entryId, value: 'RED' }, buildCtx(em))
+    expect(entry).toMatchObject({ value: 'RED', label: 'Red apple', normalizedValue: 'red' })
+    expect(em.findOne).not.toHaveBeenCalled()
+    em.findOne.mockResolvedValueOnce({ id: 'existing' })
+    await expect(handler.execute({ id: entryId, value: 'green' }, buildCtx(em))).rejects.toMatchObject({ status: 409 })
+    expect(entry.value).toBe('RED')
+  })
+
+  it('restores position and default on deletion undo and refuses to replace a newer default', async () => {
+    const handler = registeredHandlers.get('dictionaries.entries.delete')!
+    const em = buildEm()
+    const ctx = buildCtx(em)
+    const snapshotBefore = {
+      id: entryId, tenantId, organizationId: orgBId, dictionaryId,
+      value: 'red', label: 'Red', position: 7, isDefault: true,
+      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z',
+    }
+    em.findOne.mockResolvedValue({ id: dictionaryId, organizationId: orgBId, tenantId })
+    em.create.mockImplementation((_entity: unknown, data: unknown) => data)
+    findOneWithDecryptionMock.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+    await handler.undo!({ input: {}, ctx, logEntry: { snapshotBefore } })
+    expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ id: entryId, position: 7, isDefault: true }))
+    em.flush.mockRejectedValueOnce({ code: '23505', constraint: 'dictionary_entries_one_default_per_dict' })
+    await expect(handler.undo!({ input: {}, ctx, logEntry: { snapshotBefore } })).rejects.toMatchObject({ status: 409 })
+  })
+
   it('rejects dictionaries.entries.update with 404 when entry belongs to Org A while Org B is selected', async () => {
     const updateHandler = registeredHandlers.get('dictionaries.entries.update')
     expect(updateHandler).toBeDefined()
