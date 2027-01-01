@@ -544,6 +544,55 @@ describe('eudr authorized organization scope', () => {
       })
     })
 
+    it('verifies statement ownership in DB when selectedOrganizationId narrows a multi-org filterIds tree to one allowed org', async () => {
+      const emFind = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === EudrDueDiligenceStatement) {
+          expect(where.organizationId).toEqual({ $in: [ORG_A] })
+          return [{ id: STATEMENT_A, organizationId: ORG_A }]
+        }
+        if (entity === EudrRiskAssessment) {
+          return [{
+            id: 'risk-a',
+            statementId: STATEMENT_A,
+            organizationId: ORG_A,
+            conclusion: 'negligible',
+            overallTier: 'low',
+            reviewDueAt: null,
+            assessedAt: new Date('2026-06-01T00:00:00.000Z'),
+            createdAt: new Date('2026-06-01T00:00:00.000Z'),
+          }]
+        }
+        return []
+      })
+      const userHasAllFeatures = jest.fn(async () => true)
+      const payload = {
+        items: [{ id: STATEMENT_A }, { id: STATEMENT_B }] as Array<Record<string, unknown>>,
+      }
+
+      await statementsAfterList?.(payload, {
+        auth: { sub: USER_ID, tenantId: TENANT_A, orgId: ORG_A },
+        organizationScope: {
+          tenantId: TENANT_A,
+          selectedId: ORG_A,
+          filterIds: [ORG_A, ORG_B],
+          allowedIds: [ORG_A],
+        },
+        organizationIds: null,
+        selectedOrganizationId: ORG_A,
+        container: {
+          resolve: (token: string) => {
+            if (token === 'em') return { find: emFind }
+            if (token === 'rbacService') return { userHasAllFeatures }
+            throw new Error(`Unexpected token: ${token}`)
+          },
+        },
+      } as unknown as CrudCtx)
+
+      expect(payload.items[0]?.latestRisk).toMatchObject({ conclusion: 'negligible', overallTier: 'low' })
+      expect(payload.items[1]).not.toHaveProperty('latestRisk')
+      expect(emFind.mock.calls.filter(([entity]) => entity === EudrDueDiligenceStatement)).toHaveLength(1)
+    })
+
     it('fails closed on cross-tenant, unauthorized selectedId, empty scope, or rejected scope', async () => {
       const cases = [
         {

@@ -315,6 +315,10 @@ const crud = makeCrudRoute({
           || ctx.organizationIds === undefined
           || (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 1 && ctx.organizationIds[0] === scope.organizationIds[0])
         )
+        && (
+          !Array.isArray(ctx.organizationScope?.filterIds)
+          || (ctx.organizationScope.filterIds.length === 1 && ctx.organizationScope.filterIds[0] === scope.organizationIds[0])
+        )
 
       if (isSingleOrgListQuery) {
         const [singleOrganizationId] = scope.organizationIds!
