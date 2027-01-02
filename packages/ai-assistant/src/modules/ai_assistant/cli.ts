@@ -171,9 +171,8 @@ const mcpServe: ModuleCli = {
           cliArgs: exposure.cliArgs,
         })
       }
-    } catch (error) {
+    } finally {
       await container.dispose()
-      throw error
     }
   },
 }

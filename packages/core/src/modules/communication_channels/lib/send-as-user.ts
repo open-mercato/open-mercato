@@ -176,7 +176,7 @@ export type SendAsUserInput = {
 export type SendAsUserExistingMessageInput = {
   userChannelId: string
   messageId: string
-  retryFailed?: { personId: string; requiredPolicyId: string; deliveryFailureId: string }
+  retryFailed?: { personId: string; requiredPolicyId: string; deliveryFailureId: string; stopOnReplySince?: string }
   channelMetadata?: Record<string, unknown>
   /** The scheduled release claim (`scheduledReleaseAttempts`) the caller holds; the hand-off is refused once another claim took over. */
   expectedReleaseAttempts?: number
@@ -390,6 +390,7 @@ export async function sendAsUser(
       tenantId,
       organizationId,
       messageId: draft?.messageId ?? null,
+      ...(mergedPolicyContext.stopOnReplySince !== undefined ? { senderUserId: actor.userId } : {}),
       channel: channel.channelType,
       recipients: normalizeOutboundRecipients({ to: input.to, cc: input.cc, bcc: input.bcc }),
       requiredPolicyIds,
@@ -785,12 +786,28 @@ export async function validateSenderChannel(
   container: AppContainer,
   actor: SendAsUserActor,
   channelId: string,
-): Promise<{ ok: true; supportsAttachments: boolean } | SendAsUserFailure> {
+  options?: { includeIdentity?: boolean },
+): Promise<{
+  ok: true
+  supportsAttachments: boolean
+  identity?: { id: string; channelType: string; address: string | null; lifecycleGeneration: string }
+} | SendAsUserFailure> {
   const em = (container.resolve('em') as EntityManager).fork()
   const resolved = await resolveSendableChannel(container, em, actor, channelId)
   if (!resolved.ok) return resolved
   const adapterRegistry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
-  return { ok: true, supportsAttachments: adapterRegistry.get(resolved.channel.providerKey)?.capabilities.fileSharing === true }
+  const { id, channelType, providerKey, externalIdentifier, lifecycleGeneration } = resolved.channel
+  const supportsAttachments = adapterRegistry.get(providerKey)?.capabilities.fileSharing === true
+  if (!options?.includeIdentity) return { ok: true, supportsAttachments }
+  // Bind a reviewed draft to an owned mailbox without disclosing provider IDs,
+  // credentials or sync state. A reconnect invalidates the reviewed generation.
+  const address = channelType === 'email' ? z.string().email().max(320).safeParse(externalIdentifier).data ?? null : null
+  // PostgreSQL may hydrate this bigint as a native bigint. Keep the exact decimal
+  // value for both the JSON tool result and the approval fingerprint.
+  return {
+    ok: true, supportsAttachments,
+    identity: { id, channelType, address, lifecycleGeneration: lifecycleGeneration.toString() },
+  }
 }
 
 /**
@@ -898,6 +915,7 @@ async function retryFailedRecipients(
     )
     if (!link || (link.deliveryStatus !== 'failed' && link.deliveryStatus !== 'sent')) return false
     const metadata = link.channelMetadata
+    if (metadata?.lastError === 'delivery_outcome_unknown') return false
     if (metadata?.deliveryFailureId !== retry.deliveryFailureId || metadata.crmPersonId !== retry.personId) return false
     const policy = readStoredOutboundPolicy(metadata)
     if (policy.policyContext?.personId !== retry.personId || !policy.requiredPolicyIds?.includes(retry.requiredPolicyId)) return false
@@ -912,6 +930,9 @@ async function retryFailedRecipients(
     )
     if (!reset) return false
     const { deliveryFailureId: _consumed, ...originalMetadata } = metadata
+    if (retry.stopOnReplySince && policy.policyContext.stopOnReplySince === undefined) {
+      originalMetadata[OUTBOUND_POLICY_CONTEXT_METADATA_KEY] = { ...policy.policyContext, stopOnReplySince: retry.stopOnReplySince }
+    }
     link.channelMetadata = originalMetadata
     link.deliveryStatus = 'pending'
     await trx.flush()

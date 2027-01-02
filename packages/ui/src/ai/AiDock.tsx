@@ -22,6 +22,7 @@ import { useAiChatSessions } from './AiChatSessions'
 import { ConversationShareButton } from './ConversationShareButton'
 import { IconButton } from '../primitives/icon-button'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { subscribeOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { cn } from '@open-mercato/shared/lib/utils'
 
 // Lazy import keeps the heavy chat surface (AI SDK + streaming runtime) out
@@ -144,13 +145,32 @@ function readPersistedContextItems(value: unknown): AiChatContextItem[] | undefi
   return contextItems.length > 0 ? contextItems : undefined
 }
 
+// A table selection belongs to the mounted table in its current scope. Keep
+// the dock itself across reloads, but never replay unchecked IDs, selection
+// prompts or badges while the host is loading (or no longer mounted).
+function withoutTableSelection(assistant: AiDockedAssistant, legacy = false): AiDockedAssistant {
+  const context = assistant.pageContext
+  // Only the original Deal Analyzer stored this selection before opting
+  // in. Other agents own their own page context persistence conventions.
+  const migrate = legacy && assistant.agent === 'customers.deal_analyzer' && context?.view === 'customers.deals.list'
+  if (!migrate && context?.transientSelection !== true) return assistant
+  if (!context?.recordId && (!isRecord(context?.extra) || !context.extra.selectedCount)) return assistant
+  return {
+    agent: assistant.agent,
+    label: assistant.label,
+    description: assistant.description,
+    placeholder: assistant.placeholder,
+    welcomeTitle: assistant.welcomeTitle,
+  }
+}
+
 function readPersistedAssistant(value: unknown): AiDockedAssistant | null {
   if (!isRecord(value)) return null
   const agent = readOptionalString(value.agent)
   const label = readOptionalString(value.label)
   if (!agent || !label) return null
 
-  return {
+  return withoutTableSelection({
     agent,
     label,
     description: readOptionalString(value.description),
@@ -160,11 +180,12 @@ function readPersistedAssistant(value: unknown): AiDockedAssistant | null {
     welcomeDescription: readOptionalString(value.welcomeDescription),
     suggestions: readPersistedSuggestions(value.suggestions),
     contextItems: readPersistedContextItems(value.contextItems),
-  }
+  }, true)
 }
 
-function serializeAssistant(assistant: AiDockedAssistant | null): PersistedAiDockedAssistant | null {
-  if (!assistant) return null
+function serializeAssistant(current: AiDockedAssistant | null): PersistedAiDockedAssistant | null {
+  if (!current) return null
+  const assistant = withoutTableSelection(current)
   return {
     agent: assistant.agent,
     label: assistant.label,
@@ -234,6 +255,14 @@ export function AiDockProvider({ children }: { children: React.ReactNode }) {
     if (!hydrated) return
     writePersisted(state)
   }, [hydrated, state])
+
+  React.useEffect(() => subscribeOrganizationScopeChanged(() => {
+    setState((prev) => {
+      if (!prev.assistant) return prev
+      const assistant = withoutTableSelection(prev.assistant)
+      return assistant === prev.assistant ? prev : { ...prev, assistant }
+    })
+  }), [])
 
   const dock = React.useCallback((assistant: AiDockedAssistant) => {
     // Always reset `collapsed` when (re)docking — the operator just clicked

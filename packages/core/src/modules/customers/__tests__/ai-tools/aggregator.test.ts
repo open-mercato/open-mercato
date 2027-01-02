@@ -38,6 +38,45 @@ describe('customers module-root ai-tools aggregator', () => {
         'customers.get_settings',
         'customers.list_pipeline_stages',
         'customers.analyze_deals',
+        'customers.match_lead',
+        'customers.match_company_identifier',
+        'customers.list_assignable_owners',
+        'customers.list_entity_roles',
+        'customers.list_deal_line_items',
+        'customers.list_deal_loss_reasons',
+        'customers.get_deal_history',
+        'customers.summarize_deals',
+        'customers.aggregate_deals',
+        'customers.list_overdue_interactions',
+        'customers.get_interaction',
+        'customers.check_interaction_conflicts',
+        'customers.get_interaction_settings',
+        'customers.list_email_threads',
+        'customers.list_sender_mailboxes',
+        'customers.check_outreach_eligibility',
+        'customers.preview_email',
+        'customers.get_email_delivery',
+        'customers.create_person',
+        'customers.update_person',
+        'customers.create_company',
+        'customers.update_company',
+        'customers.manage_person_company_link',
+        'customers.manage_address',
+        'customers.manage_tag',
+        'customers.manage_entity_role',
+        'customers.create_deal',
+        'customers.update_deal',
+        'customers.manage_deal_line_item',
+        'customers.reopen_deal',
+        'customers.append_record_comment',
+        'customers.log_activity',
+        'customers.schedule_interaction',
+        'customers.assign_interaction',
+        'customers.reschedule_interaction',
+        'customers.complete_interaction',
+        'customers.cancel_interaction',
+        'customers.send_email',
+        'customers.retry_email',
       ].sort(),
     )
   })
@@ -48,6 +87,15 @@ describe('customers module-root ai-tools aggregator', () => {
       for (const feature of tool.requiredFeatures!) {
         expect(knownFeatureIds.has(feature)).toBe(true)
       }
+    }
+  })
+
+  it('every mutation has an operator preview and no two tools share a name', () => {
+    expect(new Set(aiTools.map(tool => tool.name)).size).toBe(aiTools.length)
+    for (const tool of aiTools.filter(tool => tool.isMutation)) {
+      expect({ name: tool.name, preview: tool.loadBeforeRecord }).toEqual({
+        name: tool.name, preview: expect.any(Function),
+      })
     }
   })
 

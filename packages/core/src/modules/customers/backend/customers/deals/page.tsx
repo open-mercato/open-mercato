@@ -20,7 +20,7 @@ import {
   readHasExpectedCloseAtParam,
 } from '../../../lib/dealsListHref'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
-import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChrome, useBackendChromePolicy, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -207,6 +207,7 @@ function formatGroupedAmount(amount: number | string | null | undefined): string
 export default function CustomersDealsPage() {
   const t = useT()
   const { payload: chrome } = useBackendChrome()
+  const { features } = useBackendChromePolicy()
   const canManageDeals = hasFeature(chrome?.grantedFeatures, 'customers.deals.manage')
   // Resolved through the component registry so downstream apps can hide a view
   // (or replace the whole switcher) without forking this page.
@@ -346,14 +347,18 @@ export default function CustomersDealsPage() {
     }
   }, [dictionaryMaps])
 
-  const pipelinesQuery = useQuery(pipelinesQueryOptions<{ id: string; name: string }>(scopeVersion))
+  const canViewPipelines = hasFeature(features, 'customers.pipelines.view')
+  const pipelinesQuery = useQuery({
+    ...pipelinesQueryOptions<{ id: string; name: string }>(scopeVersion, { headers: { 'x-om-forbidden-redirect': '0' } }),
+    enabled: canViewPipelines,
+  })
   const pipelineNames = React.useMemo(() => {
     const map: Record<string, string> = {}
-    for (const pipeline of pipelinesQuery.data ?? []) {
+    for (const pipeline of canViewPipelines ? pipelinesQuery.data ?? [] : []) {
       if (pipeline.id && pipeline.name) map[pipeline.id] = pipeline.name
     }
     return map
-  }, [pipelinesQuery.data])
+  }, [canViewPipelines, pipelinesQuery.data])
 
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value.trim())
@@ -796,61 +801,49 @@ export default function CustomersDealsPage() {
 
   const currentUserId = useCurrentUserId()
   const activeOrgId = useCurrentOrganization()?.id ?? null
-  const staffEnabled = useModuleEnabled('staff') === true
-  const [ownerFilterOptions, setOwnerFilterOptions] = React.useState<AdvancedFilterOption[]>([])
-  // Single staff load drives both the owner FILTER options and the owner-name
-  // map shared with the OWNER cell + the KPI strip (userId → display name).
-  // No per-row fetch — see spec audit "Owner names" resolution.
-  const [ownerNames, setOwnerNames] = React.useState<Record<string, string>>({})
-  React.useEffect(() => {
-    const controller = new AbortController()
-    let cancelled = false
-    void fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled, signal: controller.signal })
-      .then((items) => {
-        if (cancelled) return
-        setOwnerFilterOptions(mapAssignableStaffToFilterOptions(items))
-        const names: Record<string, string> = {}
-        for (const item of items) {
-          if (item.userId) names[item.userId] = item.displayName
-        }
-        setOwnerNames(names)
-      })
-      .catch(() => {
-        if (cancelled) return
-        setOwnerFilterOptions([])
-        setOwnerNames({})
-      })
-    return () => {
-      cancelled = true
-      controller.abort()
-    }
-  }, [activeOrgId, scopeVersion, staffEnabled])
-  React.useEffect(() => {
-    if (!currentUserId || ownerNames[currentUserId]) return
-    const controller = new AbortController()
-    let cancelled = false
-    void fetchCurrentUserName({ signal: controller.signal }).then((name) => {
-      if (!cancelled && name) {
-        setOwnerNames((current) => ({ [currentUserId]: name, ...current }))
-      }
-    })
-    return () => {
-      cancelled = true
-      controller.abort()
-    }
-  }, [currentUserId, ownerNames])
+  const staffModule = useModuleEnabled('staff')
+  const staffEnabled = staffModule === true
+  const canListAuthUsers = hasFeature(features, 'auth.users.list')
+  const canViewAssignableStaff = hasFeature(features, 'customers.interactions.manage')
+    || (hasFeature(features, 'customers.roles.view')
+      && (hasFeature(features, 'customers.roles.manage') || hasFeature(features, 'customers.activities.manage')))
+  const canLoadOwners = staffEnabled ? canViewAssignableStaff : staffModule === false && canListAuthUsers
+  const staffOnly = !canListAuthUsers
+  const ownerRosterQuery = useQuery({
+    queryKey: ['customers', 'deals', 'owner-roster', scopeVersion, activeOrgId, staffEnabled, staffOnly],
+    enabled: canLoadOwners,
+    retry: false,
+    queryFn: ({ signal }) => fetchAssignableStaffMembers('', {
+      pageSize: 100, activeOrgId, staffEnabled, staffOnly, signal, suppressForbiddenRedirect: true,
+    }),
+  })
+  const visibleOwners = canLoadOwners ? ownerRosterQuery.data : undefined
+  const currentUserName = useQuery({
+    queryKey: ['customers', 'deals', 'current-owner', currentUserId],
+    enabled: Boolean(currentUserId && !visibleOwners?.some((owner) => owner.userId === currentUserId)),
+    queryFn: ({ signal }) => fetchCurrentUserName({ signal }),
+  }).data
+  const ownerNames = React.useMemo(() => {
+    const names: Record<string, string> = {}
+    if (currentUserId && currentUserName) names[currentUserId] = currentUserName
+    for (const owner of visibleOwners ?? []) names[owner.userId] = owner.displayName
+    return names
+  }, [currentUserId, currentUserName, visibleOwners])
   const resolvedOwnerFilterOptions = React.useMemo(
     () => ensureCurrentUserFilterOption(
-      ownerFilterOptions,
+      mapAssignableStaffToFilterOptions(visibleOwners ?? []),
       currentUserId,
       t('customers.filters.currentUser', 'Current user'),
     ),
-    [currentUserId, ownerFilterOptions, t],
+    [currentUserId, t, visibleOwners],
   )
   const loadOwnerFilterOptions = React.useCallback(async (query?: string): Promise<AdvancedFilterOption[]> => {
-    const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled })
+    if (!canLoadOwners) return []
+    const items = await fetchAssignableStaffMembers(query ?? '', {
+      pageSize: 100, activeOrgId, staffEnabled, staffOnly, suppressForbiddenRedirect: true,
+    })
     return mapAssignableStaffToFilterOptions(items)
-  }, [activeOrgId, staffEnabled])
+  }, [activeOrgId, canLoadOwners, staffEnabled, staffOnly])
 
   const { timeZone: displayTimeZone } = useDateLocaleSettings()
   const today = React.useMemo(() => todayInZone(displayTimeZone), [displayTimeZone])
@@ -1293,6 +1286,15 @@ export default function CustomersDealsPage() {
   }, [associationFilterTree.root.children])
 
   const dealsPresets = React.useMemo<FilterPreset[]>(() => makeDealsPresets(), [])
+  const tableTitle = t('customers.deals.list.title')
+  // The analyzer describes the rows on screen. The API total may be capped
+  // or unknown, and can span many more pages than the current selection.
+  const visibleRowCount = isLoading || customFieldDefsLoading || loadFailed ? 0 : rows.length
+  const tableContext = React.useMemo(() => ({
+    tableId: extensionPoints.hosts.dealsTable.tableId,
+    title: tableTitle,
+    rowCount: visibleRowCount,
+  }), [tableTitle, visibleRowCount])
 
   return (
     <Page>
@@ -1314,7 +1316,7 @@ export default function CustomersDealsPage() {
           stickyFirstColumn
           stickyActionsColumn
           actionsColumnAlign="center"
-          title={t('customers.deals.list.title')}
+          title={tableTitle}
           titleHeadingLevel={1}
           actions={canManageDeals ? (
             <Button asChild>
@@ -1408,6 +1410,8 @@ export default function CustomersDealsPage() {
           exporter={exportConfig}
           entityId={E.customers.customer_deal}
           perspective={{ tableId: extensionPoints.hosts.dealsTable.tableId }}
+          selectionScopeKey={`organization:${scopeVersion}`}
+          injectionContext={tableContext}
           advancedFilter={{
             auto: true,
             value: filterPanel.tree,

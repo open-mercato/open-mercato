@@ -1,6 +1,10 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { isInAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
+import { resolveAiToolUserId } from '@open-mercato/shared/lib/ai/session-user'
+import { E } from '#generated/entities.ids.generated'
+import { canReadCustomerParents } from '../lib/recordAccess'
 import { CustomerActivity, CustomerInteraction } from '../data/entities'
 import { listGrantsForViewer, listSharedChannelIds, type ConversationShareScope } from '../lib/conversationShares'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
@@ -14,6 +18,9 @@ export type ActivityRecord = {
   subject: string | null
   body: string | null
   occurredAt: Date | null
+  scheduledAt: Date | null
+  ownerUserId: string | null
+  timezone: string | null
   authorUserId: string | null
   entityId: string | null
   dealId: string | null
@@ -52,6 +59,9 @@ function canonicalActivity(row: CustomerInteraction): ActivityRecord {
     subject: row.title ?? null,
     body: row.body ?? null,
     occurredAt: copyDate(row.occurredAt),
+    scheduledAt: copyDate(row.scheduledAt),
+    ownerUserId: row.ownerUserId ?? null,
+    timezone: row.timezone ?? null,
     authorUserId: row.authorUserId ?? null,
     entityId: relationId(row.entity),
     dealId: row.dealId ?? null,
@@ -70,6 +80,9 @@ function legacyActivity(row: CustomerActivity): ActivityRecord {
     subject: row.subject ?? null,
     body: row.body ?? null,
     occurredAt: copyDate(row.occurredAt),
+    scheduledAt: null,
+    ownerUserId: null,
+    timezone: null,
     authorUserId: row.authorUserId ?? null,
     entityId: relationId(row.entity),
     dealId: relationId(row.deal),
@@ -86,12 +99,23 @@ async function resolveVisibility(
   ctx: CustomersToolContext,
   scope: ConversationShareScope,
 ) {
-  const currentUserId = ctx.userId?.startsWith('api_key:') ? null : ctx.userId
+  const currentUserId = resolveAiToolUserId(ctx)
   const [sharedConversations, sharedChannelIds] = await Promise.all([
     listGrantsForViewer(em, scope, currentUserId),
     listSharedChannelIds(em, scope, currentUserId),
   ])
   return { currentUserId, userFeatures: ctx.userFeatures, sharedConversations, sharedChannelIds }
+}
+
+async function readableActivity(ctx: CustomersToolContext, row: ActivityRecord): Promise<ActivityRecord | null> {
+  const access = resolveAiToolRecordReadGuard(ctx)
+  const canonical = row.entityType === 'customers.customer_interaction'
+  const entity = canonical ? E.customers.customer_interaction : E.customers.customer_activity
+  if (!await canReadCustomerParents(access, row) || !await access.canRead(entity, row.id)) return null
+  const { subject, activityType, ...fields } = row
+  if (!canonical) return access.projectRecord(entity, row)
+  const record = await access.projectRecord(entity, { ...fields, title: subject, interactionType: activityType })
+  return { ...record, subject: record.title ?? null, activityType: record.interactionType }
 }
 
 export async function loadActivityForScope(
@@ -119,7 +143,7 @@ export async function loadActivityForScope(
       personEntityId: relationId(canonical.entity),
       channelId: canonical.channelId,
     })) return null
-    return canonicalActivity(canonical)
+    return readableActivity(ctx, canonicalActivity(canonical))
   }
   const flags = await resolveCustomerInteractionFeatureFlags(ctx.container, scope.tenantId)
   if (flags.unified || !flags.legacyAdapters) return null
@@ -130,7 +154,7 @@ export async function loadActivityForScope(
     { refresh: true },
     scope,
   )
-  return legacy && isInAiToolScope(legacy, scope) ? legacyActivity(legacy) : null
+  return legacy && isInAiToolScope(legacy, scope) ? readableActivity(ctx, legacyActivity(legacy)) : null
 }
 
 function compareActivities(left: ActivityRecord, right: ActivityRecord): number {

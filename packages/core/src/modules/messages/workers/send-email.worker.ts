@@ -689,6 +689,7 @@ export default async function handle(
       id: payload.recipientUserId,
       tenantId: message.tenantId,
       deletedAt: null,
+      isConfirmed: true,
     },
     undefined,
     { tenantId: message.tenantId, organizationId: message.organizationId ?? null }
@@ -697,7 +698,17 @@ export default async function handle(
     throw error
   })
 
-  const recipientEmail = recipientUser?.email?.trim()
+  if (!recipientUser || recipientUser.isConfirmed === false) {
+    await releaseRecipientClaim(
+      em,
+      payload,
+      recipientClaimTimestamp,
+      'Recipient account is inactive or deleted',
+    )
+    return
+  }
+
+  const recipientEmail = recipientUser.email?.trim()
   if (!recipientEmail) {
     await releaseRecipientClaim(
       em,

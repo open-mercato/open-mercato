@@ -1,7 +1,9 @@
+import { isDeepStrictEqual } from 'node:util'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isApprovedAiMutation } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -54,13 +56,16 @@ const composeSchema = z
     }
   })
 
-const emailRequestSchema = z.union([
-  composeSchema,
-  z.object({
-    userChannelId: z.string().uuid(),
-    retryMessageId: z.string().uuid(),
-    deliveryFailureId: z.string().uuid(),
-  }).strict(),
+const retrySchema = z.object({
+  userChannelId: z.string().uuid(),
+  retryMessageId: z.string().uuid(),
+  deliveryFailureId: z.string().uuid(),
+}).strict()
+const emailRequestSchema = z.union([composeSchema, retrySchema])
+const reviewFields = { stopOnReplySince: z.string().datetime().optional() }
+const approvedEmailRequestSchema = z.union([
+  composeSchema.safeExtend({ ...reviewFields, dealId: z.string().uuid().optional() }),
+  retrySchema.extend(reviewFields),
 ])
 
 type RbacService = {
@@ -101,9 +106,11 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  let body: z.infer<typeof emailRequestSchema>
+  const approved = isApprovedAiMutation(req)
+  const requestSchema = approved ? approvedEmailRequestSchema : emailRequestSchema
+  let body: z.infer<typeof approvedEmailRequestSchema>
   try {
-    body = emailRequestSchema.parse(await readJsonSafe(req, null))
+    body = requestSchema.parse(await readJsonSafe(req, null))
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Invalid request body' },
@@ -188,6 +195,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const parentError = await validateParent(originalParentMessageId)
   if (parentError) return parentError
 
+  const approvedBody = approved ? approvedEmailRequestSchema.parse(body) : null
   const guardResult = await runRouteMutationGuards({
     container,
     req,
@@ -204,11 +212,21 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     return guardResult.response
   }
   if (guardResult.modifiedPayload) {
-    const guarded = emailRequestSchema.safeParse(guardResult.modifiedPayload)
+    const guarded = requestSchema.safeParse(guardResult.modifiedPayload)
     if (!guarded.success) {
       return NextResponse.json({ error: guarded.error.message }, { status: 422 })
     }
     body = guarded.data
+  }
+  if (approvedBody) {
+    if (!isDeepStrictEqual(approvedBody, body)) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({
+        code: 'stale_version',
+        error: translate('ai_assistant.errors.pendingSingleRecordStale', 'Record version changed since preview; re-propose the mutation.'),
+      }, { status: 409 })
+    }
+    body = approvedBody
   }
   if ('parentMessageId' in body && body.parentMessageId !== originalParentMessageId) {
     const rewrittenParentError = await validateParent(body.parentMessageId)
@@ -224,6 +242,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     'communicationChannelsSendAsUser',
   ) as SendAsUserService
 
+  const replyCheck = approvedBody ? { stopOnReplySince: approvedBody.stopOnReplySince ?? new Date().toISOString() } : {}
   const sendResult = await sendAsUserService(
     container,
     { userId: auth.sub as string, tenantId: auth.tenantId as string, organizationId, auth },
@@ -234,6 +253,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         personId,
         requiredPolicyId: CRM_OUTREACH_POLICY_ID,
         deliveryFailureId: body.deliveryFailureId,
+        ...replyCheck,
       },
     } : {
       userChannelId: body.userChannelId,
@@ -255,6 +275,8 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         version: 1,
         channel: 'email',
         personId,
+        ...replyCheck,
+        ...(body.dealId ? { objects: [{ entityModule: 'customers', entityType: 'deal', entityId: body.dealId }] } : {}),
       },
     },
   )

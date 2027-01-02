@@ -9,7 +9,7 @@ const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const loadCustomFieldValuesMock = jest.fn()
 const runMock = jest.fn()
-const createRunnerMock = jest.fn(() => ({ run: runMock }))
+const createRunnerMock = jest.fn((..._args: unknown[]) => ({ run: runMock }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
@@ -134,9 +134,9 @@ describe('customers.list_deals', () => {
         q: '  expansion  ',
         limit: 20,
         offset: 40,
-        personId: '11111111-1111-1111-1111-111111111111',
-        companyId: '22222222-2222-2222-2222-222222222222',
-        pipelineStageId: '33333333-3333-3333-3333-333333333333',
+        personId: '11111111-1111-4111-8111-111111111111',
+        companyId: '22222222-2222-4222-8222-222222222222',
+        pipelineStageId: '33333333-3333-4333-8333-333333333333',
         status: 'open',
       },
       ctx as any,
@@ -146,10 +146,38 @@ describe('customers.list_deals', () => {
     expect(operation.query.pageSize).toBe(20)
     // offset 40 with limit 20 → page 3
     expect(operation.query.page).toBe(3)
-    expect(operation.query.personId).toBe('11111111-1111-1111-1111-111111111111')
-    expect(operation.query.companyId).toBe('22222222-2222-2222-2222-222222222222')
-    expect(operation.query.pipelineStageId).toBe('33333333-3333-3333-3333-333333333333')
+    expect(operation.query.personId).toBe('11111111-1111-4111-8111-111111111111')
+    expect(operation.query.companyId).toBe('22222222-2222-4222-8222-222222222222')
+    expect(operation.query.pipelineStageId).toBe('33333333-3333-4333-8333-333333333333')
     expect(operation.query.status).toBe('open')
+  })
+
+  it('slices across adjacent pages while preserving the selection, filters and capped count', async () => {
+    const dealIds = [
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+      '33333333-3333-4333-8333-333333333333',
+    ]
+    const [a, b, c] = dealIds.map((id) => ({ id }))
+    runMock
+      .mockResolvedValueOnce({ success: true, data: { items: [a, b], total: 2, totalIsCapped: true } })
+      .mockResolvedValueOnce({ success: true, data: { items: [c], total: 2, totalIsCapped: true } })
+    const result = await tool.handler(
+      { dealIds, status: 'open', q: ' East ', limit: 2, offset: 1 },
+      makeCtx() as unknown as CustomersToolContext,
+    )
+    expect(result).toMatchObject({ items: [b, c], total: 2, totalIsCapped: true, limit: 2, offset: 1 })
+    expect(runMock.mock.calls.map(([request]) => request.query)).toEqual([1, 2].map((page) => ({
+      ids: dealIds.join(','), status: 'open', search: 'East', pageSize: 2, page,
+    })))
+  })
+
+  it('rejects a partial window if the second page is refused', async () => {
+    runMock
+      .mockResolvedValueOnce({ success: true, data: { items: [{ id: 'a' }, { id: 'b' }], total: 3 } })
+      .mockResolvedValueOnce({ success: false, error: 'second page refused' })
+    await expect(tool.handler({ limit: 2, offset: 1 }, makeCtx() as unknown as CustomersToolContext))
+      .rejects.toThrow('second page refused')
   })
 
   it('throws when tenant context is missing', async () => {
@@ -251,6 +279,17 @@ describe('customers.get_deal', () => {
     expect(result.related).toBeNull()
   })
 
+  it('keeps links visible and marks activity data unavailable without the activity grant', async () => {
+    const dealId = '35dc2d65-6b3f-4846-a37f-a5ca7b89037c'
+    runMock.mockResolvedValueOnce({ success: true, data: { deal: { id: dealId }, people: [{ id: 'p1', label: 'Lee' }] } })
+    const ctx = makeCtx({ userFeatures: ['customers.deals.view'] })
+    const result = await tool.handler({ dealId, includeRelated: true }, ctx as unknown as CustomersToolContext)
+    expect(result).toMatchObject({ related: {
+      activitiesAvailable: false, notesAvailable: false, activities: [], notes: [], people: [{ id: 'p1' }],
+    } })
+    expect(runMock).toHaveBeenCalledTimes(1)
+  })
+
   it('includeRelated: true performs deal + activities + comments calls and merges peoples from the detail payload', async () => {
     runMock.mockResolvedValueOnce({
       success: true,
@@ -304,7 +343,7 @@ describe('customers.get_deal', () => {
         total: 1,
       },
     })
-    const ctx = makeCtx()
+    const ctx = makeCtx({ userFeatures: ['customers.deals.view', 'customers.activities.view'] })
     const result = (await tool.handler(
       { dealId, includeRelated: true },
       ctx as any,

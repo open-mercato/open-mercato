@@ -25,6 +25,9 @@ const logger = createLogger('customers')
 
 const paramsSchema = z.object({ id: z.string().uuid() })
 const roleIdQuerySchema = z.object({ roleId: z.string().uuid() })
+const deleteRoleQuerySchema = roleIdQuerySchema.extend({
+  expectedRoleUpdatedAt: entityRoleDeleteSchema.shape.expectedRoleUpdatedAt,
+})
 
 const createBodySchema = z.object({
   roleType: z.string().trim().min(1).max(100),
@@ -250,12 +253,13 @@ export function buildEntityRolesOpenApi(entityType: EntityType): OpenApiRouteDoc
       },
       DELETE: {
         summary: `Remove a ${label} role assignment`,
-        query: roleIdQuerySchema,
+        query: deleteRoleQuerySchema,
         responses: [{ status: 200, description: 'Role deleted', schema: okResponseSchema }],
         errors: [
           { status: 400, description: 'Invalid request', schema: errorSchema },
           { status: 401, description: 'Unauthorized', schema: errorSchema },
           { status: 404, description: 'Role not found', schema: errorSchema },
+          { status: 409, description: 'Role assignment changed', schema: errorSchema },
         ],
       },
     },
@@ -496,7 +500,7 @@ export function createEntityRolesHandlers(entityType: EntityType) {
     const { translate } = await resolveTranslations()
     try {
       const { id: entityId } = paramsSchema.parse(params)
-      const { roleId } = roleIdQuerySchema.parse(Object.fromEntries(new URL(request.url).searchParams))
+      const { roleId, expectedRoleUpdatedAt } = deleteRoleQuerySchema.parse(Object.fromEntries(new URL(request.url).searchParams))
       const { container, em, auth, scope, ctx } = await buildContext(request)
       const targetScope = await resolveRoleRouteScope(em, auth, scope, entityType, entityId, roleId, translate)
       await ensureFeatureOnOrganization(container, auth, 'customers.roles.manage', targetScope.organizationId, translate)
@@ -506,6 +510,7 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         withScopedPayload(
           {
             id: roleId,
+            ...(expectedRoleUpdatedAt ? { expectedRoleUpdatedAt } : {}),
             organizationId: targetScope.organizationId,
             tenantId: targetScope.tenantId,
           },

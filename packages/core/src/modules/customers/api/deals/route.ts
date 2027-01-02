@@ -774,7 +774,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
 
       try {
         const links = await loadDealAssociationLinks(ctx.container, ctx.auth.sub, scopedRows)
-        const personAssignments = new Map<string, { id: string; label: string }[]>()
+        const personAssignments = new Map<string, { id: string; label: string; isPrimary: boolean }[]>()
         links.people.forEach((link) => {
           const deal = link.deal
           const dealRecord = deal && typeof deal === 'object' ? deal as unknown as Record<string, unknown> : null
@@ -793,7 +793,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
             : ''
           const bucket = personAssignments.get(dealId) ?? []
           if (!bucket.some((entry) => entry.id === personId)) {
-            bucket.push({ id: personId, label })
+            bucket.push({ id: personId, label, isPrimary: link.isPrimary === true })
             personAssignments.set(dealId, bucket)
           }
         })
@@ -934,7 +934,7 @@ const dealListItemSchema = z
     created_at: z.string().nullable().optional(),
     updated_at: z.string().nullable().optional(),
     personIds: z.array(z.string().uuid()).optional(),
-    people: z.array(dealAssociationSchema).optional(),
+    people: z.array(dealAssociationSchema.extend({ isPrimary: z.boolean().optional() })).optional(),
     companyIds: z.array(z.string().uuid()).optional(),
     companies: z.array(dealAssociationSchema).optional(),
     organizationId: z.string().uuid().nullable().optional(),

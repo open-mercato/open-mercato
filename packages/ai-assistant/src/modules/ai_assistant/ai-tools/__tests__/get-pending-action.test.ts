@@ -1,5 +1,14 @@
 const repoGetByIdMock = jest.fn()
 const repoConstructorMock = jest.fn()
+const mockRecheck = jest.fn()
+
+jest.mock('../../lib/tool-registry', () => ({
+  getToolRegistry: () => ({ getTool: () => ({ requiredFeatures: ['catalog.manage'] }) }),
+}))
+
+jest.mock('../../lib/pending-action-recheck', () => ({
+  checkRawToolRequester: (...args: unknown[]) => mockRecheck(...args),
+}))
 
 jest.mock('../../data/repositories/AiPendingActionRepository', () => {
   const actual = jest.requireActual('../../data/repositories/AiPendingActionRepository')
@@ -8,6 +17,7 @@ jest.mock('../../data/repositories/AiPendingActionRepository', () => {
     AiPendingActionRepository: jest.fn().mockImplementation((em: unknown) => {
       repoConstructorMock(em)
       return {
+        getById: repoGetByIdMock,
         getByIdForApprover: async (
           id: string,
           scope: { tenantId: string; organizationId?: string | null },
@@ -77,7 +87,67 @@ describe('ai_assistant.get_pending_action', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    jest.useFakeTimers().setSystemTime(new Date('2026-10-22T10:30:00Z'))
+    mockRecheck.mockResolvedValue({ ok: true })
   })
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  const keyContext = {
+    channel: 'mcp',
+    userId: 'api_key:key-1',
+    requesterUserId: 'user-1',
+    principalApiKeyId: 'key-1',
+    apiKeyId: 'key-1',
+  }
+
+  it.each(['pending', 'confirmed', 'cancelled', 'failed', 'expired'])(
+    'lets the originating key poll its %s action without an approval grant', async (status) => {
+      repoGetByIdMock.mockResolvedValueOnce(makeRow({ status }))
+      const result = await tool.handler({ pendingActionId: PENDING_ACTION_ID }, makeCtx(keyContext) as never)
+      expect(repoGetByIdMock).toHaveBeenCalledWith(PENDING_ACTION_ID, {
+        tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1',
+      })
+      expect(mockRecheck).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        requiredFeatures: ['ai_assistant.view', 'catalog.manage'],
+      }), expect.objectContaining({ em: entityManager }))
+      expect(result.status).toBe(status)
+      expect(result).not.toHaveProperty('normalizedInput')
+    },
+  )
+
+  it('reports an elapsed pending decision as expired before the cleanup worker runs', async () => {
+    repoGetByIdMock.mockResolvedValueOnce(makeRow({ expiresAt: new Date('2026-10-22T10:30:00Z') }))
+    const result = await tool.handler({ pendingActionId: PENDING_ACTION_ID }, makeCtx(keyContext) as never)
+    expect(result.status).toBe('expired')
+  })
+
+  it.each([{ apiKeyId: 'key-2' }, { channel: 'agent' }, { channel: 'tools-api' }])(
+    'does not use a shared owner or approval grant to access another source %o', async (overrides) => {
+      repoGetByIdMock.mockResolvedValueOnce(makeRow(overrides))
+      const ctx = makeCtx({ ...keyContext, userId: 'user-1', userFeatures: ['ai_assistant.*'] })
+      await expect(tool.handler({ pendingActionId: PENDING_ACTION_ID }, ctx as never))
+        .rejects.toThrow('is not accessible to the caller')
+      expect(mockRecheck).not.toHaveBeenCalled()
+    },
+  )
+
+  it('denies a key after revocation or loss of the requested tool permission', async () => {
+    repoGetByIdMock.mockResolvedValueOnce(makeRow({ status: 'confirmed', executionResult: { recordId: 'private' } }))
+    mockRecheck.mockResolvedValueOnce({ ok: false })
+    await expect(tool.handler({ pendingActionId: PENDING_ACTION_ID }, makeCtx(keyContext) as never))
+      .rejects.toThrow('is not accessible to the caller')
+  })
+
+  it.each([{ principalApiKeyId: 'key-2' }, { requesterUserId: null }, { apiKeyId: null }])(
+    'fails closed for missing or inconsistent key attribution %o', async (overrides) => {
+      await expect(tool.handler({ pendingActionId: PENDING_ACTION_ID }, makeCtx({ ...keyContext, ...overrides }) as never))
+        .rejects.toThrow('is not accessible to the caller')
+      expect(repoGetByIdMock).not.toHaveBeenCalled()
+    },
+  )
 
   it('is a read-only tool gated by ai_assistant.view', () => {
     expect(tool.isMutation).toBe(false)

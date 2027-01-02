@@ -240,6 +240,7 @@ type AssignableStaffOptions = {
   signal?: AbortSignal
   staffEnabled?: boolean
   staffOnly?: boolean
+  suppressForbiddenRedirect?: boolean
 }
 
 export async function fetchAssignableStaffMembersPage(
@@ -264,7 +265,7 @@ export async function fetchAssignableStaffMembersPage(
   try {
     data = await readApiResultOrThrow<AssignableStaffResponse>(
       `/api/staff/team-members/assignable?${params.toString()}`,
-      options?.staffOnly
+      options?.staffOnly || options?.suppressForbiddenRedirect
         ? { signal: options.signal, headers: { 'x-om-forbidden-redirect': '0' } }
         : options?.signal ? { signal: options.signal } : undefined,
     )
