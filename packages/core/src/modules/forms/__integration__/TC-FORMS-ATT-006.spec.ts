@@ -34,8 +34,10 @@ test.describe('TC-FORMS-ATT-006: attachment download MIME downgrade', () => {
       adminToken = await getAuthToken(request, 'admin')
 
       await withCredentialIsolatedRequest(async (anonymous) => {
+        const schema = buildFileFieldFormSchema({ accept: [], maxSizeBytes: 4096 })
+        ;(schema.properties as Record<string, Record<string, unknown>>).scan['x-om-multiple'] = true
         const run = await createAnonymousRunFixture(request, anonymous, adminToken as string, {
-          schema: buildFileFieldFormSchema({ accept: [], maxSizeBytes: 4096 }),
+          schema,
         })
         formId = run.formId
         distributionId = run.distributionId

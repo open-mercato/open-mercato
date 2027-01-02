@@ -120,6 +120,7 @@ export async function POST(
       uploadedBy: auth.sub,
       accept: config.accept,
       fieldMaxSizeBytes: config.maxSizeBytes,
+      multiple: config.multiple,
     })
     return NextResponse.json(stored, { status: 201 })
   } catch (error) {
@@ -144,8 +145,9 @@ const postMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'No active actor row for user', schema: errorSchema },
     { status: 404, description: 'Submission not found, or field not editable by the actor role', schema: errorSchema },
+    { status: 409, description: 'Submission has been erased', schema: errorSchema },
     { status: 413, description: 'File empty or oversize', schema: errorSchema },
-    { status: 422, description: 'Disallowed type / invalid field / scan rejected', schema: errorSchema },
+    { status: 422, description: 'Disallowed type / invalid field / invalid status / too many files / scan rejected', schema: errorSchema },
   ],
 }
 

@@ -670,6 +670,48 @@ export async function portalUploadAttachment(
   });
 }
 
+/** Public attachment soft-removal — `DELETE /api/forms/public/submissions/:id/attachments/:attachmentId`. */
+export async function publicDeleteAttachment(
+  request: APIRequestContext,
+  input: {
+    submissionId: string;
+    attachmentId: string;
+    accessToken?: string | null;
+    headers?: Record<string, string>;
+  },
+) {
+  const headers: Record<string, string> = { ...(input.headers ?? {}) };
+  if (input.accessToken) headers.Authorization = `Bearer ${input.accessToken}`;
+  return request.fetch(
+    resolveUrl(`/api/forms/public/submissions/${input.submissionId}/attachments/${input.attachmentId}`),
+    {
+      method: 'DELETE',
+      headers,
+    },
+  );
+}
+
+/**
+ * Customer-authenticated attachment soft-removal —
+ * `DELETE /api/forms/form-submissions/:id/attachments/:attachmentId`.
+ */
+export async function portalDeleteAttachment(
+  request: APIRequestContext,
+  input: {
+    submissionId: string;
+    attachmentId: string;
+    cookies: Record<string, string>;
+  },
+) {
+  return request.fetch(
+    resolveUrl(`/api/forms/form-submissions/${input.submissionId}/attachments/${input.attachmentId}`),
+    {
+      method: 'DELETE',
+      headers: { ...input.cookies },
+    },
+  );
+}
+
 /**
  * Convenience composite: published open-mode form + distribution + a started
  * anonymous submission, all fixtures returned for cleanup. The caller supplies
