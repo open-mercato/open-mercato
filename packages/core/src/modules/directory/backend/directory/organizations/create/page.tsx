@@ -1,10 +1,13 @@
 "use client"
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 import { OrganizationSelect } from '@open-mercato/core/modules/directory/components/OrganizationSelect'
 import { TenantSelect } from '@open-mercato/core/modules/directory/components/TenantSelect'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
@@ -16,13 +19,16 @@ type TreeResponse = {
   items: OrganizationTreeNode[]
 }
 
+type TreeStatus = 'loading' | 'ready' | 'error'
+
 type ChildTreeSelectProps = {
   nodes: OrganizationTreeNode[]
+  status: TreeStatus
   value: string[]
   onChange: (vals: string[]) => void
 }
 
-function ChildTreeSelect({ nodes, value, onChange }: ChildTreeSelectProps) {
+function ChildTreeSelect({ nodes, status, value, onChange }: ChildTreeSelectProps) {
   const t = useT()
   const selected = React.useMemo(() => new Set(value), [value])
   const handleToggle = React.useCallback((id: string) => {
@@ -31,6 +37,23 @@ function ChildTreeSelect({ nodes, value, onChange }: ChildTreeSelectProps) {
     else next.add(id)
     onChange(Array.from(next))
   }, [value, onChange])
+
+  if (status === 'loading') {
+    return (
+      <div className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+        <Spinner size="sm" />
+        <span>{t('organizationSelect.loading', 'Loading organizations…')}</span>
+      </div>
+    )
+  }
+
+  if (status === 'error') {
+    return (
+      <div role="alert" className="text-sm text-status-error-text">
+        {t('directory.organizations.list.error.load', 'Failed to load organizations')}
+      </div>
+    )
+  }
 
   if (!nodes.length) {
     return (
@@ -72,41 +95,90 @@ function TreeCheckboxGroup({ nodes, selected, onToggle, level }: { nodes: Organi
 
 export default function CreateOrganizationPage() {
   const [tree, setTree] = React.useState<OrganizationTreeNode[]>([])
+  const [treeStatus, setTreeStatus] = React.useState<TreeStatus>('loading')
   const [actorIsSuperAdmin, setActorIsSuperAdmin] = React.useState(false)
   const [selectedTenantId, setSelectedTenantId] = React.useState<string | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
+  const treeRequestIdRef = React.useRef(0)
   const t = useT()
 
-  const loadTree = React.useCallback(async (tenantId: string | null) => {
-    const params = new URLSearchParams({ view: 'tree', includeInactive: 'true' })
-    if (tenantId) params.set('tenantId', tenantId)
-    try {
-      const call = await apiCall<TreeResponse>(`/api/directory/organizations?${params.toString()}`)
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
-      setTree(items)
-    } catch {
-      setTree([])
-    }
-  }, [])
-
   React.useEffect(() => {
-    let cancelled = false
-    async function bootstrap() {
+    const controller = new AbortController()
+    let active = true
+    async function loadActorRole() {
       try {
-        const call = await apiCall<{ isSuperAdmin?: boolean }>('/api/auth/roles?page=1&pageSize=1')
-        if (!cancelled) setActorIsSuperAdmin(Boolean(call.result?.isSuperAdmin))
-      } catch {
-        if (!cancelled) setActorIsSuperAdmin(false)
+        const call = await apiCall<{ isSuperAdmin?: boolean }>(
+          '/api/auth/roles?page=1&pageSize=1',
+          {
+            signal: controller.signal,
+            headers: { 'x-om-forbidden-redirect': '0' },
+          },
+        )
+        if (!active || controller.signal.aborted) return
+        setActorIsSuperAdmin(Boolean(call.ok && call.result?.isSuperAdmin))
+      } catch (error) {
+        if (!active || controller.signal.aborted) return
+        reportTelemetryError(error, {
+          module: 'directory',
+          code: 'directory.actor_role_check_failed',
+        })
+        setActorIsSuperAdmin(false)
       }
-      if (!cancelled) await loadTree(null)
     }
-    bootstrap()
-    return () => { cancelled = true }
-  }, [loadTree])
+    void loadActorRole()
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [scopeVersion])
+
+  const activeTreeTenantId = actorIsSuperAdmin ? selectedTenantId : null
 
   React.useEffect(() => {
-    if (!actorIsSuperAdmin) return
-    void loadTree(selectedTenantId)
-  }, [actorIsSuperAdmin, loadTree, selectedTenantId])
+    const requestId = ++treeRequestIdRef.current
+    const controller = new AbortController()
+    let active = true
+    setTree((prev) => (prev.length > 0 ? [] : prev))
+    setTreeStatus('loading')
+
+    async function loadTree() {
+      const params = new URLSearchParams({ view: 'tree', includeInactive: 'true' })
+      if (activeTreeTenantId) params.set('tenantId', activeTreeTenantId)
+      try {
+        const call = await apiCall<TreeResponse>(
+          `/api/directory/organizations?${params.toString()}`,
+          { signal: controller.signal },
+        )
+        if (!active || controller.signal.aborted || treeRequestIdRef.current !== requestId) {
+          return
+        }
+        if (!call.ok) {
+          setTree([])
+          setTreeStatus('error')
+          return
+        }
+        const items = Array.isArray(call.result?.items) ? call.result.items : []
+        setTree(items)
+        setTreeStatus('ready')
+      } catch (error) {
+        if (!active || controller.signal.aborted || treeRequestIdRef.current !== requestId) {
+          return
+        }
+        reportTelemetryError(error, {
+          module: 'directory',
+          code: 'directory.organizations_tree_load_failed',
+        })
+        setTree([])
+        setTreeStatus('error')
+      }
+    }
+
+    void loadTree()
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [activeTreeTenantId, scopeVersion])
 
   const fields = React.useMemo<CrudField[]>(() => [
     ...(actorIsSuperAdmin ? [
@@ -115,12 +187,16 @@ export default function CreateOrganizationPage() {
         label: t('directory.organizations.form.field.tenant', 'Tenant'),
         type: 'custom',
         required: true,
-        component: ({ value, setValue }) => (
+        component: ({ value, setValue, setFormValue }) => (
           <TenantSelect
             id="tenantId"
             value={typeof value === 'string' ? value : selectedTenantId}
             onChange={(next) => {
-              const normalized = next ?? null
+              const normalized = typeof next === 'string' && next.trim().length > 0 ? next.trim() : null
+              if (normalized !== selectedTenantId) {
+                setFormValue?.('parentId', '')
+                setFormValue?.('childIds', [])
+              }
               setSelectedTenantId(normalized)
               setValue(normalized)
             }}
@@ -147,8 +223,9 @@ export default function CreateOrganizationPage() {
           id={id}
           value={value ? String(value) : null}
           onChange={(next) => setValue(next ?? '')}
-          tenantId={selectedTenantId}
-          fetchOnMount={true}
+          nodes={tree}
+          fetchOnMount={false}
+          disabled={treeStatus !== 'ready'}
           includeEmptyOption
           emptyOptionLabel={t('directory.organizations.form.rootOption', '— Root level —')}
           className="w-full h-9 rounded border px-2 text-sm"
@@ -162,13 +239,14 @@ export default function CreateOrganizationPage() {
       component: ({ value, setValue }) => (
         <ChildTreeSelect
           nodes={tree}
+          status={treeStatus}
           value={Array.isArray(value) ? value : []}
           onChange={(vals) => setValue(vals)}
         />
       ),
     },
     { id: 'isActive', label: t('directory.organizations.form.field.isActive', 'Active'), type: 'checkbox' },
-  ], [actorIsSuperAdmin, selectedTenantId, t, tree])
+  ], [actorIsSuperAdmin, selectedTenantId, t, tree, treeStatus])
 
   const detailFields = React.useMemo(() => (
     actorIsSuperAdmin
