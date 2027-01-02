@@ -21,6 +21,7 @@ import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDate, todayInZone } from '@open-mercato/ui/primitives/date-format'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -30,7 +31,8 @@ import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced
 import { createEmptyTree, makeRuleTree, treeToFlat } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { deserializeAdvancedFilter, deserializeTree, flatToTree, mapDictionaryColorToTone, serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
-import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChrome, useBackendChromePolicy, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useIsomorphicLayoutEffect } from '@open-mercato/ui/hooks/useIsomorphicLayoutEffect'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import {
   DictionaryValue,
@@ -235,6 +237,14 @@ function mapApiItem(item: Record<string, unknown>): CompanyRow | null {
 
 export default function CustomersCompaniesPage() {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
+  const chromePolicy = useBackendChromePolicy()
+  const grantedFeatures = chromePolicy.features ?? chrome?.grantedFeatures
+  const canManageCompanies = chromePolicy.state === 'ready' && isChromeReady && hasFeature(grantedFeatures, 'customers.companies.manage')
+  const canManageCompaniesRef = React.useRef(canManageCompanies)
+  useIsomorphicLayoutEffect(() => {
+    canManageCompaniesRef.current = canManageCompanies
+  }, [canManageCompanies])
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const [rows, setRows] = React.useState<CompanyRow[]>([])
@@ -535,13 +545,13 @@ export default function CustomersCompaniesPage() {
   }, [refetchCustomFieldDefs])
 
   const handleDelete = React.useCallback(async (company: CompanyRow) => {
-    if (!company?.id) return
+    if (!company?.id || !canManageCompaniesRef.current) return
     const name = company.name || t('customers.companies.list.deleteFallbackName')
     const confirmed = await confirm({
       title: t('customers.companies.list.deleteConfirm', undefined, { name }),
       variant: 'destructive',
     })
-    if (!confirmed) return
+    if (!confirmed || !canManageCompaniesRef.current) return
     try {
       await runSingleMutation({
         operation: async () => {
@@ -573,12 +583,13 @@ export default function CustomersCompaniesPage() {
   }, [confirm, handleRefresh, retrySingleMutation, runSingleMutation, singleMutationContextId, t])
 
   const handleBulkDelete = React.useCallback(async (selectedRows: CompanyRow[]) => {
+    if (!canManageCompaniesRef.current || selectedRows.length === 0) return false
     const confirmed = await confirm({
       title: t('customers.companies.list.bulkDelete.title', 'Delete {count} companies?', { count: selectedRows.length }),
       description: t('customers.companies.list.bulkDelete.description', 'This action cannot be undone.'),
       variant: 'destructive',
     })
-    if (!confirmed) return false
+    if (!confirmed || !canManageCompaniesRef.current) return false
 
     const { succeeded, failures } = await runBulkMutation({
       operation: async () =>
@@ -1078,13 +1089,13 @@ export default function CustomersCompaniesPage() {
             label: t('customers.companies.list.actions.refresh'),
             onRefresh: () => { setSearch(''); setPage(1); handleRefresh() },
           }}
-          actions={(
+          actions={canManageCompanies ? (
             <Button asChild>
               <Link href="/backend/customers/companies/create">
                 {t('customers.companies.list.actions.new')}
               </Link>
             </Button>
-          )}
+          ) : undefined}
           columns={columns}
           columnChooser={{ auto: true }}
           data={rows}
@@ -1100,14 +1111,14 @@ export default function CustomersCompaniesPage() {
           manualSorting
           sorting={sorting}
           onSortingChange={handleSortingChange}
-          bulkActions={[
+          bulkActions={canManageCompanies ? [
             {
               id: 'delete',
               label: t('customers.companies.list.actions.bulkDelete', 'Delete selected'),
               destructive: true,
               onExecute: handleBulkDelete,
             },
-          ]}
+          ] : undefined}
           rowActions={(row) => (
             <RowActions
               items={[
@@ -1121,12 +1132,12 @@ export default function CustomersCompaniesPage() {
                   label: t('customers.companies.list.actions.openInNewTab'),
                   onSelect: () => window.open(`/backend/customers/companies-v2/${row.id}`, '_blank', 'noopener'),
                 },
-                {
+                ...(canManageCompanies ? [{
                   id: 'delete',
                   label: t('customers.companies.list.actions.delete'),
                   destructive: true,
                   onSelect: () => handleDelete(row),
-                },
+                }] : []),
               ]}
             />
           )}
@@ -1168,8 +1179,8 @@ export default function CustomersCompaniesPage() {
           emptyState={(
             <ListEmptyState
               entityName={t('customers.companies.entityPlural', 'companies')}
-              createHref="/backend/customers/companies/create"
-              createLabel={t('customers.companies.list.actions.new')}
+              createHref={canManageCompanies ? '/backend/customers/companies/create' : undefined}
+              createLabel={canManageCompanies ? t('customers.companies.list.actions.new') : undefined}
             />
           )}
           virtualized
