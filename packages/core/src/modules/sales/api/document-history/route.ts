@@ -3,11 +3,16 @@ import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services
 import { loadAuditLogActorNames } from '@open-mercato/core/modules/audit_logs/api/audit-logs/display'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import {
-  resolveOrganizationScopeFilter,
-  resolveSingleOrganizationIdOrDeny,
-} from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+  resolveFeatureCheckContext,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  buildCrudErrorResponse,
+  normalizeScopeId,
+  resolveAuthorizedMultiOrgScope,
+} from '../../lib/quotesSettingsOrgScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { NextResponse } from 'next/server'
@@ -68,25 +73,39 @@ export async function GET(req: Request) {
     const auth = await getAuthFromRequest(req)
     const { translate } = await resolveTranslations()
 
-    if (!auth || !auth.tenantId) {
+    if (!auth) {
       throw new CrudHttpError(401, { error: translate('sales.documents.errors.unauthorized', 'Unauthorized') })
     }
 
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    // The read predicate already intersects visibility. Do not select a home organization for a list.
-    resolveSingleOrganizationIdOrDeny(scope, null)
-    // Resolve the organization scope the same way every other scoped read does.
-    // Under "All organizations" (super-admin) `rbacOrganizationId` is null and
-    // `where` is empty, so the read scopes by tenant + resource only instead of
-    // failing — the document's `id` is a tenant-unique UUID, so no cross-org leak.
-    const orgFilter = resolveOrganizationScopeFilter(scope, auth)
-    const organizationId = orgFilter.rbacOrganizationId
-
     const requiredFeature = query.kind === 'order' ? 'sales.orders.view' : 'sales.quotes.view'
+    const featureContext = typeof resolveFeatureCheckContext === 'function'
+      ? await resolveFeatureCheckContext({
+          container,
+          auth,
+          request: req,
+          requiredFeatures: [requiredFeature],
+        })
+      : null
+    if (featureContext?.outsideScope) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    }
+    const scope = featureContext
+      ? featureContext.scope
+      : await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const resolved = resolveAuthorizedMultiOrgScope({
+      scope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'forbid',
+    })
+    const superAdmin = isSuperAdminAuth(resolved.scopedAuth)
+    const rbacOrganizationId = resolved.selectedOrganizationId
+
     const rbac = container.resolve('rbacService') as RbacService
-    const hasAccess = await rbac.userHasAllFeatures(auth.sub, [requiredFeature], {
-      tenantId: auth.tenantId,
-      organizationId,
+    const hasAccess = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, [requiredFeature], {
+      tenantId: resolved.tenantId,
+      organizationId: rbacOrganizationId,
     })
     if (!hasAccess) {
       throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
@@ -97,35 +116,58 @@ export async function GET(req: Request) {
     const actionLogService = container.resolve('actionLogService') as ActionLogService
     const em = (container.resolve('em') as EntityManager).fork()
 
-    const visibleOrganizationIds = Array.isArray(scope?.filterIds) ? scope.filterIds : orgFilter.organizationIds
+    const visibleOrganizationIds = resolved.organizationIds
     const documentWhere = {
       id: query.id,
-      tenantId: auth.tenantId,
+      tenantId: resolved.tenantId,
       ...(visibleOrganizationIds ? { organizationId: { $in: visibleOrganizationIds } } : {}),
       deletedAt: null,
     }
     const documentOptions = { fields: ['id', 'organizationId'] as const }
-    const decryptionScope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
+    const decryptionScope = {
+      tenantId: resolved.tenantId,
+      organizationId: resolved.selectedOrganizationId ?? undefined,
+    }
     const document = query.kind === 'order'
       ? await findOneWithDecryption(em, SalesOrder, documentWhere, documentOptions, decryptionScope)
       : await findOneWithDecryption(em, SalesQuote, documentWhere, documentOptions, decryptionScope)
     if (!document) {
       throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
     }
+    const documentOrganizationId = normalizeScopeId(document.organizationId)
+    if (!superAdmin) {
+      if (!documentOrganizationId) {
+        throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
+      }
+      if (documentOrganizationId !== rbacOrganizationId) {
+        const hasDocumentOrgAccess = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, [requiredFeature], {
+          tenantId: resolved.tenantId,
+          organizationId: documentOrganizationId,
+        })
+        if (!hasDocumentOrgAccess) {
+          throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
+        }
+      }
+    }
     const recordAccess = resolveRouteRecordReadGuard(container, {
       request: req,
-      auth,
+      auth: resolved.scopedAuth,
       requiredFeatures: [requiredFeature],
     })
     const documentEntityId = query.kind === 'order' ? E.sales.sales_order : E.sales.sales_quote
     if (!(await recordAccess.canRead(documentEntityId, document.id))) {
       throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
     }
-    const actionLogOrganizationId = visibleOrganizationIds ? document.organizationId : organizationId
+    // Unrestricted superadmin __all__ reads remain tenant-scoped by resolved.tenantId and the tenant-unique document UUID.
+    const actionLogOrganizationId = visibleOrganizationIds
+      ? document.organizationId
+      : superAdmin
+        ? undefined
+        : (documentOrganizationId ?? rbacOrganizationId ?? undefined)
 
     const [actionLogList, notes] = await Promise.all([
       actionLogService.list({
-        tenantId: auth.tenantId,
+        tenantId: resolved.tenantId,
         organizationId: actionLogOrganizationId ?? undefined,
         resourceKind,
         resourceId: query.id,
@@ -140,19 +182,19 @@ export async function GET(req: Request) {
         {
           contextType: query.kind,
           contextId: query.id,
-          tenantId: auth.tenantId,
-          ...(visibleOrganizationIds ? { organizationId: document.organizationId } : {}),
+          tenantId: resolved.tenantId,
+          ...(actionLogOrganizationId ? { organizationId: actionLogOrganizationId } : {}),
           deletedAt: null,
         },
         { orderBy: { createdAt: 'DESC' } },
-        { tenantId: auth.tenantId, organizationId: organizationId ?? undefined },
+        { tenantId: resolved.tenantId, organizationId: actionLogOrganizationId ?? undefined },
       ),
     ])
     const logs = await redactActionLogEntries(
       container,
       em,
-      { tenantId: auth.tenantId, organizationId },
-      auth.sub,
+      { tenantId: resolved.tenantId, organizationId: actionLogOrganizationId ?? null },
+      resolved.scopedAuth.sub,
       actionLogList.items,
     )
 
@@ -190,7 +232,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ items, nextCursor })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     logger.error('sales.document-history.get failed', { err })
     const { translate } = await resolveTranslations()
@@ -236,10 +278,11 @@ export const openApi: OpenApiRouteDoc = {
       query: querySchema,
       responses: [
         { status: 200, description: 'History entries', schema: documentHistoryResponseSchema },
-        { status: 400, description: 'Invalid query', schema: z.object({ error: z.string() }) },
+        { status: 400, description: 'Invalid query or missing organization scope', schema: z.object({ error: z.string(), code: z.string().optional() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Document not found', schema: z.object({ error: z.string() }) },
+        { status: 422, description: 'Selected organization is no longer available', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },
   },

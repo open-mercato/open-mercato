@@ -16,7 +16,13 @@ import {
 } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  buildScopedCommandContext,
+  resolveAuthorizedSingleOrgScope,
+  type AuthorizedSingleOrgScope,
+} from '../../../lib/quotesSettingsOrgScope'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations, detectLocale } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
@@ -102,6 +108,7 @@ export const metadata = {
 
 type RequestContext = {
   ctx: CommandRuntimeContext
+  resolved: AuthorizedSingleOrgScope
 }
 
 async function resolveRequestContext(req: Request): Promise<RequestContext> {
@@ -109,28 +116,21 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
 
-  if (!auth || !auth.tenantId) {
+  if (!auth) {
     throw new CrudHttpError(401, { error: translate('sales.documents.errors.unauthorized', 'Unauthorized') })
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, {
-      error: translate('sales.documents.errors.organization_required', 'Organization context is required'),
-    })
-  }
-
-  const ctx: CommandRuntimeContext = {
+  const resolved = await resolveAuthorizedSingleOrgScope({
     container,
+    scope,
     auth,
-    organizationScope: scope,
-    selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
     request: req,
-  }
+    translate,
+  })
+  const ctx = buildScopedCommandContext({ container, resolved, request: req })
 
-  return { ctx }
+  return { ctx, resolved }
 }
 
 function normalizeRecord(value: unknown): Record<string, unknown> | null {
@@ -278,17 +278,22 @@ function resolveQuoteEmail(quote: SalesQuote): string | null {
 
 export async function POST(req: Request) {
   try {
-    const { ctx } = await resolveRequestContext(req)
+    const { ctx, resolved } = await resolveRequestContext(req)
     const { translate } = await resolveTranslations()
-    const payload = await readJsonSafe<Record<string, unknown>>(req, {})
+    const rawPayload = await readJsonSafe<Record<string, unknown>>(req, {})
+    const payload = assertExplicitBodyScopeMatches(
+      rawPayload,
+      { tenantId: resolved.tenantId, organizationId: resolved.organizationId },
+      translate,
+    ) as Record<string, unknown>
     const scoped = withScopedPayload(payload ?? {}, ctx, translate)
     const parsedInput = quoteSendSchema.parse(scoped)
     let input = scoped.validForDays === undefined
       ? {
           ...parsedInput,
           validForDays: normalizeQuoteValidityDays((await loadSalesSettings(ctx.container.resolve('em') as EntityManager, {
-            tenantId: ctx.auth!.tenantId!,
-            organizationId: ctx.selectedOrganizationId!,
+            tenantId: resolved.tenantId,
+            organizationId: resolved.organizationId,
           }))?.defaultQuoteValidityDays),
         }
       : parsedInput
@@ -296,9 +301,9 @@ export async function POST(req: Request) {
       container: ctx.container,
       req,
       auth: {
-        tenantId: ctx.auth?.tenantId ?? '',
-        organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-        userId: ctx.auth?.sub ?? '',
+        tenantId: resolved.tenantId,
+        organizationId: resolved.organizationId,
+        userId: resolved.scopedAuth.sub,
       },
       input: {
         resourceKind: 'sales.quote',
@@ -315,15 +320,19 @@ export async function POST(req: Request) {
     }
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tenantScope = ctx.auth?.tenantId
-      ? { tenantId: ctx.auth.tenantId, organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null }
-      : undefined
-    const initialQuote = await findOneWithDecryption(em, SalesQuote, { id: input.quoteId, deletedAt: null }, {}, tenantScope)
+    const tenantScope = { tenantId: resolved.tenantId, organizationId: resolved.organizationId }
+    const initialQuote = await findOneWithDecryption(
+      em,
+      SalesQuote,
+      { id: input.quoteId, ...tenantScope, deletedAt: null },
+      {},
+      tenantScope,
+    )
     if (!initialQuote) {
       throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
     }
-    if (initialQuote.tenantId !== ctx.auth?.tenantId || initialQuote.organizationId !== ctx.selectedOrganizationId) {
-      throw new CrudHttpError(403, { error: translate('sales.documents.errors.forbidden', 'Forbidden') })
+    if (initialQuote.tenantId !== resolved.tenantId || initialQuote.organizationId !== resolved.organizationId) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
     }
 
     const rawAcceptanceToken = crypto.randomUUID()
@@ -527,7 +536,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const { translate } = await resolveTranslations()
     logger.error('sales.quotes.send failed', { err })
@@ -551,15 +560,18 @@ export const openApi: OpenApiRouteDoc = {
       },
       responses: [
         { status: 200, description: 'Email queued', schema: z.object({ ok: z.literal(true) }) },
-        { status: 400, description: 'Invalid send request or email delivery failed after saving the quote', schema: z.object({ error: z.string(), quoteSent: z.literal(true).optional() }) },
+        { status: 400, description: 'Invalid send request, missing organization scope, or email delivery failed after saving the quote', schema: z.object({ error: z.string(), code: z.string().optional(), quoteSent: z.literal(true).optional() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Not found', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'Conflict detected', schema: z.object({ error: z.string(), code: z.string().optional() }) },
         {
           status: 422,
-          description: 'Recurring quote has no lines or its start date has passed',
-          schema: recurringQuoteConversionErrorSchema,
+          description: 'Selected organization is no longer available, or recurring quote has no lines / start date has passed',
+          schema: z.union([
+            recurringQuoteConversionErrorSchema,
+            z.object({ error: z.string(), code: z.literal('organization_selection_invalid') }),
+          ]),
         },
         { status: 423, description: 'Record locked', schema: z.object({ error: z.string(), code: z.string().optional() }) },
         { status: 429, description: 'External email budget exhausted', schema: z.object({ error: z.string() }) },
