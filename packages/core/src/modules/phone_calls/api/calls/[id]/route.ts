@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { PhoneCallParticipant, PhoneCallTranscriptVersion, type PhoneCall } from '../../../data/entities'
 import {
+  buildCrudErrorResponse,
   callNotFoundResponse,
   findReadablePhoneCall,
   resolvePhoneCallReadScope,
@@ -51,54 +54,65 @@ function serializeParticipant(participant: PhoneCallParticipant) {
   }
 }
 
-export async function GET(request: Request, context: { params?: Record<string, unknown> }) {
-  const parsedParams = paramsSchema.safeParse(context.params)
-  if (!parsedParams.success) return callNotFoundResponse()
-
+export async function GET(
+  request: Request,
+  context: { params?: Promise<Record<string, unknown>> | Record<string, unknown> },
+) {
   const readScope = await resolvePhoneCallReadScope(request)
   if (readScope instanceof NextResponse) return readScope
 
-  const call = await findReadablePhoneCall(readScope, parsedParams.data.id)
-  if (!call) return callNotFoundResponse()
+  const parsedParams = paramsSchema.safeParse(await Promise.resolve(context?.params))
+  if (!parsedParams.success) return callNotFoundResponse()
 
-  const decryptionScope = { tenantId: call.tenantId, organizationId: call.organizationId }
-  const participants = await findWithDecryption(
-    readScope.em,
-    PhoneCallParticipant,
-    { phoneCallId: call.id, tenantId: call.tenantId, organizationId: call.organizationId },
-    { orderBy: { createdAt: 'ASC' } },
-    decryptionScope,
-  )
+  try {
+    const call = await findReadablePhoneCall(readScope, parsedParams.data.id)
+    if (!call) return callNotFoundResponse()
 
-  const activeVersion = call.activeTranscriptVersionId
-    ? await findOneWithDecryption(
+    const decryptionScope = { tenantId: call.tenantId, organizationId: call.organizationId }
+    const participants = await findWithDecryption(
       readScope.em,
-      PhoneCallTranscriptVersion,
-      {
-        id: call.activeTranscriptVersionId,
-        phoneCallId: call.id,
-        tenantId: call.tenantId,
-        organizationId: call.organizationId,
-        deletedAt: null,
-      },
-      { fields: ['id', 'version', 'language', 'segmentCount', 'createdAt'] },
+      PhoneCallParticipant,
+      { phoneCallId: call.id, tenantId: call.tenantId, organizationId: call.organizationId },
+      { orderBy: { createdAt: 'ASC' } },
       decryptionScope,
     )
-    : null
 
-  return NextResponse.json({
-    call: serializeCall(call),
-    participants: participants.map(serializeParticipant),
-    activeTranscript: activeVersion
-      ? {
-        versionId: activeVersion.id,
-        version: activeVersion.version,
-        language: activeVersion.language ?? null,
-        segmentCount: activeVersion.segmentCount,
-        createdAt: activeVersion.createdAt.toISOString(),
-      }
-      : null,
-  })
+    const activeVersion = call.activeTranscriptVersionId
+      ? await findOneWithDecryption(
+        readScope.em,
+        PhoneCallTranscriptVersion,
+        {
+          id: call.activeTranscriptVersionId,
+          phoneCallId: call.id,
+          tenantId: call.tenantId,
+          organizationId: call.organizationId,
+          deletedAt: null,
+        },
+        { fields: ['id', 'version', 'language', 'segmentCount', 'createdAt'] },
+        decryptionScope,
+      )
+      : null
+
+    return NextResponse.json({
+      call: serializeCall(call),
+      participants: participants.map(serializeParticipant),
+      activeTranscript: activeVersion
+        ? {
+          versionId: activeVersion.id,
+          version: activeVersion.version,
+          language: activeVersion.language ?? null,
+          segmentCount: activeVersion.segmentCount,
+          createdAt: activeVersion.createdAt.toISOString(),
+        }
+        : null,
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      const { translate } = await resolveTranslations()
+      return buildCrudErrorResponse(err, translate)
+    }
+    throw err
+  }
 }
 
 const callDetailSchema = z.object({
@@ -145,7 +159,7 @@ const detailResponseSchema = z.object({
   activeTranscript: activeTranscriptSchema.nullable(),
 })
 
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'PhoneCalls',
@@ -158,9 +172,11 @@ export const openApi: OpenApiRouteDoc = {
         'Returns one phone call with its participants and a summary of the active transcript (no transcript content), scoped to the caller organization. The recording link and raw provider payload are not included.',
       responses: [{ status: 200, description: 'Phone call detail', schema: detailResponseSchema }],
       errors: [
+        { status: 400, description: 'Organization scope required', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
-        { status: 403, description: 'Missing phone_calls.view', schema: errorSchema },
+        { status: 403, description: 'Missing phone_calls.view or unauthorized organization scope', schema: errorSchema },
         { status: 404, description: 'Phone call not found in the caller organization', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },
