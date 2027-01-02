@@ -99,6 +99,8 @@ import {
   getAvailableQuantity,
   inventoryBalanceCrudEvents,
   inventoryBalanceCrudIndexer,
+  inventoryLotCrudEvents,
+  inventoryLotCrudIndexer,
   inventoryMovementCrudEvents,
   inventoryMovementCrudIndexer,
   inventoryReservationCrudEvents,
@@ -117,6 +119,7 @@ import {
   toNumericString,
   type Scope,
   WMS_INVENTORY_BALANCE_RESOURCE,
+  WMS_INVENTORY_LOT_RESOURCE,
   WMS_INVENTORY_MOVEMENT_RESOURCE,
   WMS_INVENTORY_RESERVATION_RESOURCE,
 } from './shared'
@@ -137,11 +140,13 @@ type MutationLogInput = {
   cacheAliases?: string[]
 }
 
+type AffectedLot = { entity: InventoryLot; action: 'created' | 'updated' | 'deleted' }
 type AffectedReservation = { entity: InventoryReservation; action: 'created' | 'updated' | 'deleted' }
 type AffectedMovement = { entity: InventoryMovement; action: 'created' | 'updated' | 'deleted' }
 type AffectedBalance = { entity: InventoryBalance; action: 'created' | 'updated' | 'deleted' }
 
 type AffectedSideEffects = {
+  lots?: AffectedLot[]
   reservations?: AffectedReservation[]
   movements?: AffectedMovement[]
   balances?: AffectedBalance[]
@@ -159,6 +164,20 @@ async function emitInventorySideEffects(
   }
   if (!de) return
 
+  for (const { entity, action } of affected.lots ?? []) {
+    await emitCrudSideEffects({
+      dataEngine: de,
+      action,
+      entity,
+      identifiers: {
+        id: entity.id,
+        organizationId: entity.organizationId,
+        tenantId: entity.tenantId,
+      },
+      indexer: inventoryLotCrudIndexer,
+      events: inventoryLotCrudEvents,
+    })
+  }
   for (const { entity, action } of affected.reservations ?? []) {
     await emitCrudSideEffects({
       dataEngine: de,
@@ -353,15 +372,20 @@ function assertLocationAcceptsStock(location: WarehouseLocation) {
   }
 }
 
+type ResolvedReceiveLot = {
+  lotId: string
+  createdLot: InventoryLot | null
+}
+
 async function resolveReceiveLotId(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   scope: Scope,
   input: Pick<InventoryReceiveInput, 'catalogVariantId' | 'lotId' | 'lotNumber'>,
-): Promise<string | undefined> {
+): Promise<ResolvedReceiveLot | undefined> {
   if (input.lotId?.trim()) {
     const lot = await requireLot(em, ctx, input.lotId.trim(), scope, input.catalogVariantId)
-    return lot.id
+    return { lotId: lot.id, createdLot: null }
   }
   const lotNumber = input.lotNumber?.trim()
   if (!lotNumber) return undefined
@@ -381,7 +405,7 @@ async function resolveReceiveLotId(
   )
   if (existing) {
     const lot = await requireLot(em, ctx, existing.id, scope, input.catalogVariantId, lotNumber)
-    return lot.id
+    return { lotId: lot.id, createdLot: null }
   }
 
   const queryEngine = ctx.container.resolve<QueryEngine>('queryEngine')
@@ -414,7 +438,7 @@ async function resolveReceiveLotId(
     status: 'available',
   })
   em.persist(lot)
-  return lot.id
+  return { lotId: lot.id, createdLot: lot }
 }
 
 type BalanceBucketInput = {
@@ -1063,6 +1087,7 @@ export type InventoryReceiveMutationResult = {
   catalogVariantId: string
   quantity: number
   lotId: string | null
+  createdLotEntity?: InventoryLot | null
   tenantId: string
   organizationId: string
   movementEntity: InventoryMovement
@@ -1082,7 +1107,9 @@ export async function applyInventoryReceiveInTransaction(
   const serialChecked = await lockStockWrite(trx, ctx, scope, input, batch)
   const location = await requireLocation(trx, ctx, input.warehouseId, input.locationId, scope)
   const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
-  const resolvedLotId = await resolveReceiveLotId(trx, ctx, scope, input)
+  const resolvedLot = await resolveReceiveLotId(trx, ctx, scope, input)
+  const resolvedLotId = resolvedLot?.lotId
+  const createdLotEntity = resolvedLot?.createdLot ?? null
   const { balance, created: balanceWasNew, catalogVariantPresent } = await upsertBalanceBucket(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.locationId,
@@ -1133,6 +1160,7 @@ export async function applyInventoryReceiveInTransaction(
       catalogVariantId: input.catalogVariantId,
       quantity: input.quantity,
       lotId: existingLotId,
+      createdLotEntity: null,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       movementEntity: existingMovement,
@@ -1160,6 +1188,7 @@ export async function applyInventoryReceiveInTransaction(
       catalogVariantId: input.catalogVariantId,
       quantity: input.quantity,
       lotId: resolvedLotId ?? null,
+      createdLotEntity: null,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       movementEntity: movement,
@@ -1177,6 +1206,7 @@ export async function applyInventoryReceiveInTransaction(
     catalogVariantId: input.catalogVariantId,
     quantity: input.quantity,
     lotId: resolvedLotId ?? null,
+    createdLotEntity,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     movementEntity: movement,
@@ -1192,6 +1222,7 @@ export async function emitInventoryReceiveSideEffects(
 ): Promise<void> {
   if (result.idempotentReplay) return
   await emitInventorySideEffects(ctx, {
+    ...(result.createdLotEntity ? { lots: [{ entity: result.createdLotEntity, action: 'created' }] } : {}),
     movements: [{ entity: result.movementEntity, action: 'created' }],
     balances: [{ entity: result.balanceEntity, action: result.balanceAction }],
   })
@@ -1240,7 +1271,7 @@ const receiveInventoryCommand: CommandHandler<InventoryReceiveInput, { movementI
           : null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-      cacheAliases: [WMS_INVENTORY_BALANCE_RESOURCE],
+      cacheAliases: [WMS_INVENTORY_BALANCE_RESOURCE, WMS_INVENTORY_LOT_RESOURCE],
     }),
 }
 

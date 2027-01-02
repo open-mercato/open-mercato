@@ -90,6 +90,7 @@ import {
   translateWarehouseNotFound,
   WMS_ASN_RESOURCE,
   WMS_INVENTORY_BALANCE_RESOURCE,
+  WMS_INVENTORY_LOT_RESOURCE,
   WMS_RECEIVING_LINE_RESOURCE,
 } from './shared'
 
@@ -2245,7 +2246,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       parentResourceId: result?.lineId ?? input?.lineId ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-      context: { cacheAliases: [WMS_INVENTORY_BALANCE_RESOURCE, WMS_RECEIVING_LINE_RESOURCE] },
+      context: { cacheAliases: [WMS_INVENTORY_BALANCE_RESOURCE, WMS_RECEIVING_LINE_RESOURCE, WMS_INVENTORY_LOT_RESOURCE] },
     }
   },
 }

@@ -15,6 +15,7 @@ import { E } from '#generated/entities.ids.generated'
 import {
   Asn,
   InventoryBalance,
+  InventoryLot,
   InventoryMovement,
   InventoryReservation,
   ProductInventoryProfile,
@@ -330,6 +331,26 @@ export const warehouseLocationCrudIndexer: CrudIndexerConfig<WarehouseLocation> 
   entityType: E.wms.warehouse_location,
 }
 
+// Lot list and Reserve dialog lookup (`GET /api/wms/lots?search=...`) run
+// through the hybrid query engine and `search_tokens`. Without this indexer,
+// lots created during stock receiving or via lot CRUD commands are missing
+// from `entity_indexes` and `search_tokens` until a full reindex (#15157).
+export const inventoryLotCrudIndexer: CrudIndexerConfig<InventoryLot> = {
+  entityType: E.wms.inventory_lot,
+}
+
+export const inventoryLotCrudEvents: CrudEventsConfig<InventoryLot> = {
+  module: 'wms',
+  entity: 'inventory_lot',
+  persistent: true,
+  buildPayload: (ctx) => ({
+    id: ctx.identifiers.id,
+    lotId: ctx.identifiers.id,
+    organizationId: ctx.identifiers.organizationId,
+    tenantId: ctx.identifiers.tenantId,
+  }),
+}
+
 export const inventoryBalanceCrudEvents: CrudEventsConfig<InventoryBalance> = {
   module: 'wms',
   entity: 'inventory_balance',
@@ -411,6 +432,7 @@ export const putawayTaskCrudEvents: CrudEventsConfig<PutawayTask> = {
 // Cache alias resource kinds used to extend command-level cache invalidation
 // when a single mutation impacts multiple list resources.
 export const WMS_INVENTORY_BALANCE_RESOURCE = 'wms.inventoryBalance'
+export const WMS_INVENTORY_LOT_RESOURCE = 'wms.inventoryLot'
 export const WMS_INVENTORY_RESERVATION_RESOURCE = 'wms.inventoryReservation'
 export const WMS_INVENTORY_MOVEMENT_RESOURCE = 'wms.inventoryMovement'
 export const WMS_ASN_RESOURCE = 'wms.asn'
