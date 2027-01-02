@@ -704,6 +704,7 @@ No other new dependencies. All other features built on existing TanStack React T
 | 2026-11-27 | Pinned-column edge shadows (first data column, actions column) are shown only while content is scrolled underneath them, matching Step 3.4. |
 | 2026-10-29 | #7996: Add approved narrow negated ILIKE support with scoped encrypted-token exclusion, resolved custom-field sources, preserved join/custom-storage OR groups, and disposable-PostgreSQL regression coverage. |
 | 2026-10-28 | #7996: Repair all-of compilation and JSONB staff role filters. |
+| 2026-12-25 | F6: pinned header cells (checkbox and first data column) sit above the column-resize grips (`z-20`), so grips of horizontally scrolled columns no longer paint over them. |
 | 2026-10-26 | #7831: Reject empty OR and unsupported QueryEngine field operators; preserve absent-filter semantics and document module/preset migration. |
 | 2026-04-03 | Initial skeleton with open questions |
 | 2026-04-03 | Full spec after Q&A — 4 phases, 8 features, UX designer notes incorporated |
