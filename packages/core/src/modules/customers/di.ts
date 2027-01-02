@@ -6,6 +6,7 @@ import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { relationOptionAccessKey, type RelationOptionAccess } from '@open-mercato/shared/lib/query/relationOptionAccess'
 import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { registerPrivacyEntitySubjectLink } from '@open-mercato/shared/modules/privacy'
@@ -26,6 +27,8 @@ import { createCustomerPersonEmailMatcher } from './lib/personEmailMatcher'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { CUSTOMER_INTERACTION_ENTITY_ID } from './lib/interactionCompatibility'
 import { createCustomerInteractionAccess } from './lib/interactionAccess'
+import { listGrantsForViewer, listSharedChannelIds } from './lib/conversationShares'
+import { buildEmailVisibilityQueryFilter } from './lib/visibilityFilter'
 import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
@@ -106,6 +109,24 @@ if (!hasEnabledModulesRegistry() || isModuleEnabled('messages')) registerOutboun
 
 const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
+const interactionRelationAccess: RelationOptionAccess = async ({ auth, container, tenantId, organizationId }) => {
+  const em = container.resolve<EntityManager>('em')
+  const viewerUserId = auth.isApiKey ? null : auth.sub
+  const scope = { tenantId, organizationId }
+  const [sharedConversations, sharedChannelIds] = await Promise.all([
+    listGrantsForViewer(em, scope, viewerUserId),
+    listSharedChannelIds(em, scope, viewerUserId),
+  ])
+  return {
+    filters: buildEmailVisibilityQueryFilter({
+      currentUserId: viewerUserId,
+      userFeatures: undefined,
+      sharedConversations,
+      sharedChannelIds,
+    }),
+  }
+}
+
 export function register(container: AppContainer) {
   registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
   if (!hasEnabledModulesRegistry() || isModuleEnabled('messages')) registerOutboundPolicy(crmOutreachOutboundPolicy)
@@ -118,6 +139,7 @@ export function register(container: AppContainer) {
     CustomerEntity: asValue(CustomerEntity),
     CustomerAddress: asValue(CustomerAddress),
     CustomerInteraction: asValue(CustomerInteraction),
+    [relationOptionAccessKey(CUSTOMER_INTERACTION_ENTITY_ID)]: asValue(interactionRelationAccess),
     inboundEmailContactLookup: asScopedService((container) =>
       createInboundEmailContactLookup(
         container.resolve<EntityManager>('em'),
