@@ -4,6 +4,7 @@ import type { AwilixContainer } from 'awilix'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import { getAuthFromCookies, getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { SELECTED_ORGANIZATION_COOKIE, parseSelectedOrganizationCookie } from '@open-mercato/shared/lib/scope/cookies'
 import type { QueryEngine, Where, Sort, Page, QueryCustomFieldSource, QueryJoinEdge, EncryptedSortRowCapWarning } from '@open-mercato/shared/lib/query/types'
 import { SortDir, readPreferredIdOrder, readPreferredSearchOrder } from '@open-mercato/shared/lib/query/types'
@@ -2404,11 +2405,18 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     let organizationIds: string[] | null = null
     const scopedTenantId = scope?.tenantId ?? rawAuth?.tenantId ?? null
     const scopedOrgId = scope ? (scope.selectedId ?? null) : (rawAuth?.orgId ?? null)
+    const preserveSuperAdminActorScope = Boolean(rawAuth && isSuperAdminAuth(rawAuth))
     const scopedAuth = rawAuth
       ? {
           ...rawAuth,
           tenantId: scopedTenantId ?? null,
           orgId: scopedOrgId ?? null,
+          ...(preserveSuperAdminActorScope && !('actorTenantId' in rawAuth) && scopedTenantId !== (rawAuth.tenantId ?? null)
+            ? { actorTenantId: rawAuth.tenantId ?? null }
+            : {}),
+          ...(preserveSuperAdminActorScope && !('actorOrgId' in rawAuth) && scopedOrgId !== (rawAuth.orgId ?? null)
+            ? { actorOrgId: rawAuth.orgId ?? null }
+            : {}),
         }
       : null
     const fallbackOrgId = scope ? scopedOrgId : (rawAuth?.orgId ?? null)

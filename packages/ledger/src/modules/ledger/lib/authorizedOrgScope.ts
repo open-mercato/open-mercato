@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import type { AwilixContainer } from 'awilix'
-import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import {
   ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
@@ -525,10 +525,9 @@ export async function resolveCrudWriteOrganizationScope(
     && !hasSelectedOrganizationCookie(ctx.request)
     && ctx.container
   ) {
-    const rawAuth = ctx.request ? ((await getAuthFromRequest(ctx.request).catch(() => null)) ?? ctx.auth) : ctx.auth
     const superAdminDefault = await resolveSuperAdminDefaultOrganizationScope(
       scope,
-      rawAuth,
+      ctx.auth,
       tenantId,
       ctx.container,
       ctx.request,

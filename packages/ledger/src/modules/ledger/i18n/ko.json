@@ -142,6 +142,7 @@
   "ledger.errors.organizationRequired": "조직 컨텍스트가 필요합니다",
   "ledger.errors.referenceTypeReserved": "referenceType 'journal_entry'는 역분개 전표를 위해 예약되어 있으며 직접 설정할 수 없습니다.",
   "ledger.errors.reversalDateBeforeOriginal": "역분개 날짜는 취소 대상 분개 날짜({{originalDate}})보다 이전일 수 없습니다.",
+  "ledger.errors.tenantRequired": "테넌트 컨텍스트가 필요합니다",
   "ledger.errors.unauthorized": "권한이 없습니다",
   "ledger.errors.unbalancedEntryRejectedAtCommit": "전표가 커밋 시점에 차대변 불균형으로 거부되었습니다. 애플리케이션 검증이 정상적으로 실행되었다면 발생해서는 안 되는 상황이니 이 문제를 신고해 주세요.",
   "ledger.fiscal_periods.create.title": "생성",

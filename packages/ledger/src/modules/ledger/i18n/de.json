@@ -142,6 +142,7 @@
   "ledger.errors.organizationRequired": "Organisationskontext ist erforderlich",
   "ledger.errors.referenceTypeReserved": "referenceType 'journal_entry' ist für Stornobuchungen reserviert und kann nicht direkt gesetzt werden.",
   "ledger.errors.reversalDateBeforeOriginal": "Das Stornodatum darf nicht vor dem Datum der stornierten Buchung ({{originalDate}}) liegen.",
+  "ledger.errors.tenantRequired": "Mandantenkontext ist erforderlich",
   "ledger.errors.unauthorized": "Nicht autorisiert",
   "ledger.errors.unbalancedEntryRejectedAtCommit": "Der Buchungssatz wurde beim Commit abgelehnt, da er nicht ausgeglichen ist. Dies sollte nicht vorkommen, wenn die Anwendungsvalidierung durchgelaufen ist — bitte melden Sie diesen Fehler.",
   "ledger.fiscal_periods.create.title": "Erstellen",

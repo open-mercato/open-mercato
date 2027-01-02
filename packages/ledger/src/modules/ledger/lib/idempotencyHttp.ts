@@ -4,7 +4,6 @@
 
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import {
@@ -122,10 +121,9 @@ export async function withIdempotencyKey(
     && isUnrestrictedAllOrganizationsScope(scope)
     && !hasSelectedOrganizationCookie(req)
   ) {
-    const rawAuth = (await getAuthFromRequest(req).catch(() => null)) ?? auth
     const superAdminDefault = await resolveSuperAdminDefaultOrganizationScope(
       scope,
-      rawAuth,
+      auth,
       tenantId,
       container,
       req,

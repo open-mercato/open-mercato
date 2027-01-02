@@ -38,6 +38,7 @@ let homeSelectionScope: TestScope | null
 let interceptorOrganizationId: string | null
 const scopeCalls: ScopeArgs[] = []
 const capturedCtx: CrudCtx[] = []
+const capturedAroundCreateCtx: CrudCtx[] = []
 const commandBus = { execute: jest.fn(async () => ({ result: { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }, logEntry: null })) }
 const mockEm = {
   findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
@@ -96,6 +97,12 @@ class Person {}
 const buildRoute = (orgField: 'organizationId' | null) => makeCrudRoute({
   metadata: { POST: { requireAuth: true } },
   orm: { entity: Person, idField: 'id', orgField, tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+  hooks: {
+    aroundCreate: async (_request, ctx, next) => {
+      capturedAroundCreateCtx.push(ctx)
+      return next()
+    },
+  },
   actions: {
     create: {
       commandId: 'example.person.create',
@@ -128,6 +135,7 @@ describe('CRUD create for a superadmin with no organization selection (#11834)',
   beforeEach(() => {
     scopeCalls.length = 0
     capturedCtx.length = 0
+    capturedAroundCreateCtx.length = 0
     homeSelectionScope = null
     interceptorOrganizationId = null
     commandBus.execute.mockClear()
@@ -234,5 +242,28 @@ describe('CRUD create for a superadmin with no organization selection (#11834)',
     expect(response.status).toBe(201)
     expect(scopeCalls).toEqual([{ selectedId: undefined }])
     expect(capturedCtx[0].selectedOrganizationId).toBe(otherOrgId)
+  })
+
+  it('preserves actorOrgId on scoped superadmin ctx.auth for aroundCreate when no organization is selected', async () => {
+    const response = await route.POST(createRequest())
+
+    expect(response.status).toBe(201)
+    expect(capturedAroundCreateCtx).toHaveLength(1)
+    expect(capturedAroundCreateCtx[0].selectedOrganizationId).toBeNull()
+    expect(capturedAroundCreateCtx[0].auth?.orgId).toBeNull()
+    expect(capturedAroundCreateCtx[0].auth?.actorOrgId).toBe(homeOrgId)
+    expect(capturedAroundCreateCtx[0].auth?.tenantId).toBe(tenantId)
+  })
+
+  it('does not attach actorOrgId or actorTenantId on scoped ctx.auth for non-superadmins', async () => {
+    currentAuth = { sub: 'user-2', tenantId, orgId: homeOrgId, isSuperAdmin: false }
+    currentScope = { selectedId: otherOrgId, filterIds: [otherOrgId], allowedIds: [otherOrgId], tenantId }
+
+    const response = await route.POST(createRequest(`om_selected_org=${otherOrgId}`))
+
+    expect(response.status).toBe(201)
+    expect(capturedAroundCreateCtx).toHaveLength(1)
+    expect(capturedAroundCreateCtx[0].auth).not.toHaveProperty('actorOrgId')
+    expect(capturedAroundCreateCtx[0].auth).not.toHaveProperty('actorTenantId')
   })
 })
