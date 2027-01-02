@@ -14,9 +14,16 @@ const mockRunRouteMutationGuards = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockResolveTranslations = jest.fn()
+const mockResolveOrganizationScopeForRequest = jest.fn()
+const mockIsSelectionRejectedByFeatureScope = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScopeForRequest(...args),
+  isSelectionRejectedByFeatureScope: (...args: unknown[]) => mockIsSelectionRejectedByFeatureScope(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -49,6 +56,10 @@ import {
 } from '../api/logo/[tenantId]/[variant]/route'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const OTHER_TENANT_ID = '99999999-9999-4999-8999-999999999999'
+const ORG_A_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const ORG_B_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const ORG_B_CHILD_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const PROFILE_ID = '22222222-2222-4222-8222-222222222222'
 const LIGHT_ASSET_ID = '33333333-3333-4333-8333-333333333333'
 const DARK_ASSET_ID = '44444444-4444-4444-8444-444444444444'
@@ -91,9 +102,16 @@ describe('branding_profiles API routes', () => {
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
       tenantId: TENANT_ID,
-      orgId: 'org-1',
+      orgId: ORG_A_ID,
       roles: ['admin'],
     })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: ORG_A_ID,
+      filterIds: [ORG_A_ID],
+      allowedIds: [ORG_A_ID],
+      tenantId: TENANT_ID,
+    })
+    mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
     mockRunRouteMutationGuards.mockResolvedValue({
       ok: true,
       runAfterSuccess: jest.fn(async () => {}),
@@ -461,6 +479,317 @@ describe('branding_profiles API routes', () => {
       await expect(res.json()).resolves.toEqual({ ok: true })
       expect(runAfterSuccess).toHaveBeenCalledWith(PROFILE_ID)
       expect(deserializeOperationMetadata(res.headers.get('x-om-operation'))?.undoToken).toBe('undo-token-2')
+    })
+  })
+
+  describe('profile route authorized organization scope enforcement (#14889)', () => {
+    const validPutBody = JSON.stringify({
+      productName: 'Acme',
+      primaryColor: '#0C71C6',
+      accentColor: null,
+      applyToLogin: true,
+      applyToPortal: true,
+    })
+
+    it('fails closed with 403 on missing or mismatched organizationScope.tenantId across GET, PUT, and DELETE', async () => {
+      const { container, commandExecute } = makeContainer()
+      mockCreateRequestContainer.mockResolvedValue(container)
+
+      for (const badTenantId of [null, OTHER_TENANT_ID]) {
+        mockResolveOrganizationScopeForRequest.mockResolvedValue({
+          selectedId: ORG_A_ID,
+          filterIds: [ORG_A_ID],
+          allowedIds: [ORG_A_ID],
+          tenantId: badTenantId,
+        })
+
+        const getRes = await getProfile(new Request('http://localhost/api/branding_profiles/profile'))
+        expect(getRes.status).toBe(403)
+        expect(getRes.headers.get('set-cookie')).toBeNull()
+
+        const putRes = await putProfile(
+          new Request('http://localhost/api/branding_profiles/profile', { method: 'PUT', body: validPutBody }),
+        )
+        expect(putRes.status).toBe(403)
+
+        const deleteRes = await deleteProfile(
+          new Request('http://localhost/api/branding_profiles/profile', { method: 'DELETE' }),
+        )
+        expect(deleteRes.status).toBe(403)
+      }
+
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+      expect(commandExecute).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 on explicitly empty allowedIds or filterIds across GET, PUT, and DELETE', async () => {
+      const { container, commandExecute } = makeContainer()
+      mockCreateRequestContainer.mockResolvedValue(container)
+
+      const emptyScopes = [
+        { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID },
+        { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID, selectionRejected: true },
+        { selectedId: null, filterIds: [], allowedIds: null, tenantId: TENANT_ID },
+      ]
+
+      for (const scope of emptyScopes) {
+        mockResolveOrganizationScopeForRequest.mockResolvedValue(scope)
+
+        const getRes = await getProfile(new Request('http://localhost/api/branding_profiles/profile'))
+        expect(getRes.status).toBe(403)
+        expect(getRes.headers.get('set-cookie')).toBeNull()
+
+        const putRes = await putProfile(
+          new Request('http://localhost/api/branding_profiles/profile', { method: 'PUT', body: validPutBody }),
+        )
+        expect(putRes.status).toBe(403)
+
+        const deleteRes = await deleteProfile(
+          new Request('http://localhost/api/branding_profiles/profile', { method: 'DELETE' }),
+        )
+        expect(deleteRes.status).toBe(403)
+      }
+
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+      expect(commandExecute).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 without expiring om_selected_org when selection is rejected by feature scope', async () => {
+      const { container, commandExecute } = makeContainer()
+      mockCreateRequestContainer.mockResolvedValue(container)
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [ORG_A_ID],
+        tenantId: TENANT_ID,
+        selectionRejected: true,
+      })
+      mockIsSelectionRejectedByFeatureScope.mockReturnValue(true)
+
+      const getRes = await getProfile(new Request('http://localhost/api/branding_profiles/profile'))
+      expect(getRes.status).toBe(403)
+      expect(getRes.headers.get('set-cookie')).toBeNull()
+
+      const putRes = await putProfile(
+        new Request('http://localhost/api/branding_profiles/profile', { method: 'PUT', body: validPutBody }),
+      )
+      expect(putRes.status).toBe(403)
+      expect(putRes.headers.get('set-cookie')).toBeNull()
+
+      const deleteRes = await deleteProfile(
+        new Request('http://localhost/api/branding_profiles/profile', { method: 'DELETE' }),
+      )
+      expect(deleteRes.status).toBe(403)
+      expect(deleteRes.headers.get('set-cookie')).toBeNull()
+
+      expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+      expect(commandExecute).not.toHaveBeenCalled()
+    })
+
+    it('returns 422 organization_selection_invalid on selectionRejected and expires om_selected_org on GET only', async () => {
+      const { container, commandExecute } = makeContainer()
+      mockCreateRequestContainer.mockResolvedValue(container)
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        selectedId: null,
+        filterIds: [ORG_A_ID],
+        allowedIds: [ORG_A_ID],
+        tenantId: TENANT_ID,
+        selectionRejected: true,
+      })
+      mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
+
+      const getRes = await getProfile(new Request('http://localhost/api/branding_profiles/profile'))
+      expect(getRes.status).toBe(422)
+      await expect(getRes.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+      expect(getRes.headers.get('set-cookie')).toContain('om_selected_org=;')
+      expect(getRes.headers.get('set-cookie')).toContain('Max-Age=0')
+
+      const putRes = await putProfile(
+        new Request('http://localhost/api/branding_profiles/profile', { method: 'PUT', body: validPutBody }),
+      )
+      expect(putRes.status).toBe(422)
+      await expect(putRes.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+      expect(putRes.headers.get('set-cookie')).toBeNull()
+
+      const deleteRes = await deleteProfile(
+        new Request('http://localhost/api/branding_profiles/profile', { method: 'DELETE' }),
+      )
+      expect(deleteRes.status).toBe(422)
+      await expect(deleteRes.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+      expect(deleteRes.headers.get('set-cookie')).toBeNull()
+
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+      expect(commandExecute).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 when selectedId is outside allowedIds or filterIds', async () => {
+      const { container, commandExecute } = makeContainer()
+      mockCreateRequestContainer.mockResolvedValue(container)
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        selectedId: ORG_B_ID,
+        filterIds: [ORG_A_ID],
+        allowedIds: [ORG_A_ID],
+        tenantId: TENANT_ID,
+      })
+
+      const getRes = await getProfile(new Request('http://localhost/api/branding_profiles/profile'))
+      expect(getRes.status).toBe(403)
+
+      const putRes = await putProfile(
+        new Request('http://localhost/api/branding_profiles/profile', { method: 'PUT', body: validPutBody }),
+      )
+      expect(putRes.status).toBe(403)
+
+      const deleteRes = await deleteProfile(
+        new Request('http://localhost/api/branding_profiles/profile', { method: 'DELETE' }),
+      )
+      expect(deleteRes.status).toBe(403)
+
+      expect(commandExecute).not.toHaveBeenCalled()
+    })
+
+    it('passes validated organizationScope and derived org IDs instead of raw auth.orgId to guards and commands', async () => {
+      const authorizedScope = {
+        selectedId: ORG_B_ID,
+        filterIds: [ORG_B_ID, ORG_B_CHILD_ID],
+        allowedIds: [ORG_B_ID, ORG_B_CHILD_ID],
+        tenantId: TENANT_ID,
+      }
+      mockGetAuthFromRequest.mockResolvedValue({
+        sub: 'user-1',
+        tenantId: TENANT_ID,
+        orgId: ORG_A_ID,
+        roles: ['admin'],
+      })
+      mockResolveOrganizationScopeForRequest.mockResolvedValue(authorizedScope)
+
+      const savedProfile = {
+        id: PROFILE_ID,
+        productName: 'Acme',
+        primaryColor: '#0C71C6',
+        accentColor: null,
+        logoLight: null,
+        logoDark: null,
+        applyToLogin: true,
+        applyToPortal: true,
+        style: { version: 1, light: {}, dark: {}, logo: null },
+        updatedAt: '2026-12-10T12:10:00.000Z',
+      }
+      const commandExecute = jest.fn()
+        .mockResolvedValueOnce({ result: { profile: savedProfile }, logEntry: null })
+        .mockResolvedValueOnce({ result: { ok: true, profileId: PROFILE_ID, tenantId: TENANT_ID }, logEntry: null })
+      const { container } = makeContainer({ commandExecute })
+      mockCreateRequestContainer.mockResolvedValue(container)
+      mockFindOneWithDecryption.mockResolvedValue(null)
+
+      const putRes = await putProfile(
+        new Request('http://localhost/api/branding_profiles/profile', { method: 'PUT', body: validPutBody }),
+      )
+      expect(putRes.status).toBe(200)
+      expect(mockRunRouteMutationGuards).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          auth: expect.objectContaining({
+            userId: 'user-1',
+            tenantId: TENANT_ID,
+            organizationId: ORG_B_ID,
+            organizationScope: authorizedScope,
+          }),
+        }),
+      )
+      expect(commandExecute).toHaveBeenNthCalledWith(
+        1,
+        'branding_profiles.profile.save',
+        expect.objectContaining({
+          ctx: expect.objectContaining({
+            tenantId: TENANT_ID,
+            organizationScope: authorizedScope,
+            selectedOrganizationId: ORG_B_ID,
+            organizationIds: [ORG_B_ID, ORG_B_CHILD_ID],
+          }),
+        }),
+      )
+
+      const deleteRes = await deleteProfile(
+        new Request('http://localhost/api/branding_profiles/profile', { method: 'DELETE' }),
+      )
+      expect(deleteRes.status).toBe(200)
+      expect(mockRunRouteMutationGuards).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          auth: expect.objectContaining({
+            userId: 'user-1',
+            tenantId: TENANT_ID,
+            organizationId: ORG_B_ID,
+            organizationScope: authorizedScope,
+          }),
+        }),
+      )
+      expect(commandExecute).toHaveBeenNthCalledWith(
+        2,
+        'branding_profiles.profile.reset',
+        expect.objectContaining({
+          ctx: expect.objectContaining({
+            tenantId: TENANT_ID,
+            organizationScope: authorizedScope,
+            selectedOrganizationId: ORG_B_ID,
+            organizationIds: [ORG_B_ID, ORG_B_CHILD_ID],
+          }),
+        }),
+      )
+    })
+
+    it('keeps organizationId and organizationIds null for unrestricted all-organizations scope without leaking auth.orgId', async () => {
+      const allOrgsScope = {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: TENANT_ID,
+      }
+      mockGetAuthFromRequest.mockResolvedValue({
+        sub: 'user-1',
+        tenantId: TENANT_ID,
+        orgId: ORG_A_ID,
+        roles: ['admin'],
+      })
+      mockResolveOrganizationScopeForRequest.mockResolvedValue(allOrgsScope)
+
+      const commandExecute = jest.fn(async () => ({
+        result: { ok: true, profileId: null, tenantId: TENANT_ID },
+        logEntry: null,
+      }))
+      const { container } = makeContainer({ commandExecute })
+      mockCreateRequestContainer.mockResolvedValue(container)
+      mockFindOneWithDecryption.mockResolvedValue(null)
+
+      const getRes = await getProfile(new Request('http://localhost/api/branding_profiles/profile'))
+      expect(getRes.status).toBe(200)
+
+      const deleteRes = await deleteProfile(
+        new Request('http://localhost/api/branding_profiles/profile', { method: 'DELETE' }),
+      )
+      expect(deleteRes.status).toBe(200)
+      expect(mockRunRouteMutationGuards).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auth: expect.objectContaining({
+            organizationId: null,
+            organizationScope: allOrgsScope,
+          }),
+        }),
+      )
+      expect(commandExecute).toHaveBeenCalledWith(
+        'branding_profiles.profile.reset',
+        expect.objectContaining({
+          ctx: expect.objectContaining({
+            organizationScope: allOrgsScope,
+            selectedOrganizationId: null,
+            organizationIds: null,
+          }),
+        }),
+      )
     })
   })
 
