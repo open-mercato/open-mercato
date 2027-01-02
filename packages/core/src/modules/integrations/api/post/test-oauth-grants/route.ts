@@ -3,17 +3,14 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
-import {
-  isExplicitlyEmptyOrganizationScope,
-  organizationScopeRequiredResponse,
-  resolveActiveOrganizationId,
-} from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   TEST_OAUTH_GRANT_INTEGRATION_ID,
   isTestOAuthGrantsEnabled,
@@ -243,9 +240,15 @@ export async function POST(req: Request): Promise<Response> {
 
   if (actsInAnotherTenant(auth)) return forbidden()
   const container = await createRequestContainer()
-  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  if (isExplicitlyEmptyOrganizationScope(organizationScope)) return forbidden()
-  const organizationId = resolveActiveOrganizationId(auth)
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, { status: error.status, headers: error.headers })
+    }
+    throw error
+  }
   if (!organizationId) return organizationScopeRequiredResponse()
   const rbacService = container.resolve<RbacFeatureChecker>('rbacService')
   const canManageCredentials = await rbacService.userHasAllFeatures(auth.sub, [CREDENTIALS_MANAGE_FEATURE], {
@@ -360,6 +363,11 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 409,
           description: 'connect: the grant service refused the Connect (code is the OAuth Connect Failure)',
+          schema: errorResponseSchema,
+        },
+        {
+          status: 422,
+          description: 'The selected organization is no longer available (code organization_selection_invalid)',
           schema: errorResponseSchema,
         },
       ],

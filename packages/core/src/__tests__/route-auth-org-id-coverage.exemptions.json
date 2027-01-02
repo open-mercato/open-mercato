@@ -27,7 +27,6 @@
   "packages/core/src/modules/entities/api/definitions.mutation-guard.ts": "Legacy entity definitions mutation guard helper outside #13899 scope.",
   "packages/core/src/modules/entities/api/definitions.restore.ts": "Legacy entity definition restore endpoint outside #13899 scope.",
   "packages/core/src/modules/entities/api/sidebar-entities.ts": "Legacy sidebar entities listing endpoint outside #13899 scope.",
-  "packages/core/src/modules/integrations/api/umes-read.ts": "Legacy integrations UMES read helper outside #13899 scope.",
   "packages/core/src/modules/messages/api/token/[token]/route.ts": "Tokenized message access route outside #13899 scope.",
   "packages/core/src/modules/notifications/api/settings/route.ts": "Legacy notification settings endpoint outside #13899 scope.",
   "packages/core/src/modules/perspectives/api/[tableId]/[perspectiveId]/route.ts": "Legacy user perspective endpoint outside #13899 scope.",

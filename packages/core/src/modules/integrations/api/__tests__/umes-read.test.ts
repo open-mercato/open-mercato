@@ -146,18 +146,19 @@ describe('integrations read-route UMES helpers', () => {
       },
     })
   })
-  it.each([
-    ['legacy caller without an organization override', undefined, 'org-home'],
-    ['caller with an explicitly authorized non-home organization', 'org-authorized', 'org-authorized'],
-  ])('preserves the scope for a %s', async (_label, organizationId, expectedOrganizationId) => {
+  it('propagates the explicitly authorized organization id instead of home auth.orgId to interceptors and enrichers', async () => {
     ;(runApiInterceptorsBefore as jest.Mock).mockResolvedValue({ ok: true, request: {}, metadataByInterceptor: {} })
     ;(runApiInterceptorsAfter as jest.Mock).mockResolvedValue({ ok: true, statusCode: 200, headers: {}, body: {} })
     ;(applyResponseEnrichers as jest.Mock).mockResolvedValue({ items: [], _meta: { enrichedBy: [] } })
+    ;(applyResponseEnricherToRecord as jest.Mock).mockResolvedValue({
+      record: { id: 'gateway_stripe' },
+      _meta: { enrichedBy: [] },
+    })
     const input = {
-      routePath: integrationApiRoutePaths.list,
-      request: new Request('http://localhost/api/integrations'),
-      auth: { tenantId: 'tenant-1', orgId: 'org-home', sub: 'user-1' },
-      ...(organizationId ? { organizationId } : {}),
+      routePath: integrationApiRoutePaths.detail,
+      request: new Request('http://localhost/api/integrations/gateway_stripe'),
+      auth: { tenantId: 'tenant-1', orgId: 'org-home', actorOrgId: 'org-actor', sub: 'user-1' },
+      organizationId: '  org-authorized  ',
       container: { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer,
     }
 
@@ -165,21 +166,101 @@ describe('integrations read-route UMES helpers', () => {
     await finalizeIntegrationsReadResponse({
       ...input,
       interceptorRequest: { method: 'GET', url: input.request.url, headers: {}, query: {} },
-      body: { items: [] },
-      enrich: { targetEntity: 'integrations.integration', listKeys: ['items'] },
+      body: { integration: { id: 'gateway_stripe' }, bundleIntegrations: [] },
+      enrich: {
+        targetEntity: 'integrations.integration',
+        recordKeys: ['integration'],
+        listKeys: ['bundleIntegrations'],
+      },
     })
 
     expect(runApiInterceptorsBefore).toHaveBeenLastCalledWith(expect.objectContaining({
-      context: expect.objectContaining({ organizationId: expectedOrganizationId }),
+      context: expect.objectContaining({ organizationId: 'org-authorized', tenantId: 'tenant-1' }),
     }))
     expect(runApiInterceptorsAfter).toHaveBeenLastCalledWith(expect.objectContaining({
-      context: expect.objectContaining({ organizationId: expectedOrganizationId }),
+      context: expect.objectContaining({ organizationId: 'org-authorized', tenantId: 'tenant-1' }),
     }))
+    expect(applyResponseEnricherToRecord).toHaveBeenLastCalledWith(
+      { id: 'gateway_stripe' },
+      'integrations.integration',
+      expect.objectContaining({ organizationId: 'org-authorized', tenantId: 'tenant-1' }),
+    )
     expect(applyResponseEnrichers).toHaveBeenLastCalledWith(
       [],
       'integrations.integration',
-      expect.objectContaining({ organizationId: expectedOrganizationId }),
+      expect.objectContaining({ organizationId: 'org-authorized', tenantId: 'tenant-1' }),
     )
   })
 
+  it.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['empty string', ''],
+    ['whitespace', '   '],
+  ])('fails closed when organizationId is %s without falling back to home auth.orgId', async (_label, badOrganizationId) => {
+    const resolve = jest.fn(() => ({}))
+    const baseInput = {
+      routePath: integrationApiRoutePaths.list,
+      request: new Request('http://localhost/api/integrations'),
+      auth: { tenantId: 'tenant-1', orgId: 'org-home', actorOrgId: 'org-actor', sub: 'user-1' },
+      organizationId: badOrganizationId as unknown as string,
+      container: { resolve } as unknown as AwilixContainer,
+    }
+
+    await expect(runIntegrationsReadBeforeInterceptors(baseInput)).rejects.toMatchObject({
+      status: 400,
+      body: { code: 'organization_scope_required' },
+    })
+
+    await expect(
+      finalizeIntegrationsReadResponse({
+        ...baseInput,
+        interceptorRequest: { method: 'GET', url: baseInput.request.url, headers: {}, query: {} },
+        body: { items: [] },
+        enrich: { targetEntity: 'integrations.integration', listKeys: ['items'] },
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      body: { code: 'organization_scope_required' },
+    })
+
+    expect(resolve).not.toHaveBeenCalled()
+    expect(runApiInterceptorsBefore).not.toHaveBeenCalled()
+    expect(runApiInterceptorsAfter).not.toHaveBeenCalled()
+    expect(applyResponseEnrichers).not.toHaveBeenCalled()
+    expect(applyResponseEnricherToRecord).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['null', null],
+    ['empty string', ''],
+    ['whitespace', '   '],
+  ])('fails closed with 401 when auth.tenantId is %s', async (_label, badTenantId) => {
+    const resolve = jest.fn(() => ({}))
+    const baseInput = {
+      routePath: integrationApiRoutePaths.list,
+      request: new Request('http://localhost/api/integrations'),
+      auth: { tenantId: badTenantId, orgId: 'org-home', sub: 'user-1' },
+      organizationId: 'org-authorized',
+      container: { resolve } as unknown as AwilixContainer,
+    }
+
+    await expect(runIntegrationsReadBeforeInterceptors(baseInput)).rejects.toMatchObject({
+      status: 401,
+    })
+
+    await expect(
+      finalizeIntegrationsReadResponse({
+        ...baseInput,
+        interceptorRequest: { method: 'GET', url: baseInput.request.url, headers: {}, query: {} },
+        body: { items: [] },
+      }),
+    ).rejects.toMatchObject({
+      status: 401,
+    })
+
+    expect(resolve).not.toHaveBeenCalled()
+    expect(runApiInterceptorsBefore).not.toHaveBeenCalled()
+    expect(runApiInterceptorsAfter).not.toHaveBeenCalled()
+  })
 })
