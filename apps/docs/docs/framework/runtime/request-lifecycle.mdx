@@ -77,7 +77,7 @@ The `503` transient-database response carries the same `requestId`/`x-request-id
 }
 ```
 
-The same id is echoed on an `x-request-id` response header, added to the `Unexpected CRUD error` server log line, and forwarded to the APM error funnel as `attributes.requestId` and `attributes.code` (plus `attributes.pgCode`, the raw SQLSTATE, when the error is a Postgres error). Grep the logs for that value to reach the full `message`/`stack` detail behind the flattened response.
+The same id is echoed on an `x-request-id` response header, added to the `Unexpected CRUD error` server log line, and forwarded to the APM error funnel as `attributes.requestId` and `attributes.code` (plus `attributes.pgCode`, the raw SQLSTATE, when the error is a Postgres error). Grep the logs for that value to reach the error behind the flattened response. For a PostgreSQL error the line has its code, table, column, constraint and stack frames, but not its text, which can repeat the values of the row.
 
 Callers may supply their own id with an inbound `x-request-id` request header, so a correlation id already assigned upstream (by a gateway or a client SDK) survives into the logs. Because the header is caller-controlled and lands in a log line, it is honored only when it matches `^[A-Za-z0-9._-]{1,128}$`; an empty, whitespace-only, over-long, or otherwise malformed value is discarded and a fresh UUID is generated instead.
 
