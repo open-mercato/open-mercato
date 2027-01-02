@@ -1545,7 +1545,11 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     modName === 'test' &&
     (cmdName === 'ephemeral:stop' ||
       (cmdName === 'ephemeral' && (rest.includes('--detach') || rest.includes('--json') || isHelpRequest(rest))))
-  const quietBanner = process.env.OM_CLI_QUIET === '1' || quietGeneration || quietEphemeralMachineOutput
+  // A `--json` command promises machine-readable stdout (`auth setup --json | jq`), so the CLI
+  // frame (banner, "Running", "Done in") must not be printed around the command's own output.
+  const jsonCommandOutput = rest.includes('--json')
+  const quietBanner =
+    process.env.OM_CLI_QUIET === '1' || quietGeneration || quietEphemeralMachineOutput || jsonCommandOutput
   const banner = '🧩 Open Mercato CLI'
   if (!quietBanner) {
     const header = [
@@ -1614,7 +1618,8 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   }
 
   const documentsDoctor = modName === 'documents' && cmdName === 'doctor'
-  const quietCommandWrapper = quietGeneration || quietEphemeralMachineOutput || documentsDoctor
+  const quietCommandWrapper =
+    quietGeneration || quietEphemeralMachineOutput || documentsDoctor || jsonCommandOutput
   if (!quietCommandWrapper) console.log('')
   const started = Date.now()
   const sensitiveOptions = getSensitiveModuleCliOptions(`${modName}:${cmdName}`)
