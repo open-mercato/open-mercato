@@ -242,7 +242,7 @@ export function resolveAuthorizedOrganizationIdsForSelected(
   if (effectiveIds.length === 0 || !effectiveIds.includes(selectedId)) {
     throw forbidden()
   }
-  return effectiveIds
+  return [selectedId]
 }
 
 export function assertExplicitBodyScopeMatches(
@@ -443,35 +443,28 @@ export function resolveAuthorizedMultiOrgScope(input: {
     }
     throw forbidden()
   }
-  const selectedId = normalizeScopeId(scope.selectedId)
+  const explicitAllCookie = isAllOrganizationsCookieSelected(request)
+  const selectedId = explicitAllCookie ? null : normalizeScopeId(scope.selectedId)
   const filterIds = normalizeScopeIds(scope.filterIds)
   const allowedIds = normalizeScopeIds(scope.allowedIds)
   if (selectedId) {
     if (!isOrganizationAllowedByScope(scope, selectedId)) {
       throw forbidden()
     }
-    const effectiveIds = filterIds !== null
-      ? (intersectOrganizationIds(filterIds, allowedIds) ?? [])
-      : [selectedId]
-    if (effectiveIds.length === 0) {
-      if (emptyScopeBehavior === 'empty') {
-        return {
-          tenantId,
-          selectedOrganizationId: null,
-          organizationIds: [],
-          scopedAuth: { ...auth, tenantId, orgId: null },
-          organizationScope: scope,
-          isEmpty: true,
-        }
-      }
-      throw forbidden()
+    const organizationIds = [selectedId]
+    const narrowedScope: OrganizationScope = {
+      ...scope,
+      tenantId,
+      selectedId,
+      filterIds: organizationIds,
+      allowedIds: organizationIds,
     }
     return {
       tenantId,
       selectedOrganizationId: selectedId,
-      organizationIds: effectiveIds,
+      organizationIds,
       scopedAuth: { ...auth, tenantId, orgId: selectedId },
-      organizationScope: scope,
+      organizationScope: narrowedScope,
       isEmpty: false,
     }
   }

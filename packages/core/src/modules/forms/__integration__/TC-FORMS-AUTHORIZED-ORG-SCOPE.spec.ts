@@ -5,6 +5,7 @@ import {
   getAuthToken,
   withCredentialIsolatedRequest,
 } from '@open-mercato/core/helpers/integration/api'
+import { login } from '@open-mercato/core/helpers/integration/auth'
 import {
   createOrganizationFixture,
   createRoleFixture,
@@ -619,6 +620,168 @@ test.describe('TC-FORMS-AUTHORIZED-ORG-SCOPE: fail-closed authorized org scope a
         (await readJsonSafe<{ submission?: { anonymizedAt?: string | null } }>(verifySubA))?.submission
           ?.anonymizedAt ?? null,
       ).toBeNull()
+    } finally {
+      for (const cleanup of cleanups.reverse()) {
+        await cleanup()
+      }
+    }
+  })
+
+  test('list-to-detail works cleanly with parent/child organizations under concrete selection and All organizations', async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000)
+
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const { tenantId } = getTokenContext(superadminToken)
+    expectId(tenantId, 'superadmin tenantId')
+
+    const stamp = randomUUID().slice(0, 8)
+    const cleanups: Array<() => Promise<void>> = []
+
+    try {
+      const parentOrgName = `QA Forms Parent ${stamp}`
+      const childOrgName = `QA Forms Child ${stamp}`
+      const parentOrgId = await createOrganizationFixture(request, superadminToken, {
+        tenantId,
+        name: parentOrgName,
+      })
+      cleanups.push(() => deleteOrganizationIfExists(request, superadminToken, parentOrgId))
+
+      const childOrgId = await createOrganizationFixture(request, superadminToken, {
+        tenantId,
+        name: childOrgName,
+        parentId: parentOrgId,
+      })
+      cleanups.push(() => deleteOrganizationIfExists(request, superadminToken, childOrgId))
+
+      const createMinimalForm = async (orgId: string, label: string) => {
+        const key = uniqueFormKey(`qa_nav_${label}`)
+        const name = `QA Nav ${label} ${stamp}`
+        const res = await apiRequestWithSelectedOrg(request, 'POST', '/api/forms', {
+          token: superadminToken,
+          selectedOrgId: orgId,
+          data: { key, name, defaultLocale: 'en', supportedLocales: ['en'] },
+        })
+        expect(res.status(), `create ${label} form`).toBe(201)
+        const id = expectId((await readJsonSafe<{ id?: string }>(res))?.id, `${label} form id`)
+        cleanups.push(async () => {
+          await apiRequestWithSelectedOrg(request, 'DELETE', `/api/forms/${id}`, {
+            token: superadminToken,
+            selectedOrgId: orgId,
+          }).catch(() => undefined)
+        })
+        return { id, key, name, organizationId: orgId }
+      }
+
+      const parentForm = await createMinimalForm(parentOrgId, 'Parent')
+      const childForm = await createMinimalForm(childOrgId, 'Child')
+
+      // 1. API: concrete parent selection lists ONLY parentForm (never childForm), and every listed form opens with 200.
+      const parentListRes = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/forms?pageSize=50&q=${encodeURIComponent(stamp)}`,
+        { token: superadminToken, selectedOrgId: parentOrgId },
+      )
+      expect(parentListRes.status()).toBe(200)
+      const parentListBody = await readJsonSafe<{
+        selectedOrganizationId?: string | null
+        items?: Array<{ id: string; organizationId?: string }>
+      }>(parentListRes)
+      expect(parentListBody?.selectedOrganizationId).toBe(parentOrgId)
+      expect(parentListBody?.items?.map((item) => item.id)).toContain(parentForm.id)
+      expect(parentListBody?.items?.map((item) => item.id)).not.toContain(childForm.id)
+      for (const item of parentListBody?.items ?? []) {
+        expect(item.organizationId).toBe(parentOrgId)
+        const openRes = await apiRequestWithSelectedOrg(request, 'GET', `/api/forms/${item.id}`, {
+          token: superadminToken,
+          selectedOrgId: parentOrgId,
+        })
+        expect(openRes.status(), `opening listed form ${item.id} in parent org`).toBe(200)
+      }
+
+      // Opening childForm while scoped to parentOrg fails closed with 404.
+      const childFromParentRes = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/forms/${childForm.id}`,
+        { token: superadminToken, selectedOrgId: parentOrgId },
+      )
+      expect(childFromParentRes.status()).toBe(404)
+
+      // 2. API: All organizations lists both parentForm and childForm with their owning organizationId,
+      // while direct single-org detail/write still require a concrete organization (400).
+      const allListRes = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/forms?pageSize=50&q=${encodeURIComponent(stamp)}`,
+        { token: superadminToken, selectedOrgId: ALL_ORGS },
+      )
+      expect(allListRes.status()).toBe(200)
+      const allListBody = await readJsonSafe<{
+        selectedOrganizationId?: string | null
+        items?: Array<{ id: string; organizationId?: string }>
+      }>(allListRes)
+      expect(allListBody?.selectedOrganizationId).toBeNull()
+      const listedParent = allListBody?.items?.find((item) => item.id === parentForm.id)
+      const listedChild = allListBody?.items?.find((item) => item.id === childForm.id)
+      expect(listedParent?.organizationId).toBe(parentOrgId)
+      expect(listedChild?.organizationId).toBe(childOrgId)
+
+      const unswitchedDetail = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/forms/${childForm.id}`,
+        { token: superadminToken, selectedOrgId: ALL_ORGS },
+      )
+      expect(unswitchedDetail.status()).toBe(400)
+      expect((await readJsonSafe<{ code?: string }>(unswitchedDetail))?.code).toBe('organization_scope_required')
+
+      // Switching to each listed item's organizationId opens the detail route with 200.
+      for (const item of [listedParent, listedChild]) {
+        const scopedOpen = await apiRequestWithSelectedOrg(request, 'GET', `/api/forms/${item!.id}`, {
+          token: superadminToken,
+          selectedOrgId: item!.organizationId!,
+        })
+        expect(scopedOpen.status(), `opening ${item!.id} in its owning org`).toBe(200)
+      }
+
+      // 3. UI: list-to-detail navigation with parent selected, then under All organizations.
+      await login(page, 'superadmin')
+      const baseOrigin = new URL(page.url()).origin
+
+      // Concrete parent selection in browser: only parentForm appears and opens cleanly.
+      await page.context().addCookies([
+        { name: 'om_selected_tenant', value: tenantId, url: baseOrigin, sameSite: 'Lax' },
+        { name: 'om_selected_org', value: parentOrgId, url: baseOrigin, sameSite: 'Lax' },
+      ])
+      await page.goto(`/backend/forms?search=${encodeURIComponent(stamp)}`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByRole('link', { name: parentForm.name })).toBeVisible({ timeout: 30_000 })
+      await expect(page.getByRole('link', { name: childForm.name })).toHaveCount(0)
+
+      await page.getByRole('link', { name: parentForm.name }).click()
+      await expect(page).toHaveURL(new RegExp(`/backend/forms/${parentForm.id}$`), { timeout: 30_000 })
+      await expect(page.getByRole('heading', { name: parentForm.name })).toBeVisible({ timeout: 30_000 })
+
+      // All organizations in browser: both parent and child forms appear with owning org labels,
+      // and clicking childForm switches organization scope and opens FormStudio cleanly.
+      await page.context().addCookies([
+        { name: 'om_selected_tenant', value: tenantId, url: baseOrigin, sameSite: 'Lax' },
+        { name: 'om_selected_org', value: ALL_ORGS, url: baseOrigin, sameSite: 'Lax' },
+      ])
+      await page.goto(`/backend/forms?search=${encodeURIComponent(stamp)}`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByRole('link', { name: parentForm.name })).toBeVisible({ timeout: 30_000 })
+      await expect(page.getByRole('link', { name: childForm.name })).toBeVisible({ timeout: 30_000 })
+      await expect(page.getByText(parentOrgName).first()).toBeVisible({ timeout: 30_000 })
+      await expect(page.getByText(childOrgName).first()).toBeVisible({ timeout: 30_000 })
+
+      await page.getByRole('link', { name: childForm.name }).click()
+      await expect(page).toHaveURL(new RegExp(`/backend/forms/${childForm.id}$`), { timeout: 30_000 })
+      await expect(page.getByRole('heading', { name: childForm.name })).toBeVisible({ timeout: 30_000 })
+      const cookiesAfterChildOpen = await page.context().cookies(baseOrigin)
+      expect(cookiesAfterChildOpen.find((cookie) => cookie.name === 'om_selected_org')?.value).toBe(childOrgId)
     } finally {
       for (const cleanup of cleanups.reverse()) {
         await cleanup()

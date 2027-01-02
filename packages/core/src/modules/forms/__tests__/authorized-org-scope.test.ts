@@ -295,6 +295,29 @@ describe('forms/lib/authorizedOrgScope unit helpers', () => {
         emptyScopeBehavior: 'forbid',
       }),
     ).toThrow(CrudHttpError)
+
+    // Concrete parent selection stays strictly limited to the selected organization (excludes descendants).
+    const concreteParent = resolveAuthorizedMultiOrgScope({
+      scope: { tenantId: TENANT_ID, selectedId: ORG_A, filterIds: [ORG_A, ORG_B], allowedIds: [ORG_A, ORG_B] },
+      auth,
+      translate,
+    })
+    expect(concreteParent.isEmpty).toBe(false)
+    expect(concreteParent.selectedOrganizationId).toBe(ORG_A)
+    expect(concreteParent.organizationIds).toEqual([ORG_A])
+    expect(concreteParent.organizationScope.filterIds).toEqual([ORG_A])
+    expect(concreteParent.organizationScope.allowedIds).toEqual([ORG_A])
+
+    // Explicit __all__ cookie forces multi-org mode (selectedOrganizationId: null) even if scope.selectedId fell back.
+    const explicitAll = resolveAuthorizedMultiOrgScope({
+      scope: { tenantId: TENANT_ID, selectedId: ORG_A, filterIds: [ORG_A, ORG_B], allowedIds: [ORG_A, ORG_B] },
+      auth,
+      request: new Request('http://localhost/api/forms', { headers: { Cookie: 'om_selected_org=__all__' } }),
+      translate,
+    })
+    expect(explicitAll.isEmpty).toBe(false)
+    expect(explicitAll.selectedOrganizationId).toBeNull()
+    expect(explicitAll.organizationIds).toEqual([ORG_A, ORG_B])
   })
 
   it('assertExplicitBodyScopeMatches rejects forged organizationId/tenantId and malformed values', () => {
@@ -368,8 +391,55 @@ describe('forms admin routes fail-closed org scope enforcement', () => {
     })
     const emptyRes = await listForms(new Request('http://localhost/api/forms'))
     expect(emptyRes.status).toBe(200)
-    await expect(emptyRes.json()).resolves.toEqual({ items: [], total: 0, page: 1, pageSize: 20, totalPages: 0 })
+    await expect(emptyRes.json()).resolves.toEqual({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 20,
+      totalPages: 0,
+      selectedOrganizationId: null,
+    })
     expect(mockEmFindAndCount).not.toHaveBeenCalled()
+
+    // Concrete parent selection limits GET /api/forms strictly to parent (no child leakage) and returns organizationId + selectedOrganizationId.
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: ORG_A,
+      filterIds: [ORG_A, ORG_B],
+      allowedIds: [ORG_A, ORG_B],
+    })
+    const now = new Date('2026-01-02T00:00:00.000Z')
+    mockEmFindAndCount.mockResolvedValueOnce([
+      [
+        {
+          id: FORM_ID,
+          organizationId: ORG_A,
+          key: 'parent_form',
+          name: 'Parent Form',
+          description: null,
+          status: 'draft',
+          defaultLocale: 'en',
+          supportedLocales: ['en'],
+          currentPublishedVersionId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      1,
+    ])
+    const parentRes = await listForms(
+      new Request('http://localhost/api/forms', { headers: { Cookie: `om_selected_org=${ORG_A}` } }),
+    )
+    expect(parentRes.status).toBe(200)
+    expect(mockEmFindAndCount).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: { $in: [ORG_A] } }),
+      expect.anything(),
+    )
+    await expect(parentRes.json()).resolves.toMatchObject({
+      selectedOrganizationId: ORG_A,
+      items: [{ id: FORM_ID, organizationId: ORG_A, key: 'parent_form' }],
+    })
 
     mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
       tenantId: TENANT_ID,
@@ -386,6 +456,9 @@ describe('forms admin routes fail-closed org scope enforcement', () => {
       expect.objectContaining({ tenantId: TENANT_ID, organizationId: { $in: [ORG_B] } }),
       expect.anything(),
     )
+    await expect(restrictedAllRes.json()).resolves.toMatchObject({
+      selectedOrganizationId: null,
+    })
 
     mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
       tenantId: TENANT_ID,

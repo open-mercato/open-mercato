@@ -8,6 +8,7 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 type FormDetail = {
@@ -46,6 +47,7 @@ const statusVariant: Record<'draft' | 'published' | 'archived', 'warning' | 'suc
 export default function FormHistoryPage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const locale = useLocale()
+  const scopeVersion = useOrganizationScopeVersion()
   const formId = params?.id ?? ''
 
   const [form, setForm] = React.useState<FormDetail | null>(null)
@@ -61,10 +63,18 @@ export default function FormHistoryPage({ params }: { params?: { id?: string } }
     let cancelled = false
     async function load() {
       setIsLoading(true)
+      setError(null)
       const call = await apiCall<FormDetail>(`/api/forms/${encodeURIComponent(formId)}`)
       if (!call.ok || !call.result) {
         if (!cancelled) {
-          setError(call.status === 404 ? 'forms.errors.form_not_found' : 'forms.errors.internal')
+          const errBody = call.result as { code?: string; error?: string } | null | undefined
+          if (call.status === 404) {
+            setError('forms.errors.form_not_found')
+          } else if (errBody?.code === 'organization_scope_required') {
+            setError('forms.errors.organization_required')
+          } else {
+            setError('forms.errors.internal')
+          }
         }
       } else if (!cancelled) {
         setForm(call.result)
@@ -75,7 +85,7 @@ export default function FormHistoryPage({ params }: { params?: { id?: string } }
     }
     void load()
     return () => { cancelled = true }
-  }, [formId])
+  }, [formId, scopeVersion])
 
   React.useEffect(() => {
     if (!formId || !baseId || !againstId || baseId === againstId) {

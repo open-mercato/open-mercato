@@ -33,6 +33,7 @@ export const metadata = {
 
 const listItemSchema = z.object({
   id: z.string().uuid(),
+  organizationId: z.string().uuid(),
   key: z.string(),
   name: z.string(),
   description: z.string().nullable(),
@@ -52,6 +53,7 @@ const listResponseSchema = z.object({
   page: z.number().int(),
   pageSize: z.number().int(),
   totalPages: z.number().int(),
+  selectedOrganizationId: z.string().uuid().nullable(),
 })
 
 const createResponseSchema = z.object({
@@ -76,7 +78,7 @@ export async function GET(req: Request) {
     const { container, resolved } = await buildFormsMultiOrgRouteContext(req, {
       emptyScopeBehavior: 'empty',
     })
-    const { tenantId, organizationIds, isEmpty } = resolved
+    const { tenantId, selectedOrganizationId, organizationIds, isEmpty } = resolved
     const url = new URL(req.url)
     const queryRaw: Record<string, unknown> = {}
     const statusParam = url.searchParams.get('status')
@@ -99,6 +101,7 @@ export async function GET(req: Request) {
         page,
         pageSize,
         totalPages: 0,
+        selectedOrganizationId,
       })
     }
 
@@ -156,6 +159,7 @@ export async function GET(req: Request) {
 
     const items = forms.map((form) => ({
       id: form.id,
+      organizationId: form.organizationId,
       key: form.key,
       name: form.name,
       description: form.description ?? null,
@@ -175,6 +179,7 @@ export async function GET(req: Request) {
       page,
       pageSize,
       totalPages: Math.ceil(total / pageSize),
+      selectedOrganizationId,
     })
   } catch (error) {
     return handleRouteError('forms.GET', error)

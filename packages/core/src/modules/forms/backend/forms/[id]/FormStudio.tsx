@@ -39,6 +39,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -336,6 +337,7 @@ export function FormStudio({ formId }: { formId: string }) {
   const { runMutation } = useGuardedMutation({ contextId: 'forms.form.studio' })
   const runMutationRef = React.useRef(runMutation)
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
 
   const [form, setForm] = React.useState<FormDetail | null>(null)
   const [draftVersionId, setDraftVersionId] = React.useState<string | null>(null)
@@ -445,7 +447,14 @@ export function FormStudio({ formId }: { formId: string }) {
     setLoadError(null)
     const formCall = await apiCall<FormDetail>(`/api/forms/${encodeURIComponent(formId)}`)
     if (!formCall.ok || !formCall.result) {
-      setLoadError(formCall.status === 404 ? 'forms.errors.form_not_found' : 'forms.errors.internal')
+      const errBody = formCall.result as { code?: string; error?: string } | null | undefined
+      if (formCall.status === 404) {
+        setLoadError('forms.errors.form_not_found')
+      } else if (errBody?.code === 'organization_scope_required') {
+        setLoadError('forms.errors.organization_required')
+      } else {
+        setLoadError('forms.errors.internal')
+      }
       setIsLoading(false)
       return
     }
@@ -498,7 +507,7 @@ export function FormStudio({ formId }: { formId: string }) {
 
   React.useEffect(() => {
     void reload()
-  }, [reload])
+  }, [reload, scopeVersion])
 
   const persistDraftRaw = React.useCallback(async (next: FormSchema) => {
     if (!draftVersionId) return
