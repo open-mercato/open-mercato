@@ -336,4 +336,116 @@ describe('/api/sales/document-history authorized organization scope', () => {
     expect(mockActionLogService.list).not.toHaveBeenCalled()
     expect(findWithDecryption).not.toHaveBeenCalled()
   })
+
+  it('allows superadmin under __all__ without imposing an organization filter', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+      isSuperAdmin: true,
+    })
+    jest.mocked(resolveFeatureCheckContext).mockResolvedValue({
+      organizationId: null,
+      allowedOrganizationIds: null,
+      scope: {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: TENANT_ID,
+      },
+    })
+    jest.mocked(findOneWithDecryption).mockResolvedValue({
+      id: DOCUMENT_ID,
+      organizationId: OTHER_ORG_ID,
+    } as never)
+
+    const response = await GET(makeRequest('order', 'om_selected_org=__all__'))
+
+    expect(response.status).toBe(200)
+    expect(mockActionLogService.list).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: TENANT_ID,
+      organizationId: undefined,
+    }))
+    const noteFilter = jest.mocked(findWithDecryption).mock.calls[0]?.[2]
+    expect(noteFilter).not.toHaveProperty('organizationId')
+  })
+
+  it('verifies child-organization feature access when reading a descendant document under a selected parent org', async () => {
+    const childOrgId = '77777777-7777-4777-8777-777777777777'
+    jest.mocked(resolveFeatureCheckContext).mockResolvedValue({
+      organizationId: AUTHORIZED_ORG_ID,
+      allowedOrganizationIds: [AUTHORIZED_ORG_ID, childOrgId],
+      scope: {
+        selectedId: AUTHORIZED_ORG_ID,
+        filterIds: [AUTHORIZED_ORG_ID, childOrgId],
+        allowedIds: [AUTHORIZED_ORG_ID, childOrgId],
+        tenantId: TENANT_ID,
+      },
+    })
+    jest.mocked(findOneWithDecryption).mockResolvedValue({
+      id: DOCUMENT_ID,
+      organizationId: childOrgId,
+    } as never)
+
+    const response = await GET(makeRequest('order', `om_selected_org=${AUTHORIZED_ORG_ID}`))
+
+    expect(response.status).toBe(200)
+    expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith(USER_ID, ['sales.orders.view'], {
+      tenantId: TENANT_ID,
+      organizationId: AUTHORIZED_ORG_ID,
+    })
+    expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith(USER_ID, ['sales.orders.view'], {
+      tenantId: TENANT_ID,
+      organizationId: childOrgId,
+    })
+    expect(mockActionLogService.list).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: TENANT_ID,
+      organizationId: childOrgId,
+    }))
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      expect.anything(),
+      expect.objectContaining({
+        tenantId: TENANT_ID,
+        organizationId: childOrgId,
+      }),
+      expect.anything(),
+      { tenantId: TENANT_ID, organizationId: childOrgId },
+    )
+  })
+
+  it('scopes SalesNote reads to the document organization for unrestricted non-superadmin under __all__', async () => {
+    jest.mocked(resolveFeatureCheckContext).mockResolvedValue({
+      organizationId: null,
+      allowedOrganizationIds: null,
+      scope: {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: TENANT_ID,
+      },
+    })
+    jest.mocked(findOneWithDecryption).mockResolvedValue({
+      id: DOCUMENT_ID,
+      organizationId: OTHER_ORG_ID,
+    } as never)
+
+    const response = await GET(makeRequest('quote', 'om_selected_org=__all__'))
+
+    expect(response.status).toBe(200)
+    expect(mockActionLogService.list).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: TENANT_ID,
+      organizationId: OTHER_ORG_ID,
+    }))
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      expect.anything(),
+      expect.objectContaining({
+        tenantId: TENANT_ID,
+        organizationId: OTHER_ORG_ID,
+      }),
+      expect.anything(),
+      { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
+    )
+  })
 })

@@ -182,7 +182,7 @@ export async function GET(req: Request) {
           contextType: query.kind,
           contextId: query.id,
           tenantId: resolved.tenantId,
-          ...(visibleOrganizationIds ? { organizationId: document.organizationId } : {}),
+          ...(actionLogOrganizationId ? { organizationId: actionLogOrganizationId } : {}),
           deletedAt: null,
         },
         { orderBy: { createdAt: 'DESC' } },
@@ -277,7 +277,7 @@ export const openApi: OpenApiRouteDoc = {
       query: querySchema,
       responses: [
         { status: 200, description: 'History entries', schema: documentHistoryResponseSchema },
-        { status: 400, description: 'Invalid query', schema: z.object({ error: z.string() }) },
+        { status: 400, description: 'Invalid query or missing organization scope', schema: z.object({ error: z.string(), code: z.string().optional() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Document not found', schema: z.object({ error: z.string() }) },

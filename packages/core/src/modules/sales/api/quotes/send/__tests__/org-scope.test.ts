@@ -321,10 +321,70 @@ describe('/api/sales/quotes/send authorized organization scope', () => {
         userId: USER_ID,
       },
     }))
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      SalesQuote,
+      { id: QUOTE_ID, tenantId: TENANT_ID, deletedAt: null },
+      {},
+      { tenantId: TENANT_ID, organizationId: SELECTED_ORG_ID },
+    )
     expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({
       tenantId: TENANT_ID,
       organizationId: SELECTED_ORG_ID,
     }))
+  })
+
+  it('denies superadmin cross-tenant default fallback when actorTenantId differs from target tenantId without cookie', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: FOREIGN_TENANT_ID,
+      actorTenantId: TENANT_ID,
+      orgId: null,
+      actorOrgId: HOME_ORG_ID,
+      isSuperAdmin: true,
+    } as never)
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: FOREIGN_TENANT_ID,
+    })
+
+    const response = await POST(makePostRequest())
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('allows __all__ cookie only when x-om-effective-organization matches a bound selectedId', async () => {
+    const quote = makeQuote(SELECTED_ORG_ID)
+    jest.mocked(findOneWithDecryption).mockResolvedValue(quote as never)
+
+    const validHeaderReq = new Request('http://localhost/api/sales/quotes/send', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: 'om_selected_org=__all__',
+        'x-om-effective-organization': SELECTED_ORG_ID,
+      },
+      body: JSON.stringify({ quoteId: QUOTE_ID, validForDays: 14 }),
+    })
+    const validRes = await POST(validHeaderReq)
+    expect(validRes.status).toBe(200)
+
+    const spoofedHeaderReq = new Request('http://localhost/api/sales/quotes/send', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: 'om_selected_org=__all__',
+        'x-om-effective-organization': OTHER_ORG_ID,
+      },
+      body: JSON.stringify({ quoteId: QUOTE_ID, validForDays: 14 }),
+    })
+    const spoofedRes = await POST(spoofedHeaderReq)
+    expect(spoofedRes.status).toBe(400)
+    await expect(spoofedRes.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
   })
 
   it('allows superadmin without cookie to fall back to validated home organization', async () => {

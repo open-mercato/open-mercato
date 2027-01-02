@@ -12,6 +12,7 @@ import {
   isAllOrganizationsSelection,
   parseSelectedOrganizationCookie,
 } from '@open-mercato/shared/lib/scope/cookies'
+import { parseEffectiveOrganizationHeader } from '@open-mercato/shared/lib/access/effectiveOrganization'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import {
@@ -367,11 +368,12 @@ export async function resolveAuthorizedSingleOrgScope(input: {
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
-  if (isAllOrganizationsCookieSelected(request)) {
+  const effectiveHeaderOrgId = parseEffectiveOrganizationHeader(request?.headers)
+  const selectedId = normalizeScopeId(scope.selectedId)
+  if (isAllOrganizationsCookieSelected(request) && (!effectiveHeaderOrgId || selectedId !== effectiveHeaderOrgId)) {
     throw organizationScopeRequiredError(translate, messages)
   }
 
-  const selectedId = normalizeScopeId(scope.selectedId)
   if (selectedId) {
     if (!isOrganizationAllowedByScope(scope, selectedId)) {
       throw forbidden()

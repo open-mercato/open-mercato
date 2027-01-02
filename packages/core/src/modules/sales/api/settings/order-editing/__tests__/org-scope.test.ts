@@ -320,6 +320,33 @@ describe('/api/sales/settings/order-editing authorized organization scope', () =
     )
   })
 
+  it('denies superadmin cross-tenant default fallback when actorTenantId differs from target tenantId without cookie', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: FOREIGN_TENANT_ID,
+      actorTenantId: TENANT_ID,
+      orgId: null,
+      actorOrgId: HOME_ORG_ID,
+      isSuperAdmin: true,
+    } as never)
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: FOREIGN_TENANT_ID,
+    })
+
+    const getRes = await GET(makeGetRequest())
+    const putRes = await PUT(makePutRequest())
+
+    expect(getRes.status).toBe(400)
+    await expect(getRes.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+    expect(putRes.status).toBe(400)
+    await expect(putRes.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+    expect(loadSalesSettings).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
   it('allows superadmin without cookie to fall back to validated home organization', async () => {
     jest.mocked(getAuthFromRequest).mockResolvedValue({
       sub: USER_ID,

@@ -321,7 +321,13 @@ export async function POST(req: Request) {
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const tenantScope = { tenantId: resolved.tenantId, organizationId: resolved.organizationId }
-    const initialQuote = await findOneWithDecryption(em, SalesQuote, { id: input.quoteId, deletedAt: null }, {}, tenantScope)
+    const initialQuote = await findOneWithDecryption(
+      em,
+      SalesQuote,
+      { id: input.quoteId, tenantId: resolved.tenantId, deletedAt: null },
+      {},
+      tenantScope,
+    )
     if (!initialQuote) {
       throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
     }
@@ -554,15 +560,18 @@ export const openApi: OpenApiRouteDoc = {
       },
       responses: [
         { status: 200, description: 'Email queued', schema: z.object({ ok: z.literal(true) }) },
-        { status: 400, description: 'Invalid send request or email delivery failed after saving the quote', schema: z.object({ error: z.string(), quoteSent: z.literal(true).optional() }) },
+        { status: 400, description: 'Invalid send request, missing organization scope, or email delivery failed after saving the quote', schema: z.object({ error: z.string(), code: z.string().optional(), quoteSent: z.literal(true).optional() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Not found', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'Conflict detected', schema: z.object({ error: z.string(), code: z.string().optional() }) },
         {
           status: 422,
-          description: 'Recurring quote has no lines or its start date has passed',
-          schema: recurringQuoteConversionErrorSchema,
+          description: 'Selected organization is no longer available, or recurring quote has no lines / start date has passed',
+          schema: z.union([
+            recurringQuoteConversionErrorSchema,
+            z.object({ error: z.string(), code: z.literal('organization_selection_invalid') }),
+          ]),
         },
         { status: 423, description: 'Record locked', schema: z.object({ error: z.string(), code: z.string().optional() }) },
         { status: 429, description: 'External email budget exhausted', schema: z.object({ error: z.string() }) },
