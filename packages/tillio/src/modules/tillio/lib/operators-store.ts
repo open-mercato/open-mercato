@@ -1,4 +1,4 @@
-import { scryptSync } from 'node:crypto'
+import { scrypt, scryptSync } from 'node:crypto'
 import { z } from 'zod'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 
@@ -41,6 +41,16 @@ export type TillioCredentialsService = {
 export function computeEnvFingerprint(env: { tenantSystemId: string; apiUrl: string; apiKey: string }): string {
   const material = `${env.tenantSystemId}\n${env.apiUrl}\n${env.apiKey}`
   return scryptSync(material, 'open-mercato:tillio:environment-fingerprint:v1', 32).toString('hex')
+}
+
+export async function computeEnvFingerprintAsync(env: { tenantSystemId: string; apiUrl: string; apiKey: string }): Promise<string> {
+  const material = `${env.tenantSystemId}\n${env.apiUrl}\n${env.apiKey}`
+  return new Promise((resolve, reject) => {
+    scrypt(material, 'open-mercato:tillio:environment-fingerprint:v1', 32, (error, derivedKey) => {
+      if (error) reject(error)
+      else resolve(derivedKey.toString('hex'))
+    })
+  })
 }
 
 export function resolveAppHost(appUrl: string): string {

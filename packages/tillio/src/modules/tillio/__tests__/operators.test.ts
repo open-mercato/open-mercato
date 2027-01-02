@@ -1,7 +1,7 @@
 import { createTillioClient } from '../lib/client'
 import { TillioApiError } from '../lib/errors'
 import { TILLIO_INTEGRATION_ID } from '../integration'
-import { TILLIO_OPERATORS_INTEGRATION_ID, type TillioCredentialsService } from '../lib/operators-store'
+import { computeEnvFingerprint, TILLIO_OPERATORS_INTEGRATION_ID, type TillioCredentialsService } from '../lib/operators-store'
 import {
   attachOperator,
   classifyTillioError,
@@ -28,6 +28,7 @@ const appUrl = 'https://app.example.com'
 // lock itself needs a database and is exercised where the route wires it.
 const passThroughLock = <T>(run: () => Promise<T>): Promise<T> => run()
 const readyEnv = { apiUrl: 'https://a.example.com', apiKey: 'k', tenantSystemId: 'OM-x' }
+const readyFingerprint = computeEnvFingerprint(readyEnv)
 
 function fakeStore(initial: Record<string, Record<string, unknown> | null> = {}): {
   service: TillioCredentialsService
@@ -158,7 +159,7 @@ describe('detachOperator', () => {
     const { service, store } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
       [TILLIO_OPERATORS_INTEGRATION_ID]: {
-        operators: [{ id: 'ringostat-1', plugin: 'Ringostat', config: { key: 'x' }, token: 'tok-1', tenantDomain: 'app.example.com/OM-x-ringostat-1', envFingerprint: 'fp' }],
+        operators: [{ id: 'ringostat-1', plugin: 'Ringostat', config: { key: 'x' }, token: 'tok-1', tenantDomain: 'app.example.com/OM-x-ringostat-1', envFingerprint: readyFingerprint }],
         defaultOperatorId: 'ringostat-1',
       },
     })
@@ -191,7 +192,7 @@ describe('detachOperator', () => {
     const { service, store } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
       [TILLIO_OPERATORS_INTEGRATION_ID]: {
-        operators: [{ id: 'ringostat-1', plugin: 'Ringostat', config: { key: 'x' }, token: 'tok-1', tenantDomain: 'd', envFingerprint: 'fp' }],
+        operators: [{ id: 'ringostat-1', plugin: 'Ringostat', config: { key: 'x' }, token: 'tok-1', tenantDomain: 'd', envFingerprint: readyFingerprint }],
         defaultOperatorId: 'ringostat-1',
       },
     })
@@ -211,7 +212,7 @@ describe('detachOperator', () => {
     const client = mockClient()
     const { service, store } = fakeStore({
       [TILLIO_OPERATORS_INTEGRATION_ID]: {
-        operators: [{ id: 'ringostat-1', plugin: 'Ringostat', config: { key: 'x' }, token: 'tok-1', tenantDomain: 'd', envFingerprint: 'fp' }],
+        operators: [{ id: 'ringostat-1', plugin: 'Ringostat', config: { key: 'x' }, token: 'tok-1', tenantDomain: 'd', envFingerprint: readyFingerprint }],
         defaultOperatorId: 'ringostat-1',
       },
     })
@@ -224,12 +225,47 @@ describe('detachOperator', () => {
     expect(saved.operators).toHaveLength(1)
   })
 
+  it('does not send the token to a different environment than the one that minted it', async () => {
+    const client = mockClient()
+    const { service, store } = fakeStore({
+      [TILLIO_INTEGRATION_ID]: { ...readyEnv, apiUrl: 'https://b.example.com' },
+      [TILLIO_OPERATORS_INTEGRATION_ID]: {
+        operators: [{ id: 'ringostat-1', plugin: 'Ringostat', config: { key: 'x' }, token: 'tok-1', tenantDomain: 'd', envFingerprint: readyFingerprint }],
+        defaultOperatorId: 'ringostat-1',
+      },
+    })
+
+    await expect(detachOperator({ credentialsService: service, scope }, 'ringostat-1'))
+      .rejects.toMatchObject({ name: 'TillioRevocationFailedError', environmentMissing: false, environmentChanged: true })
+
+    expect(client.deleteConfig).not.toHaveBeenCalled()
+    const saved = store[TILLIO_OPERATORS_INTEGRATION_ID] as { operators: unknown[] }
+    expect(saved.operators).toHaveLength(1)
+  })
+
+  it('removes an operator from a changed environment on a forced detach without claiming revocation', async () => {
+    const client = mockClient()
+    const { service, store } = fakeStore({
+      [TILLIO_INTEGRATION_ID]: { ...readyEnv, apiUrl: 'https://b.example.com' },
+      [TILLIO_OPERATORS_INTEGRATION_ID]: {
+        operators: [{ id: 'ringostat-1', plugin: 'Ringostat', config: { key: 'x' }, token: 'tok-1', tenantDomain: 'd', envFingerprint: readyFingerprint }],
+        defaultOperatorId: 'ringostat-1',
+      },
+    })
+
+    const result = await detachOperator({ credentialsService: service, scope }, 'ringostat-1', { force: true })
+
+    expect(result).toEqual({ ok: true, detached: true, revoked: false })
+    expect(client.deleteConfig).not.toHaveBeenCalled()
+    expect(store[TILLIO_OPERATORS_INTEGRATION_ID]).toEqual({ operators: [], defaultOperatorId: null })
+  })
+
   it('removes the operator on a forced detach and reports the token was not revoked', async () => {
     mockClient({ deleteConfig: jest.fn().mockRejectedValue(new TillioApiError('nope', 422, 'invalid')) })
     const { service, store } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
       [TILLIO_OPERATORS_INTEGRATION_ID]: {
-        operators: [{ id: 'ringostat-1', plugin: 'Ringostat', config: { key: 'x' }, token: 'tok-1', tenantDomain: 'd', envFingerprint: 'fp' }],
+        operators: [{ id: 'ringostat-1', plugin: 'Ringostat', config: { key: 'x' }, token: 'tok-1', tenantDomain: 'd', envFingerprint: readyFingerprint }],
         defaultOperatorId: 'ringostat-1',
       },
     })
@@ -242,29 +278,28 @@ describe('detachOperator', () => {
   })
 
   function attachedOperator(token: string, id = 'ringostat-1') {
-    return { id, plugin: 'Ringostat', config: { key: 'x' }, token, tenantDomain: 'd', envFingerprint: 'fp' }
+    return { id, plugin: 'Ringostat', config: { key: 'x' }, token, tenantDomain: 'd', envFingerprint: readyFingerprint }
   }
 
   function gatedDeleteConfig(firstError?: Error) {
     let release: () => void = () => {}
     const gate = new Promise<void>((resolve) => { release = resolve })
+    let signalStarted: () => void = () => {}
+    const started = new Promise<void>((resolve) => { signalStarted = resolve })
     let calls = 0
     const deleteConfig = jest.fn(async () => {
+      signalStarted()
       calls += 1
       if (calls === 1) {
         await gate
         if (firstError) throw firstError
       }
     })
-    return { deleteConfig, release: () => release() }
-  }
-
-  function flushPending(): Promise<void> {
-    return new Promise((resolve) => setImmediate(resolve))
+    return { deleteConfig, release: () => release(), started }
   }
 
   it('acknowledges a completed concurrent detach when the later revocation fails', async () => {
-    const { deleteConfig, release } = gatedDeleteConfig(new TillioApiError('nope', 422, 'invalid'))
+    const { deleteConfig, release, started } = gatedDeleteConfig(new TillioApiError('nope', 422, 'invalid'))
     mockClient({ deleteConfig })
     const { service, store } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
@@ -272,7 +307,7 @@ describe('detachOperator', () => {
     })
 
     const slowDetach = detachOperator({ credentialsService: service, scope }, 'ringostat-1')
-    await flushPending()
+    await started
     expect(deleteConfig).toHaveBeenCalledTimes(1)
     await expect(detachOperator({ credentialsService: service, scope }, 'ringostat-1'))
       .resolves.toEqual({ ok: true, detached: true, revoked: true })
@@ -285,7 +320,7 @@ describe('detachOperator', () => {
   })
 
   it('does not acknowledge revocation confirmed under a different provider API key', async () => {
-    const { deleteConfig, release } = gatedDeleteConfig(new TillioApiError('nope', 422, 'invalid'))
+    const { deleteConfig, release, started } = gatedDeleteConfig(new TillioApiError('nope', 422, 'invalid'))
     mockClient({ deleteConfig })
     const { service, store } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
@@ -293,19 +328,20 @@ describe('detachOperator', () => {
     })
 
     const slowDetach = detachOperator({ credentialsService: service, scope }, 'ringostat-1')
-    await flushPending()
+    await started
     store[TILLIO_INTEGRATION_ID] = { ...readyEnv, apiKey: 'rotated-provider-key' }
     await expect(detachOperator({ credentialsService: service, scope }, 'ringostat-1'))
-      .resolves.toEqual({ ok: true, detached: true, revoked: true })
+      .rejects.toMatchObject({ name: 'TillioRevocationFailedError', environmentChanged: true })
     release()
 
     await expect(slowDetach).rejects.toMatchObject({ name: 'TillioRevocationFailedError', environmentMissing: false })
-    expect(service.save).toHaveBeenCalledTimes(1)
+    expect(deleteConfig).toHaveBeenCalledTimes(1)
+    expect(service.save).not.toHaveBeenCalled()
   })
 
   it('preserves a genuine provider failure when a concurrent forced detach only removed the local record', async () => {
     const providerError = new TillioApiError('nope', 422, 'invalid')
-    const { deleteConfig, release } = gatedDeleteConfig(providerError)
+    const { deleteConfig, release, started } = gatedDeleteConfig(providerError)
     mockClient({ deleteConfig })
     const { service, store } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
@@ -313,7 +349,7 @@ describe('detachOperator', () => {
     })
 
     const slowDetach = detachOperator({ credentialsService: service, scope }, 'ringostat-1')
-    await flushPending()
+    await started
     deleteConfig.mockRejectedValueOnce(providerError)
     await expect(detachOperator({ credentialsService: service, scope }, 'ringostat-1', { force: true }))
       .resolves.toEqual({ ok: true, detached: true, revoked: false })
@@ -325,7 +361,7 @@ describe('detachOperator', () => {
   })
 
   it('preserves the provider failure when another operator has been attached with the same id', async () => {
-    const { deleteConfig, release } = gatedDeleteConfig(new TillioApiError('nope', 422, 'invalid'))
+    const { deleteConfig, release, started } = gatedDeleteConfig(new TillioApiError('nope', 422, 'invalid'))
     mockClient({ deleteConfig, addConfig: jest.fn().mockResolvedValue({ token: 'tok-B' }) })
     const { service, store } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
@@ -333,7 +369,7 @@ describe('detachOperator', () => {
     })
 
     const slowDetach = detachOperator({ credentialsService: service, scope }, 'ringostat-1')
-    await flushPending()
+    await started
     await detachOperator({ credentialsService: service, scope }, 'ringostat-1')
     const replacement = await attachOperator(
       { credentialsService: service, scope, appUrl, withLock: passThroughLock },
@@ -347,7 +383,7 @@ describe('detachOperator', () => {
   })
 
   it.each([null, {}, { operators: 'invalid' }])('requires valid stored state to confirm concurrent removal (%j)', async (unreadable) => {
-    const { deleteConfig, release } = gatedDeleteConfig(new TillioApiError('nope', 422, 'invalid'))
+    const { deleteConfig, release, started } = gatedDeleteConfig(new TillioApiError('nope', 422, 'invalid'))
     mockClient({ deleteConfig })
     const { service, store } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
@@ -355,7 +391,7 @@ describe('detachOperator', () => {
     })
 
     const pending = detachOperator({ credentialsService: service, scope }, 'ringostat-1')
-    await flushPending()
+    await started
     store[TILLIO_OPERATORS_INTEGRATION_ID] = unreadable
     release()
 
@@ -368,7 +404,7 @@ describe('detachOperator', () => {
     if (reportingThrows) {
       mockReportError.mockImplementationOnce(() => { throw new Error('[internal] telemetry unavailable') })
     }
-    const { deleteConfig, release } = gatedDeleteConfig(new TillioApiError('nope', 422, 'invalid'))
+    const { deleteConfig, release, started } = gatedDeleteConfig(new TillioApiError('nope', 422, 'invalid'))
     mockClient({ deleteConfig })
     const { service } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
@@ -377,7 +413,7 @@ describe('detachOperator', () => {
 
     const readError = new Error('[internal] operator read failed')
     const pending = detachOperator({ credentialsService: service, scope }, 'ringostat-1')
-    await flushPending()
+    await started
     jest.mocked(service.getRaw).mockRejectedValueOnce(readError)
     release()
 
@@ -391,7 +427,7 @@ describe('detachOperator', () => {
   })
 
   it('keeps an operator attached while its revocation call was in flight', async () => {
-    const { deleteConfig, release } = gatedDeleteConfig()
+    const { deleteConfig, release, started } = gatedDeleteConfig()
     mockClient({ deleteConfig, addConfig: jest.fn().mockResolvedValue({ token: 'tok-B' }) })
     const { service, store } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
@@ -399,7 +435,7 @@ describe('detachOperator', () => {
     })
 
     const slowDetach = detachOperator({ credentialsService: service, scope }, 'ringostat-1')
-    await flushPending()
+    await started
     await expect(detachOperator({ credentialsService: service, scope }, 'ringostat-1'))
       .resolves.toEqual({ ok: true, detached: true, revoked: true })
     const attached = await attachOperator(
@@ -420,8 +456,11 @@ describe('detachOperator', () => {
   it('removes nothing on a forced detach whose record was replaced meanwhile', async () => {
     let release: () => void = () => {}
     const gate = new Promise<void>((resolve) => { release = resolve })
+    let signalStarted: () => void = () => {}
+    const started = new Promise<void>((resolve) => { signalStarted = resolve })
     mockClient({
       deleteConfig: jest.fn(async () => {
+        signalStarted()
         await gate
         throw new TillioApiError('nope', 422, 'invalid')
       }),
@@ -432,7 +471,7 @@ describe('detachOperator', () => {
     })
 
     const forced = detachOperator({ credentialsService: service, scope }, 'ringostat-1', { force: true })
-    await flushPending()
+    await started
     store[TILLIO_OPERATORS_INTEGRATION_ID] = { operators: [attachedOperator('tok-B')], defaultOperatorId: 'ringostat-1' }
     release()
 
@@ -444,7 +483,7 @@ describe('detachOperator', () => {
   })
 
   it('writes from the blob as it stands after the revocation, not from the first read', async () => {
-    const { deleteConfig, release } = gatedDeleteConfig()
+    const { deleteConfig, release, started } = gatedDeleteConfig()
     mockClient({ deleteConfig })
     const { service, store } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
@@ -452,7 +491,7 @@ describe('detachOperator', () => {
     })
 
     const pending = detachOperator({ credentialsService: service, scope }, 'ringostat-1')
-    await flushPending()
+    await started
     store[TILLIO_OPERATORS_INTEGRATION_ID] = {
       operators: [attachedOperator('tok-A'), attachedOperator('tok-other', 'other-1')],
       defaultOperatorId: 'other-1',
@@ -466,7 +505,7 @@ describe('detachOperator', () => {
   })
 
   it('hands the default to an operator stored meanwhile when the detached one was the default', async () => {
-    const { deleteConfig, release } = gatedDeleteConfig()
+    const { deleteConfig, release, started } = gatedDeleteConfig()
     mockClient({ deleteConfig })
     const { service, store } = fakeStore({
       [TILLIO_INTEGRATION_ID]: { ...readyEnv },
@@ -474,7 +513,7 @@ describe('detachOperator', () => {
     })
 
     const pending = detachOperator({ credentialsService: service, scope }, 'ringostat-1')
-    await flushPending()
+    await started
     store[TILLIO_OPERATORS_INTEGRATION_ID] = {
       operators: [attachedOperator('tok-A'), attachedOperator('tok-other', 'other-1')],
       defaultOperatorId: 'ringostat-1',
