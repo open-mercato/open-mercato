@@ -14,6 +14,7 @@ import {
   defaultOkResponseSchema,
 } from '../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { callerCanViewDealTitles } from '../../lib/detailViewAccess'
 
 const logger = createLogger('customers')
 
@@ -147,6 +148,20 @@ const crud = makeCrudRoute({
       if (!dealIds.length) return
       const tenantId = ctx.auth?.tenantId ?? null
       const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+      const canViewDealTitles = await callerCanViewDealTitles(
+        ctx.container,
+        ctx.auth,
+        { tenantId, organizationId },
+      )
+      if (!canViewDealTitles) {
+        items.forEach((item: unknown) => {
+          if (!item || typeof item !== 'object') return
+          const record = item as Record<string, unknown>
+          record.dealTitle = null
+          record.deal_title = null
+        })
+        return
+      }
       if (!tenantId || !organizationId) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(400, {

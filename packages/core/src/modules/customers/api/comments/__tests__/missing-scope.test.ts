@@ -32,10 +32,12 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 const DEAL_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 
 type AfterListCtx = {
-  auth: { tenantId: string | null; orgId: string | null }
+  auth: { tenantId: string | null; orgId: string | null; sub?: string | null }
   selectedOrganizationId: string | null
   container: { resolve: (token: string) => unknown }
 }
+
+const allowDealView = { userHasAllFeatures: jest.fn(async () => true) }
 
 async function runAfterList(
   payload: { items: unknown[] },
@@ -57,14 +59,16 @@ describe('customers comments afterList deal enrichment scope (#2117)', () => {
 
   beforeEach(() => {
     mockFindWithDecryption.mockReset()
+    allowDealView.userHasAllFeatures.mockReset()
+    allowDealView.userHasAllFeatures.mockResolvedValue(true)
   })
 
   it('throws 400 when tenant context is missing and deals need enrichment', async () => {
     const em = { find: jest.fn() }
     const ctx: AfterListCtx = {
-      auth: { tenantId: null, orgId: null },
+      auth: { tenantId: null, orgId: null, sub: 'user-1' },
       selectedOrganizationId: null,
-      container: { resolve: (token) => (token === 'em' ? em : null) },
+      container: { resolve: (token) => (token === 'em' ? em : token === 'rbacService' ? allowDealView : null) },
     }
     const caught = await runAfterList({ items: [{ id: 'c1', deal_id: DEAL_ID }] }, ctx)
 
@@ -77,9 +81,9 @@ describe('customers comments afterList deal enrichment scope (#2117)', () => {
   it('throws 400 when organization context is missing even with a tenant', async () => {
     const em = { find: jest.fn() }
     const ctx: AfterListCtx = {
-      auth: { tenantId: 'tenant-1', orgId: null },
+      auth: { tenantId: 'tenant-1', orgId: null, sub: 'user-1' },
       selectedOrganizationId: null,
-      container: { resolve: (token) => (token === 'em' ? em : null) },
+      container: { resolve: (token) => (token === 'em' ? em : token === 'rbacService' ? allowDealView : null) },
     }
     const caught = await runAfterList({ items: [{ id: 'c1', deal_id: DEAL_ID }] }, ctx)
 
@@ -93,9 +97,9 @@ describe('customers comments afterList deal enrichment scope (#2117)', () => {
     mockFindWithDecryption.mockResolvedValue([{ id: DEAL_ID, title: 'Acme expansion' }])
     const em = { find: jest.fn() }
     const ctx: AfterListCtx = {
-      auth: { tenantId: 'tenant-1', orgId: 'org-1' },
+      auth: { tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' },
       selectedOrganizationId: 'org-1',
-      container: { resolve: (token) => (token === 'em' ? em : null) },
+      container: { resolve: (token) => (token === 'em' ? em : token === 'rbacService' ? allowDealView : null) },
     }
     const payload = { items: [{ id: 'c1', deal_id: DEAL_ID }] as Record<string, unknown>[] }
 
@@ -118,6 +122,23 @@ describe('customers comments afterList deal enrichment scope (#2117)', () => {
       deal_title: 'Acme expansion',
       dealTitle: 'Acme expansion',
     })
+  })
+
+  it('omits deal titles and skips the deal lookup without customers.deals.view', async () => {
+    allowDealView.userHasAllFeatures.mockResolvedValue(false)
+    const em = { find: jest.fn() }
+    const ctx: AfterListCtx = {
+      auth: { tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' },
+      selectedOrganizationId: 'org-1',
+      container: { resolve: (token) => (token === 'em' ? em : token === 'rbacService' ? allowDealView : null) },
+    }
+    const payload = { items: [{ id: 'c1', deal_id: DEAL_ID }] as Record<string, unknown>[] }
+
+    const caught = await runAfterList(payload, ctx)
+
+    expect(caught).toBeUndefined()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+    expect(payload.items[0]).toMatchObject({ dealTitle: null, deal_title: null })
   })
 
   it('does not require scope when no item references a deal', async () => {

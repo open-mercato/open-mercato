@@ -65,7 +65,7 @@ describe('activities decorateActivityItems deal scope (#2117)', () => {
     const em = { find: jest.fn() }
     let caught: unknown
     try {
-      await decorateActivityItems(em as never, [makeItem()], undefined)
+      await decorateActivityItems(em as never, [makeItem()], undefined, undefined, true)
     } catch (err) {
       caught = err
     }
@@ -82,7 +82,7 @@ describe('activities decorateActivityItems deal scope (#2117)', () => {
     try {
       await decorateActivityItems(em as never, [makeItem()], {
         tenantId: 'tenant-1',
-      } as { tenantId: string; organizationId: string })
+      } as { tenantId: string; organizationId: string }, undefined, true)
     } catch (err) {
       caught = err
     }
@@ -100,7 +100,7 @@ describe('activities decorateActivityItems deal scope (#2117)', () => {
     const result = await decorateActivityItems(em as never, [makeItem()], {
       tenantId: 'tenant-1',
       organizationId: 'org-1',
-    })
+    }, undefined, true)
 
     expect(mockFindWithDecryption).toHaveBeenCalledWith(
       em,
@@ -114,6 +114,18 @@ describe('activities decorateActivityItems deal scope (#2117)', () => {
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
     expect(result[0].dealTitle).toBe('Acme expansion')
+  })
+
+  it('skips deal lookup and returns a null title when the caller cannot view deals', async () => {
+    const em = { find: jest.fn().mockResolvedValue([]) }
+
+    const result = await decorateActivityItems(em as never, [makeItem()], {
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    })
+
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+    expect(result[0].dealTitle).toBeNull()
   })
 
   it('does not require scope when no item references a deal', async () => {

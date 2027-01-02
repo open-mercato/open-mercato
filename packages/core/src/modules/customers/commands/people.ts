@@ -70,6 +70,7 @@ import {
   resolveCreatorUserId,
   ensureDictionaryEntry,
   invalidateDictionaryKindCaches,
+  callerCanManageCustomerSettings,
   emitQueryIndexDeleteEvents,
   emitQueryIndexUpsertEvents,
   type QueryIndexEventEntry,
@@ -902,6 +903,14 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
 
     await ensureOrganizationBelongsToTenant(em, parsed)
 
+    const hasDictionaryValues = Boolean(status || jobTitle || source)
+    const canManageDictionaries = hasDictionaryValues
+      ? await callerCanManageCustomerSettings(ctx, {
+        tenantId: parsed.tenantId,
+        organizationId: parsed.organizationId,
+      })
+      : false
+
     let entity!: CustomerEntity
     let profile!: CustomerPersonProfile
     const createdDictionaryKinds = new Set<string>()
@@ -943,6 +952,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
         profile = graph.profile
       },
       async () => {
+        if (!canManageDictionaries) return
         if (status) {
           await ensureDictionaryEntry(em, {
             tenantId: parsed.tenantId,
@@ -1260,6 +1270,18 @@ const updatePersonCommand = {
     const committedHealth = parsed.relationshipHealth !== undefined
       ? normalizeRelationshipHealth(parsed.relationshipHealth)
       : record.relationshipHealth ?? null
+    const normalizedDictionaryStatus = parsed.status !== undefined ? normalizeOptionalString(parsed.status) : null
+    const normalizedDictionarySource = parsed.source !== undefined ? normalizeOptionalString(parsed.source) : null
+    const normalizedDictionaryJobTitle = parsed.jobTitle !== undefined ? normalizeOptionalString(parsed.jobTitle) : null
+    const hasDictionaryValues = Boolean(
+      normalizedDictionaryStatus || normalizedDictionarySource || normalizedDictionaryJobTitle,
+    )
+    const canManageDictionaries = hasDictionaryValues
+      ? await callerCanManageCustomerSettings(ctx, {
+        tenantId: record.tenantId,
+        organizationId: record.organizationId,
+      })
+      : false
     const createdDictionaryKinds = new Set<string>()
     await withAtomicFlush(em, [
       async () => {
@@ -1321,38 +1343,30 @@ const updatePersonCommand = {
         }
       },
       async () => {
-        if (parsed.status !== undefined) {
-          const normalizedStatus = normalizeOptionalString(parsed.status)
-          if (normalizedStatus) {
-            await ensureDictionaryEntry(em, {
-              tenantId: record.tenantId,
-              organizationId: record.organizationId,
-              kind: 'status',
-              value: normalizedStatus,
-            }, createdDictionaryKinds)
-          }
+        if (!canManageDictionaries) return
+        if (normalizedDictionaryStatus) {
+          await ensureDictionaryEntry(em, {
+            tenantId: record.tenantId,
+            organizationId: record.organizationId,
+            kind: 'status',
+            value: normalizedDictionaryStatus,
+          }, createdDictionaryKinds)
         }
-        if (parsed.source !== undefined) {
-          const normalizedSource = normalizeOptionalString(parsed.source)
-          if (normalizedSource) {
-            await ensureDictionaryEntry(em, {
-              tenantId: record.tenantId,
-              organizationId: record.organizationId,
-              kind: 'source',
-              value: normalizedSource,
-            }, createdDictionaryKinds)
-          }
+        if (normalizedDictionarySource) {
+          await ensureDictionaryEntry(em, {
+            tenantId: record.tenantId,
+            organizationId: record.organizationId,
+            kind: 'source',
+            value: normalizedDictionarySource,
+          }, createdDictionaryKinds)
         }
-        if (parsed.jobTitle !== undefined) {
-          const normalizedJobTitle = normalizeOptionalString(parsed.jobTitle)
-          if (normalizedJobTitle) {
-            await ensureDictionaryEntry(em, {
-              tenantId: record.tenantId,
-              organizationId: record.organizationId,
-              kind: 'job_title',
-              value: normalizedJobTitle,
-            }, createdDictionaryKinds)
-          }
+        if (normalizedDictionaryJobTitle) {
+          await ensureDictionaryEntry(em, {
+            tenantId: record.tenantId,
+            organizationId: record.organizationId,
+            kind: 'job_title',
+            value: normalizedDictionaryJobTitle,
+          }, createdDictionaryKinds)
         }
       },
       async () => {

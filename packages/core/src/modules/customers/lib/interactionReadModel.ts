@@ -6,6 +6,7 @@ import type { EnricherContext } from '@open-mercato/shared/lib/crud/response-enr
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerDeal, CustomerEntity, CustomerInteraction } from '../data/entities'
 import { interactionUserKey, loadInteractionAuthors } from './interactionUsers'
+import { callerCanViewDealTitles } from './detailViewAccess'
 import {
   CUSTOMER_INTERACTION_ENTITY_ID,
   type InteractionRecord,
@@ -138,9 +139,12 @@ export async function hydrateCanonicalInteractions({
 
   const tenantId = auth.tenantId ?? null
   const organizationId = selectedOrganizationId ?? null
+  const canViewDealTitles = dealIds.length > 0
+    ? await callerCanViewDealTitles(container, auth, { tenantId, organizationId })
+    : false
   const [userMap, deals, customFieldValues] = await Promise.all([
     loadInteractionAuthors(em, interactions),
-    dealIds.length > 0 ? findWithDecryption(em, CustomerDeal, { id: { $in: dealIds } }, undefined, { tenantId, organizationId }) : Promise.resolve([]),
+    canViewDealTitles && dealIds.length > 0 ? findWithDecryption(em, CustomerDeal, { id: { $in: dealIds } }, undefined, { tenantId, organizationId }) : Promise.resolve([]),
     loadCustomFieldValues({
       em,
       entityId: CUSTOMER_INTERACTION_ENTITY_ID,

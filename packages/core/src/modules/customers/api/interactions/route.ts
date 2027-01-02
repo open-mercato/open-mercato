@@ -38,6 +38,7 @@ import { createDecryptedFieldsOverlay } from './decryptedFields'
 import { resolveEncryptedFieldsAcrossOrganizations } from './encryptedScopeFields'
 import { resolveInteractionCreateOrganization } from './createOrganization'
 import { resolveCanonicalActivityTargetId } from '../../lib/legacyActivityBridge'
+import { callerCanViewDealTitles } from '../../lib/detailViewAccess'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
@@ -827,13 +828,21 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       hasMore = rows.length > query.limit
     }
 
-    const dealIds = Array.from(
+    const rawDealIds = Array.from(
       new Set(
         pageRows
           .map((row) => (typeof row.deal_id === 'string' ? row.deal_id : null))
           .filter((value): value is string => !!value),
       ),
     )
+    const canViewDealTitles = rawDealIds.length > 0
+      ? await callerCanViewDealTitles(
+        container,
+        auth,
+        { tenantId: auth.tenantId ?? null, organizationId: selectedOrganizationId },
+      )
+      : false
+    const dealIds = canViewDealTitles ? rawDealIds : []
     const interactionIds = pageRows.map((row) => row.id)
     // A page can span the selected organization plus its descendants
     // (organizationScope.ts expands a concrete selection that way), and
