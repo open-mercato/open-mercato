@@ -15,12 +15,12 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { DatePicker } from '@open-mercato/ui/primitives/date-picker'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { format } from 'date-fns/format'
 import { LoadingMessage } from './LoadingMessage'
 import { extractOptimisticLockConflict, extractRecordLockConflict } from '../utils/optimisticLock'
-import { mapCrudServerErrorToFormErrors } from '../utils/serverErrors'
+import { mapCrudServerErrorToFormErrors, resolveFieldIssueTranslation } from '../utils/serverErrors'
 import { MarkdownPreview } from '../markdown'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -35,27 +35,38 @@ export const INLINE_TRIGGER_HIDDEN_CLASSES =
 
 // Server validation errors arrive as stable i18n keys (e.g. `customers.people.form.*`), the
 // same contract CrudForm resolves via translateValidationMessage; without this they render
-// raw. `t(msg, msg)` is a no-op for already-localized strings.
+// raw. `t(msg, msg)` is a no-op for already-localized strings. Zod's default length and type
+// messages carry no key, so they are translated from the issue code, as CrudForm does.
 function resolveInlineErrorMessage(
   err: unknown,
   fallbackMessage: string,
-  translate: (key: string, fallback: string) => string,
+  translate: TranslateFn,
 ): string {
   if (extractOptimisticLockConflict(err) || extractRecordLockConflict(err)) {
     return translate('ui.forms.flash.recordModified', 'This record was modified by someone else. Refresh and try again.')
   }
-  const raw = resolveRawInlineErrorMessage(err, fallbackMessage)
+  const { message, fieldErrors, fieldIssues } = mapCrudServerErrorToFormErrors(err)
+  const firstFieldError = Object.entries(fieldErrors ?? {}).find(
+    ([, text]) => typeof text === 'string' && text.trim().length,
+  )
+  if (firstFieldError) {
+    const [fieldId, text] = firstFieldError
+    const issue = fieldIssues?.[fieldId]
+    const { key, fallback, params } = resolveFieldIssueTranslation(
+      issue?.message === text ? issue : undefined,
+      text.trim(),
+    )
+    return translate(key || fallback, fallback, params)
+  }
+  const raw = resolveRawInlineErrorMessage(err, message, fallbackMessage)
   return translate(raw, raw)
 }
 
-function resolveRawInlineErrorMessage(err: unknown, fallbackMessage: string): string {
-  const { message, fieldErrors } = mapCrudServerErrorToFormErrors(err)
-  const firstFieldError = fieldErrors
-    ? Object.values(fieldErrors).find((text) => typeof text === 'string' && text.trim().length)
-    : null
-  if (typeof firstFieldError === 'string' && firstFieldError.trim().length) {
-    return firstFieldError.trim()
-  }
+function resolveRawInlineErrorMessage(
+  err: unknown,
+  message: string | undefined,
+  fallbackMessage: string,
+): string {
   if (typeof message === 'string' && message.trim().length) {
     return message.trim()
   }
