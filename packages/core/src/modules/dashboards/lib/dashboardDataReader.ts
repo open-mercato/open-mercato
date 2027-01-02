@@ -2,13 +2,13 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { AnalyticsRegistry } from '../services/analyticsRegistry'
 import { buildWidgetDataCachePartitionKey, createWidgetDataService, type WidgetDataRequest } from '../services/widgetDataService'
+import { resolveAuthorizedMultiOrgScope } from './authorizedOrgScope'
 import { resolveOptionalBaseCurrencyResolver } from './optionalBaseCurrency'
 import { resolveWeekStartsOnScope } from './weekStartsOnScope'
 import { resolveEntityApprovedOrganizationScope } from './widgetDataBatch'
@@ -25,7 +25,25 @@ export async function createDashboardDataReader(
 ) {
   const registry = container.resolve<AnalyticsRegistry>('analyticsRegistry')
   const rbacService = container.resolve<RbacService>('rbacService')
-  const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+  let organizationIds: string[] | undefined = []
+  let rbacOrganizationId: string | null = null
+  let effectiveScope: OrganizationScope | null = scope
+  if (scope && !scope.selectionRejected) {
+    try {
+      const resolved = resolveAuthorizedMultiOrgScope({
+        scope,
+        auth,
+        request,
+        emptyScopeBehavior: 'empty',
+      })
+      organizationIds = resolved.organizationIds ?? undefined
+      rbacOrganizationId = resolved.selectedOrganizationId
+      effectiveScope = resolved.organizationScope
+    } catch {
+      organizationIds = []
+      rbacOrganizationId = null
+    }
+  }
   const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
   const cache = recordAccess.isActive ? undefined : container.resolve<CacheStrategy>('cache')
   const calendar = await resolveWeekStartsOnScope(container, tenantId)
@@ -34,7 +52,7 @@ export async function createDashboardDataReader(
 
   async function resolveReader(entityType: string, extraFeatures: readonly string[]) {
     const required = registry.getRequiredFeatures(entityType)
-    if (required === null || organizationIds?.length === 0 || scope?.selectionRejected) return null
+    if (required === null || organizationIds?.length === 0 || effectiveScope?.selectionRejected) return null
     const approved = await resolveEntityApprovedOrganizationScope({
       em, rbacService, subject: auth.sub, tenantId, organizationIds, rbacOrganizationId,
       requiredFeatures: [...required, ...extraFeatures],
@@ -71,7 +89,7 @@ export async function createDashboardDataReader(
           metadata: {
             authenticatedScope: {
               auth,
-              organizationScope: { ...scope, filterIds: ids ?? null },
+              organizationScope: { ...effectiveScope, filterIds: ids ?? null },
               selectedOrganizationId: selected,
               organizationIds: ids,
             },

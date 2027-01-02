@@ -6,7 +6,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveAuthorizedMultiOrgScope, throwIfSelectionRejected } from './authorizedOrgScope'
 
 export type WidgetScopeContext = {
   container: AppContainer
@@ -77,6 +77,7 @@ export async function resolveWidgetScope(
   if (requestedOrganizationId && (scope?.selectionRejected || scope?.selectedId !== requestedOrganizationId)) {
     throw forbiddenScope()
   }
+  throwIfSelectionRejected(scope, req, translate)
 
   const routeFeatures = getRouteFeatureContext(req)?.requireFeatures ?? []
   if (requestedOrganizationId && routeFeatures.length > 0 && !isSuperAdmin && auth.sub) {
@@ -97,7 +98,13 @@ export async function resolveWidgetScope(
     }
   }
 
-  const organizationIds = resolveOrganizationScopeFilter(scope, auth).organizationIds ?? null
+  const organizationIds = resolveAuthorizedMultiOrgScope({
+    scope,
+    auth,
+    request: req,
+    translate,
+    emptyScopeBehavior: 'empty',
+  }).organizationIds
 
   if (organizationIds !== null && organizationIds.length === 0) {
     throw new CrudHttpError(400, { error: translate('dashboards.errors.organization_required', 'Organization context is required') })

@@ -65,7 +65,7 @@ function scope(overrides: Partial<OrganizationScope>): OrganizationScope {
 beforeEach(() => {
   jest.clearAllMocks()
   mockRecordGuard.isActive = false
-  orgScope = null
+  orgScope = scope({ selectedId: 'org-a', filterIds: ['org-a'], allowedIds: ['org-a'] })
   runner.mockImplementation(async ({ request }) => ({ ok: true, request, metadataByInterceptor: {} }))
 })
 

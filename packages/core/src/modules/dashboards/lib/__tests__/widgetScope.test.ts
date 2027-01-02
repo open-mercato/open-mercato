@@ -232,4 +232,24 @@ describe('resolveWidgetScope scope authorization', () => {
       { tenantId: TENANT_A, organizationId: ORG_A2 },
     )
   })
+
+  it('rejects a stale or unauthorized om_selected_org cookie with 422 and clears cookie on GET', async () => {
+    const req = new Request('http://localhost/api/customers/dashboard/widgets/new-deals?limit=5', {
+      method: 'GET',
+      headers: { cookie: `om_selected_org=${ORG_A2}` },
+    })
+
+    let caught: unknown
+    try {
+      await resolveWidgetScope(req, translate)
+    } catch (err) {
+      caught = err
+    }
+
+    expect(isCrudHttpError(caught)).toBe(true)
+    if (!isCrudHttpError(caught)) return
+    expect(caught.status).toBe(422)
+    expect(caught.body).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(caught.headers?.['set-cookie']).toContain('om_selected_org=;')
+  })
 })

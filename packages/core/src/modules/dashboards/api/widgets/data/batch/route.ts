@@ -5,9 +5,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { buildCrudErrorResponse, resolveAuthorizedMultiOrgScope } from '../../../../lib/authorizedOrgScope'
 import {
   buildWidgetDataCachePartitionKey,
   createWidgetDataService,
@@ -108,8 +110,23 @@ export async function POST(req: Request) {
   })
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-
-  const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+  let resolved
+  try {
+    const translate = scope?.selectionRejected ? (await resolveTranslations()).translate : undefined
+    resolved = resolveAuthorizedMultiOrgScope({
+      scope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'empty',
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
+    throw err
+  }
+  const resolvedTenantId = resolved.tenantId
+  const organizationIds = resolved.organizationIds ?? undefined
+  const rbacOrganizationId = resolved.selectedOrganizationId
 
   const rbacService = container.resolve<RbacService>('rbacService')
   const featureCheckCache = new Map<string, Promise<boolean>>()
@@ -148,7 +165,7 @@ export async function POST(req: Request) {
       : {}),
   }
   const userFeatures = await rbacService.getGrantedFeatures(auth.sub, {
-    tenantId,
+    tenantId: resolvedTenantId,
     organizationId: rbacOrganizationId,
   })
   const cachePartitionKey = buildWidgetDataCachePartitionKey({
@@ -158,7 +175,7 @@ export async function POST(req: Request) {
   })
 
   const cache = container.resolve<CacheStrategy>('cache')
-  const weekStartsOnScope = await resolveWeekStartsOnScope(container, tenantId)
+  const weekStartsOnScope = await resolveWeekStartsOnScope(container, resolvedTenantId)
   const baseCurrencyResolver = resolveOptionalBaseCurrencyResolver(container)
   const recordReadGuard = resolveRouteRecordReadGuard(container, { request: req, auth })
   const servicesByOrgScope = new Map<string, ReturnType<typeof createWidgetDataService>>()
@@ -168,7 +185,7 @@ export async function POST(req: Request) {
     if (!existing) {
       existing = createWidgetDataService(
         em,
-        { tenantId, organizationIds: entityOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...weekStartsOnScope },
+        { tenantId: resolvedTenantId, organizationIds: entityOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...weekStartsOnScope },
         analyticsRegistry,
         cache,
         baseCurrencyResolver,
@@ -197,7 +214,7 @@ export async function POST(req: Request) {
         em,
         rbacService: requestRbacService,
         subject: auth.sub,
-        tenantId,
+        tenantId: resolvedTenantId,
         organizationIds,
         rbacOrganizationId,
         requiredFeatures: analyticsRegistry.getRequiredFeatures(entityType),
@@ -211,7 +228,7 @@ export async function POST(req: Request) {
   const checkFeatures = (features: string[]): Promise<boolean> => {
     if (!features.length) return Promise.resolve(true)
     return requestRbacService.userHasAllFeatures(auth.sub, features, {
-      tenantId,
+      tenantId: resolvedTenantId,
       organizationId: rbacOrganizationId,
     })
   }
@@ -234,7 +251,7 @@ export async function POST(req: Request) {
           em,
           container,
           userId: auth.sub,
-          tenantId,
+          tenantId: resolvedTenantId,
           organizationId: effectiveInterceptorOrgId,
           organizationIds: entityOrganizationIds ?? null,
           auth,
@@ -242,7 +259,7 @@ export async function POST(req: Request) {
           metadata: {
             authenticatedScope: {
               auth,
-              organizationScope: { ...scope, filterIds: entityOrganizationIds ?? null },
+              organizationScope: { ...resolved.organizationScope, filterIds: entityOrganizationIds ?? null },
               selectedOrganizationId: entityOrganizationIds?.length === 1 ? entityOrganizationIds[0] : null,
               organizationIds: entityOrganizationIds,
             },
@@ -295,6 +312,8 @@ const widgetDataBatchPostDoc: OpenApiMethodDoc = {
   errors: [
     { status: 400, description: 'Invalid request payload', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
+    { status: 403, description: 'Missing analytics.view feature', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
     { status: 500, description: 'Internal server error', schema: dashboardsErrorSchema },
   ],
 }

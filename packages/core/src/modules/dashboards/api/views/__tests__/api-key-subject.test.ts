@@ -43,7 +43,12 @@ jest.mock('@open-mercato/shared/modules/analytics', () => ({
   getAllAnalyticsAttentionRules: () => [{ id: 'sales.orders.unpaid' }],
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => null,
+  resolveOrganizationScopeForRequest: async () => ({
+    selectedId: auth.orgId,
+    filterIds: [auth.orgId],
+    allowedIds: [auth.orgId],
+    tenantId: auth.tenantId,
+  }),
   resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => auth.orgId),
 }))
 

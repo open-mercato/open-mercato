@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AnalyticsEntityConfig, AnalyticsFieldType } from '@open-mercato/shared/modules/analytics'
@@ -11,6 +11,11 @@ import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featur
 import { dashboardsErrorSchema, dashboardsTag } from '../../openapi'
 import type { AnalyticsRegistry } from '../../../services/analyticsRegistry'
 import { listDateFields, listFilterFields, viewDimensionOf } from '../../../lib/declaredFilters'
+import {
+  buildCrudErrorResponse,
+  createScopedFeatureChecker,
+  resolveAuthorizedMultiOrgScope,
+} from '../../../lib/authorizedOrgScope'
 
 const catalogAggregateSchema = z.enum(['sum', 'avg', 'count', 'min', 'max'])
 const catalogFieldKindSchema = z.enum(['numeric', 'text', 'uuid', 'timestamp', 'jsonb'])
@@ -204,18 +209,33 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+  const { translate } = await resolveTranslations()
+  let resolved
+  try {
+    resolved = resolveAuthorizedMultiOrgScope({
+      scope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'empty',
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
+    throw err
+  }
+  if (resolved.isEmpty) {
+    return NextResponse.json({ entities: [] })
+  }
   const analyticsRegistry = container.resolve<AnalyticsRegistry>('analyticsRegistry')
   const rbacService = container.resolve<RbacFeatureService>('rbacService')
-  const { translate } = await resolveTranslations()
 
   const response = await buildAnalyticsCatalogResponse(
     analyticsRegistry,
-    (features) =>
-      rbacService.userHasAllFeatures(String(auth.sub ?? ''), features, {
-        tenantId: auth.tenantId ?? '',
-        organizationId: rbacOrganizationId,
-      }),
+    createScopedFeatureChecker({
+      rbacService,
+      userId: String(auth.sub ?? ''),
+      resolved,
+    }),
     translate,
   )
 
@@ -237,6 +257,7 @@ const analyticsCatalogGetDoc: OpenApiMethodDoc = {
   errors: [
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Missing dashboards.catalog.view feature', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
   ],
 }
 
