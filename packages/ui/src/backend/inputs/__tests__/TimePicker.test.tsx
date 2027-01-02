@@ -9,7 +9,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { render as renderClient } from '@testing-library/react'
+import { fireEvent, render as renderClient, screen } from '@testing-library/react'
 import { TimePicker } from '../TimePicker'
 import { DateLocaleSettingsProvider } from '../../../primitives/date-locale-settings'
 import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
@@ -95,5 +95,28 @@ describe('TimePicker DateLocaleSettings integration', () => {
     expect(container.innerHTML).toContain('23:00')
     expect(container.innerHTML).not.toContain('PM')
     unmount()
+  })
+})
+
+describe('TimePicker typed entry', () => {
+  function Harness({ allowTypedEntry }: { allowTypedEntry?: boolean }) {
+    const [value, setValue] = React.useState<string | null>('10:30')
+    return <TimePicker value={value} onChange={setValue} format="24h" allowTypedEntry={allowTypedEntry} />
+  }
+
+  it('offers only the slot list by default', () => {
+    renderClient(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: '10:30' }))
+    expect(screen.getByRole('dialog', { name: 'Time picker' })).toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+  })
+
+  it('commits a typed time that is not a slot and shows it on the trigger', () => {
+    const { container } = renderClient(<Harness allowTypedEntry />)
+    fireEvent.click(screen.getByRole('button', { name: '10:30' }))
+    const field = screen.getByRole('textbox', { name: 'Type a time' })
+    fireEvent.change(field, { target: { value: '16:47' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(container.querySelector('button[aria-haspopup="dialog"]')).toHaveTextContent('16:47')
   })
 })

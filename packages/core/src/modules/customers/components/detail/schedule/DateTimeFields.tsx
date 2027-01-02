@@ -197,6 +197,7 @@ export function DateTimeFields({
               showNowButton
               getNowValue={(now) => toScheduleWallTime(now).time}
               popoverModal
+              allowTypedEntry
               showClearButton={!timeRequired}
             />
             {timeMissing ? (

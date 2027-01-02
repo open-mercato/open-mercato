@@ -389,3 +389,98 @@ describe('DateTimeFields — display time zone', () => {
     expect(setStartTime).toHaveBeenCalledWith(time)
   })
 })
+
+describe('DateTimeFields — typed start time', () => {
+  function StartTimeHarness({
+    activityType = 'meeting',
+    initial = '10:00',
+    allDay = false,
+  }: {
+    activityType?: ActivityType
+    initial?: string
+    allDay?: boolean
+  }) {
+    const [startTime, setStartTime] = React.useState(initial)
+    return (
+      <>
+        <DateTimeFields
+          visible={FIELD_VISIBILITY[activityType]}
+          activityType={activityType}
+          date="2026-06-12"
+          setDate={() => {}}
+          startTime={startTime}
+          setStartTime={setStartTime}
+          duration={45}
+          setDuration={() => {}}
+          allDay={allDay}
+          setAllDay={() => {}}
+          recurrenceEnabled={false}
+          setRecurrenceEnabled={() => {}}
+          recurrenceDays={[false, false, false, false, false, false, false]}
+          toggleRecurrenceDay={() => {}}
+          recurrenceEndType="never"
+          setRecurrenceEndType={() => {}}
+          recurrenceCount="8"
+          setRecurrenceCount={() => {}}
+          recurrenceEndDate=""
+          setRecurrenceEndDate={() => {}}
+        />
+        <output data-testid="start-time">{startTime || 'none'}</output>
+      </>
+    )
+  }
+
+  async function openPicker(triggerName: string) {
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: triggerName }))
+    })
+    return screen.getByRole('textbox', { name: 'Type a time' })
+  }
+
+  it('accepts a start time between two slots', async () => {
+    renderWithProviders(<StartTimeHarness />)
+    const field = await openPicker('10:00 AM')
+    fireEvent.change(field, { target: { value: '16:47' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+
+    expect(screen.getByTestId('start-time')).toHaveTextContent('16:47')
+    expect(field).toHaveValue('04:47 PM')
+  })
+
+  it('shows a saved start time between two slots in the text field', async () => {
+    renderWithProviders(<StartTimeHarness initial="16:47" />)
+    expect(await openPicker('04:47 PM')).toHaveValue('04:47 PM')
+  })
+
+  it('restores the previous start time when the picker is cancelled', async () => {
+    renderWithProviders(<StartTimeHarness />)
+    const field = await openPicker('10:00 AM')
+    fireEvent.change(field, { target: { value: '16:47' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await act(async () => {
+      fireEvent.keyDown(field, { key: 'Escape' })
+    })
+
+    expect(screen.queryByRole('textbox', { name: 'Type a time' })).not.toBeInTheDocument()
+    expect(screen.getByTestId('start-time')).toHaveTextContent('10:00')
+  })
+
+  it('lets a task without a start time get a typed one', async () => {
+    renderWithProviders(<StartTimeHarness activityType="task" initial="" />)
+    const field = await openPicker('Pick a time')
+    fireEvent.change(field, { target: { value: '9.05' } })
+    fireEvent.blur(field)
+
+    expect(screen.getByTestId('start-time')).toHaveTextContent('09:05')
+  })
+
+  it('keeps the picker closed for an all-day activity', async () => {
+    renderWithProviders(<StartTimeHarness allDay />)
+    const trigger = screen.getByRole('button', { name: '10:00 AM' })
+    expect(trigger).toBeDisabled()
+    await act(async () => {
+      fireEvent.click(trigger)
+    })
+    expect(screen.queryByRole('textbox', { name: 'Type a time' })).not.toBeInTheDocument()
+  })
+})
