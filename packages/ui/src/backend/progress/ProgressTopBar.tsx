@@ -33,6 +33,24 @@ export function ProgressTopBar(props: ProgressTopBarProps) {
   return <ProgressTopBarContent {...props} />
 }
 
+const EXPANDED_PREFERENCE_KEY = 'om:progress:expanded'
+
+function readExpandedPreference(): boolean {
+  try {
+    return window.localStorage.getItem(EXPANDED_PREFERENCE_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+function writeExpandedPreference(expanded: boolean): void {
+  try {
+    window.localStorage.setItem(EXPANDED_PREFERENCE_KEY, String(expanded))
+  } catch {
+    // Storage can be blocked or full; the in-memory state stays authoritative.
+  }
+}
+
 function ProgressTopBarContent({ className, t, completedAutoHideMs }: ProgressTopBarProps) {
   const { activeJobs, recentlyCompleted, refresh } = useProgress()
   const visibleCompleted = useAutoHideCompletedJobs(recentlyCompleted, completedAutoHideMs)
@@ -43,13 +61,14 @@ function ProgressTopBarContent({ className, t, completedAutoHideMs }: ProgressTo
   // versioned envelope (the versioning threshold for structured persisted state
   // lives in `@open-mercato/shared/lib/browser/versionedPreference`).
   React.useEffect(() => {
-    const saved = localStorage.getItem('om:progress:expanded')
-    if (saved === 'true') setExpanded(true)
+    if (readExpandedPreference()) setExpanded(true)
   }, [])
 
-  React.useEffect(() => {
-    localStorage.setItem('om:progress:expanded', String(expanded))
-  }, [expanded])
+  const toggleExpanded = () => {
+    const next = !expanded
+    setExpanded(next)
+    writeExpandedPreference(next)
+  }
 
   const hasActiveJobs = activeJobs.length > 0
   const hasRecentJobs = visibleCompleted.length > 0
@@ -64,7 +83,7 @@ function ProgressTopBarContent({ className, t, completedAutoHideMs }: ProgressTo
       <Button
         type="button"
         variant="ghost"
-        onClick={() => setExpanded(!expanded)}
+        onClick={toggleExpanded}
         className="h-auto shrink-0 min-w-0 w-full justify-between rounded-none bg-background px-4 py-2 hover:bg-muted"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 text-sm">
