@@ -8,6 +8,8 @@ import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tena
 import { createDashboardReadPresentation, dashboardReadMetaSchema } from '@open-mercato/core/modules/dashboards/lib/readPresentation'
 import { CustomerEntity, type CustomerEntityKind } from '../../../../data/entities'
 import { resolveWidgetScope, type WidgetScopeContext } from '../utils'
+import { createWidgetFeatureReadChecker } from '../readFeature'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { FilterQuery } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -64,6 +66,11 @@ export async function GET(req: Request) {
   try {
     const { container, em, tenantId, organizationIds, auth, limit, kind } = await resolveContext(req, translate)
     const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    const canRead = createWidgetFeatureReadChecker(
+      container?.resolve<RbacService>('rbacService'),
+      auth?.sub,
+      tenantId,
+    )
 
     const where: FilterQuery<CustomerEntity> = {
       tenantId,
@@ -83,9 +90,20 @@ export async function GET(req: Request) {
       }, { tenantId })),
       (entity) => entity.id,
     )
+    // The widget feature alone must not surface customer records: a caller without the
+    // read feature for a record's kind (in the record's organization) only gets rows of
+    // kinds they may read (#12658).
+    const readableEntities: typeof entities = []
+    for (const entity of entities) {
+      const readable = await canRead(
+        entity.kind === 'company' ? 'customers.companies.view' : 'customers.people.view',
+        entity.organizationId ?? null,
+      )
+      if (readable) readableEntities.push(entity)
+    }
 
     const presentation = createDashboardReadPresentation()
-    const items = await recordAccess.projectRows(E.customers.customer_entity, entities.map((entity) => ({
+    const items = await recordAccess.projectRows(E.customers.customer_entity, readableEntities.map((entity) => ({
       id: entity.id,
       displayName: presentation.text(entity.displayName),
       kind: entity.kind,
