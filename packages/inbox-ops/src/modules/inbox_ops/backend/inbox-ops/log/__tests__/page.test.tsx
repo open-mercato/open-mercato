@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import ProcessingLogPage from '../page'
@@ -180,3 +180,111 @@ describe('ProcessingLogPage attachments, Retry and Delete', () => {
     expect(requestsTo('/api/inbox_ops/emails?')).toHaveLength(1)
   })
 })
+
+type Deferred = {
+  url: string
+  signal?: AbortSignal
+  resolve: (rows: Row[]) => void
+  reject: (error: Error) => void
+}
+
+function emailRow(id: string, status: string): Row {
+  return { id, subject: `Mail ${id}`, forwardedByAddress: `${id}@example.test`, status, receivedAt: '2026-11-08T10:00:00.000Z', attachmentsStatus: null, attachmentsRetryable: false }
+}
+
+function configureDeferredEmails(): Deferred[] {
+  const pending: Deferred[] = []
+  apiCallMock.mockImplementation((url: string, init?: { signal?: AbortSignal }) => {
+    if (url === '/api/auth/feature-check') return Promise.resolve({ ok: true, status: 200, result: { ok: true, granted: [] } })
+    if (!url.startsWith('/api/inbox_ops/emails?')) throw new Error(`unexpected request ${url}`)
+    return new Promise((resolve, reject) => {
+      pending.push({
+        url,
+        signal: init?.signal,
+        resolve: (rows) => resolve({ ok: true, status: 200, result: { items: rows, total: rows.length === 1 ? 1 : 40 } }),
+        reject,
+      })
+    })
+  })
+  return pending
+}
+
+function emailReads(pending: Deferred[], status: string): Deferred[] {
+  return pending.filter((entry) => new URLSearchParams(entry.url.split('?')[1]).get('status') === status)
+}
+
+async function switchToAllProcessedFailedProcessed(pending: Deferred[]) {
+  await act(async () => { pending[0].resolve([emailRow('all-1', 'processed'), emailRow('all-2', 'failed')]) })
+  await screen.findByText('Mail all-1')
+  fireEvent.click(screen.getByRole('button', { name: 'Processed' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Failed' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Processed' }))
+  await waitFor(() => expect(emailReads(pending, 'processed')).toHaveLength(2))
+  expect(emailReads(pending, 'failed')).toHaveLength(1)
+}
+
+function visibleRowIds(): string[] {
+  return screen.queryAllByTestId(/^row-/).map((row) => row.getAttribute('data-testid') ?? '')
+}
+
+describe('ProcessingLogPage status filter races', () => {
+  it('keeps the Processed rows when the abandoned Failed read resolves last', async () => {
+    const pending = configureDeferredEmails()
+    renderWithProviders(<ProcessingLogPage />)
+    await waitFor(() => expect(pending).toHaveLength(1))
+    await switchToAllProcessedFailedProcessed(pending)
+
+    const [firstProcessed, latestProcessed] = emailReads(pending, 'processed')
+    const [failed] = emailReads(pending, 'failed')
+    expect(firstProcessed.signal?.aborted).toBe(true)
+    expect(failed.signal?.aborted).toBe(true)
+    expect(latestProcessed.signal?.aborted).toBe(false)
+
+    await act(async () => { latestProcessed.resolve([emailRow('processed-1', 'processed')]) })
+    await screen.findByText('Mail processed-1')
+    await act(async () => {
+      firstProcessed.resolve([emailRow('stale-processed', 'processed')])
+      failed.resolve(Array.from({ length: 2 }, (_, index) => emailRow(`failed-${index}`, 'failed')))
+    })
+
+    expect(visibleRowIds()).toEqual(['row-processed-1'])
+    expect(screen.queryByText('Failed to load processing log')).toBeNull()
+  })
+
+  it('ignores a late Failed failure and an early stale success once the latest Processed read lands', async () => {
+    const pending = configureDeferredEmails()
+    renderWithProviders(<ProcessingLogPage />)
+    await waitFor(() => expect(pending).toHaveLength(1))
+    await switchToAllProcessedFailedProcessed(pending)
+
+    const [firstProcessed, latestProcessed] = emailReads(pending, 'processed')
+    const [failed] = emailReads(pending, 'failed')
+    await act(async () => { firstProcessed.resolve([emailRow('stale-processed', 'processed')]) })
+    expect(screen.queryByText('Mail stale-processed')).toBeNull()
+
+    await act(async () => { latestProcessed.resolve([emailRow('processed-1', 'processed')]) })
+    await screen.findByText('Mail processed-1')
+    await act(async () => { failed.reject(new Error('late failure')) })
+
+    expect(visibleRowIds()).toEqual(['row-processed-1'])
+    expect(screen.queryByText('Failed to load processing log')).toBeNull()
+  })
+
+  it('shows the load error only for the current filter', async () => {
+    const pending = configureDeferredEmails()
+    renderWithProviders(<ProcessingLogPage />)
+    await waitFor(() => expect(pending).toHaveLength(1))
+    await act(async () => { pending[0].reject(new Error('network down')) })
+    expect(await screen.findByText('Failed to load processing log')).toBeTruthy()
+  })
+
+  it('aborts the in-flight read when the page unmounts', async () => {
+    const pending = configureDeferredEmails()
+    const { unmount } = renderWithProviders(<ProcessingLogPage />)
+    await waitFor(() => expect(pending).toHaveLength(1))
+    expect(pending[0].signal?.aborted).toBe(false)
+    unmount()
+    expect(pending[0].signal?.aborted).toBe(true)
+  })
+})
+

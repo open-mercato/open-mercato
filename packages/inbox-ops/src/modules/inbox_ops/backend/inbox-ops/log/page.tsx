@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -14,6 +15,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { EmailAttachmentsDialog } from '../../../components/attachments/EmailAttachmentsDialog'
 import { DeleteEmailDialog, useCanDeleteInboxEmail } from '../../../components/emails/DeleteEmailDialog'
@@ -51,14 +53,11 @@ const STATUS_COLORS: Record<string, string> = {
 export default function ProcessingLogPage() {
   const t = useT()
   const locale = useLocale()
-  const [items, setItems] = React.useState<EmailRow[]>([])
-  const [total, setTotal] = React.useState(0)
-  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
+  const scopeVersion = useOrganizationScopeVersion()
+  const queryClient = useQueryClient()
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(25)
   const [statusFilter, setStatusFilter] = React.useState<string | undefined>()
-  const [isLoading, setIsLoading] = React.useState(true)
-  const [error, setError] = React.useState<string | null>(null)
   const [retryingEmailId, setRetryingEmailId] = React.useState<string | null>(null)
   const [attachmentsEmail, setAttachmentsEmail] = React.useState<EmailRow | null>(null)
   const [deletingEmail, setDeletingEmail] = React.useState<EmailRow | null>(null)
@@ -68,30 +67,23 @@ export default function ProcessingLogPage() {
     contextId: 'inbox-ops-log',
   })
 
-  const loadEmails = React.useCallback(async () => {
-    setIsLoading(true)
-    setError(null)
-    const params = new URLSearchParams()
-    params.set('page', String(page))
-    params.set('pageSize', String(pageSize))
-    if (statusFilter) params.set('status', statusFilter)
+  const emails = useQuery({
+    queryKey: ['inbox_ops', scopeVersion, 'emails', page, pageSize, statusFilter],
+    queryFn: async ({ signal }) => {
+      const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+      if (statusFilter) params.set('status', statusFilter)
+      const result = await apiCall<EmailListResponse>(`/api/inbox_ops/emails?${params}`, { signal })
+      if (!result.ok || !result.result?.items) throw new Error('[internal] Failed to load processing log')
+      return result.result
+    },
+    retry: false,
+  })
+  const { items = [], total = 0, totalIsCapped = false } = emails.data ?? {}
 
-    try {
-      const result = await apiCall<EmailListResponse>(`/api/inbox_ops/emails?${params}`)
-      if (result?.ok && result.result?.items) {
-        setItems(result.result.items)
-        setTotal(result.result.total || 0)
-        setTotalIsCapped(result.result.totalIsCapped === true)
-      } else {
-        setError(t('inbox_ops.log.load_failed', 'Failed to load processing log'))
-      }
-    } catch {
-      setError(t('inbox_ops.log.load_failed', 'Failed to load processing log'))
-    }
-    setIsLoading(false)
-  }, [page, pageSize, statusFilter, t])
-
-  React.useEffect(() => { loadEmails() }, [loadEmails])
+  const refreshEmails = React.useCallback(
+    () => queryClient.invalidateQueries({ queryKey: ['inbox_ops', scopeVersion, 'emails'] }),
+    [queryClient, scopeVersion],
+  )
 
   const handleRetryEmail = React.useCallback(async (email: EmailRow) => {
     // Reprocessing a processed email retires its active proposals.
@@ -117,7 +109,7 @@ export default function ProcessingLogPage() {
 
       if (result?.ok && result.result?.ok) {
         flash(t('inbox_ops.flash.reprocessing_started', 'Reprocessing started'), 'success')
-        await loadEmails()
+        await refreshEmails()
       } else {
         flash(result?.result?.error || t('inbox_ops.extraction_failed', 'Extraction failed'), 'error')
       }
@@ -127,7 +119,7 @@ export default function ProcessingLogPage() {
     } finally {
       setRetryingEmailId(null)
     }
-  }, [confirm, loadEmails, t, retryLastMutation, runMutation])
+  }, [confirm, refreshEmails, t, retryLastMutation, runMutation])
 
   const columns: ColumnDef<EmailRow>[] = React.useMemo(() => [
     {
@@ -229,7 +221,7 @@ export default function ProcessingLogPage() {
     <Page>
       {ConfirmDialogElement}
       <EmailAttachmentsDialog email={attachmentsEmail} onClose={() => setAttachmentsEmail(null)} />
-      <DeleteEmailDialog email={deletingEmail} onClose={() => setDeletingEmail(null)} onDeleted={loadEmails} />
+      <DeleteEmailDialog email={deletingEmail} onClose={() => setDeletingEmail(null)} onDeleted={refreshEmails} />
       <div className="flex items-center gap-3 px-3 py-3 md:px-6 md:py-4">
         <Link href="/backend/inbox-ops">
           <Button type="button" variant="ghost" size="sm"><ArrowLeft className="h-4 w-4" /></Button>
@@ -252,20 +244,20 @@ export default function ProcessingLogPage() {
           ))}
         </div>
 
-        {error ? (
-          <ErrorMessage label={error} />
+        {emails.isError ? (
+          <ErrorMessage label={t('inbox_ops.log.load_failed', 'Failed to load processing log')} />
         ) : (
             <DataTable
               columns={columns}
               data={items}
-              isLoading={isLoading}
+              isLoading={emails.isFetching}
               rowActions={renderRowActions}
               pagination={{
                 page,
                 pageSize,
                 total,
                 totalPages: Math.ceil(total / pageSize),
-                totalIsCapped,
+                totalIsCapped: totalIsCapped === true,
                 onPageChange: setPage,
               }}
             />
