@@ -1,0 +1,3571 @@
+{
+ "journeys": [
+  {
+   "name": "A subject kind opens and narrows Subject, and the booking is saved",
+   "kind": "choice-reaches-next-field",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "type": "Maz",
+     "field": "Subject"
+    },
+    {
+     "see": "Dr Hanna Mazur",
+     "in": "Subject"
+    },
+    {
+     "seeNot": "Dr Anna Nowak",
+     "in": "Subject"
+    },
+    {
+     "choose": "Dr Hanna Mazur",
+     "field": "Subject"
+    },
+    {
+     "choose": "9",
+     "field": "Start"
+    },
+    {
+     "value": "Mon 9 Nov",
+     "field": "Start"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "Kowalski",
+     "in": "Dr Hanna Mazur",
+     "under": "Mon 9"
+    }
+   ]
+  },
+  {
+   "name": "Nurses offers the two nurses",
+   "kind": "choice-reaches-next-field",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Day"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Nurses",
+     "field": "Subject kind"
+    },
+    {
+     "see": "Kasia Lis"
+    },
+    {
+     "choose": "Michał Sowa",
+     "field": "Subject"
+    },
+    {
+     "value": "Michał Sowa",
+     "field": "Subject"
+    }
+   ]
+  },
+  {
+   "name": "The date button on the Timeline opens a calendar",
+   "kind": "date-opens-calendar",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "4 Nov – 10 Nov"
+    },
+    {
+     "press": "Mon 23 Nov 2026"
+    },
+    {
+     "see": "Mon 23"
+    },
+    {
+     "press": "Today"
+    },
+    {
+     "see": "Fri 6"
+    },
+    {
+     "press": "Next"
+    },
+    {
+     "see": "Wed 11"
+    },
+    {
+     "press": "Previous"
+    },
+    {
+     "see": "Wed 4"
+    }
+   ]
+  },
+  {
+   "name": "The date button on Day opens a calendar and Today comes back",
+   "kind": "date-opens-calendar",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Day"
+    },
+    {
+     "press": "Mon 9 Nov 2026"
+    },
+    {
+     "press": "Tue 10 Nov 2026"
+    },
+    {
+     "screen": "Tue 10 Nov 2026"
+    },
+    {
+     "press": "Today"
+    },
+    {
+     "screen": "Fri 6 Nov 2026"
+    }
+   ]
+  },
+  {
+   "name": "Today comes back from edit mode and with a card open",
+   "kind": "date-opens-calendar",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "press": "Next"
+    },
+    {
+     "see": "Wed 11"
+    },
+    {
+     "press": "Today"
+    },
+    {
+     "see": "Wed 4"
+    },
+    {
+     "press": "Discard"
+    },
+    {
+     "press": "Dąbrowska",
+     "in": "Dr Piotr Zaręba"
+    },
+    {
+     "see": "BK-1038"
+    },
+    {
+     "press": "Next"
+    },
+    {
+     "see": "Wed 11"
+    },
+    {
+     "press": "Today"
+    },
+    {
+     "see": "Wed 4"
+    }
+   ]
+  },
+  {
+   "name": "Unavailability can be added twice in a row from Day",
+   "kind": "same-tools-in-every-view",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Day"
+    },
+    {
+     "press": "Unavailability"
+    },
+    {
+     "press": "A time range"
+    },
+    {
+     "choose": "Dr Anna Nowak",
+     "field": "Subject"
+    },
+    {
+     "choose": "9",
+     "field": "Day"
+    },
+    {
+     "type": "12:00",
+     "field": "From"
+    },
+    {
+     "type": "12:30",
+     "field": "To"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "Unavailable 12:00"
+    },
+    {
+     "press": "Unavailability"
+    },
+    {
+     "press": "A time range"
+    },
+    {
+     "choose": "Dr Anna Nowak",
+     "field": "Subject"
+    },
+    {
+     "choose": "10",
+     "field": "Day"
+    },
+    {
+     "type": "15:00",
+     "field": "From"
+    },
+    {
+     "type": "15:30",
+     "field": "To"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "15:00–15:30"
+    },
+    {
+     "see": "New booking"
+    },
+    {
+     "see": "Dąbrowska"
+    }
+   ]
+  },
+  {
+   "name": "Unavailability can be added twice in a row from Week",
+   "kind": "same-tools-in-every-view",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Week"
+    },
+    {
+     "press": "Unavailability"
+    },
+    {
+     "press": "A time range"
+    },
+    {
+     "choose": "Dr Anna Nowak",
+     "field": "Subject"
+    },
+    {
+     "choose": "9",
+     "field": "Day"
+    },
+    {
+     "type": "12:00",
+     "field": "From"
+    },
+    {
+     "type": "12:30",
+     "field": "To"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "Unavailable 12:00"
+    },
+    {
+     "press": "Unavailability"
+    },
+    {
+     "press": "A time range"
+    },
+    {
+     "choose": "Dr Anna Nowak",
+     "field": "Subject"
+    },
+    {
+     "choose": "10",
+     "field": "Day"
+    },
+    {
+     "type": "15:00",
+     "field": "From"
+    },
+    {
+     "type": "15:30",
+     "field": "To"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "15:00–15:30"
+    },
+    {
+     "see": "New booking"
+    },
+    {
+     "see": "Dąbrowska"
+    }
+   ]
+  },
+  {
+   "name": "A half hour shows only on its own day in Week",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Unavailability"
+    },
+    {
+     "press": "A time range"
+    },
+    {
+     "choose": "Dr Anna Nowak",
+     "field": "Subject"
+    },
+    {
+     "choose": "9",
+     "field": "Day"
+    },
+    {
+     "type": "12:00",
+     "field": "From"
+    },
+    {
+     "type": "12:30",
+     "field": "To"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "Unavailable 12:00"
+    },
+    {
+     "press": "Week",
+     "view": true
+    },
+    {
+     "see": "Unavailable 12:00",
+     "under": "Mon 9"
+    },
+    {
+     "seeNot": "Unavailable 12:00",
+     "under": "Tue 10"
+    },
+    {
+     "seeNot": "Unavailable 12:00",
+     "under": "Fri 13"
+    }
+   ]
+  },
+  {
+   "name": "New booking opened from Subjects is empty and returns there after Cancel",
+   "kind": "new-form-is-empty",
+   "steps": [
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "value": "",
+     "field": "Target"
+    },
+    {
+     "value": "",
+     "field": "Subject kind"
+    },
+    {
+     "value": "",
+     "field": "Note"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "screen": "Subjects"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "value": "",
+     "field": "Target"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "screen": "Subjects"
+    }
+   ]
+  },
+  {
+   "name": "New booking opened from Subjects returns there after Save",
+   "kind": "returns-where-opened",
+   "steps": [
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "Dr Hanna Mazur",
+     "field": "Subject"
+    },
+    {
+     "choose": "16",
+     "field": "Start"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "screen": "Subjects"
+    },
+    {
+     "see": "saved"
+    }
+   ]
+  },
+  {
+   "name": "New booking opened from All bookings is empty and returns there after Cancel",
+   "kind": "new-form-is-empty",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "value": "",
+     "field": "Target"
+    },
+    {
+     "value": "",
+     "field": "Subject kind"
+    },
+    {
+     "value": "",
+     "field": "Note"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "screen": "All bookings"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "value": "",
+     "field": "Target"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "screen": "All bookings"
+    }
+   ]
+  },
+  {
+   "name": "New booking opened from All bookings returns there after Save",
+   "kind": "returns-where-opened",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "Dr Hanna Mazur",
+     "field": "Subject"
+    },
+    {
+     "choose": "16",
+     "field": "Start"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "screen": "All bookings"
+    },
+    {
+     "see": "saved"
+    }
+   ]
+  },
+  {
+   "name": "New booking opened from Timeline is empty and returns there after Cancel",
+   "kind": "new-form-is-empty",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "value": "",
+     "field": "Target"
+    },
+    {
+     "value": "",
+     "field": "Subject kind"
+    },
+    {
+     "value": "",
+     "field": "Note"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "screen": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "value": "",
+     "field": "Target"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "screen": "Timeline"
+    }
+   ]
+  },
+  {
+   "name": "New booking opened from Timeline returns there after Save",
+   "kind": "returns-where-opened",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "Dr Hanna Mazur",
+     "field": "Subject"
+    },
+    {
+     "choose": "16",
+     "field": "Start"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "screen": "Timeline"
+    },
+    {
+     "see": "saved"
+    }
+   ]
+  },
+  {
+   "name": "New booking from the card returns to the card",
+   "kind": "returns-where-opened",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Kowalski, Hospital stay"
+    },
+    {
+     "see": "BK-1031"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "value": "",
+     "field": "Target"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "BK-1031"
+    }
+   ]
+  },
+  {
+   "name": "New booking from Targets has the target and returns there",
+   "kind": "returns-where-opened",
+   "steps": [
+    {
+     "menu": "Targets"
+    },
+    {
+     "press": "Actions",
+     "in": "Marta Lewandowska"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "value": "Marta Lewandowska",
+     "field": "Target"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "screen": "Targets"
+    }
+   ]
+  },
+  {
+   "name": "Unplace in All bookings shows on the Timeline",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1038"
+    },
+    {
+     "press": "Unplace"
+    },
+    {
+     "see": "Unplaced",
+     "in": "BK-1038"
+    },
+    {
+     "menu": "Timeline"
+    },
+    {
+     "seeNot": "Dąbrowska",
+     "in": "Dr Piotr Zaręba"
+    },
+    {
+     "see": "4"
+    }
+   ]
+  },
+  {
+   "name": "Complete in All bookings shows on the card",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1031"
+    },
+    {
+     "press": "Complete"
+    },
+    {
+     "see": "Completed",
+     "in": "BK-1031"
+    },
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Kowalski, Hospital stay"
+    },
+    {
+     "see": "Completed"
+    }
+   ]
+  },
+  {
+   "name": "Mark no-show in All bookings shows on the card",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1044"
+    },
+    {
+     "press": "Mark no-show"
+    },
+    {
+     "see": "No-show",
+     "in": "BK-1044"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1044"
+    },
+    {
+     "press": "Open card"
+    },
+    {
+     "see": "No-show"
+    },
+    {
+     "menu": "Targets"
+    },
+    {
+     "screen": "Targets"
+    },
+    {
+     "menu": "All bookings"
+    },
+    {
+     "see": "No-show",
+     "in": "BK-1044"
+    }
+   ]
+  },
+  {
+   "name": "Complete on the card shows in All bookings",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Kowalski, Hospital stay"
+    },
+    {
+     "press": "Complete"
+    },
+    {
+     "see": "Completed"
+    },
+    {
+     "menu": "All bookings"
+    },
+    {
+     "see": "Completed",
+     "in": "BK-1031"
+    }
+   ]
+  },
+  {
+   "name": "Unplace on the card shows in All bookings",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Kowalski, Hospital stay"
+    },
+    {
+     "press": "Unplace"
+    },
+    {
+     "menu": "All bookings"
+    },
+    {
+     "see": "Unplaced",
+     "in": "BK-1031"
+    }
+   ]
+  },
+  {
+   "name": "Cancelling a booking in All bookings and on the card",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1031"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Cancelled"
+    },
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Dąbrowska",
+     "in": "Dr Piotr Zaręba"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Cancelled"
+    },
+    {
+     "menu": "All bookings"
+    },
+    {
+     "see": "Cancelled",
+     "in": "BK-1038"
+    }
+   ]
+  },
+  {
+   "name": "A clash with a busy vet warns and can be saved",
+   "kind": "clash-can-be-caused",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "Dr Piotr Zaręba",
+     "field": "Subject"
+    },
+    {
+     "choose": "minutes",
+     "field": "Duration"
+    },
+    {
+     "choose": "10",
+     "field": "Start date"
+    },
+    {
+     "type": "11:30",
+     "field": "Start time"
+    },
+    {
+     "see": "already booked 11:00–12:00"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "saved"
+    }
+   ]
+  },
+  {
+   "name": "A clash with a busy nurse cannot be saved",
+   "kind": "clash-can-be-caused",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Nurses",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "Michał Sowa",
+     "field": "Subject"
+    },
+    {
+     "choose": "9",
+     "field": "Start"
+    },
+    {
+     "see": "cannot be saved"
+    }
+   ]
+  },
+  {
+   "name": "Escape closes the form, the menu and the calendar",
+   "kind": "keyboard-stays-inside",
+   "steps": [
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "see": "New booking"
+    },
+    {
+     "key": "Escape"
+    },
+    {
+     "key": "Escape"
+    },
+    {
+     "seeNot": "Save for later"
+    },
+    {
+     "press": "Actions",
+     "in": "Dr Hanna Mazur"
+    },
+    {
+     "see": "Take out of use"
+    },
+    {
+     "key": "Escape"
+    },
+    {
+     "seeNot": "Take out of use"
+    }
+   ]
+  },
+  {
+   "name": "Edit in All bookings opens BK-1038",
+   "kind": "opens-the-right-record",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1038"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "see": "Edit booking BK-1038"
+    },
+    {
+     "value": "Ewa Dąbrowska",
+     "field": "Target"
+    },
+    {
+     "value": "Dr Piotr Zaręba",
+     "field": "Subject"
+    },
+    {
+     "value": "Thu 5",
+     "field": "Start"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "screen": "All bookings"
+    }
+   ]
+  },
+  {
+   "name": "Edit in All bookings opens BK-1044",
+   "kind": "opens-the-right-record",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1044"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "see": "Edit booking BK-1044"
+    },
+    {
+     "value": "Marta Lewandowska",
+     "field": "Target"
+    },
+    {
+     "value": "Dr Anna Nowak",
+     "field": "Subject"
+    },
+    {
+     "value": "Mon 9",
+     "field": "Start"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "screen": "All bookings"
+    }
+   ]
+  },
+  {
+   "name": "Show on timeline shows BK-1038 and BK-1058",
+   "kind": "opens-the-right-record",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1038"
+    },
+    {
+     "press": "Show on timeline"
+    },
+    {
+     "screen": "Timeline"
+    },
+    {
+     "see": "Dąbrowska",
+     "in": "Dr Piotr Zaręba"
+    },
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1031"
+    },
+    {
+     "press": "Show on timeline"
+    },
+    {
+     "see": "Kowalski, Hospital stay",
+     "in": "Dr Anna Nowak"
+    }
+   ]
+  },
+  {
+   "name": "An unplaced booking cannot be shown or unplaced, only placed",
+   "kind": "opens-the-right-record",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1052"
+    },
+    {
+     "seeNot": "Show on timeline"
+    },
+    {
+     "press": "Place…"
+    },
+    {
+     "see": "Place Dąbrowska"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "screen": "All bookings"
+    }
+   ]
+  },
+  {
+   "name": "Edit on the card saves a new note",
+   "kind": "opens-the-right-record",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Kowalski, Hospital stay"
+    },
+    {
+     "press": "Edit",
+     "in": "BK-1031"
+    },
+    {
+     "value": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "type": "Checked twice",
+     "field": "Note"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "Checked twice"
+    }
+   ]
+  },
+  {
+   "name": "A booking bar opens its own card",
+   "kind": "opens-the-right-record",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Dąbrowska",
+     "in": "Dr Piotr Zaręba"
+    },
+    {
+     "see": "BK-1038"
+    },
+    {
+     "press": "Lewandowska",
+     "in": "Dr Anna Nowak"
+    },
+    {
+     "see": "BK-1044"
+    },
+    {
+     "press": "Lewandowska",
+     "in": "Theatre A"
+    },
+    {
+     "see": "BK-1047"
+    },
+    {
+     "press": "Lewandowska",
+     "in": "Dr Anna Nowak"
+    },
+    {
+     "see": "BK-1044"
+    }
+   ]
+  },
+  {
+   "name": "Days to minutes and back keeps the form",
+   "kind": "switching-keeps-what-was-typed",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "Dr Hanna Mazur",
+     "field": "Subject"
+    },
+    {
+     "type": "Bring papers",
+     "field": "Note"
+    },
+    {
+     "choose": "minutes",
+     "field": "Duration"
+    },
+    {
+     "value": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "value": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "value": "Dr Hanna Mazur",
+     "field": "Subject"
+    },
+    {
+     "value": "Bring papers",
+     "field": "Note"
+    },
+    {
+     "see": "Start time"
+    },
+    {
+     "choose": "working days",
+     "field": "Duration"
+    },
+    {
+     "value": "Dr Hanna Mazur",
+     "field": "Subject"
+    },
+    {
+     "value": "Bring papers",
+     "field": "Note"
+    },
+    {
+     "seeNot": "Start time"
+    },
+    {
+     "seeNot": "Needed by",
+     "in": "Place on timeline"
+    }
+   ]
+  },
+  {
+   "name": "Save for later keeps the form, asks Needed by, and waits in Unplaced",
+   "kind": "switching-keeps-what-was-typed",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "Dr Hanna Mazur",
+     "field": "Subject"
+    },
+    {
+     "press": "Save for later"
+    },
+    {
+     "value": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "value": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "minutes",
+     "field": "Duration"
+    },
+    {
+     "value": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "press": "Place on timeline"
+    },
+    {
+     "seeNot": "Needed by",
+     "in": "Place on timeline"
+    },
+    {
+     "press": "Save for later"
+    },
+    {
+     "choose": "20",
+     "field": "Needed by"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "needed by 20 Nov"
+    }
+   ]
+  },
+  {
+   "name": "Placing from the Timeline keeps the Timeline",
+   "kind": "same-place-after-action",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Place…",
+     "in": "overdue"
+    },
+    {
+     "choose": "Theatre A",
+     "field": "Subject"
+    },
+    {
+     "choose": "6",
+     "field": "Start"
+    },
+    {
+     "press": "Place"
+    },
+    {
+     "screen": "Timeline"
+    },
+    {
+     "see": "Dąbrow",
+     "in": "Theatre A",
+     "under": "Fri 6"
+    },
+    {
+     "see": "Dr Hanna Mazur"
+    },
+    {
+     "see": "Michał Sowa"
+    },
+    {
+     "seeNot": "overdue"
+    },
+    {
+     "see": "4 Nov – 10 Nov"
+    }
+   ]
+  },
+  {
+   "name": "Placing from Day keeps Day and shows everywhere",
+   "kind": "same-place-after-action",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Day"
+    },
+    {
+     "press": "Place…",
+     "in": "in 12 days"
+    },
+    {
+     "choose": "Kasia Lis",
+     "field": "Subject"
+    },
+    {
+     "type": "14:00",
+     "field": "Start time"
+    },
+    {
+     "press": "Place"
+    },
+    {
+     "screen": "Mon 9 Nov 2026"
+    },
+    {
+     "seeNot": "in 12 days"
+    },
+    {
+     "press": "Timeline"
+    },
+    {
+     "seeNot": "in 12 days"
+    },
+    {
+     "menu": "All bookings"
+    },
+    {
+     "see": "Placed",
+     "in": "BK-1056"
+    }
+   ]
+  },
+  {
+   "name": "A category asks before it is deleted",
+   "kind": "asks-before-deleting",
+   "steps": [
+    {
+     "menu": "Categories"
+    },
+    {
+     "press": "New category"
+    },
+    {
+     "type": "Vans",
+     "field": "Name"
+    },
+    {
+     "press": "Forklift"
+    },
+    {
+     "press": "Person"
+    },
+    {
+     "press": "Orange"
+    },
+    {
+     "press": "Blue"
+    },
+    {
+     "press": "Create"
+    },
+    {
+     "see": "Vans"
+    },
+    {
+     "press": "Delete Vans"
+    },
+    {
+     "see": "Delete Vans?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Vans"
+    },
+    {
+     "press": "Delete Vans"
+    },
+    {
+     "press": "Delete"
+    },
+    {
+     "see": "Vans deleted"
+    },
+    {
+     "press": "Delete Theatres"
+    },
+    {
+     "see": "cannot be deleted"
+    },
+    {
+     "see": "Theatres",
+     "in": "Theatres"
+    }
+   ]
+  },
+  {
+   "name": "Targets: add, link, edit, delete, refuse",
+   "kind": "asks-before-deleting",
+   "steps": [
+    {
+     "menu": "Targets"
+    },
+    {
+     "press": "New target"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "New target"
+    },
+    {
+     "type": "Olga Test",
+     "field": "Name"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "Not linked",
+     "in": "Olga Test"
+    },
+    {
+     "press": "Actions",
+     "in": "Olga Test"
+    },
+    {
+     "press": "Link a customer"
+    },
+    {
+     "choose": "Hill Farm",
+     "field": "Customer"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "Linked",
+     "in": "Olga Test"
+    },
+    {
+     "press": "Actions",
+     "in": "Olga Test"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "type": "Olga Tester",
+     "field": "Name"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "press": "Actions",
+     "in": "Olga Tester"
+    },
+    {
+     "press": "Delete"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Olga Tester"
+    },
+    {
+     "press": "Actions",
+     "in": "Olga Tester"
+    },
+    {
+     "press": "Delete"
+    },
+    {
+     "press": "Delete"
+    },
+    {
+     "see": "deleted"
+    },
+    {
+     "press": "Actions",
+     "in": "Jan Kowalski"
+    },
+    {
+     "press": "Delete"
+    },
+    {
+     "see": "cannot be deleted"
+    }
+   ]
+  },
+  {
+   "name": "A renamed category is renamed everywhere",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "Categories"
+    },
+    {
+     "press": "Edit Nurses"
+    },
+    {
+     "value": "Nurses",
+     "field": "Name"
+    },
+    {
+     "type": "Nursing",
+     "field": "Name"
+    },
+    {
+     "press": "Pink"
+    },
+    {
+     "choose": "Warn",
+     "field": "Conflict mode"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "Nursing"
+    },
+    {
+     "menu": "Subjects"
+    },
+    {
+     "see": "Nursing",
+     "in": "Kasia Lis"
+    },
+    {
+     "menu": "Timeline"
+    },
+    {
+     "see": "Nursing"
+    },
+    {
+     "menu": "Bookings settings"
+    },
+    {
+     "see": "Nursing"
+    }
+   ]
+  },
+  {
+   "name": "Subjects: edit, out of use, back in use, show",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "Actions",
+     "in": "Dr Hanna Mazur"
+    },
+    {
+     "press": "Take out of use"
+    },
+    {
+     "see": "Not in use",
+     "in": "Dr Hanna Mazur"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "see": "Dr Anna Nowak",
+     "in": "Subject"
+    },
+    {
+     "seeNot": "Dr Hanna Mazur",
+     "in": "Subject"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Actions",
+     "in": "Dr Hanna Mazur"
+    },
+    {
+     "press": "Put back in use"
+    },
+    {
+     "seeNot": "Not in use",
+     "in": "Dr Hanna Mazur"
+    },
+    {
+     "press": "Actions",
+     "in": "Dr Hanna Mazur"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "choose": "Surgeons",
+     "field": "Category"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "Surgeons",
+     "in": "Dr Hanna Mazur"
+    },
+    {
+     "menu": "Timeline"
+    },
+    {
+     "see": "Surgeons"
+    }
+   ]
+  },
+  {
+   "name": "People and items that exist can be added as subjects",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "Add subject"
+    },
+    {
+     "press": "Add Tomasz Wilk"
+    },
+    {
+     "press": "From Resources"
+    },
+    {
+     "press": "Add Consulting room 2"
+    },
+    {
+     "press": "Add Dog pen 2"
+    },
+    {
+     "press": "Add 3 subjects"
+    },
+    {
+     "see": "hours vary",
+     "in": "Tomasz Wilk"
+    },
+    {
+     "see": "No hours set",
+     "in": "Dog pen 2"
+    },
+    {
+     "menu": "Timeline"
+    },
+    {
+     "see": "Dog pen 2"
+    },
+    {
+     "see": "Tomasz Wilk"
+    }
+   ]
+  },
+  {
+   "name": "Filters on Subjects can be cleared",
+   "steps": [
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "Filters"
+    },
+    {
+     "press": "Person"
+    },
+    {
+     "seeNot": "Theatre A"
+    },
+    {
+     "press": "Clear all"
+    },
+    {
+     "see": "Theatre A"
+    }
+   ]
+  },
+  {
+   "name": "Filters on Targets can be cleared",
+   "steps": [
+    {
+     "menu": "Targets"
+    },
+    {
+     "press": "Filters"
+    },
+    {
+     "press": "Not linked"
+    },
+    {
+     "seeNot": "Ewa Dąbrowska"
+    },
+    {
+     "press": "Clear all"
+    },
+    {
+     "see": "Ewa Dąbrowska"
+    }
+   ]
+  },
+  {
+   "name": "The date filter in All bookings can be removed",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "Remove filter Window: 4 Nov – 30 Nov"
+    },
+    {
+     "seeNot": "Window: 4 Nov"
+    },
+    {
+     "see": "BK-1038"
+    }
+   ]
+  },
+  {
+   "name": "Edit mode saves, discards and places",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "drag": "Lewandowska",
+     "in": "Dr Anna Nowak",
+     "to": {
+      "in": "Dr Hanna Mazur",
+      "under": "Mon 9"
+     }
+    },
+    {
+     "see": "1 change"
+    },
+    {
+     "press": "Discard"
+    },
+    {
+     "see": "Discard 1 change?"
+    },
+    {
+     "press": "Keep editing"
+    },
+    {
+     "press": "Place…",
+     "in": "overdue"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Place…",
+     "in": "overdue"
+    },
+    {
+     "choose": "Theatre A",
+     "field": "Subject"
+    },
+    {
+     "choose": "6",
+     "field": "Start"
+    },
+    {
+     "press": "Place"
+    },
+    {
+     "see": "2 changes"
+    },
+    {
+     "press": "Save changes"
+    },
+    {
+     "see": "2 changes saved"
+    },
+    {
+     "see": "Lewandowska",
+     "in": "Dr Hanna Mazur",
+     "under": "Mon 9"
+    },
+    {
+     "see": "Dąbrow",
+     "in": "Theatre A",
+     "under": "Fri 6"
+    }
+   ]
+  },
+  {
+   "name": "Edit mode can be discarded",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "drag": "Lewandowska",
+     "in": "Dr Anna Nowak",
+     "to": {
+      "in": "Dr Hanna Mazur",
+      "under": "Mon 9"
+     }
+    },
+    {
+     "press": "Discard"
+    },
+    {
+     "press": "Discard"
+    },
+    {
+     "see": "Lewandowska",
+     "in": "Dr Anna Nowak",
+     "under": "Mon 9"
+    },
+    {
+     "seeNot": "Lewandowska",
+     "in": "Dr Hanna Mazur"
+    }
+   ]
+  },
+  {
+   "name": "On Day a visit is dragged straight away and offers Undo",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Day"
+    },
+    {
+     "seeNot": "Edit"
+    },
+    {
+     "drag": "11:30",
+     "to": {
+      "in": "in 12 days",
+      "under": "Dr Hanna Mazur"
+     }
+    },
+    {
+     "see": "Moved to Dr Hanna Mazur"
+    },
+    {
+     "see": "Undo"
+    },
+    {
+     "see": "Lewando",
+     "under": "Dr Hanna Mazur"
+    }
+   ]
+  },
+  {
+   "name": "Settings: calendar, threshold, conflict policy",
+   "steps": [
+    {
+     "menu": "Bookings settings"
+    },
+    {
+     "press": "Save time zone"
+    },
+    {
+     "see": "Time zone saved"
+    },
+    {
+     "press": "Add holiday"
+    },
+    {
+     "press": "Save calendar"
+    },
+    {
+     "see": "calendar saved"
+    },
+    {
+     "press": "Save threshold"
+    },
+    {
+     "see": "warning saved"
+    },
+    {
+     "press": "Remove the exception for Nurses"
+    },
+    {
+     "see": "Delete the exception for Nurses?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "seeNot": "No exceptions"
+    },
+    {
+     "press": "Remove the exception for Nurses"
+    },
+    {
+     "press": "Delete"
+    },
+    {
+     "see": "No exceptions"
+    },
+    {
+     "press": "Save policy"
+    },
+    {
+     "see": "policy saved"
+    },
+    {
+     "press": "Add exception"
+    },
+    {
+     "press": "Save policy"
+    },
+    {
+     "see": "policy saved"
+    },
+    {
+     "menu": "Timeline"
+    },
+    {
+     "see": "Timeline"
+    }
+   ]
+  },
+  {
+   "name": "Settings: a removed holiday and the import can be cancelled",
+   "steps": [
+    {
+     "menu": "Bookings settings"
+    },
+    {
+     "press": "Save time zone"
+    },
+    {
+     "press": "Remove",
+     "in": "Christmas Day"
+    },
+    {
+     "see": "Delete Christmas Day?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Christmas Day"
+    },
+    {
+     "press": "Remove",
+     "in": "Christmas Day"
+    },
+    {
+     "press": "Delete"
+    },
+    {
+     "seeNot": "Christmas Day"
+    },
+    {
+     "press": "Import a year"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "seeNot": "Christmas Day"
+    }
+   ],
+   "kind": "asks-before-deleting"
+  },
+  {
+   "name": "Settings lead to the first subject",
+   "steps": [
+    {
+     "menu": "Bookings settings"
+    },
+    {
+     "press": "Save time zone"
+    },
+    {
+     "press": "Add your first subject"
+    },
+    {
+     "see": "Add subjects"
+    }
+   ]
+  },
+  {
+   "name": "Employees switched off are not offered",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "Bookings settings"
+    },
+    {
+     "press": "Save time zone"
+    },
+    {
+     "seeNot": "Ward rota"
+    },
+    {
+     "seeNot": "Kennel registry"
+    },
+    {
+     "press": "Staff members in use"
+    },
+    {
+     "press": "Save sources"
+    },
+    {
+     "see": "Sources saved"
+    },
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "Add subject"
+    },
+    {
+     "see": "Employees are not offered"
+    },
+    {
+     "seeNot": "From Employees"
+    }
+   ]
+  },
+  {
+   "name": "Edit and Delete act on their own category, Vets to Dog pens",
+   "kind": "opens-the-right-record",
+   "steps": [
+    {
+     "menu": "Categories"
+    },
+    {
+     "press": "Edit Vets"
+    },
+    {
+     "value": "Vets",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Vets"
+    },
+    {
+     "see": "Vets cannot be deleted"
+    },
+    {
+     "press": "Edit Theatres"
+    },
+    {
+     "value": "Theatres",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Theatres"
+    },
+    {
+     "see": "Theatres cannot be deleted"
+    },
+    {
+     "press": "Edit Imaging"
+    },
+    {
+     "value": "Imaging",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Imaging"
+    },
+    {
+     "see": "Imaging cannot be deleted"
+    },
+    {
+     "press": "Edit Nurses"
+    },
+    {
+     "value": "Nurses",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Nurses"
+    },
+    {
+     "see": "Nurses cannot be deleted"
+    },
+    {
+     "press": "Edit Consulting rooms"
+    },
+    {
+     "value": "Consulting rooms",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Consulting rooms"
+    },
+    {
+     "see": "Consulting rooms cannot be deleted"
+    },
+    {
+     "press": "Edit Dog pens"
+    },
+    {
+     "value": "Dog pens",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Dog pens"
+    },
+    {
+     "see": "Dog pens cannot be deleted"
+    }
+   ]
+  },
+  {
+   "name": "Edit and Delete act on their own category, Cat pens to Dental suite",
+   "kind": "opens-the-right-record",
+   "steps": [
+    {
+     "menu": "Categories"
+    },
+    {
+     "press": "Edit Cat pens"
+    },
+    {
+     "value": "Cat pens",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Cat pens"
+    },
+    {
+     "see": "Delete Cat pens?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Cat pens"
+    },
+    {
+     "press": "Edit Surgeons"
+    },
+    {
+     "value": "Surgeons",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Surgeons"
+    },
+    {
+     "see": "Delete Surgeons?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Surgeons"
+    },
+    {
+     "press": "Edit Locum vets"
+    },
+    {
+     "value": "Locum vets",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Locum vets"
+    },
+    {
+     "see": "Delete Locum vets?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Locum vets"
+    },
+    {
+     "press": "Edit Physiotherapists"
+    },
+    {
+     "value": "Physiotherapists",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Physiotherapists"
+    },
+    {
+     "see": "Delete Physiotherapists?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Physiotherapists"
+    },
+    {
+     "press": "Edit Groomers"
+    },
+    {
+     "value": "Groomers",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Groomers"
+    },
+    {
+     "see": "Delete Groomers?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Groomers"
+    },
+    {
+     "press": "Edit Dental suite"
+    },
+    {
+     "value": "Dental suite",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Dental suite"
+    },
+    {
+     "see": "Delete Dental suite?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Dental suite"
+    }
+   ]
+  },
+  {
+   "name": "Edit and Delete act on their own category, Isolation rooms to Dental machine",
+   "kind": "opens-the-right-record",
+   "steps": [
+    {
+     "menu": "Categories"
+    },
+    {
+     "press": "Edit Isolation rooms"
+    },
+    {
+     "value": "Isolation rooms",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Isolation rooms"
+    },
+    {
+     "see": "Delete Isolation rooms?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Isolation rooms"
+    },
+    {
+     "press": "Edit Recovery ward"
+    },
+    {
+     "value": "Recovery ward",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Recovery ward"
+    },
+    {
+     "see": "Delete Recovery ward?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Recovery ward"
+    },
+    {
+     "press": "Edit Prep room"
+    },
+    {
+     "value": "Prep room",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Prep room"
+    },
+    {
+     "see": "Delete Prep room?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Prep room"
+    },
+    {
+     "press": "Edit Treatment rooms"
+    },
+    {
+     "value": "Treatment rooms",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Treatment rooms"
+    },
+    {
+     "see": "Delete Treatment rooms?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Treatment rooms"
+    },
+    {
+     "press": "Edit Endoscope"
+    },
+    {
+     "value": "Endoscope",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Endoscope"
+    },
+    {
+     "see": "Delete Endoscope?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Endoscope"
+    },
+    {
+     "press": "Edit Dental machine"
+    },
+    {
+     "value": "Dental machine",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Dental machine"
+    },
+    {
+     "see": "Delete Dental machine?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Dental machine"
+    }
+   ]
+  },
+  {
+   "name": "Edit and Delete act on their own category, Laboratory bench to Outdoor runs",
+   "kind": "opens-the-right-record",
+   "steps": [
+    {
+     "menu": "Categories"
+    },
+    {
+     "press": "Edit Laboratory bench"
+    },
+    {
+     "value": "Laboratory bench",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Laboratory bench"
+    },
+    {
+     "see": "Delete Laboratory bench?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Laboratory bench"
+    },
+    {
+     "press": "Edit Anaesthetic machine"
+    },
+    {
+     "value": "Anaesthetic machine",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Anaesthetic machine"
+    },
+    {
+     "see": "Delete Anaesthetic machine?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Anaesthetic machine"
+    },
+    {
+     "press": "Edit Exotics pens"
+    },
+    {
+     "value": "Exotics pens",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Exotics pens"
+    },
+    {
+     "see": "Delete Exotics pens?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Exotics pens"
+    },
+    {
+     "press": "Edit Outdoor runs"
+    },
+    {
+     "value": "Outdoor runs",
+     "field": "Name"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "press": "Delete Outdoor runs"
+    },
+    {
+     "see": "Delete Outdoor runs?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "see": "Outdoor runs"
+    }
+   ]
+  },
+  {
+   "name": "A visit is moved on Day with the keyboard only",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Day"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Enter"
+    },
+    {
+     "see": "Move BK-1060"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "key": "Enter"
+    },
+    {
+     "see": "Move BK-1060"
+    },
+    {
+     "choose": "Dr Hanna Mazur",
+     "field": "Subject"
+    },
+    {
+     "press": "Move"
+    },
+    {
+     "see": "Undo"
+    },
+    {
+     "see": "Cichy",
+     "under": "Dr Hanna Mazur"
+    }
+   ]
+  },
+  {
+   "name": "A booking is moved in edit mode with the keyboard only",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Tab"
+    },
+    {
+     "key": "Enter"
+    },
+    {
+     "see": "Move BK-1031"
+    },
+    {
+     "choose": "Dr Hanna Mazur",
+     "field": "Subject"
+    },
+    {
+     "press": "Add to draft"
+    },
+    {
+     "see": "1 change"
+    },
+    {
+     "press": "Save changes"
+    },
+    {
+     "see": "Hospital stay",
+     "in": "Dr Hanna Mazur",
+     "under": "Thu 5"
+    }
+   ]
+  },
+  {
+   "name": "An empty category on Day offers Add subject",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Day"
+    },
+    {
+     "press": "Category"
+    },
+    {
+     "press": "Cat pens"
+    },
+    {
+     "press": "Add subject"
+    },
+    {
+     "see": "Add subjects"
+    },
+    {
+     "press": "Add Cat pen 1"
+    },
+    {
+     "press": "Add 1 subject"
+    },
+    {
+     "see": "Cat pen 1"
+    }
+   ]
+  },
+  {
+   "name": "Edit on BK-1038 from All bookings is saved",
+   "kind": "returns-where-opened",
+   "steps": [
+    {
+     "menu": "All bookings"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1038"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "type": "Call before noon",
+     "field": "Note"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "screen": "All bookings"
+    },
+    {
+     "press": "Actions",
+     "in": "BK-1038"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "value": "Call before noon",
+     "field": "Note"
+    }
+   ]
+  },
+  {
+   "name": "Cancelling Place for Dąbrowska from Timeline changes nothing",
+   "kind": "same-place-after-action",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Timeline"
+    },
+    {
+     "press": "Place…",
+     "in": "overdue"
+    },
+    {
+     "see": "Place Dąbrowska"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "seeNot": "Place Dąbrowska"
+    },
+    {
+     "see": "overdue"
+    }
+   ]
+  },
+  {
+   "name": "Cancelling Place for Lewandowska from Timeline changes nothing",
+   "kind": "same-place-after-action",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Timeline"
+    },
+    {
+     "press": "Place…",
+     "in": "in 3 days"
+    },
+    {
+     "see": "Place Lewandowska"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "seeNot": "Place Lewandowska"
+    },
+    {
+     "see": "in 3 days"
+    }
+   ]
+  },
+  {
+   "name": "Cancelling Place for Kowalski from Timeline changes nothing",
+   "kind": "same-place-after-action",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Timeline"
+    },
+    {
+     "press": "Place…",
+     "in": "in 12 days"
+    },
+    {
+     "see": "Place Kowalski"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "seeNot": "Place Kowalski"
+    },
+    {
+     "see": "in 12 days"
+    }
+   ]
+  },
+  {
+   "name": "Cancelling Place for Dąbrowska from Day changes nothing",
+   "kind": "same-place-after-action",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Day"
+    },
+    {
+     "press": "Place…",
+     "in": "overdue"
+    },
+    {
+     "see": "Place Dąbrowska"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "seeNot": "Place Dąbrowska"
+    },
+    {
+     "see": "overdue"
+    }
+   ]
+  },
+  {
+   "name": "Cancelling Place for Lewandowska from Day changes nothing",
+   "kind": "same-place-after-action",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Day"
+    },
+    {
+     "press": "Place…",
+     "in": "in 3 days"
+    },
+    {
+     "see": "Place Lewandowska"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "seeNot": "Place Lewandowska"
+    },
+    {
+     "see": "in 3 days"
+    }
+   ]
+  },
+  {
+   "name": "Cancelling Place for Kowalski from Day changes nothing",
+   "kind": "same-place-after-action",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Day"
+    },
+    {
+     "press": "Place…",
+     "in": "in 12 days"
+    },
+    {
+     "see": "Place Kowalski"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "seeNot": "Place Kowalski"
+    },
+    {
+     "see": "in 12 days"
+    }
+   ]
+  },
+  {
+   "name": "Unavailability can be cancelled",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Unavailability"
+    },
+    {
+     "see": "Saved in Planner availability"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "seeNot": "Saved in Planner availability"
+    },
+    {
+     "screen": "Timeline"
+    }
+   ]
+  },
+  {
+   "name": "Adding subjects can be cancelled",
+   "steps": [
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "Add subject"
+    },
+    {
+     "press": "Add Tomasz Wilk"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "screen": "Subjects"
+    },
+    {
+     "seeNot": "Tomasz Wilk"
+    }
+   ]
+  },
+  {
+   "name": "Change the customer from Targets shows on the list",
+   "steps": [
+    {
+     "menu": "Targets"
+    },
+    {
+     "press": "Actions",
+     "in": "Ewa Dąbrowska"
+    },
+    {
+     "press": "Change the customer"
+    },
+    {
+     "see": "Edit Ewa Dąbrowska"
+    },
+    {
+     "choose": "Oak Hill Sanctuary",
+     "field": "Customer"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "Oak Hill Sanctuary",
+     "in": "Ewa Dąbrowska"
+    }
+   ]
+  },
+  {
+   "name": "Deleting a target from its edit form asks, and Cancel goes back to the form",
+   "kind": "asks-before-deleting",
+   "steps": [
+    {
+     "menu": "Targets"
+    },
+    {
+     "press": "New target"
+    },
+    {
+     "type": "Olga Test",
+     "field": "Name"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "press": "Actions",
+     "in": "Olga Test"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "type": "Olga Typed",
+     "field": "Name"
+    },
+    {
+     "press": "Delete"
+    },
+    {
+     "see": "Delete Olga Test?"
+    },
+    {
+     "press": "Cancel"
+    },
+    {
+     "value": "Olga Typed",
+     "field": "Name"
+    },
+    {
+     "press": "Delete"
+    },
+    {
+     "press": "Delete"
+    },
+    {
+     "see": "Olga Test deleted"
+    },
+    {
+     "press": "Actions",
+     "in": "Jan Kowalski"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "press": "Delete"
+    },
+    {
+     "see": "Jan Kowalski cannot be deleted"
+    }
+   ]
+  },
+  {
+   "name": "The category form has no headings between its icons",
+   "steps": [
+    {
+     "menu": "Categories"
+    },
+    {
+     "press": "New category"
+    },
+    {
+     "seeNot": "Health and care"
+    },
+    {
+     "seeNot": "People and teams"
+    },
+    {
+     "type": "Vans",
+     "field": "Name"
+    },
+    {
+     "press": "Truck"
+    },
+    {
+     "press": "Create"
+    },
+    {
+     "see": "Vans"
+    }
+   ]
+  },
+  {
+   "name": "A start time typed inside a free period saves without a warning, and one outside warns",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "Dr Piotr Zaręba",
+     "field": "Subject"
+    },
+    {
+     "choose": "minutes",
+     "field": "Duration"
+    },
+    {
+     "choose": "9",
+     "field": "Start date"
+    },
+    {
+     "see": "13:30–15:00, 15:30–18:00"
+    },
+    {
+     "type": "10:00",
+     "field": "Start time"
+    },
+    {
+     "see": "already booked"
+    },
+    {
+     "type": "13:30",
+     "field": "Start time"
+    },
+    {
+     "see": "No clashes"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "saved"
+    },
+    {
+     "press": "Day",
+     "view": true
+    },
+    {
+     "see": "13:30",
+     "under": "Dr Piotr Zaręba"
+    }
+   ]
+  },
+  {
+   "name": "A busy day lists its free periods as text, up to the end of the day",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Nurses",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "Michał Sowa",
+     "field": "Subject"
+    },
+    {
+     "choose": "minutes",
+     "field": "Duration"
+    },
+    {
+     "choose": "11",
+     "field": "Start date"
+    },
+    {
+     "see": "08:00–08:30, 08:45–09:15"
+    },
+    {
+     "see": "15:15–16:00"
+    },
+    {
+     "type": "15:15",
+     "field": "Start time"
+    },
+    {
+     "see": "No clashes"
+    }
+   ]
+  },
+  {
+   "name": "On Week a visit is dragged straight away and offers Undo",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "Week"
+    },
+    {
+     "seeNot": "Edit"
+    },
+    {
+     "see": "Dąbrow",
+     "under": "Wed 11"
+    },
+    {
+     "drag": "Check-up",
+     "to": {
+      "in": "overdue",
+      "under": "Fri 13"
+     }
+    },
+    {
+     "see": "Moved to Dr Anna Nowak, Fri 13 Nov"
+    },
+    {
+     "see": "Undo"
+    },
+    {
+     "see": "Dąbrow",
+     "under": "Fri 13"
+    },
+    {
+     "seeNot": "Dąbrow",
+     "under": "Wed 11"
+    }
+   ]
+  },
+  {
+   "name": "Someone missing leads to Employees and keeps what was ticked",
+   "steps": [
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "Add subject"
+    },
+    {
+     "press": "Add Dr Ewa Sikora"
+    },
+    {
+     "press": "Create them in Employees"
+    },
+    {
+     "see": "opens Employees in a new tab"
+    },
+    {
+     "type": "Marek Lis",
+     "field": "Search Employees"
+    },
+    {
+     "see": "No one to add with this name"
+    },
+    {
+     "type": "",
+     "field": "Search Employees"
+    },
+    {
+     "press": "Add 1 subject"
+    },
+    {
+     "see": "No hours set",
+     "in": "Dr Ewa Sikora"
+    }
+   ]
+  },
+  {
+   "name": "Something missing leads to Resources and keeps what was ticked",
+   "steps": [
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "Add subject"
+    },
+    {
+     "press": "From Resources"
+    },
+    {
+     "press": "Add Dog pen 2"
+    },
+    {
+     "press": "Create it in Resources"
+    },
+    {
+     "see": "opens Resources in a new tab"
+    },
+    {
+     "press": "Add 1 subject"
+    },
+    {
+     "see": "No hours set",
+     "in": "Dog pen 2"
+    }
+   ]
+  },
+  {
+   "name": "Edit shows the week and leads to the person in Employees",
+   "steps": [
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "Actions",
+     "in": "Dr Hanna Mazur"
+    },
+    {
+     "press": "Edit"
+    },
+    {
+     "see": "Wednesday"
+    },
+    {
+     "see": "08:00–12:00, 14:00–18:00"
+    },
+    {
+     "press": "Change name or hours in Employees"
+    },
+    {
+     "see": "opens the page of Dr Hanna Mazur in Employees"
+    }
+   ]
+  },
+  {
+   "name": "A gap in the day splits the free periods, and a start in the gap warns",
+   "kind": "result-shows-everywhere",
+   "steps": [
+    {
+     "menu": "Subjects"
+    },
+    {
+     "press": "Add subject"
+    },
+    {
+     "press": "Add Tomasz Wilk"
+    },
+    {
+     "press": "Add 1 subject"
+    },
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Nurses",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "Tomasz Wilk",
+     "field": "Subject"
+    },
+    {
+     "choose": "minutes",
+     "field": "Duration"
+    },
+    {
+     "choose": "9",
+     "field": "Start date"
+    },
+    {
+     "see": "09:00–12:00, 14:00–18:00"
+    },
+    {
+     "type": "13:00",
+     "field": "Start time"
+    },
+    {
+     "see": "Outside working hours"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "press": "Day",
+     "view": true
+    },
+    {
+     "see": "13:00",
+     "under": "Tomasz Wilk"
+    }
+   ]
+  },
+  {
+   "name": "A booking on a day off warns and can be saved",
+   "steps": [
+    {
+     "menu": "Timeline"
+    },
+    {
+     "press": "New booking"
+    },
+    {
+     "choose": "Jan Kowalski",
+     "field": "Target"
+    },
+    {
+     "choose": "Vets",
+     "field": "Subject kind"
+    },
+    {
+     "choose": "Dr Hanna Mazur",
+     "field": "Subject"
+    },
+    {
+     "choose": "18",
+     "field": "Start"
+    },
+    {
+     "see": "does not work on Wed 18 Nov"
+    },
+    {
+     "press": "Save"
+    },
+    {
+     "see": "saved"
+    }
+   ]
+  }
+ ],
+ "notApplicable": []
+}
