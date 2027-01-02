@@ -1,8 +1,16 @@
 import { z } from 'zod'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  isExplicitlyEmptyOrganizationScope,
+  resolveActiveOrganizationId,
+  resolveSingleOrganizationIdOrDeny,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import { ensureOrganizationScope } from '@open-mercato/shared/lib/commands/scope'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/dictionary_entry'
@@ -57,54 +65,184 @@ const normalizeId = (value: unknown): string | null => {
   return trimmed.length > 0 ? trimmed : null
 }
 
-async function resolveDictionaryContext(ctx: any): Promise<{ dictionaryId: string; organizationId: string | null }> {
-  if (!ctx.auth || !ctx.auth.tenantId) {
-    throw new CrudHttpError(401, { error: 'Tenant context is required.' })
+function isOrganizationAllowedByScope(
+  scope: CrudCtx['organizationScope'],
+  organizationId: string,
+): boolean {
+  if (!scope) return true
+  if (Array.isArray(scope.allowedIds) && !scope.allowedIds.includes(organizationId)) {
+    return false
   }
-  const em = ctx.container.resolve('em') as EntityManager
-  const tenantId: string = ctx.auth.tenantId
-  const candidateOrgIds = new Set<string>()
-  const pushCandidate = (value: unknown) => {
-    const normalized = normalizeId(value)
-    if (normalized) candidateOrgIds.add(normalized)
+  if (Array.isArray(scope.filterIds) && !scope.filterIds.includes(organizationId)) {
+    return false
   }
-  pushCandidate(ctx.selectedOrganizationId)
-  pushCandidate(ctx.auth.orgId ?? null)
+  return true
+}
+
+async function assertAuthorizedScope(ctx: CrudCtx): Promise<string> {
+  if (!ctx.auth) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(401, { error: translate('api.errors.unauthorized', 'Unauthorized') })
+  }
+  const tenantId = normalizeId(ctx.auth.tenantId)
+  if (!tenantId) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, {
+      error: translate('sales.configuration.errors.tenant_required', 'Tenant context is required.'),
+    })
+  }
   const scope = ctx.organizationScope
   if (scope) {
-    if (Array.isArray(scope.filterIds)) {
-      for (const id of scope.filterIds) pushCandidate(id)
+    if (scope.selectionRejected || isExplicitlyEmptyOrganizationScope(scope)) {
+      throw forbidden()
     }
-    if (Array.isArray(scope.allowedIds)) {
-      for (const id of scope.allowedIds) pushCandidate(id)
+    const scopeTenantId = normalizeId(scope.tenantId)
+    if (scopeTenantId && scopeTenantId !== tenantId) {
+      throw forbidden()
+    }
+    if (!scopeTenantId && ctx.auth.isSuperAdmin !== true) {
+      throw forbidden()
+    }
+    const scopeSelectedId = normalizeId(scope.selectedId)
+    const ctxSelectedId = normalizeId(ctx.selectedOrganizationId)
+    if (scopeSelectedId && !isOrganizationAllowedByScope(scope, scopeSelectedId)) {
+      throw forbidden()
+    }
+    if (ctxSelectedId && !isOrganizationAllowedByScope(scope, ctxSelectedId)) {
+      throw forbidden()
+    }
+    if (
+      Array.isArray(scope.allowedIds)
+      && Array.isArray(scope.filterIds)
+      && !scope.filterIds.some((id) => scope.allowedIds!.includes(id))
+    ) {
+      throw forbidden()
     }
   }
+  return tenantId
+}
 
-  for (const orgId of candidateOrgIds) {
-    const dictionary = await ensureSalesDictionary({
-      em,
-      tenantId,
-      organizationId: orgId,
-      kind,
+function resolveAuthorizedDictionaryOrgIds(ctx: CrudCtx): string[] {
+  const scope = ctx.organizationScope
+  const scopeSelectedId = normalizeId(scope?.selectedId)
+  const ctxSelectedId = normalizeId(ctx.selectedOrganizationId)
+  const explicitSelectedId = scopeSelectedId ?? ctxSelectedId
+  if (explicitSelectedId) {
+    return [explicitSelectedId]
+  }
+
+  if (scope) {
+    const hasFiniteScope = Array.isArray(scope.filterIds) || Array.isArray(scope.allowedIds)
+    if (hasFiniteScope) {
+      const candidateOrgIds = new Set<string>()
+      const pushIfAuthorized = (value: unknown) => {
+        const normalized = normalizeId(value)
+        if (normalized && isOrganizationAllowedByScope(scope, normalized)) {
+          candidateOrgIds.add(normalized)
+        }
+      }
+      if (Array.isArray(scope.filterIds)) {
+        for (const id of scope.filterIds) pushIfAuthorized(id)
+      }
+      if (Array.isArray(scope.allowedIds)) {
+        for (const id of scope.allowedIds) pushIfAuthorized(id)
+      }
+      if (candidateOrgIds.size === 0) {
+        throw forbidden()
+      }
+      return Array.from(candidateOrgIds)
+    }
+
+    const singleOrgId =
+      resolveSingleOrganizationIdOrDeny(scope, ctx.auth)
+      ?? resolveActiveOrganizationId(ctx.auth)
+    if (singleOrgId) {
+      if (!isOrganizationAllowedByScope(scope, singleOrgId)) {
+        throw forbidden()
+      }
+      return [singleOrgId]
+    }
+    return []
+  }
+
+  const fallbackOrgId =
+    resolveSingleOrganizationIdOrDeny(null, ctx.auth)
+    ?? resolveActiveOrganizationId(ctx.auth)
+  return fallbackOrgId ? [fallbackOrgId] : []
+}
+
+async function parseAuthorizedScopedWriteInput<TSchema extends z.ZodTypeAny>(
+  schema: TSchema,
+  raw: unknown,
+  ctx: CrudCtx,
+  translate: (key: string, fallback?: string) => string,
+) {
+  await assertAuthorizedScope(ctx)
+  const rawRecord = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const hasExplicitOrganizationId =
+    Object.prototype.hasOwnProperty.call(rawRecord, 'organizationId') && rawRecord.organizationId != null
+  if (!hasExplicitOrganizationId) {
+    resolveSingleOrganizationIdOrDeny(ctx.organizationScope, ctx.auth)
+  }
+  const parsed = parseScopedCommandInput(schema, rawRecord, ctx, translate)
+  const organizationId = normalizeId((parsed as { organizationId?: unknown }).organizationId)
+  if (!organizationId) {
+    throw new CrudHttpError(400, {
+      error: translate('sales.configuration.errors.organization_required', 'Organization context is required.'),
+      code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
     })
-    if (dictionary) {
-      return { dictionaryId: dictionary.id, organizationId: orgId }
-    }
+  }
+  ensureOrganizationScope(ctx, organizationId)
+  return parsed
+}
+
+async function resolveDictionaryContext(ctx: CrudCtx): Promise<{ dictionaryId: string; organizationId: string }> {
+  const tenantId = await assertAuthorizedScope(ctx)
+  const em = ctx.container.resolve('em') as EntityManager
+  const candidateOrgIds = resolveAuthorizedDictionaryOrgIds(ctx)
+  if (candidateOrgIds.length === 0) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, {
+      error: translate('sales.configuration.errors.organization_required', 'Organization context is required.'),
+      code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+    })
   }
 
-  const fallback = await em.findOne(
+  const matches = await findWithDecryption(
+    em,
     Dictionary,
     {
       tenantId,
       key: definition.key,
+      organizationId: { $in: candidateOrgIds },
       deletedAt: null,
     },
-    { orderBy: { createdAt: 'asc' } },
+    {},
+    { tenantId, organizationId: candidateOrgIds.length === 1 ? candidateOrgIds[0] : null },
   )
-  if (fallback) {
-    return { dictionaryId: fallback.id, organizationId: fallback.organizationId }
+  if (matches.length > 0) {
+    const byOrg = new Map<string, Dictionary>()
+    for (const dictionary of matches) {
+      if (dictionary.organizationId && !byOrg.has(dictionary.organizationId)) {
+        byOrg.set(dictionary.organizationId, dictionary)
+      }
+    }
+    for (const orgId of candidateOrgIds) {
+      const dictionary = byOrg.get(orgId)
+      if (dictionary) {
+        return { dictionaryId: dictionary.id, organizationId: orgId }
+      }
+    }
   }
-  throw new CrudHttpError(400, { error: 'Organization context is required.' })
+
+  const primaryOrgId = candidateOrgIds[0]
+  const dictionary = await ensureSalesDictionary({
+    em,
+    tenantId,
+    organizationId: primaryOrgId,
+    kind,
+  })
+  return { dictionaryId: dictionary.id, organizationId: primaryOrgId }
 }
 
 const crud = makeCrudRoute({
@@ -165,7 +303,7 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(statusDictionaryCreateSchema, raw ?? {}, ctx, translate)
+        return parseAuthorizedScopedWriteInput(statusDictionaryCreateSchema, raw, ctx, translate)
       },
       response: ({ result }) => ({ id: result?.entryId ?? null }),
       status: 201,
@@ -175,7 +313,7 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(statusDictionaryUpdateSchema, raw ?? {}, ctx, translate)
+        return parseAuthorizedScopedWriteInput(statusDictionaryUpdateSchema, raw, ctx, translate)
       },
       response: () => ({ ok: true }),
     },
@@ -183,6 +321,7 @@ const crud = makeCrudRoute({
       commandId: `${definition.commandPrefix}.delete`,
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
+        await assertAuthorizedScope(ctx)
         const { translate } = await resolveTranslations()
         const id = resolveCrudRecordId(parsed, ctx, translate)
         return { id }
