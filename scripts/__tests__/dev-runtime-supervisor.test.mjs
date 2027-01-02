@@ -3,9 +3,12 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { createDiagnosticsSink } from '../dev-runtime-diagnostics.mjs'
 import { createDevRuntimeSupervisor } from '../dev-runtime-supervisor.mjs'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 function withSupervisor(options, run) {
   const stateDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'om-dev-supervisor-'))
@@ -258,3 +261,38 @@ test('hands the app process the logs channel path and clears it on shutdown', ()
   assert.equal(fs.existsSync(supervisor.logsFilePath), false)
   fs.rmSync(stateDirectory, { recursive: true, force: true })
 })
+
+test('appends recovery command output to the published log tail', () => {
+  withSupervisor({}, (supervisor) => {
+    supervisor.beginGeneration('boot')
+    supervisor.appendDiagnosticLine('Applying migration Migration20261202', { source: 'process' })
+    supervisor.publish()
+
+    const published = JSON.parse(fs.readFileSync(supervisor.logsFilePath, 'utf8'))
+    const line = published.lines.find((entry) => entry.text.includes('Migration20261202'))
+    assert.ok(line)
+    assert.equal(line.source, 'process')
+  })
+})
+
+test('ignores appended lines while disabled', () => {
+  withSupervisor({ enabled: false }, (supervisor) => {
+    assert.equal(supervisor.appendDiagnosticLine('Applying migration', { source: 'process' }), null)
+    assert.equal(fs.existsSync(supervisor.logsFilePath), false)
+  })
+})
+
+// dev.mjs calls the supervisor through `devRuntime.<method>`; a method the
+// supervisor does not return only fails at run time, when that path is hit
+// (a banner recovery action used to crash `yarn dev` this way).
+for (const relPath of ['scripts/dev.mjs', 'packages/create-app/template/scripts/dev.mjs']) {
+  test(`${relPath} calls only methods the supervisor exposes`, () => {
+    const source = fs.readFileSync(path.join(ROOT, relPath), 'utf8')
+    const used = new Set([...source.matchAll(/\bdevRuntime\.([A-Za-z_$][\w$]*)/g)].map((match) => match[1]))
+    withSupervisor({}, (supervisor) => {
+      for (const name of used) {
+        assert.ok(name in supervisor, `${relPath} uses devRuntime.${name}, which createDevRuntimeSupervisor does not return`)
+      }
+    })
+  })
+}
