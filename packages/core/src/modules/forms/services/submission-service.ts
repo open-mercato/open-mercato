@@ -475,7 +475,7 @@ export class SubmissionService {
       // Seed prefill values (W8 / FD-1) — only fields the participant role may
       // write, then validate the seed against AJV. A failing seed is dropped
       // (start must never fail because of prefill); the submission opens empty.
-      const initialPayload = this.buildInitialPayload(compiled, role, args.prefill ?? null)
+      const initialPayload = this.buildInitialPayload(compiled, role, args.prefill ?? null, formVersion.schema)
       const ciphertext = await this.encryption.encrypt(
         args.organizationId,
         Buffer.from(JSON.stringify(initialPayload), 'utf8'),
@@ -528,6 +528,7 @@ export class SubmissionService {
     compiled: CompiledFormVersion,
     role: string,
     prefill: Record<string, unknown> | null,
+    schema: Record<string, unknown>,
   ): Record<string, unknown> {
     if (!prefill || Object.keys(prefill).length === 0) return {}
     const { accepted } = this.rolePolicy.resolve(compiled, role).filterWritePatch(prefill)
@@ -537,6 +538,13 @@ export class SubmissionService {
       seed[key] = value
     }
     if (Object.keys(seed).length === 0) return {}
+    if (findSubmissionArrayItemLimitViolation(schema, seed)) {
+      this.logger.warn(
+        { event: 'forms.submission.prefill_rejected', role, fieldKeys: Object.keys(seed) },
+        'Forms prefill seed exceeded array item limits — starting with an empty payload.',
+      )
+      return {}
+    }
     const valid = compiled.ajv(seed)
     if (!valid) {
       this.logger.warn(
@@ -680,6 +688,7 @@ export class SubmissionService {
         }
       }
       assertSubmissionPayloadSize(merged)
+      assertSubmissionArrayItemLimits(formVersion.schema, merged)
 
       // Validate merged payload
       const ajvValid = compiled.ajv(merged)
@@ -1284,6 +1293,111 @@ function assertSubmissionPayloadSize(payload: Record<string, unknown>): void {
     413,
     { maxBytes: MAX_SUBMISSION_PAYLOAD_BYTES },
   )
+}
+
+const MAX_ARRAY_LIMIT_WALK_DEPTH = 16
+
+type ArrayItemLimitViolation = {
+  instancePath: string
+  keyword: 'maxItems'
+  message: string
+  params: { limit: number }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function escapeJsonPointerSegment(segment: string): string {
+  return segment.replace(/~/g, '~0').replace(/\//g, '~1')
+}
+
+function readEffectiveMaxItems(node: Record<string, unknown>): number | null {
+  const rawMax = node.maxItems
+  const rawOmMax = node['x-om-max-items']
+  const maxItems =
+    typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax >= 0 ? rawMax : null
+  const omMaxItems =
+    typeof rawOmMax === 'number' && Number.isInteger(rawOmMax) && rawOmMax >= 0 ? rawOmMax : null
+  if (maxItems !== null && omMaxItems !== null) return Math.min(maxItems, omMaxItems)
+  return maxItems ?? omMaxItems
+}
+
+function walkArrayItemLimits(
+  schemaNode: Record<string, unknown>,
+  value: unknown,
+  instancePath: string,
+  depth: number,
+): ArrayItemLimitViolation | null {
+  if (depth > MAX_ARRAY_LIMIT_WALK_DEPTH) return null
+
+  if (Array.isArray(value)) {
+    const limit = readEffectiveMaxItems(schemaNode)
+    if (limit !== null && value.length > limit) {
+      return {
+        instancePath,
+        keyword: 'maxItems',
+        message: `must NOT have more than ${limit} items`,
+        params: { limit },
+      }
+    }
+    const items = schemaNode.items
+    if (isPlainRecord(items)) {
+      for (let index = 0; index < value.length; index += 1) {
+        const violation = walkArrayItemLimits(items, value[index], `${instancePath}/${index}`, depth + 1)
+        if (violation) return violation
+      }
+    } else if (Array.isArray(items)) {
+      for (let index = 0; index < value.length && index < items.length; index += 1) {
+        const entrySchema = items[index]
+        if (!isPlainRecord(entrySchema)) continue
+        const violation = walkArrayItemLimits(entrySchema, value[index], `${instancePath}/${index}`, depth + 1)
+        if (violation) return violation
+      }
+    }
+    return null
+  }
+
+  if (isPlainRecord(value)) {
+    const properties = isPlainRecord(schemaNode.properties) ? schemaNode.properties : null
+    const additionalProperties = isPlainRecord(schemaNode.additionalProperties)
+      ? schemaNode.additionalProperties
+      : null
+    for (const [key, entryValue] of Object.entries(value)) {
+      const childSchema =
+        properties && Object.prototype.hasOwnProperty.call(properties, key) && isPlainRecord(properties[key])
+          ? properties[key]
+          : additionalProperties
+      if (!childSchema) continue
+      const violation = walkArrayItemLimits(
+        childSchema,
+        entryValue,
+        `${instancePath}/${escapeJsonPointerSegment(key)}`,
+        depth + 1,
+      )
+      if (violation) return violation
+    }
+  }
+
+  return null
+}
+
+function findSubmissionArrayItemLimitViolation(
+  schema: Record<string, unknown>,
+  payload: Record<string, unknown>,
+): ArrayItemLimitViolation | null {
+  return walkArrayItemLimits(schema, payload, '', 0)
+}
+
+function assertSubmissionArrayItemLimits(
+  schema: Record<string, unknown>,
+  payload: Record<string, unknown>,
+): void {
+  const violation = findSubmissionArrayItemLimitViolation(schema, payload)
+  if (!violation) return
+  throw new SubmissionServiceError('VALIDATION_FAILED', 'Merged payload failed validation.', 422, {
+    errors: [violation],
+  })
 }
 
 function validateCompiledFieldRules(

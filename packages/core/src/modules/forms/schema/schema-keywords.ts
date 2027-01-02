@@ -9,7 +9,9 @@ import { testLinearRegex } from '@open-mercato/shared/lib/regex/linear'
  * `$ref`, `$defs`, `definitions`, `allOf`, `anyOf`, `oneOf`, `not`, `if`,
  * `then`, `else`, `dependentSchemas`, `dependencies`) are rejected so an
  * authored schema cannot pass unbounded backtracking regular expressions or
- * arbitrary JSON Schema combinators to Ajv.
+ * arbitrary JSON Schema combinators to Ajv. `pattern` and `uniqueItems` stay
+ * allowed because `compileAjv` replaces Ajv's built-in V8 `RegExp` `pattern`
+ * and O(n^2) `uniqueItems` implementations with linear-time validators.
  *
  * Open Mercato `x-om-*` extension keywords are permitted on schema nodes and
  * validated separately by `OM_ROOT_VALIDATORS` / `OM_FIELD_VALIDATORS`, then
@@ -74,7 +76,9 @@ const ALLOWED_FORM_JSON_SCHEMA_FORMAT_SET: ReadonlySet<string> = new Set(
  *
  * `$schema` is metadata-only and omitted. `pattern` is retained because
  * `compileAjv` replaces Ajv's built-in V8 `RegExp` `pattern` keyword with a
- * linear-time RE2 implementation (`testLinearRegex`).
+ * linear-time RE2 implementation (`testLinearRegex`), and `uniqueItems` is
+ * retained because `compileAjv` replaces Ajv's O(n^2) pairwise check with a
+ * linear-time canonical-serialization validator.
  */
 export const ALLOWED_AJV_SCHEMA_KEYWORDS: ReadonlySet<string> = new Set(
   Array.from(ALLOWED_FORM_JSON_SCHEMA_KEYWORDS).filter((keyword) => keyword !== '$schema'),
@@ -139,6 +143,15 @@ function walkDisallowedKeywords(
         path: violationPath,
         message: `Unsupported JSON Schema format "${String(node.format)}" at "${violationPath.join('.')}".`,
       }
+    }
+  }
+
+  if (node.uniqueItems !== undefined && typeof node.uniqueItems !== 'boolean') {
+    const violationPath = [...path, 'uniqueItems']
+    return {
+      keyword: 'uniqueItems',
+      path: violationPath,
+      message: `Keyword "uniqueItems" at "${violationPath.join('.')}" must be a boolean.`,
     }
   }
 
@@ -345,6 +358,13 @@ function sanitizeSchemaNodeForAjv(
     if (key === 'format') {
       if (typeof value === 'string' && ALLOWED_FORM_JSON_SCHEMA_FORMAT_SET.has(value)) {
         sanitized.format = value
+      }
+      continue
+    }
+
+    if (key === 'uniqueItems') {
+      if (typeof value === 'boolean') {
+        sanitized.uniqueItems = value
       }
       continue
     }

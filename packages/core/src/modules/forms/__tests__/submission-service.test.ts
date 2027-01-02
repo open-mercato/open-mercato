@@ -1441,6 +1441,278 @@ describe('SubmissionService — already-published patternProperties protection (
       },
     })
   })
+
+  it('preserves stored published form versions with uniqueItems and validates large object arrays in linear time on start() and save() (#14958)', async () => {
+    const { service } = createTestSetup({
+      autosaveIntervalMs: 0,
+      schema: {
+        type: 'object',
+        'x-om-roles': ['admin', 'patient'],
+        'x-om-default-actor-role': 'patient',
+        properties: {
+          meds: {
+            type: 'array',
+            uniqueItems: true,
+            'x-om-type': 'group',
+            'x-om-editable-by': ['patient'],
+            'x-om-visible-to': ['patient', 'admin'],
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                k: { type: 'number', 'x-om-type': 'number' },
+              },
+            },
+          },
+        },
+        additionalProperties: false,
+      },
+    })
+
+    const patient = randomUUID()
+    const started = await service.start({
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      formKey: FORM_KEY,
+      subjectType: 'patient',
+      subjectId: randomUUID(),
+      startedBy: patient,
+    })
+
+    // Duplicate objects are still rejected with 422 uniqueItems.
+    await expect(
+      service.save({
+        submissionId: started.submission.id,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        baseRevisionId: started.revision.id,
+        patch: { meds: [{ k: 1 }, { k: 2 }, { k: 1 }] },
+        savedBy: patient,
+      }),
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      httpStatus: 422,
+      details: {
+        errors: [
+          expect.objectContaining({
+            instancePath: '/meds',
+            keyword: 'uniqueItems',
+            message: 'must NOT have duplicate items (items ## 0 and 2 are identical)',
+            params: { i: 2, j: 0 },
+          }),
+        ],
+      },
+    })
+
+    // 10,000 distinct small objects (well inside 256 KB) complete in linear time without blocking.
+    const startedAt = Date.now()
+    const saved = await service.save({
+      submissionId: started.submission.id,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      baseRevisionId: started.revision.id,
+      patch: { meds: Array.from({ length: 10_000 }, (_, idx) => ({ k: idx })) },
+      savedBy: patient,
+    })
+    expect(saved.revision.revisionNumber).toBe(2)
+    expect(Date.now() - startedAt).toBeLessThan(1_500)
+  })
+
+  it('enforces standard maxItems and stricter min(maxItems, x-om-max-items) including nested arrays before AJV (#14958)', async () => {
+    const { service } = createTestSetup({
+      autosaveIntervalMs: 0,
+      schema: {
+        type: 'object',
+        'x-om-roles': ['admin', 'patient'],
+        'x-om-default-actor-role': 'patient',
+        properties: {
+          meds: {
+            type: 'array',
+            maxItems: 5,
+            'x-om-type': 'group',
+            'x-om-max-items': 2,
+            'x-om-editable-by': ['patient'],
+            'x-om-visible-to': ['patient', 'admin'],
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                name: { type: 'string', 'x-om-type': 'text' },
+                tags: {
+                  type: 'array',
+                  maxItems: 1,
+                  'x-om-type': 'multiselect',
+                  items: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        additionalProperties: false,
+      },
+    })
+
+    const patient = randomUUID()
+    const started = await service.start({
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      formKey: FORM_KEY,
+      subjectType: 'patient',
+      subjectId: randomUUID(),
+      startedBy: patient,
+    })
+
+    const originalCompile = FormVersionCompiler.prototype.compile
+    const ajvSpy = jest.fn(() => true)
+    const compileSpy = jest.spyOn(FormVersionCompiler.prototype, 'compile').mockImplementation(function (
+      this: FormVersionCompiler,
+      input,
+    ) {
+      const compiled = originalCompile.call(this, input)
+      return {
+        ...compiled,
+        ajv: ajvSpy as unknown as typeof compiled.ajv,
+      }
+    })
+
+    try {
+      // Stricter x-om-max-items (2) beats looser maxItems (5) before AJV.
+      await expect(
+        service.save({
+          submissionId: started.submission.id,
+          organizationId: ORG_ID,
+          tenantId: TENANT_ID,
+          baseRevisionId: started.revision.id,
+          patch: { meds: [{ name: 'A' }, { name: 'B' }, { name: 'C' }] },
+          savedBy: patient,
+        }),
+      ).rejects.toMatchObject({
+        code: 'VALIDATION_FAILED',
+        httpStatus: 422,
+        details: { errors: [{ instancePath: '/meds', keyword: 'maxItems', params: { limit: 2 } }] },
+      })
+
+      // Nested array exceeding standard maxItems (1) is also caught before AJV.
+      await expect(
+        service.save({
+          submissionId: started.submission.id,
+          organizationId: ORG_ID,
+          tenantId: TENANT_ID,
+          baseRevisionId: started.revision.id,
+          patch: { meds: [{ name: 'A', tags: ['x', 'y'] }] },
+          savedBy: patient,
+        }),
+      ).rejects.toMatchObject({
+        code: 'VALIDATION_FAILED',
+        httpStatus: 422,
+        details: { errors: [{ instancePath: '/meds/0/tags', keyword: 'maxItems', params: { limit: 1 } }] },
+      })
+      expect(ajvSpy).not.toHaveBeenCalled()
+    } finally {
+      compileSpy.mockRestore()
+    }
+  })
+
+  it('enforces x-om-max-items and maxItems before invoking AJV on save and prefill (#14958)', async () => {
+    const { service } = createTestSetup({
+      autosaveIntervalMs: 0,
+      schema: {
+        type: 'object',
+        'x-om-roles': ['admin', 'patient'],
+        'x-om-default-actor-role': 'patient',
+        properties: {
+          meds: {
+            type: 'array',
+            'x-om-type': 'group',
+            'x-om-max-items': 2,
+            'x-om-editable-by': ['patient'],
+            'x-om-visible-to': ['patient', 'admin'],
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                name: { type: 'string', 'x-om-type': 'text' },
+              },
+            },
+          },
+        },
+        additionalProperties: false,
+      },
+    })
+
+    const patient = randomUUID()
+    const started = await service.start({
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      formKey: FORM_KEY,
+      subjectType: 'patient',
+      subjectId: randomUUID(),
+      startedBy: patient,
+      prefill: {
+        meds: [{ name: 'A' }, { name: 'B' }, { name: 'C' }],
+      },
+    })
+    // Oversized prefill must be dropped before AJV runs.
+    expect(started.decodedData).toEqual({})
+
+    // Spy on compiled.ajv to verify the pre-AJV bound check rejects before AJV runs.
+    const originalCompile = FormVersionCompiler.prototype.compile
+    const ajvSpy = jest.fn(() => true)
+    const compileSpy = jest.spyOn(FormVersionCompiler.prototype, 'compile').mockImplementation(function (
+      this: FormVersionCompiler,
+      input,
+    ) {
+      const compiled = originalCompile.call(this, input)
+      return {
+        ...compiled,
+        ajv: ajvSpy as unknown as typeof compiled.ajv,
+      }
+    })
+
+    try {
+      await expect(
+        service.save({
+          submissionId: started.submission.id,
+          organizationId: ORG_ID,
+          tenantId: TENANT_ID,
+          baseRevisionId: started.revision.id,
+          patch: {
+            meds: [{ name: 'A' }, { name: 'B' }, { name: 'C' }],
+          },
+          savedBy: patient,
+        }),
+      ).rejects.toMatchObject({
+        code: 'VALIDATION_FAILED',
+        httpStatus: 422,
+        details: {
+          errors: [
+            {
+              instancePath: '/meds',
+              keyword: 'maxItems',
+              params: { limit: 2 },
+            },
+          ],
+        },
+      })
+      expect(ajvSpy).not.toHaveBeenCalled()
+
+      // Control: within x-om-max-items proceeds to AJV and saves cleanly.
+      const saved = await service.save({
+        submissionId: started.submission.id,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        baseRevisionId: started.revision.id,
+        patch: {
+          meds: [{ name: 'A' }, { name: 'B' }],
+        },
+        savedBy: patient,
+      })
+      expect(ajvSpy).toHaveBeenCalledTimes(1)
+      expect(saved.revision.revisionNumber).toBe(2)
+    } finally {
+      compileSpy.mockRestore()
+    }
+  })
 })
 
 describe('SubmissionServiceError', () => {
