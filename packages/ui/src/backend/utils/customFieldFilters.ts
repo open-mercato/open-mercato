@@ -45,6 +45,14 @@ async function loadRemoteOptions(url: string): Promise<Array<{ value: string; la
   }
 }
 
+export function buildCustomFieldOptionsLoader(
+  def: Pick<CustomFieldDefDto, 'kind' | 'optionsUrl'>,
+): ((query?: string) => Promise<FilterOption[]>) | undefined {
+  const optionsUrl = def.kind === 'currency' ? CURRENCY_OPTIONS_URL : def.optionsUrl
+  if (!optionsUrl) return undefined
+  return async (query?: string) => loadRemoteOptions(buildOptionsUrl(optionsUrl, query))
+}
+
 type RawOption = string | number | { value?: unknown; label?: unknown }
 
 function normalizeOptions(options?: RawOption[]): Array<{ value: string; label: string }> {
@@ -77,14 +85,8 @@ export function buildFilterDefsFromCustomFields(defs: CustomFieldDefDto[]): Filt
     } else if (d.kind === 'select' || d.kind === 'currency' || d.kind === 'relation' || d.kind === 'dictionary') {
       const options = normalizeOptions(d.options)
       const base: FilterDef = { id: d.multi ? `${id}In` : id, label, type: 'select', multiple: !!d.multi, options }
-      // When optionsUrl is provided, allow async options loading for filters too
-      const optionsUrl = d.kind === 'currency' ? CURRENCY_OPTIONS_URL : d.optionsUrl
-      if (optionsUrl) {
-        ;(base as FilterDef).loadOptions = async (query?: string) => {
-          const url = buildOptionsUrl(optionsUrl, query)
-          return loadRemoteOptions(url)
-        }
-      }
+      const loadOptions = buildCustomFieldOptionsLoader(d)
+      if (loadOptions) base.loadOptions = loadOptions
       f.push(base)
     } else if (d.kind === 'text' && d.multi) {
       // Multi-text custom field → use tags input in filters
@@ -142,6 +144,8 @@ export function buildAdvancedFilterFieldsFromCustomFields(
     if (type === 'select') {
       const opts = normalizeOptions(d.options) as FilterOption[]
       if (opts.length) field.options = opts
+      const loadOptions = buildCustomFieldOptionsLoader(d)
+      if (loadOptions) field.loadOptions = loadOptions
     }
     fields.push(field)
   }

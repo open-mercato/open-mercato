@@ -11,6 +11,7 @@ import {
   normalizeCustomFieldFilterOptions,
   supportsCustomFieldColumn,
 } from './customFieldColumns'
+import { buildCustomFieldOptionsLoader } from './customFieldFilters'
 
 type ColumnMeta = {
   filterKey?: string
@@ -130,8 +131,12 @@ export function useAutoDiscoveredFields<T extends RowData = RowData>({
           type,
           group: customFieldsGroupLabel,
         }
-        if (type === 'select' && Array.isArray(def.options) && def.options.length) {
-          field.options = normalizeCustomFieldFilterOptions(def.options)
+        if (type === 'select') {
+          if (Array.isArray(def.options) && def.options.length) {
+            field.options = normalizeCustomFieldFilterOptions(def.options)
+          }
+          const loadOptions = buildCustomFieldOptionsLoader(def)
+          if (loadOptions) field.loadOptions = loadOptions
         }
         filterFields.push(field)
       }

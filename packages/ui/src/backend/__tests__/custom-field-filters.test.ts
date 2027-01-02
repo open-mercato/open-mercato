@@ -1,4 +1,17 @@
-import { buildFilterDefsFromCustomFields, type CustomFieldDefDto } from '../utils/customFieldFilters'
+import { apiCall } from '../utils/apiCall'
+import {
+  buildAdvancedFilterFieldsFromCustomFields,
+  buildCustomFieldOptionsLoader,
+  buildFilterDefsFromCustomFields,
+  type CustomFieldDefDto,
+} from '../utils/customFieldFilters'
+import { CURRENCY_OPTIONS_URL } from '@open-mercato/shared/modules/entities/kinds'
+
+jest.mock('../utils/apiCall', () => ({
+  apiCall: jest.fn(),
+}))
+
+const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
 
 describe('buildFilterDefsFromCustomFields', () => {
   it('maps boolean/select/text and respects filterable/multi', () => {
@@ -83,5 +96,60 @@ describe('buildFilterDefsFromCustomFields', () => {
     expect(labels.type).toBe('tags')
     if (labels.type !== 'tags') throw new Error('expected tags')
     expect((labels.options || []).map((o) => o.value)).toEqual(['bug','feature'])
+  })
+})
+
+describe('buildCustomFieldOptionsLoader', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('returns undefined when the definition has no remote options source', () => {
+    expect(buildCustomFieldOptionsLoader({ kind: 'select' })).toBeUndefined()
+  })
+
+  it('loads dictionary entries from optionsUrl', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: { items: [{ value: 'north', label: 'North' }, { value: 'south', label: 'South' }] },
+      response: {} as Response,
+      cacheStatus: null,
+    })
+    const loader = buildCustomFieldOptionsLoader({ kind: 'dictionary', optionsUrl: '/api/dictionaries/dictionary-1/entries' })
+    await expect(loader!()).resolves.toEqual([
+      { value: 'north', label: 'North' },
+      { value: 'south', label: 'South' },
+    ])
+    expect(mockApiCall.mock.calls[0][0]).toBe('/api/dictionaries/dictionary-1/entries')
+  })
+
+  it('uses the currency options endpoint for currency fields', async () => {
+    mockApiCall.mockResolvedValue({ ok: true, status: 200, result: { items: [] }, response: {} as Response, cacheStatus: null })
+    const loader = buildCustomFieldOptionsLoader({ kind: 'currency' })
+    await loader!('eu')
+    expect(String(mockApiCall.mock.calls[0][0])).toContain(CURRENCY_OPTIONS_URL)
+    expect(String(mockApiCall.mock.calls[0][0])).toContain('query=eu')
+  })
+
+  it('returns an empty list when the request fails', async () => {
+    mockApiCall.mockResolvedValue({ ok: false, status: 500, result: null, response: {} as Response, cacheStatus: null })
+    const loader = buildCustomFieldOptionsLoader({ kind: 'relation', optionsUrl: '/api/customers/people/options' })
+    await expect(loader!()).resolves.toEqual([])
+  })
+})
+
+describe('buildAdvancedFilterFieldsFromCustomFields', () => {
+  it('sets loadOptions for dictionary fields backed by optionsUrl', () => {
+    const fields = buildAdvancedFilterFieldsFromCustomFields([
+      { key: 'regions', kind: 'dictionary', filterable: true, multi: true, optionsUrl: '/api/dictionaries/dictionary-1/entries' },
+      { key: 'severity', kind: 'select', filterable: true, options: [{ value: 'low', label: 'Low' }] },
+    ])
+    const regions = fields.find((field) => field.key === 'cf_regions')!
+    expect(regions.type).toBe('select')
+    expect(typeof regions.loadOptions).toBe('function')
+    const severity = fields.find((field) => field.key === 'cf_severity')!
+    expect(severity.options).toEqual([{ value: 'low', label: 'Low' }])
+    expect(severity.loadOptions).toBeUndefined()
   })
 })
