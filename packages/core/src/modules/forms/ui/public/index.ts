@@ -23,6 +23,7 @@ export type {
   RuntimeClient,
   RuntimeSaveBody,
   RuntimeSubmitBody,
+  RuntimeSubmitResponse,
   RuntimeStartedState,
   PublicFormContext,
   PublicStartResponse,

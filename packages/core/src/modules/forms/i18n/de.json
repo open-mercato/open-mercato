@@ -304,6 +304,7 @@
   "forms.runner.encrypted_tooltip": "Verschlüsselt — nur für Sie und autorisiertes Personal sichtbar.",
   "forms.runner.ending.restart": "Von vorne beginnen",
   "forms.runner.error.access_ended": "Ihr Zugriff auf dieses Formular ist beendet. Ihre letzten Eingaben wurden nicht gesendet. Bitte öffnen Sie das Formular erneut.",
+  "forms.runner.error.already_submitted": "Sie haben dieses Formular bereits eingereicht, und es ist nur eine Antwort möglich. Diese Antworten wurden nicht eingereicht.",
   "forms.runner.error.closed": "Dieses Formular nimmt Ihre Antworten nicht mehr an. Ihre letzten Eingaben wurden nicht gesendet.",
   "forms.runner.error.generic": "Beim Laden des Formulars ist etwas schiefgelaufen.",
   "forms.runner.error.no_published_version": "Dieses Formular hat noch keine veröffentlichte Version.",

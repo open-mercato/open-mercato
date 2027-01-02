@@ -93,9 +93,24 @@ describe('FormRunner — refused requests', () => {
     expect(container.querySelector('input')!.value).toBe('my answer')
   })
 
+  it.each([
+    ['ALREADY_SUBMITTED', 'forms.runner.error.already_submitted'],
+    ['SUBMISSION_ERASED', 'forms.runner.error.closed'],
+  ])('does not ask to submit again after %s', async (error, message) => {
+    const client = buildClient('text')
+    client.submit.mockResolvedValue({ status: 409, result: null, error })
+    renderRunner(client)
+    fireEvent.click(await screen.findByText('forms.runner.section.actions.review'))
+
+    fireEvent.click(await screen.findByText('forms.runner.review.actions.submit'))
+
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(screen.queryByText('forms.runner.review.changed_elsewhere')).toBeNull()
+  })
+
   it('asks to submit again when the form was changed elsewhere', async () => {
     const client = buildClient('text')
-    client.submit.mockResolvedValue({ status: 409, result: null })
+    client.submit.mockResolvedValue({ status: 409, result: null, error: 'STALE_BASE' })
     renderRunner(client)
     fireEvent.click(await screen.findByText('forms.runner.section.actions.review'))
 

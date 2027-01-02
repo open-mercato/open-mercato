@@ -304,6 +304,7 @@
   "forms.runner.encrypted_tooltip": "Encrypted — visible only to you and authorized staff.",
   "forms.runner.ending.restart": "Start over",
   "forms.runner.error.access_ended": "이 양식에 대한 접근 권한이 종료되었습니다. 마지막으로 입력한 내용은 전송되지 않았습니다. 양식을 다시 열어 주세요.",
+  "forms.runner.error.already_submitted": "이 양식은 이미 제출하셨으며 한 번만 응답할 수 있습니다. 이 답변은 제출되지 않았습니다.",
   "forms.runner.error.closed": "이 양식은 더 이상 답변을 받지 않습니다. 마지막으로 입력한 내용은 전송되지 않았습니다.",
   "forms.runner.error.generic": "Something went wrong loading the form.",
   "forms.runner.error.no_published_version": "This form has no published version yet.",

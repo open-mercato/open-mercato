@@ -507,6 +507,8 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
         submit_metadata: { locale },
       })
       if (generation !== submissionGeneration.current) return
+      const finalRefusal = finalRefusalMessageKey(response.error)
+      if (finalRefusal) throw new Error(t(finalRefusal))
       if (response.status === 409) {
         await handleConflict()
         if (generation !== submissionGeneration.current) return
@@ -575,6 +577,13 @@ function makeError(code: RunnerErrorCode, message: string): RunnerLoadError {
 
 function isRunnerError(value: unknown): value is RunnerLoadError {
   return !!value && typeof value === 'object' && 'code' in (value as Record<string, unknown>) && 'message' in (value as Record<string, unknown>)
+}
+
+/** Refusals that submitting again cannot resolve. */
+function finalRefusalMessageKey(error: string | undefined): string | null {
+  if (error === 'ALREADY_SUBMITTED') return 'forms.runner.error.already_submitted'
+  if (error === 'SUBMISSION_ERASED') return 'forms.runner.error.closed'
+  return null
 }
 
 function refusalMessageKey(status: number): string | null {

@@ -37,6 +37,13 @@ export type RuntimeSubmitBody = {
   submit_metadata?: Record<string, unknown> | null
 }
 
+export type RuntimeSubmitResponse = {
+  status: number
+  result: { submission: RunnerSubmission } | null
+  /** Code of a refused submission, e.g. `STALE_BASE` or `ALREADY_SUBMITTED`. */
+  error?: string
+}
+
 export type RuntimeStartedState = {
   submission: RunnerSubmission
   revision: RunnerRevision
@@ -56,7 +63,7 @@ export interface RuntimeClient {
   submit(
     submissionId: string,
     body: RuntimeSubmitBody,
-  ): Promise<{ status: number; result: { submission: RunnerSubmission } | null }>
+  ): Promise<RuntimeSubmitResponse>
   /**
    * Uploads a file for a `file`-typed field. The client picks the correct
    * endpoint + auth model (authenticated portal vs anonymous token). Throws a
@@ -213,7 +220,7 @@ export function createAuthRuntimeClient(args: CreateAuthRuntimeClientArgs): Runt
     },
 
     async submit(submissionId, body) {
-      const response = await apiCall<{ submission: RunnerSubmission }>(
+      const response = await apiCall<{ submission: RunnerSubmission; error?: string }>(
         `/api/forms/form-submissions/${encodeURIComponent(submissionId)}/submit`,
         {
           method: 'POST',
@@ -221,7 +228,8 @@ export function createAuthRuntimeClient(args: CreateAuthRuntimeClientArgs): Runt
           body: JSON.stringify(body),
         },
       )
-      return { status: response.status, result: response.ok ? response.result : null }
+      if (response.ok) return { status: response.status, result: response.result }
+      return { status: response.status, result: null, error: response.result?.error }
     },
 
     async uploadAttachment(submissionId, fieldKey, file) {
@@ -489,7 +497,7 @@ export function createAnonymousRuntimeClient(
     },
 
     async submit(submissionId, body) {
-      const response = await apiCall<{ submission: RunnerSubmission; redirect_url: string | null }>(
+      const response = await apiCall<{ submission: RunnerSubmission; redirect_url: string | null; error?: string }>(
         `/api/forms/public/submissions/${encodeURIComponent(submissionId)}/submit`,
         {
           method: 'POST',
@@ -500,7 +508,7 @@ export function createAnonymousRuntimeClient(
       if (response.ok && response.result) {
         return { status: response.status, result: { submission: response.result.submission } }
       }
-      return { status: response.status, result: null }
+      return { status: response.status, result: null, error: response.result?.error }
     },
 
     async uploadAttachment(submissionId, fieldKey, file) {
