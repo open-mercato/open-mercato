@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CatalogOffer, CatalogProduct, CatalogProductPrice, CatalogProductVariant } from '../../data/entities'
 import { offerCreateSchema, offerUpdateSchema } from '../../data/validators'
 import { parseScopedCommandInput, resolveCrudRecordId } from '../utils'
@@ -438,6 +439,50 @@ export async function decorateOffersWithDetails(
   })
 }
 
+export async function ensureOfferUpdateTargetInScope(
+  offerId: string,
+  ctx: CrudCtx,
+  translate: (key: string, fallback?: string) => string,
+): Promise<void> {
+  const currentOrg = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  if (currentOrg || ctx.auth?.isSuperAdmin === true) return
+  const scope = ctx.organizationScope
+  if (!scope) {
+    throw new CrudHttpError(400, {
+      error: translate('catalog.errors.organization_required', 'Organization context is required.'),
+    })
+  }
+  const allowedIds = scope.allowedIds
+  if (!Array.isArray(allowedIds)) return
+  if (allowedIds.length === 0) {
+    throw new CrudHttpError(403, {
+      error: translate('api.errors.forbidden', 'Forbidden'),
+    })
+  }
+  const tenantId = ctx.auth?.tenantId ?? scope.tenantId ?? null
+  if (!tenantId) {
+    throw new CrudHttpError(403, {
+      error: translate('catalog.errors.tenant_required', 'Tenant context is required.'),
+    })
+  }
+  const em = ctx.container.resolve('em') as EntityManager
+  const row = await em.findOne(
+    CatalogOffer,
+    { id: offerId, tenantId, deletedAt: null },
+    { fields: ['id', 'organizationId'] },
+  )
+  if (row && !allowedIds.includes(row.organizationId)) {
+    enforceRecordGoneIsConflict({
+      resourceKind: 'catalog.offer',
+      resourceId: offerId,
+      request: ctx.request,
+    })
+    throw new CrudHttpError(404, {
+      error: translate('api.errors.notFound', 'Catalog offer not found'),
+    })
+  }
+}
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -509,7 +554,11 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(offerUpdateSchema, raw ?? {}, ctx, translate)
+        const input = parseScopedCommandInput(offerUpdateSchema, raw ?? {}, ctx, translate, {
+          requireOrganization: false,
+        })
+        await ensureOfferUpdateTargetInScope(input.id, ctx, translate)
+        return input
       },
       response: ({ result }) => ({ ok: true, updatedAt: result?.updatedAt }),
     },

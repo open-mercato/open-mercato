@@ -1,5 +1,12 @@
-import { CatalogProduct, CatalogProductPrice, CatalogProductVariant } from '../../data/entities'
-import { buildOfferFilters, decorateOffersWithDetails, normalizeSearch } from '../offers/route'
+import { CatalogOffer, CatalogProduct, CatalogProductPrice, CatalogProductVariant } from '../../data/entities'
+import {
+  buildOfferFilters,
+  decorateOffersWithDetails,
+  ensureOfferUpdateTargetInScope,
+  normalizeSearch,
+} from '../offers/route'
+import { offerUpdateSchema } from '../../data/validators'
+import { parseScopedCommandInput } from '../utils'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn().mockResolvedValue({
@@ -565,6 +572,190 @@ describe('catalog offers route helpers', () => {
         ([entity, where]) => entity === CatalogProductPrice && (where as Record<string, unknown>)?.offer === null,
       )
       expect(fallbackCalls).toHaveLength(0)
+    })
+  })
+
+  describe('all-organizations offer update scoping (#14718)', () => {
+    const OFFER_ID = '11111111-1111-4111-8111-111111111111'
+    const MEDIA_ID = '22222222-2222-4222-8222-222222222222'
+    const TENANT_ID = '33333333-3333-4333-8333-333333333333'
+    const ORG_A = '44444444-4444-4444-8444-444444444444'
+    const ORG_B = '55555555-5555-4555-8555-555555555555'
+    const ORG_OUTSIDE = '66666666-6666-4666-8666-666666666666'
+    const translate = (_key: string, fallback?: string) => fallback ?? _key
+
+    it('parses offer updates without organizationId under All organizations', () => {
+      const ctx = {
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: null, isSuperAdmin: false },
+        selectedOrganizationId: null,
+        organizationScope: { tenantId: TENANT_ID, selectedId: null, allowedIds: null, filterIds: null },
+      } as any
+
+      const parsed = parseScopedCommandInput(
+        offerUpdateSchema,
+        { id: OFFER_ID, defaultMediaId: MEDIA_ID },
+        ctx,
+        translate,
+        { requireOrganization: false },
+      )
+
+      expect(parsed).toEqual({ id: OFFER_ID, defaultMediaId: MEDIA_ID })
+    })
+
+    it('accepts an authorized payload organizationId and rejects an unauthorized one under All organizations', () => {
+      const ctx = {
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: null, isSuperAdmin: false },
+        selectedOrganizationId: null,
+        organizationScope: { tenantId: TENANT_ID, selectedId: null, allowedIds: [ORG_A, ORG_B], filterIds: [ORG_A, ORG_B] },
+      } as any
+
+      const allowed = parseScopedCommandInput(
+        offerUpdateSchema,
+        { id: OFFER_ID, organizationId: ORG_B, title: 'Updated' },
+        ctx,
+        translate,
+        { requireOrganization: false },
+      )
+      expect(allowed).toEqual({ id: OFFER_ID, title: 'Updated' })
+
+      expect(() =>
+        parseScopedCommandInput(
+          offerUpdateSchema,
+          { id: OFFER_ID, organizationId: ORG_OUTSIDE, title: 'Forbidden' },
+          ctx,
+          translate,
+          { requireOrganization: false },
+        ),
+      ).toThrow(expect.objectContaining({ status: 403 }))
+    })
+
+    it('skips lookup for single-org context, superadmins, and unrestricted tenant admins', async () => {
+      const em = { findOne: jest.fn() }
+      const container = { resolve: jest.fn(() => em) }
+
+      await ensureOfferUpdateTargetInScope(
+        OFFER_ID,
+        { auth: { tenantId: TENANT_ID, orgId: ORG_A }, selectedOrganizationId: ORG_A, container } as any,
+        translate,
+      )
+      await ensureOfferUpdateTargetInScope(
+        OFFER_ID,
+        { auth: { tenantId: TENANT_ID, orgId: null, isSuperAdmin: true }, selectedOrganizationId: null, container } as any,
+        translate,
+      )
+      await ensureOfferUpdateTargetInScope(
+        OFFER_ID,
+        {
+          auth: { tenantId: TENANT_ID, orgId: null, isSuperAdmin: false },
+          selectedOrganizationId: null,
+          organizationScope: { tenantId: TENANT_ID, selectedId: null, allowedIds: null, filterIds: null },
+          container,
+        } as any,
+        translate,
+      )
+
+      expect(em.findOne).not.toHaveBeenCalled()
+    })
+
+    it('rejects non-superadmin requests without current org and without organizationScope', async () => {
+      const em = { findOne: jest.fn() }
+      const ctx = {
+        auth: { tenantId: TENANT_ID, orgId: null, isSuperAdmin: false },
+        selectedOrganizationId: null,
+        organizationScope: null,
+        container: { resolve: jest.fn(() => em) },
+      } as any
+
+      await expect(ensureOfferUpdateTargetInScope(OFFER_ID, ctx, translate)).rejects.toMatchObject({
+        status: 400,
+      })
+      expect(em.findOne).not.toHaveBeenCalled()
+    })
+
+    it('allows a restricted multi-org actor to update an offer in an allowed org and returns 404 for a foreign org without lock header', async () => {
+      const em = {
+        findOne: jest.fn()
+          .mockResolvedValueOnce({ id: OFFER_ID, organizationId: ORG_B })
+          .mockResolvedValueOnce({ id: OFFER_ID, organizationId: ORG_OUTSIDE })
+          .mockResolvedValueOnce(null),
+      }
+      const ctx = {
+        auth: { tenantId: TENANT_ID, orgId: null, isSuperAdmin: false },
+        selectedOrganizationId: null,
+        organizationScope: { tenantId: TENANT_ID, selectedId: null, allowedIds: [ORG_A, ORG_B], filterIds: [ORG_A, ORG_B] },
+        container: { resolve: jest.fn(() => em) },
+      } as any
+
+      await expect(ensureOfferUpdateTargetInScope(OFFER_ID, ctx, translate)).resolves.toBeUndefined()
+      await expect(ensureOfferUpdateTargetInScope(OFFER_ID, ctx, translate)).rejects.toMatchObject({
+        status: 404,
+      })
+      // Missing rows fall through so the command can run concurrent-delete conflict handling.
+      await expect(ensureOfferUpdateTargetInScope(OFFER_ID, ctx, translate)).resolves.toBeUndefined()
+      expect(em.findOne).toHaveBeenCalledWith(
+        CatalogOffer,
+        { id: OFFER_ID, tenantId: TENANT_ID, deletedAt: null },
+        { fields: ['id', 'organizationId'] },
+      )
+    })
+
+    it('matches record-gone 409 (echoing expectedUpdatedAt) when a lock header targets a foreign org offer', async () => {
+      const probeIso = '2020-01-01T00:00:00.000Z'
+      const em = {
+        findOne: jest.fn().mockResolvedValueOnce({ id: OFFER_ID, organizationId: ORG_OUTSIDE }),
+      }
+      const ctx = {
+        auth: { tenantId: TENANT_ID, orgId: null, isSuperAdmin: false },
+        selectedOrganizationId: null,
+        organizationScope: { tenantId: TENANT_ID, selectedId: null, allowedIds: [ORG_A, ORG_B], filterIds: [ORG_A, ORG_B] },
+        request: new Request('http://localhost/api/catalog/offers', {
+          method: 'PUT',
+          headers: { 'x-om-ext-optimistic-lock-expected-updated-at': probeIso },
+        }),
+        container: { resolve: jest.fn(() => em) },
+      } as any
+
+      await expect(ensureOfferUpdateTargetInScope(OFFER_ID, ctx, translate)).rejects.toMatchObject({
+        status: 409,
+        body: {
+          code: 'optimistic_lock_conflict',
+          currentUpdatedAt: probeIso,
+          expectedUpdatedAt: probeIso,
+        },
+      })
+    })
+
+    it('fails closed without querying DB on empty allowedIds or missing tenantId', async () => {
+      const em = { findOne: jest.fn() }
+      const container = { resolve: jest.fn(() => em) }
+
+      await expect(
+        ensureOfferUpdateTargetInScope(
+          OFFER_ID,
+          {
+            auth: { tenantId: TENANT_ID, orgId: null, isSuperAdmin: false },
+            selectedOrganizationId: null,
+            organizationScope: { tenantId: TENANT_ID, selectedId: null, allowedIds: [], filterIds: [] },
+            container,
+          } as any,
+          translate,
+        ),
+      ).rejects.toMatchObject({ status: 403 })
+
+      await expect(
+        ensureOfferUpdateTargetInScope(
+          OFFER_ID,
+          {
+            auth: { tenantId: null, orgId: null, isSuperAdmin: false },
+            selectedOrganizationId: null,
+            organizationScope: { tenantId: null, selectedId: null, allowedIds: [ORG_A], filterIds: [ORG_A] },
+            container,
+          } as any,
+          translate,
+        ),
+      ).rejects.toMatchObject({ status: 403 })
+
+      expect(em.findOne).not.toHaveBeenCalled()
     })
   })
 })
