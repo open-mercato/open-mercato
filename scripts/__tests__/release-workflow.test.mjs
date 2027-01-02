@@ -228,8 +228,16 @@ test('no workflow reads an npm token or a release app key from GitHub secrets', 
 test('backport uses a merged-only base event and pins its action', () => {
   const { parsed, source } = readWorkflow(backportPath)
 
-  assert.deepEqual(parsed.on, { pull_request_target: { types: ['closed', 'labeled'] } })
+  assert.deepEqual(parsed.on, {
+    pull_request_target: {
+      branches: ['main', 'release/v*'],
+      types: ['closed', 'labeled'],
+    },
+  })
+  assert.match(parsed.jobs.backport.if, /github\.event\.pull_request\.merged == true/)
   assert.match(parsed.jobs.backport.if, /!github\.event\.repository\.fork/)
+  assert.match(parsed.jobs.backport.if, /github\.event\.pull_request\.base\.ref == 'main'/)
+  assert.match(parsed.jobs.backport.if, /startsWith\(github\.event\.pull_request\.base\.ref, 'release\/v'\)/)
   assert.match(source, /korthout\/backport-action@[0-9a-f]{40} /, 'A third-party action given a write token is pinned by SHA')
   assert.match(source, /label_pattern: '\^backport \(main\|release\/v\\d\+\\\.\\d\+\\\.x\)\$'/)
   const copied = new RegExp(parsed.jobs.backport.steps.find((step) => step.with?.copy_labels_pattern).with.copy_labels_pattern)
@@ -316,15 +324,46 @@ test('generated release notes config parses and groups by category label', () =>
 })
 
 
-test('backport admits merged fork contributions and rejects unmerged or unrelated events', () => {
+function createBackportConditionEvaluator() {
   const { parsed } = readWorkflow(backportPath)
-  const evaluate = new Function('github', 'contains', 'join', 'startsWith',
-    `return (${parsed.jobs.backport.if.replace('pull_request.labels.*.name', 'pull_request.labels.map(label => label.name)')})`)
-  const eligible = ({ merged = true, fork = false, action = 'closed', label = 'backport release/v0.11.x', headRepo = 'contributor/fork' } = {}) =>
-    evaluate({ repository: 'open-mercato/open-mercato', event: {
-      repository: { fork }, action, label: { name: label },
-      pull_request: { merged, head: { repo: { full_name: headRepo } }, labels: [{ name: label }] },
-    } }, (value, search) => value.includes(search), (values, separator) => values.join(separator), (value, prefix) => value.startsWith(prefix))
+  const evaluate = new Function(
+    'github',
+    'contains',
+    'join',
+    'startsWith',
+    `return (${parsed.jobs.backport.if.replace('pull_request.labels.*.name', 'pull_request.labels.map(label => label.name)')})`,
+  )
+  return ({
+    merged = true,
+    fork = false,
+    action = 'closed',
+    label = 'backport release/v0.11.x',
+    headRepo = 'contributor/fork',
+    baseRef = 'main',
+  } = {}) =>
+    evaluate(
+      {
+        repository: 'open-mercato/open-mercato',
+        event: {
+          repository: { fork },
+          action,
+          label: { name: label },
+          pull_request: {
+            merged,
+            base: { ref: baseRef },
+            head: { repo: { full_name: headRepo } },
+            labels: [{ name: label }],
+          },
+        },
+      },
+      (value, search) => String(value).toLowerCase().includes(String(search).toLowerCase()),
+      (values, separator) => values.join(separator),
+      (value, prefix) => String(value).toLowerCase().startsWith(String(prefix).toLowerCase()),
+    )
+}
+
+test('backport admits merged fork contributions and rejects unmerged or unrelated events', () => {
+  const eligible = createBackportConditionEvaluator()
 
   assert.equal(eligible(), true, 'Merged fork PR #10635 must reach backport processing')
   assert.equal(eligible({ action: 'labeled' }), true, 'Existing merged fork PRs can be retriggered by label')
@@ -334,6 +373,57 @@ test('backport admits merged fork contributions and rejects unmerged or unrelate
   assert.equal(eligible({ fork: true }), false, 'A fork repository must not mint release tokens')
   assert.equal(eligible({ label: 'bug' }), false)
   assert.equal(eligible({ action: 'synchronize' }), false)
+})
+
+test('backport accepts only PRs merged into protected release lines (main or release/v*)', () => {
+  const { parsed } = readWorkflow(backportPath)
+  const eligible = createBackportConditionEvaluator()
+  const triggerPatterns = parsed.on.pull_request_target.branches.map(
+    (pattern) =>
+      new RegExp(
+        `^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*|\*/g, (wildcard) => (wildcard === '**' ? '.*' : '[^/]*'))}$`,
+      ),
+  )
+  const matchesTriggerBranches = (branch) => triggerPatterns.some((regex) => regex.test(branch))
+
+  for (const baseRef of ['main', 'release/v0.9.x', 'release/v0.10.x', 'release/v0.11.x']) {
+    const label = baseRef === 'main' ? 'backport release/v0.11.x' : 'backport main'
+    assert.equal(matchesTriggerBranches(baseRef), true, `Trigger branches must admit ${baseRef}`)
+    assert.equal(eligible({ baseRef, action: 'closed', label }), true, `Closed merged PR into ${baseRef} must be eligible`)
+    assert.equal(eligible({ baseRef, action: 'labeled', label }), true, `Labeled merged PR into ${baseRef} must be eligible`)
+  }
+
+  for (const baseRef of [
+    'demo-base',
+    'feat/wms',
+    'stabilize/qa-2026-12-28',
+    'develop',
+    'main-backup',
+    'main/evil',
+    'release/other',
+    'not-release/v0.11.x',
+    '',
+  ]) {
+    assert.equal(matchesTriggerBranches(baseRef), false, `Trigger branches must reject unprotected branch ${baseRef}`)
+    assert.equal(
+      eligible({ baseRef, action: 'closed', label: 'backport main' }),
+      false,
+      `Closed PR merged into unprotected branch ${baseRef} must be rejected`,
+    )
+    assert.equal(
+      eligible({ baseRef, action: 'labeled', label: 'backport main' }),
+      false,
+      `Labeled PR merged into unprotected branch ${baseRef} must be rejected`,
+    )
+  }
+
+  for (const baseRef of ['release/v0.11.x/nested', 'MAIN', 'Release/v0.11.x']) {
+    assert.equal(
+      matchesTriggerBranches(baseRef),
+      false,
+      `Trigger branch filter must reject nested or case-variant unprotected branch ${baseRef}`,
+    )
+  }
 })
 
 test('privileged backport job never executes contributor checkout content', () => {

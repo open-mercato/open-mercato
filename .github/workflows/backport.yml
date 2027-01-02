@@ -5,13 +5,17 @@ name: Backport
 # landed on a release line first), before or after the merge. Each label opens one ready-for-review
 # PR; a conflict is committed as-is (instructions on the original PR) and fixed during maintenance.
 #
-# Run in the base repository only after merge. The protected environment still gates
-# the release token. Checkout is the trusted default branch, never the PR head; no
-# repository scripts, dependencies or lifecycle hooks are executed. The pinned action
-# handles merged commits as Git data, including contributions originally made in forks.
+# Run in the base repository only after merge into a protected release line (`main` or
+# `release/v*`). The protected environment still gates the release token. Checkout is the
+# trusted default branch, never the PR head; no repository scripts, dependencies or
+# lifecycle hooks are executed. The pinned action handles merged commits as Git data,
+# including contributions originally made in forks.
 
 on:
   pull_request_target:
+    branches:
+      - main
+      - 'release/v*'
     types: [closed, labeled]
 
 permissions:
@@ -29,6 +33,7 @@ jobs:
     if: >-
       github.event.pull_request.merged == true &&
       !github.event.repository.fork &&
+      (github.event.pull_request.base.ref == 'main' || startsWith(github.event.pull_request.base.ref, 'release/v')) &&
       ((github.event.action == 'closed' && contains(join(github.event.pull_request.labels.*.name, '|'), 'backport ')) ||
        (github.event.action == 'labeled' && startsWith(github.event.label.name, 'backport ')))
 
