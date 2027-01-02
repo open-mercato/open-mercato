@@ -121,7 +121,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'ASN or location not found', schema: errorSchema },
         { status: 409, description: 'Invalid receipt state', schema: errorSchema },
-        { status: 422, description: 'Tracking or QC transition invalid', schema: errorSchema },
+        { status: 422, description: 'Tracking or QC transition invalid, or the warehouse is deactivated (inactive_warehouse)', schema: errorSchema },
       ],
     },
   },

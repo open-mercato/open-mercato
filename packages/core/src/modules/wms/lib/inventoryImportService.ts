@@ -122,7 +122,7 @@ async function resolveWarehouse(
   em: EntityManager,
   scope: ImportScope,
   row: InventoryImportRawRow,
-): Promise<{ id: string; code: string } | null> {
+): Promise<{ id: string; code: string; isActive: boolean } | null> {
   if (row.warehouseId) {
     const warehouse = await findOneWithDecryption(
       em,
@@ -137,7 +137,7 @@ async function resolveWarehouse(
       scope,
     )
     if (!warehouse) return null
-    return { id: warehouse.id, code: warehouse.code }
+    return { id: warehouse.id, code: warehouse.code, isActive: warehouse.isActive !== false }
   }
   const code = row.warehouseCode?.trim()
   if (!code) return null
@@ -154,7 +154,7 @@ async function resolveWarehouse(
     scope,
   )
   if (!warehouse) return null
-  return { id: warehouse.id, code: warehouse.code }
+  return { id: warehouse.id, code: warehouse.code, isActive: warehouse.isActive !== false }
 }
 
 async function resolveLocation(
@@ -537,6 +537,12 @@ export async function validateInventoryImport(
     // so the delta never depends on currentOnHand. Reconcile mode (opt-in) treats
     // quantity as the target on-hand balance instead, so it can also reduce stock.
     const delta = mode === 'additive' ? quantity : decimalToNumber(subtractDecimals(quantity, currentOnHand))
+
+    if (!warehouse.isActive && delta > 0.000001) {
+      errors.push('inactive_warehouse')
+      rows.push({ rowNumber, status: 'error', errors, warnings, input: raw })
+      continue
+    }
 
     if (!location.isActive && delta > 0.000001) {
       errors.push('inactive_location')

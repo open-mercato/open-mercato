@@ -353,6 +353,12 @@ function assertLocationAcceptsStock(location: WarehouseLocation) {
   }
 }
 
+function assertWarehouseAcceptsStock(warehouse: Warehouse) {
+  if (warehouse.isActive === false) {
+    throw new CrudHttpError(422, { error: 'inactive_warehouse' })
+  }
+}
+
 async function resolveReceiveLotId(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -509,16 +515,20 @@ async function lockStockWrite(
   scope: Scope,
   input: { warehouseId: string; catalogVariantId: string; serialNumber?: string | null },
   held?: LockedWarehouse | LockedReceiptBatch,
-): Promise<boolean> {
+): Promise<{ warehouse: Warehouse; serialChecked: boolean }> {
+  let warehouse: Warehouse
   if (held?.trx !== trx || held.warehouse.id !== input.warehouseId ||
       held.warehouse.tenantId !== scope.tenantId || held.warehouse.organizationId !== scope.organizationId) {
-    await requireWarehouse(trx, ctx, input.warehouseId, scope)
-  } else if (input.serialNumber && 'serials' in held && held.catalogVariantId === input.catalogVariantId &&
-      held.serials.delete(input.serialNumber)) {
-    return true
+    warehouse = await requireWarehouse(trx, ctx, input.warehouseId, scope)
+  } else {
+    warehouse = held.warehouse
+    if (input.serialNumber && 'serials' in held && held.catalogVariantId === input.catalogVariantId &&
+        held.serials.delete(input.serialNumber)) {
+      return { warehouse, serialChecked: true }
+    }
   }
   if (input.serialNumber) await lockInventorySerials(trx, scope, input.catalogVariantId, [input.serialNumber])
-  return false
+  return { warehouse, serialChecked: false }
 }
 
 async function enforceSerialStockChange(
@@ -890,7 +900,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
     const adjust = async (trx: EntityManager) => {
       await ctx.beforeTransactionalWrite?.(trx, input)
       const scope = resolveScope(ctx, input)
-      await lockStockWrite(trx, ctx, scope, input)
+      const { warehouse } = await lockStockWrite(trx, ctx, scope, input)
       const location = await requireLocation(trx, ctx, input.warehouseId, input.locationId, scope)
       if (input.lotId) {
         await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
@@ -957,6 +967,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       }
       if (delta > 0) {
         if (!catalogVariantPresent) await throwMissingStockVariant()
+        assertWarehouseAcceptsStock(warehouse)
         assertLocationAcceptsStock(location)
         if (!balanceWasNew) {
           await enforceTrackingForNewBucket(trx, ctx, scope, bucket)
@@ -1079,7 +1090,7 @@ export async function applyInventoryReceiveInTransaction(
 ): Promise<InventoryReceiveMutationResult> {
   const input = { ...request, quantity: positiveStockWriteQuantity.parse(request.quantity) }
   const scope = resolveScope(ctx, input)
-  const serialChecked = await lockStockWrite(trx, ctx, scope, input, batch)
+  const { warehouse, serialChecked } = await lockStockWrite(trx, ctx, scope, input, batch)
   const location = await requireLocation(trx, ctx, input.warehouseId, input.locationId, scope)
   const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
   const resolvedLotId = await resolveReceiveLotId(trx, ctx, scope, input)
@@ -1142,6 +1153,7 @@ export async function applyInventoryReceiveInTransaction(
     }
   }
   if (!catalogVariantPresent) await throwMissingStockVariant()
+  assertWarehouseAcceptsStock(warehouse)
   assertLocationAcceptsStock(location)
   enforceInventoryTrackingRequirements(profile, {
     lotId: resolvedLotId ?? null,
@@ -1528,7 +1540,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
     const em = resolveEm(ctx)
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
-      await lockStockWrite(trx, ctx, scope, input)
+      const { warehouse } = await lockStockWrite(trx, ctx, scope, input)
       const location = await requireLocation(trx, ctx, input.warehouseId, input.locationId, scope)
       if (input.lotId) {
         await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
@@ -1629,6 +1641,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       }
       if (delta > 0) {
         if (!catalogVariantPresent) await throwMissingStockVariant()
+        assertWarehouseAcceptsStock(warehouse)
         assertLocationAcceptsStock(location)
         if (!balanceWasNew) {
           await enforceTrackingForNewBucket(trx, ctx, scope, bucket)
