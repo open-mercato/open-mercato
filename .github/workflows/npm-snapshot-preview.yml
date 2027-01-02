@@ -40,8 +40,9 @@ jobs:
           PR_NUMBER: ${{ github.event.inputs.pr_number }}
         with:
           script: |
+            const rawPrNumber = String(process.env.PR_NUMBER ?? '');
             const prNumber = Number(process.env.PR_NUMBER);
-            if (!Number.isInteger(prNumber) || prNumber <= 0) {
+            if (!/^[1-9]\d*$/.test(rawPrNumber) || !Number.isSafeInteger(prNumber) || prNumber <= 0) {
               core.setFailed('pr_number must be a positive integer');
               return;
             }
@@ -53,10 +54,10 @@ jobs:
             });
 
             const expectedRepo = `${context.repo.owner}/${context.repo.repo}`;
-            const sameRepo = pr.head.repo.full_name === expectedRepo;
+            const sameRepo = Boolean(pr.head.repo) && pr.head.repo.full_name === expectedRepo;
 
             core.setOutput('head_sha', pr.head.sha);
-            core.setOutput('head_repo', pr.head.repo.full_name);
+            core.setOutput('head_repo', pr.head.repo?.full_name ?? '');
             core.setOutput('same_repo', String(sameRepo));
             core.setOutput('author_id', String(pr.user.id));
 
@@ -262,9 +263,7 @@ jobs:
   standalone-integration:
     name: Standalone App Integration Tests
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    needs:
-      - resolve-pr
-      - snapshot
+    needs: snapshot
     if: needs.snapshot.outputs.snapshot_version != ''
     env:
       NPM_PROPAGATION_VERSION: ${{ needs.snapshot.outputs.snapshot_version }}
@@ -284,15 +283,19 @@ jobs:
           --health-retries 5
 
     steps:
+      # Check out the trusted dispatched base ref (main) rather than the PR head SHA.
+      # Executing PR-controlled workspace scripts in an unprivileged workflow_dispatch job
+      # on main exposes the default-branch Actions cache scope (CodeQL
+      # actions/cache-poisoning/poisonable-step). The PR's published packages are still
+      # tested end-to-end via the exact snapshot_version scaffolded below.
       - name: Checkout monorepo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve-pr.outputs.head_sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
+          package-manager-cache: false
 
       - name: Enable Corepack
         run: corepack enable
@@ -307,12 +310,11 @@ jobs:
           yarn build:packages
 
       - name: Wait for npm registry propagation
+        env:
+          PACKAGES_JSON: ${{ needs.snapshot.outputs.packages_json }}
         run: |
-          VERSION="${{ needs.snapshot.outputs.snapshot_version }}"
-          mapfile -t PACKAGES < <(jq -r '.[].name' <<'EOF'
-          ${{ needs.snapshot.outputs.packages_json }}
-          EOF
-          )
+          VERSION="$NPM_PROPAGATION_VERSION"
+          mapfile -t PACKAGES < <(jq -r '.[].name' <<< "$PACKAGES_JSON")
 
           # Wait for the published version's METADATA to propagate. This does NOT
           # cover npm's post-publish tarball QUARANTINE (metadata goes public
@@ -325,7 +327,7 @@ jobs:
         # Retry through npm's post-publish quarantine window (see the script).
         run: |
           bash "$GITHUB_WORKSPACE/scripts/ci/npm-retry-on-quarantine.sh" \
-            npx "create-mercato-app@${{ needs.snapshot.outputs.snapshot_version }}" /tmp/standalone-app --skip-agentic-setup --registry https://registry.npmjs.org
+            npx "create-mercato-app@${NPM_PROPAGATION_VERSION}" /tmp/standalone-app --skip-agentic-setup --registry https://registry.npmjs.org
 
       - name: Generate test encryption key
         run: |
@@ -421,7 +423,7 @@ jobs:
           YARN_ENABLE_HARDENED_MODE: '0'
           YARN_ENABLE_IMMUTABLE_INSTALLS: '0'
         # Retry through npm's post-publish quarantine window (see the script).
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/npm-retry-on-quarantine.sh" yarn add "@open-mercato/enterprise@${{ needs.snapshot.outputs.snapshot_version }}"
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/npm-retry-on-quarantine.sh" yarn add "@open-mercato/enterprise@${NPM_PROPAGATION_VERSION}"
 
       - name: Generate runtime-disabled standalone baseline
         working-directory: /tmp/standalone-app

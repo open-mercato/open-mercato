@@ -11,7 +11,7 @@ Dispatch the `Package Previews` workflow for a PR. This publishes pkg.pr.new pre
 
 - `{pr_number}` (required) - Pull request number to publish previews for.
 - `--repo <owner/name>` (optional) - Defaults to the current repository.
-- `--ref <branch>` (optional) - Workflow definition ref. Default: `main`.
+- `--ref <branch>` (optional) - Workflow ref to dispatch. Must match the PR's head branch (`headRefName`); defaults to `headRefName` and never the repository default branch (`main`).
 
 ## Procedure
 
@@ -19,14 +19,17 @@ Dispatch the `Package Previews` workflow for a PR. This publishes pkg.pr.new pre
 
 ```bash
 REPO="${REPO:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}"
+DEFAULT_BRANCH="$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name)"
 PR_NUMBER="{pr_number}"
-WORKFLOW_REF="${WORKFLOW_REF:-main}"
 
-gh pr view "$PR_NUMBER" --repo "$REPO" \
-  --json number,title,headRepositoryOwner,headRefName,headRefOid,isCrossRepository
+PR_JSON=$(gh pr view "$PR_NUMBER" --repo "$REPO" \
+  --json number,title,headRepositoryOwner,headRefName,headRefOid,isCrossRepository)
+printf '%s\n' "$PR_JSON"
+HEAD_REF="$(printf '%s' "$PR_JSON" | jq -r '.headRefName')"
+WORKFLOW_REF="${WORKFLOW_REF:-$HEAD_REF}"
 ```
 
-2. If `isCrossRepository` is `true`, stop. The workflow rejects fork PRs because it runs publish-capable automation from a trusted workflow context.
+2. Stop if `isCrossRepository` is `true`, if `WORKFLOW_REF` differs from `HEAD_REF`, or if `WORKFLOW_REF` equals `DEFAULT_BRANCH`. `package-previews.yml` enforces all three checks so PR builds stay isolated to the PR's own Actions cache scope.
 
 3. Dispatch the preview workflow:
 
@@ -58,4 +61,4 @@ gh run list \
 
 - Do not commit, push, label, or merge anything.
 - Do not dispatch `npm-snapshot-preview.yml`; that is intentionally a separate manual path.
-- If the workflow is not found on `main`, tell the user to pass `--ref <branch-with-workflow>` or wait until the workflow change is merged.
+- If the workflow is not found on the PR branch, merge or rebase the PR branch onto `main` first so it carries `.github/workflows/package-previews.yml`. Do not dispatch against `main`.

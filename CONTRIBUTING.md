@@ -220,7 +220,7 @@ really needs a new file, ask a core-team member to take over the PR.
 
 ### Package Previews
 
-PRs do not publish npm canary packages automatically. Maintainers can publish pkg.pr.new package previews for a PR by dispatching the `Package Previews` workflow manually with the PR number — run it from the Actions tab, with `gh workflow run package-previews.yml --ref main -f pr_number=<PR>`, or via the `om-auto-publish-pr` skill. To publish a fresh preview after more commits, re-run the dispatch with the same PR number.
+PRs do not publish npm canary packages automatically. Maintainers can publish pkg.pr.new package previews for a PR by dispatching the `Package Previews` workflow manually against the PR's head branch with the PR number — run it from the Actions tab (selecting the PR branch as the workflow ref), with `gh workflow run package-previews.yml --ref <pr-branch> -f pr_number=<PR>`, or via the `om-auto-publish-pr` skill. Dispatching against `main` is rejected to keep PR builds isolated from the default-branch Actions cache scope. To publish a fresh preview after more commits, re-run the dispatch with the same PR number.
 
 The legacy npm canary snapshot path is still available for comparison by dispatching the `NPM Snapshot Preview` workflow manually with the PR number on a trusted same-repository PR branch. That workflow publishes real npm canary packages and runs standalone app integration against the exact snapshot, so use it only when pkg.pr.new previews are not enough evidence. Both preview workflows are restricted to same-repository PR branches.
 
