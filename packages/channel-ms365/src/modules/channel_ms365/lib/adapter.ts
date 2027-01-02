@@ -9,6 +9,7 @@ import type {
   DeleteChannelMessageInput,
   ExchangeOAuthCodeInput,
   ExchangeOAuthCodeResult,
+  FailedInboundMessage,
   FetchHistoryInput,
   GetMessageStatusInput,
   HistoryPage,
@@ -26,8 +27,15 @@ import type {
 } from '@open-mercato/core/modules/communication_channels/lib/adapter'
 import { emailResolveContact } from '@open-mercato/core/modules/communication_channels/lib/email-contact'
 import { decodeCursor, encodeCursor, ensureBrackets, htmlToText } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
+import { classifyOutboundError } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
+import {
+  buildFailedInboundMessage,
+  createPageParseBudget,
+  createSanitizedParseTelemetryError,
+} from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 import { getImportHistoryMaxSinceDays } from '@open-mercato/core/modules/communication_channels/lib/import-history-limits'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ms365Capabilities } from './capabilities'
 import {
   MS365_DEFAULT_TENANT,
@@ -548,7 +556,8 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     // not use up a slot.
     const doneKeySet = new Set(cursor.doneKeys)
     const candidates = page.value.filter((item) => isIngestCandidate(item, null) && !doneKeySet.has(importDoneKey(item.id)))
-    const { messages, hardFailed, truncated, failure, consumedIds } = await this.fetchAndNormalize(api, auth, candidates, accountIdentifier, remaining)
+    const { messages, failedMessages, hardFailed, truncated, failure, consumedIds } = await this.fetchAndNormalize(api, auth, candidates, accountIdentifier, remaining)
+    const withFailed = () => (failedMessages.length > 0 ? { failedMessages } : {})
     if (hardFailed && consumedIds.length === 0) {
       // No progress: the resume cursor would repeat this call's cursor, which
       // the hub reports as a stuck adapter. Surface the real cause instead.
@@ -572,6 +581,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
         } satisfies ImportCursor),
         hasMore: true,
         totalCandidates: page.count,
+        ...withFailed(),
       }
     }
 
@@ -582,6 +592,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
         nextCursor: encodeCursor({ nextLink: page.nextLink, chunkIndex: cursor.chunkIndex, fetched, since, until, doneKeys } satisfies ImportCursor),
         hasMore: true,
         totalCandidates: page.count,
+        ...withFailed(),
       }
     }
     const nextChunk = cursor.chunkIndex + 1
@@ -589,15 +600,16 @@ class Ms365ChannelAdapter implements ChannelAdapter {
       const nextCursor = encodeCursor({ chunkIndex: nextChunk, fetched, since, until, doneKeys } satisfies ImportCursor)
       // Senders without mail must not count as empty pages: the hub stops after
       // ten in a row, and a re-run would stop at the same chunks.
-      if (messages.length === 0) return this.importHistory({ ...input, cursor: nextCursor })
+      if (messages.length === 0 && failedMessages.length === 0) return this.importHistory({ ...input, cursor: nextCursor })
       return {
         messages,
         nextCursor,
         hasMore: true,
         totalCandidates: page.count,
+        ...withFailed(),
       }
     }
-    return { messages, hasMore: false, totalCandidates: page.count }
+    return { messages, hasMore: false, totalCandidates: page.count, ...withFailed() }
   }
 
   async deleteMessage(input: DeleteChannelMessageInput): Promise<void> {
@@ -673,12 +685,24 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     const floor = parseIsoDate(state.deltaFloor)
     const alreadyConsumed = new Set(state.pageConsumedIds ?? [])
     const candidates = page.value.filter((item) => isIngestCandidate(item, floor) && !alreadyConsumed.has(item.id))
-    const { messages, hardFailed, truncated, consumedIds } = await this.fetchAndNormalize(api, auth, candidates, accountIdentifier)
+    const { messages, failedMessages, hardFailed, truncated, consumedIds } = await this.fetchAndNormalize(api, auth, candidates, accountIdentifier)
+    const withFailed = () => (failedMessages.length > 0 ? { failedMessages } : {})
     const now = new Date().toISOString()
 
     if (hardFailed) {
-      const pinned: Ms365ChannelState = { ...state, lastSyncedAt: now }
-      return { messages, nextCursor: encodeCursor(pinned), hasMore: false }
+      const consumedSet = new Set(consumedIds)
+      const consumedMax = maxReceivedDateTime(candidates.filter((item) => consumedSet.has(item.id)))
+      const pinned: Ms365ChannelState = {
+        ...state,
+        ...(consumedIds.length > 0
+          ? {
+              pendingWatermark: laterIso(state.pendingWatermark, consumedMax),
+              pageConsumedIds: [...alreadyConsumed, ...consumedIds],
+            }
+          : {}),
+        lastSyncedAt: now,
+      }
+      return { messages, nextCursor: encodeCursor(pinned), hasMore: false, ...withFailed() }
     }
 
     if (truncated) {
@@ -690,7 +714,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
         pageConsumedIds: [...alreadyConsumed, ...consumedIds],
         lastSyncedAt: now,
       }
-      return { messages, nextCursor: encodeCursor(resumable), hasMore: true }
+      return { messages, nextCursor: encodeCursor(resumable), hasMore: true, ...withFailed() }
     }
 
     const seenMax = maxReceivedDateTime(candidates)
@@ -703,7 +727,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
         receivedWatermark: laterIso(state.receivedWatermark, pendingMax) ?? state.receivedWatermark,
         lastSyncedAt: now,
       }
-      return { messages, nextCursor: encodeCursor(nextState), hasMore: false }
+      return { messages, nextCursor: encodeCursor(nextState), hasMore: false, ...withFailed() }
     }
 
     const nextState: Ms365ChannelState = {
@@ -714,7 +738,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
       pendingWatermark: pendingMax,
       lastSyncedAt: now,
     }
-    return { messages, nextCursor: encodeCursor(nextState), hasMore: Boolean(page.nextLink) }
+    return { messages, nextCursor: encodeCursor(nextState), hasMore: Boolean(page.nextLink), ...withFailed() }
   }
 
   /**
@@ -737,15 +761,24 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     stubs: GraphMessageStub[],
     accountIdentifier: string,
     maxMessages: number = Number.POSITIVE_INFINITY,
-  ): Promise<{ messages: NormalizedInboundMessage[]; hardFailed: boolean; truncated: boolean; failure?: unknown; consumedIds: string[] }> {
+  ): Promise<{
+    messages: NormalizedInboundMessage[]
+    failedMessages: FailedInboundMessage[]
+    hardFailed: boolean
+    truncated: boolean
+    failure?: unknown
+    consumedIds: string[]
+  }> {
     const out: NormalizedInboundMessage[] = []
+    const failedMessages: FailedInboundMessage[] = []
     const consumedIds: string[] = []
     const maxPageBytes = resolveGraphMaxPageBytes()
+    const parseBudget = createPageParseBudget()
     let heldBytes = 0
     for (const stub of stubs) {
       if (out.length >= maxMessages) break
-      if (heldBytes >= maxPageBytes) {
-        return { messages: out, hardFailed: false, truncated: true, consumedIds }
+      if (heldBytes >= maxPageBytes || (consumedIds.length > 0 && parseBudget.exceeded())) {
+        return { messages: out, failedMessages, hardFailed: false, truncated: true, consumedIds }
       }
       let rawMessage: Buffer
       try {
@@ -775,21 +808,51 @@ class Ms365ChannelAdapter implements ChannelAdapter {
           graphMessageId: stub.id,
           err: error,
         })
-        return { messages: out, hardFailed: true, truncated: false, failure: error, consumedIds }
+        return { messages: out, failedMessages, hardFailed: true, truncated: false, failure: error, consumedIds }
       }
-      const normalized = await normalizeInboundMs365Message({
-        rawMessage,
-        graphMessageId: stub.id,
-        graphConversationId: stub.conversationId,
-        internetMessageId: stub.internetMessageId,
-        accountIdentifier,
-        fallbackDate: parseIsoDate(stub.receivedDateTime) ?? undefined,
-      })
       heldBytes += rawMessage.byteLength
-      out.push(normalized)
+      try {
+        const normalized = await normalizeInboundMs365Message({
+          rawMessage,
+          graphMessageId: stub.id,
+          graphConversationId: stub.conversationId,
+          internetMessageId: stub.internetMessageId,
+          accountIdentifier,
+          fallbackDate: parseIsoDate(stub.receivedDateTime) ?? undefined,
+        })
+        out.push(normalized)
+      } catch (error) {
+        if (classifyOutboundError(error).transient) throw error
+        const telemetry = createSanitizedParseTelemetryError(error)
+        logger.warn('permanent Microsoft 365 inbound parse failure; skipping message for dead-letter', {
+          graphMessageId: stub.id,
+          reason: telemetry.reason,
+        })
+        try {
+          getTelemetryRuntime()?.reportError(telemetry.error, {
+            module: 'channel_ms365',
+            code: 'channel_ms365.inbound_parse_failed',
+            attributes: { graphMessageId: stub.id, reason: telemetry.reason },
+          })
+        } catch (telemetryError) {
+          logger.warn('could not report a Microsoft 365 inbound parse failure to telemetry', { err: telemetryError })
+        }
+        failedMessages.push(buildFailedInboundMessage({
+          externalMessageId: `ms365:${stub.id}@${accountIdentifier}`,
+          externalUid: stub.id,
+          error,
+          rawMessage,
+          channelMetadata: {
+            uid: stub.id,
+            graphMessageId: stub.id,
+            graphConversationId: stub.conversationId,
+            internetMessageId: stub.internetMessageId,
+          },
+        }))
+      }
       consumedIds.push(stub.id)
     }
-    return { messages: out, hardFailed: false, truncated: false, consumedIds }
+    return { messages: out, failedMessages, hardFailed: false, truncated: false, consumedIds }
   }
 }
 

@@ -652,4 +652,89 @@ describe('gmail-history-sync worker behaviour', () => {
       expect(applyPushNotification).not.toHaveBeenCalled()
     })
   })
+
+  it('dead-letters adapter failedMessages, ingests normal messages, and advances historyId (#14650)', async () => {
+    const channel = baseChannel({ channelState: { historyId: '100', pushStatus: 'active' } })
+    const ingestExecute = jest.fn(async () => ({ result: { status: 'created' }, logEntry: null }))
+    const applyPushNotification = jest.fn(async () => ({
+      messages: [{ externalMessageId: 'normal@example.com', body: 'hi', subject: 'ok' }],
+      failedMessages: [
+        {
+          externalMessageId: 'gmail:gm-bad@alice@gmail.com',
+          externalUid: 'gm-bad',
+          errorClass: 'MimeParseError',
+          errorMessage: 'MIME parser exceeded the 30000ms limit',
+          rawBody: 'From: attacker@example.com',
+        },
+      ],
+      nextCursor: encodeCursor({ historyId: '200' }),
+      hasMore: false,
+    }))
+    const { ctx, em } = makeCtx(channel, { providerKey: 'gmail', applyPushNotification }, ingestExecute)
+    await handler(makeJob(), ctx)
+    expect(em.create).toHaveBeenCalledWith(
+      ChannelIngestDeadLetter,
+      expect.objectContaining({
+        channelId: channel.id,
+        providerKey: 'gmail',
+        externalUid: 'gm-bad',
+        externalMessageId: 'gmail:gm-bad@alice@gmail.com',
+        errorClass: 'MimeParseError',
+      }),
+    )
+    expect(ingestExecute).toHaveBeenCalledTimes(1)
+    expect(channel.channelState).toEqual({ historyId: '200', pushStatus: 'active' })
+  })
+
+  it('dead-letters failedMessages and advances historyId when the page has zero normal messages (#14650)', async () => {
+    const channel = baseChannel({ channelState: { historyId: '100', pushStatus: 'active' } })
+    const ingestExecute = jest.fn(async () => ({ result: { status: 'created' }, logEntry: null }))
+    const applyPushNotification = jest.fn(async () => ({
+      messages: [],
+      failedMessages: [
+        {
+          externalMessageId: 'gmail:gm-bad@alice@gmail.com',
+          externalUid: 'gm-bad',
+          errorClass: 'MimeParseError',
+          errorMessage: 'MIME parser failed',
+        },
+      ],
+      nextCursor: encodeCursor({ historyId: '201' }),
+      hasMore: false,
+    }))
+    const { ctx, em } = makeCtx(channel, { providerKey: 'gmail', applyPushNotification }, ingestExecute)
+    await handler(makeJob(), ctx)
+    expect(em.create).toHaveBeenCalledWith(
+      ChannelIngestDeadLetter,
+      expect.objectContaining({
+        externalMessageId: 'gmail:gm-bad@alice@gmail.com',
+        errorClass: 'MimeParseError',
+      }),
+    )
+    expect(ingestExecute).not.toHaveBeenCalled()
+    expect(channel.channelState).toEqual({ historyId: '201', pushStatus: 'active' })
+  })
+
+  it('discards the page with no dead-letter when inbound sources change during failedMessages handling (#14650)', async () => {
+    const channel = baseChannel({ channelState: { historyId: '100', pushStatus: 'active' } })
+    ;(assertInboundSourcesVersion as jest.Mock).mockRejectedValueOnce(new InboundSourcesChangedError('changed'))
+    const applyPushNotification = jest.fn(async () => ({
+      messages: [],
+      failedMessages: [
+        {
+          externalMessageId: 'gmail:gm-bad@alice@gmail.com',
+          externalUid: 'gm-bad',
+          errorClass: 'MimeParseError',
+          errorMessage: 'MIME parser failed',
+          rawBody: 'sensitive',
+        },
+      ],
+      nextCursor: encodeCursor({ historyId: '202' }),
+      hasMore: false,
+    }))
+    const { ctx, em } = makeCtx(channel, { providerKey: 'gmail', applyPushNotification })
+    await handler(makeJob(), ctx)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.channelState).toEqual({ historyId: '100', pushStatus: 'active' })
+  })
 })

@@ -360,6 +360,23 @@ export interface FetchHistoryInput {
   inboundSources?: string[] | null
 }
 
+export interface FailedInboundMessage {
+  /** Deterministic external message id used for dead-letter deduplication. */
+  externalMessageId: string
+  /** Provider-native UID or message id (e.g. IMAP UID, Gmail message id, Graph message id). */
+  externalUid?: string
+  /** Error class name recorded in `channel_ingest_dead_letters.error_class`. */
+  errorClass: string
+  /** Safe human-readable summary recorded in `channel_ingest_dead_letters.error_message`. */
+  errorMessage: string
+  /** Safe enumerated failure reason suitable for structured logs and telemetry (no PII). */
+  reason?: string
+  /** Bounded raw MIME / payload preview for dead-letter forensics (encrypted at rest by the hub). */
+  rawBody?: string | null
+  /** Optional provider metadata (e.g. `{ uid, mailbox }`). */
+  channelMetadata?: Record<string, unknown>
+}
+
 export interface HistoryPage {
   messages: NormalizedInboundMessage[]
   nextCursor?: string
@@ -369,6 +386,13 @@ export interface HistoryPage {
    * folder or label that no longer exists). The other sources still synced.
    */
   sourceIssues?: InboundSourceIssue[]
+  /**
+   * Messages on this page that failed permanently during parsing/normalization
+   * before a `NormalizedInboundMessage` could be constructed. The adapter skips
+   * them so subsequent messages and the cursor still advance; the hub records
+   * each entry in `channel_ingest_dead_letters`.
+   */
+  failedMessages?: FailedInboundMessage[]
 }
 
 // ── Inbound sources ──────────────────────────────────────────
@@ -536,6 +560,10 @@ export interface ImportHistoryPage {
    * could not read them. The hub reports the import as incomplete.
    */
   sourceIssues?: InboundSourceIssue[]
+  /**
+   * Messages on this page that failed permanently during parsing/normalization.
+   */
+  failedMessages?: FailedInboundMessage[]
 }
 
 // ── Contact resolution ───────────────────────────────────────

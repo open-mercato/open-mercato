@@ -668,3 +668,377 @@ describe('ImapChannelAdapter.resolveContact', () => {
     expect(hint).toBeNull()
   })
 })
+
+function buildPoisonImagePartsMime(partCount = 1100): Buffer {
+  const lines: string[] = [
+    'Message-ID: <poison-14650@example.com>',
+    'From: attacker@example.com',
+    'To: alice@example.com',
+    'Subject: Poison parts',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="b"',
+    '',
+  ]
+  for (let index = 0; index < partCount; index += 1) {
+    lines.push('--b', 'Content-Type: image/png', `Content-ID: <i${index}@example.com>`, '', 'x')
+  }
+  lines.push('--b--', '')
+  return Buffer.from(lines.join('\r\n'), 'utf-8')
+}
+
+describe('ImapChannelAdapter permanent MIME parse failure recovery (#14650)', () => {
+  afterEach(() => {
+    delete process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS
+    delete process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS
+  })
+
+  it('skips a hanging 1,100 image/png email at UID 10, returns UID 11, reports failedMessages, and advances uidNext to 12', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poison = buildPoisonImagePartsMime()
+    const normal = buildSimpleMime('normal-11@example.com', 'Normal body')
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 42, uidNext: 12 }),
+      fetchUidRange: async () => [
+        { uid: 10, rawBody: poison },
+        { uid: 11, rawBody: normal },
+      ],
+      searchUidsByFromAndSince: async () => [],
+      appendSent: async () => undefined,
+    })
+
+    const page = await getImapChannelAdapter().fetchHistory!({
+      conversationId: 'alice@example.com',
+      credentials,
+      channelState: { uidValidity: 42, uidNext: 10 },
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages).toHaveLength(1)
+    expect(page.messages[0].externalMessageId).toBe('normal-11@example.com')
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0]).toMatchObject({
+      externalUid: '10',
+      errorClass: 'MimeParseError',
+    })
+    const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as {
+      uidValidity: number
+      uidNext: number
+    }
+    expect(nextState.uidValidity).toBe(42)
+    expect(nextState.uidNext).toBe(12)
+  })
+
+  it('advances uidNext past a lone hanging email at UID 10 so the mailbox does not stall', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 42, uidNext: 11 }),
+      fetchUidRange: async () => [{ uid: 10, rawBody: buildPoisonImagePartsMime() }],
+      searchUidsByFromAndSince: async () => [],
+      appendSent: async () => undefined,
+    })
+
+    const page = await getImapChannelAdapter().fetchHistory!({
+      conversationId: 'alice@example.com',
+      credentials,
+      channelState: { uidValidity: 42, uidNext: 10 },
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages).toEqual([])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0].externalUid).toBe('10')
+    const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as { uidNext: number }
+    expect(nextState.uidNext).toBe(11)
+  })
+
+  it('skips a poison email in selected inboundSources mailboxes and advances that folder cursor', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poison = buildPoisonImagePartsMime()
+    const normal = buildSimpleMime('offers-11@example.com', 'Offers body')
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 42, uidNext: 12 }),
+      statusMailboxes: async () => [{ path: 'Offers', state: { uidValidity: 7, uidNext: 12 } }],
+      fetchUidRange: async () => [
+        { uid: 10, rawBody: poison },
+        { uid: 11, rawBody: normal },
+      ],
+      searchUidsByFromAndSince: async () => [],
+      appendSent: async () => undefined,
+    })
+
+    const page = await getImapChannelAdapter().fetchHistory!({
+      conversationId: 'alice@example.com',
+      credentials,
+      channelState: { folders: { Offers: { uidValidity: 7, uidNext: 10 } } },
+      inboundSources: ['Offers'],
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['offers-11@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0]).toMatchObject({
+      externalUid: '10',
+      errorClass: 'MimeParseError',
+      channelMetadata: { uid: 10, mailbox: 'Offers' },
+    })
+    const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as {
+      folders?: Record<string, { uidNext: number }>
+    }
+    expect(nextState.folders?.Offers?.uidNext).toBe(12)
+  })
+
+  it('skips a hanging email during importHistory and still imports the normal message', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 42, uidNext: 12 }),
+      searchUidsByFromAndSince: async () => [10, 11],
+      fetchUidRange: async () => [
+        { uid: 11, rawBody: buildSimpleMime('normal-import@example.com', 'Normal import') },
+        { uid: 10, rawBody: buildPoisonImagePartsMime() },
+      ],
+      appendSent: async () => undefined,
+    })
+
+    const page = await getImapChannelAdapter().importHistory!({
+      credentials,
+      scope: { tenantId: 't', organizationId: 'o' },
+      sinceDays: 30,
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['normal-import@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0].externalUid).toBe('10')
+    expect(page.hasMore).toBe(false)
+  })
+
+  it('skips a poison email during selected-mailbox importHistory and returns the normal message', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 42, uidNext: 12 }),
+      statusMailboxes: async () => [{ path: 'Offers', state: { uidValidity: 7, uidNext: 12 } }],
+      searchUidsByFromAndSince: async () => [10, 11],
+      fetchUidRange: async () => [
+        { uid: 11, rawBody: buildSimpleMime('offers-import@example.com', 'Offers import') },
+        { uid: 10, rawBody: buildPoisonImagePartsMime() },
+      ],
+      appendSent: async () => undefined,
+    })
+
+    const page = await getImapChannelAdapter().importHistory!({
+      credentials,
+      scope: { tenantId: 't', organizationId: 'o' },
+      sinceDays: 30,
+      inboundSources: ['Offers'],
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['offers-import@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0]).toMatchObject({
+      externalUid: '10',
+      channelMetadata: { uid: 10, mailbox: 'Offers' },
+    })
+  })
+
+  it('sorts out-of-order UIDs and yields cleanly on page parse budget exhaustion without skipping lower UIDs', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      // First call creates budget (t=0); second call (after UID 12 parsed) advances past 10ms budget.
+      return tick >= 2 ? now + 25 : now
+    })
+    try {
+      const allFetched = [
+        { uid: 15, rawBody: buildSimpleMime('uid-15@example.com', 'Later UID') },
+        { uid: 12, rawBody: buildSimpleMime('uid-12@example.com', 'Earlier UID') },
+      ]
+      setImapClient({
+        connectAndValidate: async () => ({ capabilities: [] }),
+        selectInbox: async () => ({ uidValidity: 42, uidNext: 16 }),
+        fetchUidRange: async (_conn, range) => {
+          const fromUid = Number.parseInt(range.split(':')[0], 10)
+          return allFetched.filter((item) => item.uid >= fromUid)
+        },
+        searchUidsByFromAndSince: async () => [],
+        appendSent: async () => undefined,
+      })
+
+      const first = await getImapChannelAdapter().fetchHistory!({
+        conversationId: 'alice@example.com',
+        credentials,
+        channelState: { uidValidity: 42, uidNext: 12 },
+        scope: { tenantId: 't', organizationId: 'o' },
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['uid-12@example.com'])
+      expect(first.hasMore).toBe(true)
+      const firstCursor = JSON.parse(Buffer.from(first.nextCursor!, 'base64').toString('utf-8')) as {
+        uidValidity: number
+        uidNext: number
+      }
+      expect(firstCursor.uidNext).toBe(13)
+
+      // Reset clock for second tick — completes UID 15 without re-fetching UID 12.
+      now = 2_000_000
+      tick = 0
+      const second = await getImapChannelAdapter().fetchHistory!({
+        conversationId: 'alice@example.com',
+        credentials,
+        channelState: firstCursor,
+        scope: { tenantId: 't', organizationId: 'o' },
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['uid-15@example.com'])
+      expect(second.hasMore).toBe(false)
+      const secondCursor = JSON.parse(Buffer.from(second.nextCursor!, 'base64').toString('utf-8')) as { uidNext: number }
+      expect(secondCursor.uidNext).toBe(16)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('yields mid-page in fetchHistoryFromSources when page parse budget expires and preserves folder cursors', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 2 ? 1_000_025 : 1_000_000
+    })
+    try {
+      setImapClient({
+        connectAndValidate: async () => ({ capabilities: [] }),
+        selectInbox: async () => ({ uidValidity: 42, uidNext: 20 }),
+        statusMailboxes: async () => [{ path: 'Offers', state: { uidValidity: 7, uidNext: 16 } }],
+        fetchUidRange: async () => [
+          { uid: 15, rawBody: buildSimpleMime('offers-15@example.com', 'Offers 15') },
+          { uid: 12, rawBody: buildSimpleMime('offers-12@example.com', 'Offers 12') },
+        ],
+        searchUidsByFromAndSince: async () => [],
+        appendSent: async () => undefined,
+      })
+
+      const page = await getImapChannelAdapter().fetchHistory!({
+        conversationId: 'alice@example.com',
+        credentials,
+        channelState: { folders: { Offers: { uidValidity: 7, uidNext: 12 } } },
+        inboundSources: ['Offers'],
+        scope: { tenantId: 't', organizationId: 'o' },
+      })
+      expect(page.messages.map((m) => m.externalMessageId)).toEqual(['offers-12@example.com'])
+      expect(page.hasMore).toBe(true)
+      const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as {
+        folders?: Record<string, { uidNext: number }>
+      }
+      expect(nextState.folders?.Offers?.uidNext).toBe(13)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('yields mid-page in importHistory when page parse budget expires and resumes deferred UIDs on the next call', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 3 ? now + 25 : now
+    })
+    const allByUid = new Map<number, Buffer>([
+      [12, buildSimpleMime('imp-12@example.com', 'Import 12')],
+      [11, buildSimpleMime('imp-11@example.com', 'Import 11')],
+      [10, buildSimpleMime('imp-10@example.com', 'Import 10')],
+    ])
+    try {
+      setImapClient({
+        connectAndValidate: async () => ({ capabilities: [] }),
+        selectInbox: async () => ({ uidValidity: 42, uidNext: 20 }),
+        searchUidsByFromAndSince: async () => [10, 11, 12],
+        fetchUidRange: async (_conn, range) =>
+          range.split(',').map((token) => {
+            const uid = Number.parseInt(token, 10)
+            return { uid, rawBody: allByUid.get(uid)! }
+          }),
+        appendSent: async () => undefined,
+      })
+
+      const first = await getImapChannelAdapter().importHistory!({
+        credentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['imp-12@example.com'])
+      expect(first.hasMore).toBe(true)
+      expect(first.nextCursor).toBeDefined()
+
+      // Resume with fresh budget: imports remaining UIDs 11 and 10 cleanly.
+      now = 2_000_000
+      tick = -100
+      const second = await getImapChannelAdapter().importHistory!({
+        credentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+        cursor: first.nextCursor,
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['imp-11@example.com', 'imp-10@example.com'])
+      expect(second.hasMore).toBe(false)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('yields mid-page in selected-mailbox importHistory when page parse budget expires and resumes deferred UIDs', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 3 ? now + 25 : now
+    })
+    const allByUid = new Map<number, Buffer>([
+      [22, buildSimpleMime('offers-imp-22@example.com', 'Offers 22')],
+      [21, buildSimpleMime('offers-imp-21@example.com', 'Offers 21')],
+    ])
+    try {
+      setImapClient({
+        connectAndValidate: async () => ({ capabilities: [] }),
+        selectInbox: async () => ({ uidValidity: 42, uidNext: 30 }),
+        statusMailboxes: async () => [{ path: 'Offers', state: { uidValidity: 7, uidNext: 30 } }],
+        searchUidsByFromAndSince: async () => [21, 22],
+        fetchUidRange: async (_conn, range) =>
+          range.split(',').map((token) => {
+            const uid = Number.parseInt(token, 10)
+            return { uid, rawBody: allByUid.get(uid)! }
+          }),
+        appendSent: async () => undefined,
+      })
+
+      const first = await getImapChannelAdapter().importHistory!({
+        credentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+        inboundSources: ['Offers'],
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['offers-imp-22@example.com'])
+      expect(first.hasMore).toBe(true)
+      expect(first.nextCursor).toBeDefined()
+
+      now = 2_000_000
+      tick = -100
+      const second = await getImapChannelAdapter().importHistory!({
+        credentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+        inboundSources: ['Offers'],
+        cursor: first.nextCursor,
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['offers-imp-21@example.com'])
+      expect(second.hasMore).toBe(false)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+})

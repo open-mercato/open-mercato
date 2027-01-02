@@ -1,3 +1,5 @@
+import { classifyOutboundError } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
+import { isMimeParseError, type MimeParseError } from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 import { normalizeInboundMs365Message } from '../normalize-inbound'
 
 function buildRawMime(options: { messageId?: string; inReplyTo?: string; references?: string; date?: string; body?: string }): Buffer {
@@ -58,5 +60,46 @@ describe('normalizeInboundMs365Message', () => {
     })
     expect(normalized.externalMessageId).toBe('ms365:AAMk3@alice@contoso.com')
     expect(normalized.timestamp.getTime()).toBe(fallbackDate.getTime())
+  })
+
+  it('settles with a non-transient MimeParseError on a 1,100 image/png Content-ID email (#14650)', async () => {
+    const parts: string[] = [
+      'Message-ID: <poison-ms365-14650@example.com>',
+      'From: attacker@example.com',
+      'To: alice@contoso.com',
+      'Subject: Many inline images',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="b"',
+      '',
+    ]
+    for (let index = 0; index < 1100; index += 1) {
+      parts.push(
+        '--b',
+        'Content-Type: image/png',
+        `Content-ID: <img${index}@example.com>`,
+        '',
+        'x',
+      )
+    }
+    parts.push('--b--', '')
+    const poisonMime = Buffer.from(parts.join('\r\n'), 'utf-8')
+
+    let caught: unknown
+    try {
+      await normalizeInboundMs365Message({
+        rawMessage: poisonMime,
+        graphMessageId: 'AAMkPoison',
+        accountIdentifier: 'alice@contoso.com',
+        parseTimeoutMs: 250,
+      })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(isMimeParseError(caught)).toBe(true)
+    const mimeError = caught as MimeParseError
+    expect(mimeError.transient).toBe(false)
+    expect(['mime_parse_failed', 'mime_parse_timeout']).toContain(mimeError.code)
+    expect(classifyOutboundError(mimeError).transient).toBe(false)
   })
 })

@@ -3,6 +3,11 @@ import {
   normalizeMimeInbound,
   type ParsedMail,
 } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
+import {
+  parseMailStreamWithTimeout,
+  parseMimeWithTimeout,
+  type MailParserConstructor,
+} from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 
 /**
  * Convert a raw RFC2822 MIME buffer (from `GET /me/messages/{id}/$value`) to
@@ -28,15 +33,20 @@ export interface NormalizeInboundMs365Options {
   accountIdentifier: string
   /** Fallback timestamp if the parsed message has no Date header. */
   fallbackDate?: Date
+  /** Optional wall-clock limit (ms) for MIME parsing; defaults to `OM_CHANNEL_MIME_PARSE_TIMEOUT_MS` / 30s. */
+  parseTimeoutMs?: number
 }
 
 export async function normalizeInboundMs365Message(
   options: NormalizeInboundMs365Options,
 ): Promise<NormalizedInboundMessage> {
   const mailparser = (await import('mailparser')) as unknown as {
+    MailParser?: MailParserConstructor
     simpleParser: (buf: Buffer | string) => Promise<ParsedMail>
   }
-  const parsed = await mailparser.simpleParser(options.rawMessage)
+  const parsed = typeof mailparser.MailParser === 'function'
+    ? await parseMailStreamWithTimeout(options.rawMessage, mailparser.MailParser, { timeoutMs: options.parseTimeoutMs })
+    : await parseMimeWithTimeout(options.rawMessage, (buf) => mailparser.simpleParser(buf), { timeoutMs: options.parseTimeoutMs })
 
   const graphFields = {
     graphMessageId: options.graphMessageId,

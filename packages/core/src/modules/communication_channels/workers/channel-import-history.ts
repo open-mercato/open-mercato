@@ -420,12 +420,14 @@ export default async function handle(
         if (typeof issue?.source === 'string' && issue.source.length > 0) unreadableSources.add(issue.source)
       }
 
+      const failedMessages = Array.isArray(page.failedMessages) ? page.failedMessages : []
+
       if (page.hasMore && page.nextCursor !== undefined && page.nextCursor === requestedCursor) {
         truncationReason = 'adapter repeated the same pagination cursor'
         break
       }
 
-      if (page.messages.length === 0 && page.hasMore) {
+      if (page.messages.length === 0 && failedMessages.length === 0 && page.hasMore) {
         consecutiveEmptyPages += 1
         if (consecutiveEmptyPages >= IMPORT_HISTORY_MAX_EMPTY_PAGES) {
           truncationReason = `adapter returned no messages on ${consecutiveEmptyPages} consecutive pages`
@@ -445,7 +447,7 @@ export default async function handle(
         firstPage = false
       }
 
-      if (page.messages.length > 0 && processedCount < maxMessages) {
+      if ((page.messages.length > 0 || failedMessages.length > 0) && processedCount < maxMessages) {
         const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesVersion, async () => {
           for (const message of page.messages) {
             if (processedCount >= maxMessages) break
@@ -477,6 +479,16 @@ export default async function handle(
               }
               logger.warn('permanent ingest failure; skipping message', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
             }
+            processedCount += 1
+          }
+          for (const failed of failedMessages) {
+            if (processedCount >= maxMessages) break
+            logger.warn('permanent inbound parse failure; skipping message during history import', {
+              channelId: channel.id,
+              externalUid: failed.externalUid ?? null,
+              errorClass: failed.errorClass,
+              ...(failed.reason ? { reason: failed.reason } : {}),
+            })
             processedCount += 1
           }
         })

@@ -1775,3 +1775,288 @@ describe('GmailChannelAdapter.importHistory', () => {
     expect((page.nextCursor ?? '').length).toBeLessThan(512)
   })
 })
+
+function buildPoisonGmailMime(partCount = 1100): Buffer {
+  const lines: string[] = [
+    'Message-ID: <poison-gmail-14650@example.com>',
+    'From: attacker@example.com',
+    'To: alice@gmail.com',
+    'Subject: Poison parts',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="b"',
+    '',
+  ]
+  for (let index = 0; index < partCount; index += 1) {
+    lines.push('--b', 'Content-Type: image/png', `Content-ID: <i${index}@example.com>`, '', 'x')
+  }
+  lines.push('--b--', '')
+  return Buffer.from(lines.join('\r\n'), 'utf-8')
+}
+
+describe('GmailChannelAdapter permanent MIME parse failure recovery (#14650)', () => {
+  afterEach(() => {
+    delete process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS
+    resetTelemetryRuntime()
+  })
+
+  it('skips a hanging 1,100 image/png email in fetchHistory, reports sanitized telemetry, returns subsequent normal mail, and advances historyId', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const reported: Array<{ error: unknown; context: Record<string, unknown> }> = []
+    registerTelemetryRuntime({
+      reportError: (error, context) => {
+        reported.push({ error, context: context as Record<string, unknown> })
+      },
+    } as TelemetryRuntime)
+    const poisonRaw = encodeBase64Url(buildPoisonGmailMime())
+    const normalRaw = encodeBase64Url(buildRawMime('normal-gmail@example.com', 'Normal Gmail body'))
+    setGmailApiClient({
+      listHistory: async () => ({
+        historyId: '250',
+        history: [
+          {
+            messagesAdded: [
+              { message: { id: 'gm-poison', threadId: 't-poison', labelIds: ['INBOX'] } },
+              { message: { id: 'gm-good', threadId: 't-good', labelIds: ['INBOX'] } },
+            ],
+          },
+        ],
+      }),
+      listMessages: async () => ({}),
+      getMessageRaw: async (_auth, id) =>
+        id === 'gm-poison'
+          ? { id: 'gm-poison', threadId: 't-poison', labelIds: ['INBOX'], raw: poisonRaw }
+          : { id: 'gm-good', threadId: 't-good', labelIds: ['INBOX'], raw: normalRaw },
+      sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
+      getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '250' }),
+      trashMessage: async () => undefined,
+      watchInbox: async () => ({ historyId: '250', expiration: '0' }),
+      stopWatch: async () => undefined,
+    })
+
+    const page = await getGmailChannelAdapter().fetchHistory!({
+      conversationId: 'INBOX',
+      credentials: userCredentials,
+      channelState: { historyId: '100' },
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['normal-gmail@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0]).toMatchObject({
+      externalMessageId: 'gmail:gm-poison@alice@gmail.com',
+      externalUid: 'gm-poison',
+      errorClass: 'MimeParseError',
+    })
+    expect(page.hasMore).toBe(false)
+    const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as { historyId: string }
+    expect(nextState.historyId).toBe('250')
+    expect(reported).toHaveLength(1)
+    expect(reported[0].context).toMatchObject({
+      module: 'channel_gmail',
+      code: 'channel_gmail.inbound_parse_failed',
+      attributes: expect.objectContaining({ gmailMessageId: 'gm-poison' }),
+    })
+    expect((reported[0].error as Error).message).not.toContain('attacker@example.com')
+  })
+
+  it('skips a poison email on the 404 expired-history fallback page and advances to the snapshot historyId', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poisonRaw = encodeBase64Url(buildPoisonGmailMime())
+    const normalRaw = encodeBase64Url(buildRawMime('fallback-good@example.com', 'Fallback body'))
+    setGmailApiClient({
+      listHistory: async () => {
+        throw new GmailApiError('not found', 404, 'history expired')
+      },
+      listMessages: async () => ({
+        messages: [
+          { id: 'gm-poison', threadId: 't-poison' },
+          { id: 'gm-good', threadId: 't-good' },
+        ],
+      }),
+      getMessageRaw: async (_auth, id) =>
+        id === 'gm-poison'
+          ? { id: 'gm-poison', threadId: 't-poison', labelIds: ['INBOX'], raw: poisonRaw }
+          : { id: 'gm-good', threadId: 't-good', labelIds: ['INBOX'], raw: normalRaw },
+      sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
+      getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '999' }),
+      trashMessage: async () => undefined,
+      watchInbox: async () => ({ historyId: '999', expiration: '0' }),
+      stopWatch: async () => undefined,
+    })
+
+    const page = await getGmailChannelAdapter().fetchHistory!({
+      conversationId: 'INBOX',
+      credentials: userCredentials,
+      channelState: { historyId: '100' },
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['fallback-good@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0].externalUid).toBe('gm-poison')
+    expect(page.hasMore).toBe(false)
+    const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as { historyId: string }
+    expect(nextState.historyId).toBe('999')
+  })
+
+  it('skips a hanging email during importHistory and returns normal mail plus failedMessages', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poisonRaw = encodeBase64Url(buildPoisonGmailMime())
+    const normalRaw = encodeBase64Url(buildRawMime('normal-gmail-import@example.com', 'Normal import'))
+    setGmailApiClient({
+      listHistory: async () => ({ historyId: '250' }),
+      listMessages: async () => ({
+        messages: [
+          { id: 'gm-poison', threadId: 't-poison' },
+          { id: 'gm-good', threadId: 't-good' },
+        ],
+      }),
+      getMessageRaw: async (_auth, id) =>
+        id === 'gm-poison'
+          ? { id: 'gm-poison', threadId: 't-poison', labelIds: ['INBOX'], raw: poisonRaw }
+          : { id: 'gm-good', threadId: 't-good', labelIds: ['INBOX'], raw: normalRaw },
+      sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
+      getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '250' }),
+      trashMessage: async () => undefined,
+      watchInbox: async () => ({ historyId: '250', expiration: '0' }),
+      stopWatch: async () => undefined,
+    })
+
+    const page = await getGmailChannelAdapter().importHistory!({
+      credentials: userCredentials,
+      scope: { tenantId: 't', organizationId: 'o' },
+      sinceDays: 30,
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['normal-gmail-import@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0].externalUid).toBe('gm-poison')
+    expect(page.hasMore).toBe(false)
+  })
+
+  it('yields mid-page in fetchHistory when page parse budget expires and resumes without re-fetching consumed messages', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 2 ? now + 25 : now
+    })
+    const fetchedIds: string[] = []
+    try {
+      setGmailApiClient({
+        listHistory: async () => ({
+          historyId: '300',
+          history: [
+            {
+              messagesAdded: [
+                { message: { id: 'gm-1', threadId: 't1', labelIds: ['INBOX'] } },
+                { message: { id: 'gm-2', threadId: 't2', labelIds: ['INBOX'] } },
+              ],
+            },
+          ],
+        }),
+        listMessages: async () => ({}),
+        getMessageRaw: async (_auth, id) => {
+          fetchedIds.push(id)
+          return { id, threadId: `t-${id}`, labelIds: ['INBOX'], raw: encodeBase64Url(buildRawMime(`${id}@example.com`, `Body ${id}`)) }
+        },
+        sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
+        getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '300' }),
+        trashMessage: async () => undefined,
+        watchInbox: async () => ({ historyId: '300', expiration: '0' }),
+        stopWatch: async () => undefined,
+      })
+
+      const first = await getGmailChannelAdapter().fetchHistory!({
+        conversationId: 'INBOX',
+        credentials: userCredentials,
+        channelState: { historyId: '100' },
+        scope: { tenantId: 't', organizationId: 'o' },
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['gm-1@example.com'])
+      expect(first.hasMore).toBe(true)
+      const firstState = JSON.parse(Buffer.from(first.nextCursor!, 'base64').toString('utf-8')) as Record<string, unknown>
+      expect(firstState.pendingPageProgress).toEqual({ consumedIds: ['gm-1'] })
+
+      now = 2_000_000
+      tick = 0
+      const second = await getGmailChannelAdapter().fetchHistory!({
+        conversationId: 'INBOX',
+        credentials: userCredentials,
+        channelState: firstState,
+        scope: { tenantId: 't', organizationId: 'o' },
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['gm-2@example.com'])
+      expect(second.hasMore).toBe(false)
+      expect(fetchedIds).toEqual(['gm-1', 'gm-2'])
+      const secondState = JSON.parse(Buffer.from(second.nextCursor!, 'base64').toString('utf-8')) as { historyId: string }
+      expect(secondState.historyId).toBe('300')
+    } finally {
+      delete process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('yields mid-page in importHistory when page parse budget expires and resumes without re-fetching consumed messages', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    process.env.OM_CHANNEL_GMAIL_IMPORT_CONCURRENCY = '1'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 3 ? now + 25 : now
+    })
+    const fetchedIds: string[] = []
+    try {
+      setGmailApiClient({
+        listHistory: async () => ({ historyId: '300' }),
+        listMessages: async () => ({
+          messages: [
+            { id: 'gm-imp-1', threadId: 't1' },
+            { id: 'gm-imp-2', threadId: 't2' },
+          ],
+        }),
+        getMessageRaw: async (_auth, id) => {
+          fetchedIds.push(id)
+          return {
+            id,
+            threadId: `t-${id}`,
+            labelIds: ['INBOX'],
+            raw: encodeBase64Url(buildRawMime(`${id}@example.com`, `Body ${id}`)),
+          }
+        },
+        sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
+        getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '300' }),
+        trashMessage: async () => undefined,
+        watchInbox: async () => ({ historyId: '300', expiration: '0' }),
+        stopWatch: async () => undefined,
+      })
+
+      const first = await getGmailChannelAdapter().importHistory!({
+        credentials: userCredentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['gm-imp-1@example.com'])
+      expect(first.hasMore).toBe(true)
+      expect(first.nextCursor).toBeDefined()
+
+      now = 2_000_000
+      tick = -100
+      const second = await getGmailChannelAdapter().importHistory!({
+        credentials: userCredentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+        cursor: first.nextCursor,
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['gm-imp-2@example.com'])
+      expect(second.hasMore).toBe(false)
+      expect(fetchedIds).toEqual(['gm-imp-1', 'gm-imp-2'])
+    } finally {
+      delete process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS
+      delete process.env.OM_CHANNEL_GMAIL_IMPORT_CONCURRENCY
+      nowSpy.mockRestore()
+    }
+  })
+})

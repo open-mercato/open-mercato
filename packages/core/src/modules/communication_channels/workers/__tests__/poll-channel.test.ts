@@ -800,6 +800,182 @@ describe('poll-channel worker behaviour', () => {
     expect(channel.lastPolledAt?.getTime() ?? 0).toBeGreaterThan(beforePoll.getTime())
   })
 
+  it('dead-letters adapter failedMessages, ingests subsequent normal messages, and advances cursor (#14650)', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: Record<string, unknown> = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+      lastPolledAt: beforePoll,
+      channelState: { uidValidity: 1, uidNext: 10 },
+    }
+    const ingestExecute = jest.fn(async () => ({ result: { status: 'created' }, logEntry: null }))
+    const advancedCursor = encodeCursor({ uidValidity: 1, uidNext: 12 })
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({
+        messages: [{ externalMessageId: 'normal-11@example.com', body: 'normal', subject: 'ok' }],
+        failedMessages: [
+          {
+            externalMessageId: 'imap:10@alice@example.com',
+            externalUid: '10',
+            errorClass: 'MimeParseError',
+            errorMessage: 'MIME parser exceeded the 30000ms limit',
+            rawBody: 'From: attacker@example.com',
+          },
+        ],
+        nextCursor: advancedCursor,
+        hasMore: false,
+      }),
+      ingestExecute,
+    )
+    await handler(makeJob(), ctx)
+    expect(em.create).toHaveBeenCalledWith(
+      ChannelIngestDeadLetter,
+      expect.objectContaining({
+        channelId: 'c',
+        providerKey: 'imap',
+        externalUid: '10',
+        externalMessageId: 'imap:10@alice@example.com',
+        errorClass: 'MimeParseError',
+        errorMessage: 'MIME parser exceeded the 30000ms limit',
+      }),
+    )
+    expect(ingestExecute).toHaveBeenCalledTimes(1)
+    expect(channel.status).toBe('connected')
+    expect(channel.lastError).toBeNull()
+    expect(channel.channelState).toEqual({ uidValidity: 1, uidNext: 12 })
+    expect((channel.lastPolledAt as Date | null)?.getTime() ?? 0).toBeGreaterThan(beforePoll.getTime())
+  })
+
+  it('dead-letters failedMessages and advances cursor even when the page has zero normal messages (#14650)', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: Record<string, unknown> = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+      lastPolledAt: beforePoll,
+      channelState: { uidValidity: 1, uidNext: 10 },
+    }
+    const ingestExecute = jest.fn(async () => ({ result: {}, logEntry: null }))
+    const advancedCursor = encodeCursor({ uidValidity: 1, uidNext: 11 })
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({
+        messages: [],
+        failedMessages: [
+          {
+            externalMessageId: 'imap:10@alice@example.com',
+            externalUid: '10',
+            errorClass: 'MimeParseError',
+            errorMessage: 'MIME parser exceeded the 30000ms limit',
+          },
+        ],
+        nextCursor: advancedCursor,
+        hasMore: false,
+      }),
+      ingestExecute,
+    )
+    await handler(makeJob(), ctx)
+    expect(em.create).toHaveBeenCalledWith(
+      ChannelIngestDeadLetter,
+      expect.objectContaining({
+        externalMessageId: 'imap:10@alice@example.com',
+        errorClass: 'MimeParseError',
+      }),
+    )
+    expect(ingestExecute).not.toHaveBeenCalled()
+    expect(channel.channelState).toEqual({ uidValidity: 1, uidNext: 11 })
+    expect(channel.status).toBe('connected')
+  })
+
+  it('aborts page without advancing cursor when inbound sources guard fails before failedMessages dead-letter (#14650)', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: Record<string, unknown> = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+      lastPolledAt: beforePoll,
+      channelState: { uidValidity: 1, uidNext: 10 },
+    }
+    ;(assertInboundSourcesVersion as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }),
+    )
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({
+        messages: [],
+        failedMessages: [
+          {
+            externalMessageId: 'imap:10@alice@example.com',
+            externalUid: '10',
+            errorClass: 'MimeParseError',
+            errorMessage: 'MIME parser exceeded the 30000ms limit',
+          },
+        ],
+        nextCursor: encodeCursor({ uidValidity: 1, uidNext: 11 }),
+        hasMore: false,
+      }),
+    )
+    await handler(makeJob(), ctx)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.channelState).toEqual({ uidValidity: 1, uidNext: 10 })
+    expect(channel.lastError).toBe('transient_ingest_failure')
+  })
+
+  it('discards the page with no dead-letter and no error when inbound sources change before failedMessages dead-letter (#14650)', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: Record<string, unknown> = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+      lastPolledAt: beforePoll,
+      channelState: { uidValidity: 1, uidNext: 10 },
+    }
+    ;(assertInboundSourcesVersion as jest.Mock).mockRejectedValueOnce(new InboundSourcesChangedError('changed'))
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({
+        messages: [],
+        failedMessages: [
+          {
+            externalMessageId: 'imap:10@alice@example.com',
+            externalUid: '10',
+            errorClass: 'MimeParseError',
+            errorMessage: 'MIME parser exceeded the 30000ms limit',
+            rawBody: 'sensitive raw',
+          },
+        ],
+        nextCursor: encodeCursor({ uidValidity: 1, uidNext: 11 }),
+        hasMore: false,
+      }),
+    )
+    await handler(makeJob(), ctx)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.channelState).toEqual({ uidValidity: 1, uidNext: 10 })
+    expect(channel.lastError).toBeNull()
+  })
+
   it('aborts WITHOUT advancing the cursor on a TRANSIENT ingest failure (no dead-letter)', async () => {
     const beforePoll = new Date(Date.now() - 60 * 1000)
     const channel: any = {

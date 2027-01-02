@@ -1,3 +1,5 @@
+import { classifyOutboundError } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
+import { isMimeParseError, type MimeParseError } from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 import { normalizeInboundGmailMessage } from '../normalize-inbound'
 
 function buildMime(parts: {
@@ -164,5 +166,47 @@ describe('normalizeInboundGmailMessage', () => {
       providerMessageId: 'gm-msg-9077',
       isSentCopy: expectedSentCopy,
     })
+  })
+
+  it('settles with a non-transient MimeParseError on a 1,100 image/png Content-ID email (#14650)', async () => {
+    const parts: string[] = [
+      'Message-ID: <poison-gmail-14650@example.com>',
+      'From: attacker@example.com',
+      'To: bob@example.com',
+      'Subject: Many inline images',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="b"',
+      '',
+    ]
+    for (let index = 0; index < 1100; index += 1) {
+      parts.push(
+        '--b',
+        'Content-Type: image/png',
+        `Content-ID: <img${index}@example.com>`,
+        '',
+        'x',
+      )
+    }
+    parts.push('--b--', '')
+    const poisonMime = Buffer.from(parts.join('\r\n'), 'utf-8')
+
+    let caught: unknown
+    try {
+      await normalizeInboundGmailMessage({
+        rawMessage: poisonMime,
+        gmailMessageId: 'gm-poison',
+        gmailThreadId: 'gm-thread-poison',
+        accountIdentifier: 'bob@example.com',
+        parseTimeoutMs: 250,
+      })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(isMimeParseError(caught)).toBe(true)
+    const mimeError = caught as MimeParseError
+    expect(mimeError.transient).toBe(false)
+    expect(['mime_parse_failed', 'mime_parse_timeout']).toContain(mimeError.code)
+    expect(classifyOutboundError(mimeError).transient).toBe(false)
   })
 })

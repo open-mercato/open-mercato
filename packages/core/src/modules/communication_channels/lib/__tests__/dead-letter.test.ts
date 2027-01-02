@@ -2,7 +2,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(async () => null),
 }))
 
-import { writeIngestDeadLetter } from '../dead-letter'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { writeFailedInboundDeadLetter, writeIngestDeadLetter } from '../dead-letter'
 import { InboundSourcesChangedError } from '../inbound-sources-fence'
 
 function makeEm() {
@@ -75,5 +76,126 @@ describe('writeIngestDeadLetter', () => {
     const em = makeEm()
     em.flush.mockRejectedValueOnce(new Error('connection reset'))
     await expect(writeIngestDeadLetter({ ...base, em, guard: async () => undefined })).resolves.toBeUndefined()
+  })
+})
+
+describe('writeFailedInboundDeadLetter', () => {
+  beforeEach(() => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(null)
+  })
+
+  it('persists a dead-letter row for an adapter-level parse failure', async () => {
+    const em = makeEm()
+    await writeFailedInboundDeadLetter({
+      em,
+      scope: base.scope,
+      channel: base.channel,
+      failed: {
+        externalMessageId: 'imap:10@alice@example.com',
+        externalUid: '10',
+        errorClass: 'MimeParseError',
+        errorMessage: 'MIME parser exceeded the 200ms limit',
+        rawBody: 'raw mime prefix',
+      },
+      guard: async () => undefined,
+    })
+    expect(em.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        channelId: 'channel-1',
+        providerKey: 'imap',
+        externalUid: '10',
+        externalMessageId: 'imap:10@alice@example.com',
+        errorClass: 'MimeParseError',
+        errorMessage: 'MIME parser exceeded the 200ms limit',
+        rawBody: 'raw mime prefix',
+      }),
+    )
+    expect(em.persist).toHaveBeenCalledTimes(1)
+  })
+
+  it('deduplicates when an identical (channelId, externalMessageId) dead-letter already exists', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({ id: 'existing-dl' })
+    const em = makeEm()
+    await writeFailedInboundDeadLetter({
+      em,
+      scope: base.scope,
+      channel: base.channel,
+      failed: {
+        externalMessageId: 'imap:10@alice@example.com',
+        externalUid: '10',
+        errorClass: 'MimeParseError',
+        errorMessage: 'MIME parser exceeded the 200ms limit',
+      },
+    })
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it('rethrows InboundSourcesChangedError without persisting message content', async () => {
+    const em = makeEm()
+    await expect(
+      writeFailedInboundDeadLetter({
+        em,
+        scope: base.scope,
+        channel: base.channel,
+        failed: {
+          externalMessageId: 'imap:10@alice@example.com',
+          errorClass: 'MimeParseError',
+          errorMessage: 'MIME parser exceeded the 200ms limit',
+          rawBody: 'sensitive raw',
+        },
+        guard: async () => {
+          throw new InboundSourcesChangedError('changed')
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'inbound_sources_changed' })
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it('does not double-truncate an already-truncated rawBody preview', async () => {
+    process.env.OM_CHANNEL_DEAD_LETTER_RAW_BODY_MAX_BYTES = '16'
+    try {
+      const em = makeEm()
+      await writeFailedInboundDeadLetter({
+        em,
+        scope: base.scope,
+        channel: base.channel,
+        failed: {
+          externalMessageId: 'imap:10@alice@example.com',
+          errorClass: 'MimeParseError',
+          errorMessage: 'limit exceeded',
+          rawBody: `${'A'.repeat(16)}…[truncated]`,
+        },
+      })
+      expect(em.create).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          rawBody: `${'A'.repeat(16)}…[truncated]`,
+        }),
+      )
+    } finally {
+      delete process.env.OM_CHANNEL_DEAD_LETTER_RAW_BODY_MAX_BYTES
+    }
+  })
+
+  it('strips NUL bytes from rawBody before persisting to PostgreSQL TEXT', async () => {
+    const em = makeEm()
+    await writeFailedInboundDeadLetter({
+      em,
+      scope: base.scope,
+      channel: base.channel,
+      failed: {
+        externalMessageId: 'imap:11@alice@example.com',
+        errorClass: 'MimeParseError',
+        errorMessage: 'parse failed',
+        rawBody: 'From:\u0000 attacker@example.com\u0000',
+      },
+    })
+    expect(em.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rawBody: 'From: attacker@example.com',
+      }),
+    )
   })
 })

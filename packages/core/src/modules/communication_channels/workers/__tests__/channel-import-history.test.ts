@@ -638,6 +638,105 @@ describe('channel-import-history worker', () => {
     expect(stored.errorStack).toBeUndefined()
   })
 
+  it('counts adapter failedMessages toward processedCount and does not falsely abort across failed-only pages (#14650)', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(buildChannel())
+    let pageIndex = 0
+    const importHistory = jest.fn(async () => {
+      pageIndex += 1
+      if (pageIndex <= 11) {
+        return {
+          messages: [],
+          failedMessages: [
+            {
+              externalMessageId: `imap:${pageIndex}@alice@example.com`,
+              externalUid: String(pageIndex),
+              errorClass: 'MimeParseError',
+              errorMessage: 'MIME parser failed',
+            },
+          ],
+          nextCursor: `p-${pageIndex}`,
+          hasMore: true,
+          totalCandidates: 12,
+        }
+      }
+      return {
+        messages: [{ externalMessageId: 'good-12@example.com' }],
+        hasMore: false,
+        totalCandidates: 12,
+      }
+    })
+    const { ctx, progressService, commandBus } = buildCtx({ importHistory })
+    await handler(buildJob({ maxMessages: 20 }), ctx as never)
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
+    expect(progressService.failJob).not.toHaveBeenCalled()
+    expect(progressService.completeJob).toHaveBeenCalledWith(
+      'progress-1',
+      { resultSummary: { importedCount: 1, processedCount: 12, channelId: CHANNEL } },
+      expect.any(Object),
+    )
+  })
+
+  it('stops cleanly when inbound sources change during a failedMessages-only page (#14650)', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    const importHistory = jest.fn().mockResolvedValueOnce({
+      messages: [],
+      failedMessages: [
+        {
+          externalMessageId: 'imap:1@alice@example.com',
+          errorClass: 'MimeParseError',
+          errorMessage: 'MIME parser failed',
+        },
+      ],
+      hasMore: false,
+    })
+    const { withInboundSourcesFence } = jest.requireMock('../../lib/inbound-sources-fence') as {
+      withInboundSourcesFence: jest.Mock
+    }
+    withInboundSourcesFence.mockResolvedValueOnce({ current: false, reason: 'changed' })
+    const { ctx, progressService } = buildCtx({ importHistory })
+    await handler(buildJob(), ctx as never)
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+    expect(progressService.failJob).toHaveBeenCalledWith(
+      'progress-1',
+      {
+        errorMessage:
+          'History import stopped because the channel inbound sources changed. Messages imported before the stop: 0. Start it again to import from the new sources.',
+      },
+      expect.any(Object),
+    )
+  })
+
+  it('ingests valid page.messages before counting failedMessages so failed items never starve valid mail at maxMessages (#14650)', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(buildChannel())
+    const importHistory = jest.fn().mockResolvedValueOnce({
+      messages: [
+        { externalMessageId: 'good-1@example.com' },
+        { externalMessageId: 'good-2@example.com' },
+        { externalMessageId: 'good-3@example.com' },
+      ],
+      failedMessages: [
+        { externalMessageId: 'bad-1@example.com', externalUid: '1', errorClass: 'MimeParseError', errorMessage: 'failed' },
+        { externalMessageId: 'bad-2@example.com', externalUid: '2', errorClass: 'MimeParseError', errorMessage: 'failed' },
+        { externalMessageId: 'bad-3@example.com', externalUid: '3', errorClass: 'MimeParseError', errorMessage: 'failed' },
+      ],
+      hasMore: false,
+      totalCandidates: 6,
+    })
+    const { ctx, progressService, commandBus } = buildCtx({ importHistory })
+    await handler(buildJob({ maxMessages: 3 }), ctx as never)
+    expect(commandBus.execute).toHaveBeenCalledTimes(3)
+    expect(commandBus.execute.mock.calls.map((call) => call[1].input.message.externalMessageId)).toEqual([
+      'good-1@example.com',
+      'good-2@example.com',
+      'good-3@example.com',
+    ])
+    expect(progressService.completeJob).toHaveBeenCalledWith(
+      'progress-1',
+      { resultSummary: { importedCount: 3, processedCount: 3, channelId: CHANNEL } },
+      expect.any(Object),
+    )
+  })
+
   it('fails the history import without calling adapter.importHistory when the personal channel owner is deactivated (#13938)', async () => {
     ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown) => {
       if (entity === User) return null

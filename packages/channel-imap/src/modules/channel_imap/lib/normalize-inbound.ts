@@ -3,6 +3,11 @@ import {
   normalizeMimeInbound,
   type ParsedMail,
 } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
+import {
+  parseMailStreamWithTimeout,
+  parseMimeWithTimeout,
+  type MailParserConstructor,
+} from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 
 /**
  * Convert a raw RFC2822 MIME buffer (delivered by IMAP fetch) to the hub's
@@ -32,6 +37,8 @@ export interface NormalizeInboundOptions {
   mailbox?: string
   /** UIDVALIDITY of `mailbox` at fetch time. */
   uidValidity?: number
+  /** Optional wall-clock limit (ms) for MIME parsing; defaults to `OM_CHANNEL_MIME_PARSE_TIMEOUT_MS` / 30s. */
+  parseTimeoutMs?: number
 }
 
 export function buildImapFallbackMessageId(options: Pick<NormalizeInboundOptions, 'uid' | 'accountIdentifier' | 'mailbox' | 'uidValidity'>): string {
@@ -45,9 +52,12 @@ export async function normalizeInboundImapMessage(
   options: NormalizeInboundOptions,
 ): Promise<NormalizedInboundMessage> {
   const mailparser = (await import('mailparser')) as unknown as {
+    MailParser?: MailParserConstructor
     simpleParser: (buf: Buffer | string) => Promise<ParsedMail>
   }
-  const parsed = await mailparser.simpleParser(options.rawMessage)
+  const parsed = typeof mailparser.MailParser === 'function'
+    ? await parseMailStreamWithTimeout(options.rawMessage, mailparser.MailParser, { timeoutMs: options.parseTimeoutMs })
+    : await parseMimeWithTimeout(options.rawMessage, (buf) => mailparser.simpleParser(buf), { timeoutMs: options.parseTimeoutMs })
 
   const fallbackMessageId = buildImapFallbackMessageId(options)
   const normalized = normalizeMimeInbound({

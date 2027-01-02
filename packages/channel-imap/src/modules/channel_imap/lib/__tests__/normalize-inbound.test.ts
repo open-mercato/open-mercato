@@ -1,3 +1,5 @@
+import { classifyOutboundError } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
+import { isMimeParseError, type MimeParseError } from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 import { normalizeInboundImapMessage } from '../normalize-inbound'
 
 function buildMimeMessage(parts: {
@@ -157,5 +159,110 @@ describe('normalizeInboundImapMessage', () => {
     })
     expect(result.timestamp).toEqual(fallbackDate)
     expect(result.providerTimestamp).toEqual(fallbackDate)
+  })
+
+  it('settles with a non-transient MimeParseError on a 1,100 image/png Content-ID email (#14650)', async () => {
+    const parts: string[] = [
+      'Message-ID: <poison-14650@example.com>',
+      'From: attacker@example.com',
+      'To: bob@example.com',
+      'Subject: Many inline images',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="b"',
+      '',
+    ]
+    for (let index = 0; index < 1100; index += 1) {
+      parts.push(
+        '--b',
+        'Content-Type: image/png',
+        `Content-ID: <img${index}@example.com>`,
+        '',
+        'x',
+      )
+    }
+    parts.push('--b--', '')
+    const poisonMime = Buffer.from(parts.join('\r\n'), 'utf-8')
+
+    let caught: unknown
+    try {
+      await normalizeInboundImapMessage({
+        rawMessage: poisonMime,
+        uid: 10,
+        accountIdentifier: 'bob@example.com',
+        parseTimeoutMs: 250,
+      })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(isMimeParseError(caught)).toBe(true)
+    const mimeError = caught as MimeParseError
+    expect(mimeError.transient).toBe(false)
+    expect(['mime_parse_failed', 'mime_parse_timeout']).toContain(mimeError.code)
+    expect(classifyOutboundError(mimeError).transient).toBe(false)
+  })
+
+  it('preserves simpleParser parity for inline cid images, regular attachments, and zero-byte attachments', async () => {
+    const pngBase64 = Buffer.from('PNGDATA', 'utf-8').toString('base64')
+    const txtBase64 = Buffer.from('hello attachment', 'utf-8').toString('base64')
+    const rawMime = Buffer.from(
+      [
+        'Message-ID: <attachments-parity@example.com>',
+        'From: "Alice" <alice@example.com>',
+        'To: bob@example.com',
+        'Subject: With inline CID and attachments',
+        'Date: Wed, 21 May 2026 10:00:00 +0000',
+        'MIME-Version: 1.0',
+        'Content-Type: multipart/mixed; boundary="outer"',
+        '',
+        '--outer',
+        'Content-Type: multipart/related; boundary="rel"',
+        '',
+        '--rel',
+        'Content-Type: text/html; charset=utf-8',
+        '',
+        '<p>Hello <img src="cid:logo@example.com"></p>',
+        '--rel',
+        'Content-Type: image/png; name="logo.png"',
+        'Content-Disposition: inline; filename="logo.png"',
+        'Content-ID: <logo@example.com>',
+        'Content-Transfer-Encoding: base64',
+        '',
+        pngBase64,
+        '--rel--',
+        '--outer',
+        'Content-Type: text/plain; name="note.txt"',
+        'Content-Disposition: attachment; filename="note.txt"',
+        'Content-Transfer-Encoding: base64',
+        '',
+        txtBase64,
+        '--outer',
+        'Content-Type: application/octet-stream; name="empty.bin"',
+        'Content-Disposition: attachment; filename="empty.bin"',
+        'Content-Transfer-Encoding: base64',
+        '',
+        '',
+        '--outer--',
+        '',
+      ].join('\r\n'),
+      'utf-8',
+    )
+
+    const result = await normalizeInboundImapMessage({
+      rawMessage: rawMime,
+      uid: 99,
+      accountIdentifier: 'bob@example.com',
+    })
+
+    expect(result.bodyFormat).toBe('html')
+    expect(result.body).toContain(`data:image/png;base64,${pngBase64}`)
+    expect(result.attachments).toHaveLength(3)
+    expect(result.attachments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ fileName: 'logo.png', mimeType: 'image/png', inline: true }),
+        expect.objectContaining({ fileName: 'note.txt', mimeType: 'text/plain', inline: false }),
+        expect.objectContaining({ fileName: 'empty.bin', mimeType: 'application/octet-stream' }),
+      ]),
+    )
   })
 })

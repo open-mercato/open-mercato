@@ -1740,3 +1740,203 @@ describe('Ms365ChannelAdapter page byte budget', () => {
     expect(mimeFetches).toEqual(['a', 'b', 'c'])
   })
 })
+
+function buildPoisonMs365Mime(partCount = 1100): Buffer {
+  const lines: string[] = [
+    'Message-ID: <poison-ms365-14650@example.com>',
+    'From: attacker@example.com',
+    'To: alice@contoso.com',
+    'Subject: Poison parts',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="b"',
+    '',
+  ]
+  for (let index = 0; index < partCount; index += 1) {
+    lines.push('--b', 'Content-Type: image/png', `Content-ID: <i${index}@example.com>`, '', 'x')
+  }
+  lines.push('--b--', '')
+  return Buffer.from(lines.join('\r\n'), 'utf-8')
+}
+
+describe('Ms365ChannelAdapter permanent MIME parse failure recovery (#14650)', () => {
+  afterEach(() => {
+    delete process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS
+  })
+
+  it('skips a hanging 1,100 image/png email in fetchHistory, returns subsequent normal mail, and advances deltaLink', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poison = buildPoisonMs365Mime()
+    const normal = buildRawMime('normal-ms365@example.com', 'Normal MS365 body')
+    setGraphMailClient({
+      ...emptyGraph(),
+      continueDelta: async () => ({
+        value: [
+          { id: 'ms-poison', receivedDateTime: '2026-09-04T10:01:00.000Z' },
+          { id: 'ms-good', receivedDateTime: '2026-09-04T10:02:00.000Z' },
+        ],
+        deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=advanced',
+      }),
+      getMessageMime: async (_auth, id) => (id === 'ms-poison' ? poison : normal),
+    })
+
+    const page = await getMs365ChannelAdapter().fetchHistory!({
+      conversationId: 'alice@contoso.com',
+      credentials: userCredentials,
+      channelState: {
+        deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=current',
+        deltaFloor: '2026-09-04T10:00:00.000Z',
+        receivedWatermark: '2026-09-04T10:00:00.000Z',
+      },
+      scope,
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['normal-ms365@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0]).toMatchObject({
+      externalMessageId: 'ms365:ms-poison@alice@contoso.com',
+      externalUid: 'ms-poison',
+      errorClass: 'MimeParseError',
+    })
+    expect(page.hasMore).toBe(false)
+    expect(decodeCursor(page.nextCursor).deltaLink).toContain('$deltatoken=advanced')
+  })
+
+  it('skips a hanging email during importHistory and returns normal mail plus failedMessages', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poison = buildPoisonMs365Mime()
+    const normal = buildRawMime('normal-ms365-import@example.com', 'Normal MS365 import')
+    setGraphMailClient({
+      ...emptyGraph(),
+      listInboxMessages: async () => ({
+        value: [
+          { id: 'ms-poison', receivedDateTime: '2026-09-04T10:01:00.000Z' },
+          { id: 'ms-good', receivedDateTime: '2026-09-04T10:02:00.000Z' },
+        ],
+      }),
+      getMessageMime: async (_auth, id) => (id === 'ms-poison' ? poison : normal),
+    })
+
+    const page = await getMs365ChannelAdapter().importHistory!({
+      credentials: userCredentials,
+      scope,
+      sinceDays: 7,
+      maxMessages: 10,
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['normal-ms365-import@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0].externalUid).toBe('ms-poison')
+    expect(page.hasMore).toBe(false)
+  })
+
+  it('persists pageConsumedIds on hardFailed so a poison email is not re-parsed on the retry tick', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poison = buildPoisonMs365Mime()
+    const normal = buildRawMime('after-503@example.com', 'Recovered body')
+    let transient = true
+    const fetchedIds: string[] = []
+    setGraphMailClient({
+      ...emptyGraph(),
+      continueDelta: async () => ({
+        value: [
+          { id: 'ms-poison', receivedDateTime: '2026-09-04T10:01:00.000Z' },
+          { id: 'ms-flaky', receivedDateTime: '2026-09-04T10:02:00.000Z' },
+        ],
+        deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=advanced',
+      }),
+      getMessageMime: async (_auth, id) => {
+        fetchedIds.push(id)
+        if (id === 'ms-poison') return poison
+        if (transient) {
+          transient = false
+          throw new GraphApiError('unavailable', 503, 'unavailable')
+        }
+        return normal
+      },
+    })
+
+    const initialState = {
+      deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=current',
+      deltaFloor: '2026-09-04T10:00:00.000Z',
+      receivedWatermark: '2026-09-04T10:00:00.000Z',
+    }
+    const first = await getMs365ChannelAdapter().fetchHistory!({
+      conversationId: 'alice@contoso.com',
+      credentials: userCredentials,
+      channelState: initialState,
+      scope,
+    })
+    expect(first.failedMessages).toHaveLength(1)
+    expect(first.hasMore).toBe(false)
+    const pinnedState = decodeCursor(first.nextCursor)
+    expect(pinnedState.pageConsumedIds).toEqual(['ms-poison'])
+
+    const second = await getMs365ChannelAdapter().fetchHistory!({
+      conversationId: 'alice@contoso.com',
+      credentials: userCredentials,
+      channelState: pinnedState,
+      scope,
+    })
+    expect(second.messages.map((m) => m.externalMessageId)).toEqual(['after-503@example.com'])
+    expect(second.failedMessages).toBeUndefined()
+    expect(fetchedIds).toEqual(['ms-poison', 'ms-flaky', 'ms-flaky'])
+  })
+
+  it('yields mid-page in fetchHistory when page parse budget expires and resumes without re-fetching consumed messages', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 2 ? now + 25 : now
+    })
+    const fetchedIds: string[] = []
+    try {
+      setGraphMailClient({
+        ...emptyGraph(),
+        continueDelta: async () => ({
+          value: [
+            { id: 'ms-1', receivedDateTime: '2026-09-04T10:01:00.000Z' },
+            { id: 'ms-2', receivedDateTime: '2026-09-04T10:02:00.000Z' },
+          ],
+          deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=done',
+        }),
+        getMessageMime: async (_auth, id) => {
+          fetchedIds.push(id)
+          return buildRawMime(`${id}@example.com`, `Body ${id}`)
+        },
+      })
+
+      const first = await getMs365ChannelAdapter().fetchHistory!({
+        conversationId: 'alice@contoso.com',
+        credentials: userCredentials,
+        channelState: {
+          deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=start',
+          deltaFloor: '2026-09-04T10:00:00.000Z',
+          receivedWatermark: '2026-09-04T10:00:00.000Z',
+        },
+        scope,
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['ms-1@example.com'])
+      expect(first.hasMore).toBe(true)
+      const firstState = decodeCursor(first.nextCursor)
+      expect(firstState.pageConsumedIds).toEqual(['ms-1'])
+
+      now = 2_000_000
+      tick = 0
+      const second = await getMs365ChannelAdapter().fetchHistory!({
+        conversationId: 'alice@contoso.com',
+        credentials: userCredentials,
+        channelState: firstState,
+        scope,
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['ms-2@example.com'])
+      expect(second.hasMore).toBe(false)
+      expect(fetchedIds).toEqual(['ms-1', 'ms-2'])
+      expect(decodeCursor(second.nextCursor).deltaLink).toContain('$deltatoken=done')
+    } finally {
+      delete process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS
+      nowSpy.mockRestore()
+    }
+  })
+})

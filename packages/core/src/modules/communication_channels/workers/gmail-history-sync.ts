@@ -12,7 +12,7 @@ import { preservePushState } from '../lib/push-state'
 import { sameSyncState, syncState, withLockedChannel } from '../lib/channel-state-write'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { classifyOutboundError } from '../lib/error-classification'
-import { writeIngestDeadLetter } from '../lib/dead-letter'
+import { writeFailedInboundDeadLetter, writeIngestDeadLetter } from '../lib/dead-letter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import { formatInboundSourceIssuesError, isInboundSourceIssueError, readStoredInboundSources } from '../lib/inbound-sources'
 import {
@@ -166,8 +166,9 @@ export default async function handle(
   }
 
   const messages = Array.isArray(page?.messages) ? page.messages : []
-  if (messages.length > 0) {
-    const commandBus = ctx.resolve<CommandBus>('commandBus')
+  const failedMessages = Array.isArray(page?.failedMessages) ? page.failedMessages : []
+  if (messages.length > 0 || failedMessages.length > 0) {
+    const commandBus = messages.length > 0 ? ctx.resolve<CommandBus>('commandBus') : null
     const containerProxy = ctx.container ?? { resolve: ctx.resolve.bind(ctx) }
     const commandCtx = {
       container: containerProxy as never,
@@ -178,6 +179,21 @@ export default async function handle(
       organizationIds: scope.organizationId ? [scope.organizationId] : null,
     }
     const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesUpdatedAt, async () => {
+      for (const failed of failedMessages) {
+        await writeFailedInboundDeadLetter({
+          em,
+          scope,
+          channel,
+          failed,
+          guard: (transaction) => assertInboundSourcesVersion(transaction, channel, startingInboundSourcesUpdatedAt),
+        })
+        logger.warn('permanent inbound parse failure for channel', {
+          channelId: channel.id,
+          externalUid: failed.externalUid ?? null,
+          errorClass: failed.errorClass,
+          ...(failed.reason ? { reason: failed.reason } : {}),
+        })
+      }
       for (const message of messages) {
         try {
           const input: IngestInboundMessageInput = {
@@ -188,7 +204,7 @@ export default async function handle(
             message,
             expectedInboundSourcesVersion: startingInboundSourcesUpdatedAt,
           }
-          await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
+          await commandBus!.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
             input,
             ctx: commandCtx as never,
           })
