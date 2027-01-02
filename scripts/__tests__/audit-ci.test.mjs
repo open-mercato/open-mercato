@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import zlib from 'node:zlib'
+import { parse } from 'yaml'
 
 import {
   ALLOWLIST_PATH,
@@ -309,13 +310,106 @@ test('the change-triggered audit job passes a baseline lockfile to the gate', ()
   assert.doesNotMatch(scheduled, /node scripts\/audit-ci\.mjs[^\n]*--baseline/)
 })
 
-test('the scheduled audit scans both maintenance branches and retains the high threshold', () => {
+function parseScheduledAuditBranches(workflowSource) {
+  const workflow = parse(workflowSource)
+  const branches = workflow?.jobs?.audit?.strategy?.matrix?.branch
+  assert.ok(
+    Array.isArray(branches) && branches.length > 0,
+    'expected .github/workflows/audit.yml to define jobs.audit.strategy.matrix.branch',
+  )
+  return branches
+}
+
+function expectedLatestReleaseBranch(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(version ?? '').trim())
+  assert.ok(match, `expected root package.json version to be plain x.y.z, got "${version}"`)
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  return minor > 0 ? `release/v${major}.${minor - 1}.x` : null
+}
+
+function assertScheduledAuditBranchMatrix(branches, packageVersion) {
+  assert.ok(branches.includes('main'), `expected scheduled audit matrix to include main; found: ${branches.join(', ')}`)
+  assert.equal(
+    new Set(branches).size,
+    branches.length,
+    `expected scheduled audit matrix branches to be unique; found: ${branches.join(', ')}`,
+  )
+  for (const branch of branches) {
+    assert.equal(typeof branch, 'string', `expected scheduled audit matrix entry to be a string, got ${typeof branch}`)
+    if (branch === 'main') continue
+    assert.match(
+      branch,
+      /^release\/v\d+\.\d+\.x$/,
+      `expected scheduled audit release entry to match release/vX.Y.x, got "${branch}"`,
+    )
+  }
+  const latestReleaseBranch = expectedLatestReleaseBranch(packageVersion)
+  if (latestReleaseBranch) {
+    assert.ok(
+      branches.includes(latestReleaseBranch),
+      `expected .github/workflows/audit.yml matrix.branch to cover ${latestReleaseBranch} (previous minor of ${packageVersion}); found: ${branches.join(', ')}`,
+    )
+  }
+}
+
+test('the scheduled audit scans main, active release lines, and retains the high threshold', () => {
   const repoRoot = path.resolve(import.meta.dirname, '..', '..')
   const scheduled = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'audit.yml'), 'utf8')
-  assert.match(scheduled, /branch:\n\s+- main\n\s+- release\/v0\.10\.x\n\s+- release\/v0\.9\.x/)
+  const parsed = parse(scheduled)
+  const rootPackage = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
+  const branches = parseScheduledAuditBranches(scheduled)
+
+  assertScheduledAuditBranchMatrix(branches, rootPackage.version)
+  assert.ok(branches.includes('release/v0.11.x'), `expected release/v0.11.x in scheduled audit matrix; found: ${branches.join(', ')}`)
+  assert.ok(branches.includes('release/v0.10.x'), `expected release/v0.10.x in scheduled audit matrix; found: ${branches.join(', ')}`)
+  assert.ok(branches.includes('release/v0.9.x'), `expected release/v0.9.x in scheduled audit matrix; found: ${branches.join(', ')}`)
+
+  assert.equal(parsed?.jobs?.audit?.strategy?.['fail-fast'], false)
+  assert.match(scheduled, /const marker = `<!-- scheduled-dependency-audit:\$\{branch\} -->`/)
   assert.match(scheduled, /node scripts\/audit-ci\.mjs --severity high --report-severity=low audited-branch\/yarn\.lock/)
   assert.match(scheduled, /> audit-report\.log 2> audit-blockers\.log/)
   assert.match(scheduled, /report = fs\.readFileSync\('audit-blockers\.log', 'utf8'\)/)
+})
+
+test('scheduled audit matrix guard rejects missing newest release lines, duplicates, and malformed names', () => {
+  const unfixedWorkflow = [
+    'jobs:',
+    '  audit:',
+    '    strategy:',
+    '      fail-fast: false',
+    '      matrix:',
+    '        branch:',
+    '          - main',
+    '          - release/v0.10.x',
+    '          - release/v0.9.x',
+    '    steps:',
+    '      - name: noop',
+  ].join('\n')
+  const unfixedBranches = parseScheduledAuditBranches(unfixedWorkflow)
+  assert.deepEqual(unfixedBranches, ['main', 'release/v0.10.x', 'release/v0.9.x'])
+  assert.throws(
+    () => assertScheduledAuditBranchMatrix(unfixedBranches, '0.12.0'),
+    /to cover release\/v0\.11\.x \(previous minor of 0\.12\.0\)/,
+  )
+
+  const currentBranches = ['main', 'release/v0.11.x', 'release/v0.10.x', 'release/v0.9.x']
+  assert.doesNotThrow(() => assertScheduledAuditBranchMatrix(currentBranches, '0.12.0'))
+  assert.throws(
+    () => assertScheduledAuditBranchMatrix(currentBranches, '0.13.0'),
+    /to cover release\/v0\.12\.x \(previous minor of 0\.13\.0\)/,
+  )
+  assert.equal(expectedLatestReleaseBranch('1.0.0'), null)
+  assert.doesNotThrow(() => assertScheduledAuditBranchMatrix(currentBranches, '1.0.0'))
+
+  assert.throws(
+    () => assertScheduledAuditBranchMatrix(['main', 'release/v0.11.x', 'release/v0.11.x'], '0.12.0'),
+    /to be unique/,
+  )
+  assert.throws(
+    () => assertScheduledAuditBranchMatrix(['main', 'release/prepare-v0.11.0', 'release/v0.11.x'], '0.12.0'),
+    /to match release\/vX\.Y\.x/,
+  )
 })
 
 test('the change-triggered audit job has a hard workflow timeout', () => {
