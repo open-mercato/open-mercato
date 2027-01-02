@@ -74,6 +74,7 @@ type MoveInventoryDialogProps = {
   initialLotId?: string
   initialSerialNumber?: string
   initialAvailable?: number | null
+  initialQuantity?: number
   lockSourceContext?: boolean
   movementType?: 'putaway' | 'transfer'
 }
@@ -115,6 +116,7 @@ export function MoveInventoryDialog({
   initialLotId,
   initialSerialNumber,
   initialAvailable,
+  initialQuantity,
   lockSourceContext = false,
   movementType = 'transfer',
 }: MoveInventoryDialogProps) {
@@ -259,10 +261,11 @@ export function MoveInventoryDialog({
     sourceLotRef.current = lotId ? { catalogVariantId, lotId } : null
     if (!catalogVariantId && !warehouseId && !fromLocationId) return
 
+    const requestedQuantity = initialQuantity != null && initialQuantity > 0 ? initialQuantity : 1
     const presetQuantity =
       initialAvailable != null && initialAvailable > 0
-        ? Math.min(1, initialAvailable)
-        : 1
+        ? Math.min(requestedQuantity, initialAvailable)
+        : requestedQuantity
 
     setForm({
       ...EMPTY_FORM,
@@ -281,6 +284,8 @@ export function MoveInventoryDialog({
     initialCatalogVariantId,
     initialFromLocationId,
     initialLotId,
+    initialQuantity,
+    initialSerialNumber,
     initialWarehouseId,
     open,
     resetDialog,
