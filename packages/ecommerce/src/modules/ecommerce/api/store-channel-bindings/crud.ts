@@ -18,7 +18,7 @@ import {
   assertRecordInWriteScope,
   fieldError,
   hasOwn,
-  resolveScopeOrganizationId,
+  resolveScopeOrganizationFilter,
   resolveWriteScope,
   resolveWriteScopeAsync,
   type EcommerceWriteScope,
@@ -156,8 +156,8 @@ export const channelBindingCrud = makeCrudRoute<RawChannelBindingInput, RawChann
     tiebreakSortField: F.id,
     buildFilters: async (query, ctx) => {
       const filters: Record<string, unknown> = {}
-      const scopeOrganizationId = resolveScopeOrganizationId(ctx)
-      if (scopeOrganizationId) filters[F.organization_id] = { $eq: scopeOrganizationId }
+      const scopeOrganizationFilter = resolveScopeOrganizationFilter(ctx)
+      if (scopeOrganizationFilter) filters[F.organization_id] = scopeOrganizationFilter
       if (query.id) filters[F.id] = { $eq: query.id }
       if (query.storeId) filters[F.store_id] = { $eq: query.storeId }
       if (query.salesChannelId) filters[F.sales_channel_id] = { $eq: query.salesChannelId }

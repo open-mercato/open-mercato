@@ -82,10 +82,12 @@ import {
 } from '../lib/authorizedOrgScope'
 import {
   assertRecordInWriteScope,
+  resolveScopeOrganizationFilter,
   resolveScopeOrganizationId,
   resolveWriteScope,
   resolveWriteScopeAsync,
 } from '../lib/crudSupport'
+import { cascadeStoreBindingDelete } from '../lib/storeBindingCascade'
 import { resolveBrandingRouteContext } from '../lib/storeBrandingRoute'
 import { GET as getDomainMappings } from '../api/domain-mappings/route'
 import { GET as getAssortmentCount } from '../api/store-channel-bindings/[id]/assortment-count/route'
@@ -240,6 +242,28 @@ describe('ecommerce authorized organization scope', () => {
       })
       expect(resolved.organizationId).toBe(ORG_B)
       expect(resolved.scopedAuth.orgId).toBe(ORG_B)
+
+      // Spoofed effective-org header that does not match scope.selectedId must fail closed
+      await expect(
+        resolveAuthorizedSingleOrgScope({
+          container: containerMock as never,
+          scope: { selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A], tenantId: TENANT_ID },
+          auth,
+          request: headerReq,
+          translate,
+        }),
+      ).rejects.toMatchObject({ status: 400, body: { code: 'organization_scope_required' } })
+
+      // Superadmin with no cookie + spoofed effective-org header must not resolve default home org
+      await expect(
+        resolveAuthorizedSingleOrgScope({
+          container: containerMock as never,
+          scope: { selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT_ID },
+          auth,
+          request: makeRequest('GET', '/api/ecommerce/domain-mappings', { [EFFECTIVE_ORGANIZATION_HEADER]: ORG_B }),
+          translate,
+        }),
+      ).rejects.toMatchObject({ status: 400, body: { code: 'organization_scope_required' } })
     })
 
     it('resolves verified superadmin default home org only in own tenant with no explicit cookie/header', async () => {
@@ -294,6 +318,17 @@ describe('ecommerce authorized organization scope', () => {
           auth,
         }),
       ).toThrow(expect.objectContaining({ status: 400, body: expect.objectContaining({ code: 'organization_scope_required' }) }))
+
+      // Non-superadmin restricted to [ORG_B] with home org ORG_A and no cookie fails closed with 403
+      await expect(
+        resolveAuthorizedSingleOrgScope({
+          container: containerMock as never,
+          scope: { selectedId: null, filterIds: [ORG_B], allowedIds: [ORG_B], tenantId: TENANT_ID },
+          auth,
+          request: makeRequest('GET', '/api/ecommerce/domain-mappings'),
+          translate,
+        }),
+      ).rejects.toMatchObject({ status: 403 })
     })
 
     it('rejects selectedId outside allowedIds or filterIds with 403', () => {
@@ -388,6 +423,56 @@ describe('ecommerce authorized organization scope', () => {
           fallback: 'Not found',
         }),
       ).rejects.toMatchObject({ status: 400, body: { code: 'organization_scope_required' } })
+    })
+
+    it('enforces multi-org filterIds/allowedIds intersection in resolveScopeOrganizationFilter', () => {
+      const restrictedMultiCtx = {
+        container: containerMock,
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_A },
+        organizationScope: { selectedId: null, filterIds: null, allowedIds: [ORG_B], tenantId: TENANT_ID },
+        selectedOrganizationId: null,
+        organizationIds: null,
+      } as unknown as CrudCtx
+      expect(resolveScopeOrganizationFilter(restrictedMultiCtx)).toEqual({ $in: [ORG_B] })
+
+      const singleSelectedCtx = {
+        container: containerMock,
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_A },
+        organizationScope: { selectedId: ORG_A, filterIds: [ORG_A, CHILD_ORG], allowedIds: null, tenantId: TENANT_ID },
+        selectedOrganizationId: ORG_A,
+        organizationIds: [ORG_A, CHILD_ORG],
+      } as unknown as CrudCtx
+      expect(resolveScopeOrganizationFilter(singleSelectedCtx)).toEqual({ $eq: ORG_A })
+    })
+
+    it('fails closed in cascadeStoreBindingDelete on rejected/__all__ scope and scopes rollback to organizationId', async () => {
+      const allOrgsCtx = {
+        container: containerMock,
+        auth: { sub: 'super-1', tenantId: TENANT_ID, orgId: ORG_A, isSuperAdmin: true },
+        organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT_ID },
+        selectedOrganizationId: null,
+        organizationIds: null,
+        request: makeRequest('DELETE', `/api/ecommerce/stores?id=${STORE_ID}`, { cookie: 'om_selected_org=__all__' }),
+      } as unknown as CrudCtx
+      await expect(cascadeStoreBindingDelete(emMock as never, STORE_ID, allOrgsCtx)).rejects.toMatchObject({
+        status: 400,
+        body: { code: 'organization_scope_required' },
+      })
+
+      const validCtx = {
+        container: containerMock,
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_A },
+        organizationScope: { selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A], tenantId: TENANT_ID },
+        selectedOrganizationId: ORG_A,
+        organizationIds: [ORG_A],
+      } as unknown as CrudCtx
+      emMock.transactional.mockRejectedValueOnce(new Error('cascade boom'))
+      await expect(cascadeStoreBindingDelete(emMock as never, STORE_ID, validCtx)).rejects.toThrow('cascade boom')
+      expect(emMock.nativeUpdate).toHaveBeenCalledWith(
+        EcommerceStore,
+        { id: STORE_ID, tenantId: TENANT_ID, organizationId: ORG_A, deletedAt: { $ne: null } },
+        { deletedAt: null },
+      )
     })
   })
 

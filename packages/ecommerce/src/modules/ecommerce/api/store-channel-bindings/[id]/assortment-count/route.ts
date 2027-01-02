@@ -132,7 +132,7 @@ export const openApi: OpenApiRouteDoc = {
       query: countQuerySchema,
       responses: [{ status: 200, description: 'Product count', schema: countResponseSchema }],
       errors: [
-        { status: 400, description: 'draftScope is not valid JSON or not a valid assortment scope, or draftRequireAuthentication is not a boolean, or organization scope is required', schema: fieldErrorsSchema },
+        { status: 400, description: 'draftScope is not valid JSON or not a valid assortment scope, or draftRequireAuthentication is not a boolean, or organization scope is required', schema: z.union([fieldErrorsSchema, errorSchema]) },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Missing ecommerce.stores.view or organization scope denied', schema: errorSchema },
         { status: 404, description: 'The channel binding does not exist in the selected organization', schema: errorSchema },

@@ -262,7 +262,7 @@ async function resolveSuperAdminDefaultScope(
   if (
     !homeScope
     || homeScope.selectionRejected === true
-    || (homeScope.tenantId !== undefined && normalizeScopeId(homeScope.tenantId) !== tenantId)
+    || normalizeScopeId(homeScope.tenantId) !== tenantId
     || normalizeScopeId(homeScope.selectedId) !== candidateOrgId
     || !isOrganizationAllowedByScope(homeScope, candidateOrgId)
   ) {
@@ -464,13 +464,20 @@ export function buildCrudErrorResponse(
 ): Response {
   const headers = new Headers()
   if (err.headers) {
-    new Headers(err.headers).forEach((value, key) => {
+    const sourceHeaders = new Headers(err.headers)
+    const setCookies = typeof sourceHeaders.getSetCookie === 'function'
+      ? sourceHeaders.getSetCookie()
+      : []
+    sourceHeaders.forEach((value, key) => {
       if (key.toLowerCase() === 'set-cookie') {
-        headers.append(key, value)
+        if (setCookies.length === 0) headers.append(key, value)
       } else {
         headers.set(key, value)
       }
     })
+    for (const cookie of setCookies) {
+      headers.append('set-cookie', cookie)
+    }
   }
   if (!headers.has('content-type')) {
     headers.set('content-type', 'application/json')

@@ -66,6 +66,8 @@ test.describe('TC-ECOM-022: ecommerce admin routes enforce fail-closed authorize
 
     try {
       orgAFixture = await createStorefrontFixture(request, adminToken, { stamp: `${stamp}-a` });
+      expect(orgAFixture.channelBindingId, 'Org A channel binding fixture should be created').toBeTruthy();
+      const orgAChannelBindingId = orgAFixture.channelBindingId as string;
       const seedBranding = await apiRequest(request, 'PUT', STORE_BRANDING_PATH(orgAFixture.storeId), {
         token: adminToken,
         data: { primaryColor: '#112233' },
@@ -132,7 +134,7 @@ test.describe('TC-ECOM-022: ecommerce admin routes enforce fail-closed authorize
       const noCookieAssortment = await apiRequest(
         request,
         'GET',
-        ASSORTMENT_COUNT_PATH(orgAFixture.channelBindingId ?? ''),
+        ASSORTMENT_COUNT_PATH(orgAChannelBindingId),
         { token: restrictedToken },
       );
       expect(noCookieAssortment.status(), 'no-cookie restricted assortment-count must deny').toBe(403);
@@ -170,7 +172,7 @@ test.describe('TC-ECOM-022: ecommerce admin routes enforce fail-closed authorize
       const forgedAssortment = await apiRequestWithSelectedOrg(
         request,
         'GET',
-        ASSORTMENT_COUNT_PATH(orgAFixture.channelBindingId ?? ''),
+        ASSORTMENT_COUNT_PATH(orgAChannelBindingId),
         { token: restrictedToken, selectedOrgId: orgA },
       );
       expect(forgedAssortment.status(), 'forged org cookie on assortment-count must 422').toBe(422);
@@ -216,6 +218,7 @@ test.describe('TC-ECOM-022: ecommerce admin routes enforce fail-closed authorize
         },
       });
       expect(forgedStoreCreate.status(), 'forged org cookie on POST stores must 422').toBe(422);
+      expect(hasExpiredSelectedOrgCookie(forgedStoreCreate), 'POST stores must not clear org cookie').toBe(false);
 
       // 3. Stale/non-existent org cookie for unrestricted admin also fails closed with 422 + Set-Cookie clear on GET
       const staleOrgId = randomUUID();
@@ -259,7 +262,7 @@ test.describe('TC-ECOM-022: ecommerce admin routes enforce fail-closed authorize
       const allOrgsAssortment = await apiRequestWithSelectedOrg(
         request,
         'GET',
-        ASSORTMENT_COUNT_PATH(orgAFixture.channelBindingId ?? ''),
+        ASSORTMENT_COUNT_PATH(orgAChannelBindingId),
         { token: superadminToken, selectedOrgId: ALL_ORGS },
       );
       expect(allOrgsAssortment.status(), '__all__ on assortment-count must 400').toBe(400);
@@ -378,7 +381,7 @@ test.describe('TC-ECOM-022: ecommerce admin routes enforce fail-closed authorize
       const crossOrgAssortment = await apiRequestWithSelectedOrg(
         request,
         'GET',
-        ASSORTMENT_COUNT_PATH(orgAFixture.channelBindingId ?? ''),
+        ASSORTMENT_COUNT_PATH(orgAChannelBindingId),
         { token: restrictedToken, selectedOrgId: orgBId },
       );
       expect(crossOrgAssortment.status(), 'Org B selected must 404 on Org A assortment-count').toBe(404);

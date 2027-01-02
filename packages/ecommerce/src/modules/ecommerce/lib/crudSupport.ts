@@ -9,29 +9,49 @@ import {
   resolveAuthorizedMultiOrgScope,
   resolveAuthorizedSingleOrgScope,
   resolveCrudAuthorizedSingleOrgScope,
+  type ScopeTranslateFn,
 } from './authorizedOrgScope'
 
 export type Translate = (key: string, fallback?: string) => string
 
 export type EcommerceWriteScope = { tenantId: string; organizationId: string }
 
+const keyOnlyTranslate: ScopeTranslateFn = (key) => key
+const resolvedWriteScopeByCtx = new WeakMap<CrudCtx, EcommerceWriteScope>()
+
+async function loadScopeTranslate(): Promise<ScopeTranslateFn> {
+  try {
+    const { translate } = await resolveTranslations()
+    return (key, fallback) => translate(key, fallback)
+  } catch {
+    return (key, fallback) => fallback ?? key
+  }
+}
+
 export function resolveWriteScope(ctx: CrudCtx): EcommerceWriteScope {
+  const cached = resolvedWriteScopeByCtx.get(ctx)
+  if (cached) return cached
   const resolved = resolveCrudAuthorizedSingleOrgScope({
     scope: ctx.organizationScope,
     auth: ctx.auth,
     request: ctx.request,
+    translate: keyOnlyTranslate,
   })
   return { tenantId: resolved.tenantId, organizationId: resolved.organizationId }
 }
 
 export async function resolveWriteScopeAsync(ctx: CrudCtx): Promise<EcommerceWriteScope> {
+  const translate = await loadScopeTranslate()
   const resolved = await resolveAuthorizedSingleOrgScope({
     container: ctx.container,
     scope: ctx.organizationScope,
     auth: ctx.auth,
     request: ctx.request,
+    translate,
   })
-  return { tenantId: resolved.tenantId, organizationId: resolved.organizationId }
+  const scope: EcommerceWriteScope = { tenantId: resolved.tenantId, organizationId: resolved.organizationId }
+  resolvedWriteScopeByCtx.set(ctx, scope)
+  return scope
 }
 
 export function resolveScopeOrganizationId(ctx: CrudCtx): string | null {
@@ -39,8 +59,27 @@ export function resolveScopeOrganizationId(ctx: CrudCtx): string | null {
     scope: ctx.organizationScope,
     auth: ctx.auth,
     request: ctx.request,
+    translate: keyOnlyTranslate,
   })
   return resolved.selectedOrganizationId
+}
+
+export function resolveScopeOrganizationFilter(
+  ctx: CrudCtx,
+): { $eq: string } | { $in: string[] } | null {
+  const resolved = resolveAuthorizedMultiOrgScope({
+    scope: ctx.organizationScope,
+    auth: ctx.auth,
+    request: ctx.request,
+    translate: keyOnlyTranslate,
+  })
+  if (resolved.selectedOrganizationId) {
+    return { $eq: resolved.selectedOrganizationId }
+  }
+  if (Array.isArray(resolved.organizationIds)) {
+    return { $in: resolved.organizationIds }
+  }
+  return null
 }
 
 const recordIdSchema = z.string().uuid()

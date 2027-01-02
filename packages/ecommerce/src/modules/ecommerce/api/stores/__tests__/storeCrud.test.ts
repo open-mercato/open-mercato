@@ -749,7 +749,7 @@ describe('ecommerce store CRUD route', () => {
 
       expect(em.nativeUpdate).toHaveBeenLastCalledWith(
         EcommerceStore,
-        { id: STORE_ID, tenantId: TENANT_ID, deletedAt: { $ne: null } },
+        { id: STORE_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: { $ne: null } },
         { deletedAt: null },
       )
       expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()

@@ -90,7 +90,11 @@ export async function cascadeStoreBindingDelete(
       channelBindings: await softDeleteLiveBindings(tem, EcommerceStoreChannelBinding, where, decryptionScope, now),
     }))
   } catch (err) {
-    await em.nativeUpdate(EcommerceStore, { id: storeId, tenantId, deletedAt: { $ne: null } }, { deletedAt: null })
+    await em.nativeUpdate(
+      EcommerceStore,
+      { id: storeId, tenantId, organizationId, deletedAt: { $ne: null } },
+      { deletedAt: null },
+    )
     throw err
   }
 }

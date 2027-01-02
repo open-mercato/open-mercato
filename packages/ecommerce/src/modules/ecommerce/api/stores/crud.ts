@@ -35,7 +35,7 @@ import {
   assertRecordInWriteScope,
   fieldError,
   hasOwn,
-  resolveScopeOrganizationId,
+  resolveScopeOrganizationFilter,
   resolveWriteScope,
   resolveWriteScopeAsync,
   type Translate,
@@ -398,8 +398,8 @@ export const storeCrud = makeCrudRoute<RawStoreInput, RawStoreInput, StoreListQu
     tiebreakSortField: F.id,
     buildFilters: async (query, ctx) => {
       const filters: Record<string, unknown> = {}
-      const scopeOrganizationId = resolveScopeOrganizationId(ctx)
-      if (scopeOrganizationId) filters[F.organization_id] = { $eq: scopeOrganizationId }
+      const scopeOrganizationFilter = resolveScopeOrganizationFilter(ctx)
+      if (scopeOrganizationFilter) filters[F.organization_id] = scopeOrganizationFilter
       if (query.id) filters[F.id] = { $eq: query.id }
       if (query.search) {
         const pattern = buildIlikeTerm(query.search)

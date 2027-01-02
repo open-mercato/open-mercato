@@ -22,7 +22,7 @@ export const storeIdParamSchema = z.string().uuid()
 
 export type BrandingRouteContext = {
   container: AwilixContainer
-  auth: AuthContext & { tenantId: string; orgId: string }
+  auth: AuthContext & { tenantId: string }
   tenantId: string
   organizationId: string
   commandCtx: CommandRuntimeContext
