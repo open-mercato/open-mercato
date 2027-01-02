@@ -1,13 +1,20 @@
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
+import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+} from '../../lib/authorizedOrgScope'
 import { findUpgradeAction } from '../../lib/upgrade-actions'
 import { resolveUpgradeActionScope } from '../../lib/upgrade-action-catalog'
 import {
@@ -49,23 +56,34 @@ async function resolveScope(
   container: Awaited<ReturnType<typeof createRequestContainer>>
 } | { error: Response }> {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) {
-    return { error: Response.json({ error: 'Unauthorized' }, { status: 401 }) }
+  if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
+    return {
+      error: Response.json(
+        { error: translate('api.errors.unauthorized', 'Unauthorized') },
+        { status: 401 },
+      ),
+    }
   }
   const container = await createRequestContainer()
-  const featureContext = await resolveFeatureCheckContext({ container, auth, request: req })
-  const tenantId = featureContext.scope.tenantId ?? auth.tenantId ?? null
-  const organizationId = featureContext.organizationId ?? resolveSingleOrganizationIdOrDeny(featureContext.scope, auth) ?? null
-  if (!tenantId || !organizationId) {
-    const message = translate(
-      'upgrades.scopeRequired',
-      'Select an organization and tenant to apply this upgrade.'
-    )
-    return { error: Response.json({ error: message }, { status: 400 }) }
-  }
-  return {
-    scope: { tenantId, organizationId },
+  const featureContext = await resolveFeatureCheckContext({
+    container,
     auth,
+    request: req,
+    requiredFeatures: ['configs.manage'],
+  })
+  if (featureContext.outsideScope) {
+    throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+  }
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope: featureContext.scope,
+    auth,
+    request: req,
+    translate,
+  })
+  return {
+    scope: { tenantId: resolved.tenantId, organizationId: resolved.organizationId },
+    auth: resolved.scopedAuth,
     container,
   }
 }
@@ -98,13 +116,13 @@ export async function GET(req: Request) {
     return Response.json({ version: getCurrentVersion(), actions: [] })
   }
   const { translate } = await resolveTranslations()
-  const scopeResult = await resolveScope(req, translate)
-  if ('error' in scopeResult) return scopeResult.error
-
-  const { container } = scopeResult
-  const em = container.resolve<EntityManager>('em')
-  const version = getCurrentVersion()
   try {
+    const scopeResult = await resolveScope(req, translate)
+    if ('error' in scopeResult) return scopeResult.error
+
+    const { container } = scopeResult
+    const em = container.resolve<EntityManager>('em')
+    const version = getCurrentVersion()
     const actions = await listPendingUpgradeActions(em, { ...scopeResult.scope, version })
     const hasTenantScopedAction = actions.some((action) => resolveUpgradeActionScope(action) === 'tenant')
     const allowTenantWide = hasTenantScopedAction
@@ -138,8 +156,19 @@ export async function GET(req: Request) {
       : []
     return Response.json({ version, actions: payload })
   } catch (error) {
+    if (isCrudHttpError(error)) {
+      return buildCrudErrorResponse(error)
+    }
     logger.error('failed to load upgrade actions', { component: 'upgrade-actions', err: error })
-    return Response.json({ error: 'Failed to load upgrade actions' }, { status: 500 })
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'upgrade_actions',
+      code: 'upgrade_actions.list_failed',
+      translate,
+      body: () => ({
+        error: 'Failed to load upgrade actions',
+      }),
+    })
   }
 }
 
@@ -148,24 +177,25 @@ export async function POST(req: Request) {
     return Response.json({ error: 'Upgrade actions are disabled' }, { status: 403 })
   }
   const { translate } = await resolveTranslations()
-  const scopeResult = await resolveScope(req, translate)
-  if ('error' in scopeResult) return scopeResult.error
-
-  let parsedBody: unknown
   try {
-    parsedBody = await req.json()
-  } catch {
-    parsedBody = null
-  }
-  const parsed = runSchema.safeParse(parsedBody || {})
-  if (!parsed.success) {
-    return Response.json({ error: 'Invalid request body' }, { status: 400 })
-  }
+    const scopeResult = await resolveScope(req, translate)
+    if ('error' in scopeResult) return scopeResult.error
 
-  const { container } = scopeResult
-  const version = getCurrentVersion()
+    let parsedBody: unknown
+    try {
+      parsedBody = await req.json()
+    } catch {
+      parsedBody = null
+    }
+    assertExplicitBodyScopeMatches(parsedBody, scopeResult.scope, translate)
+    const parsed = runSchema.safeParse(parsedBody || {})
+    if (!parsed.success) {
+      return Response.json({ error: 'Invalid request body' }, { status: 400 })
+    }
 
-  try {
+    const { container } = scopeResult
+    const version = getCurrentVersion()
+
     const definition = findUpgradeAction(parsed.data.actionId, version)
     const requiresTenantWide = definition ? resolveUpgradeActionScope(definition) === 'tenant' : false
     const allowTenantWide = requiresTenantWide
@@ -192,6 +222,9 @@ export async function POST(req: Request) {
       version,
     })
   } catch (error) {
+    if (isCrudHttpError(error)) {
+      return buildCrudErrorResponse(error)
+    }
     if (error instanceof UpgradeActionError && error.code === 'UPGRADE_ACTION_TENANT_SCOPE_REQUIRED') {
       return tenantScopeRequiredResponse(translate)
     }
@@ -200,7 +233,7 @@ export async function POST(req: Request) {
       return Response.json({
         status: 'completed',
         message: translate(error.action.successKey, 'Example catalog products and categories installed.'),
-        version,
+        version: getCurrentVersion(),
       })
     }
     logger.error('failed to execute upgrade action', { component: 'upgrade-actions', err: error })
@@ -230,6 +263,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Missing organization or tenant context', schema: configErrorSchema },
         { status: 401, description: 'Unauthorized', schema: configErrorSchema },
+        { status: 403, description: 'Unauthorized organization scope', schema: configErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: configErrorSchema },
         { status: 500, description: 'Failed to load upgrade actions', schema: configErrorSchema },
       ],
     },
@@ -246,7 +281,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid request body or missing context', schema: configErrorSchema },
         { status: 401, description: 'Unauthorized', schema: configErrorSchema },
-        { status: 403, description: 'Upgrade actions are disabled or require tenant-wide authority', schema: configErrorSchema },
+        { status: 403, description: 'Upgrade actions are disabled, unauthorized organization scope, or require tenant-wide authority', schema: configErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: configErrorSchema },
         { status: 500, description: 'Failed to execute upgrade action', schema: configErrorSchema },
       ],
     },

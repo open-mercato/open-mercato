@@ -5,9 +5,11 @@ const containerResolveMock = jest.fn((key: string) => {
   return undefined
 })
 const findUpgradeActionMock = jest.fn()
+const isSelectionRejectedByFeatureScopeMock = jest.fn(() => false)
+const resolveOrganizationScopeForRequestMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: jest.fn(async () => ({ sub: 'user-1', tenantId: 'tenant-1' })),
+  getAuthFromRequest: jest.fn(async () => ({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })),
 }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({ resolve: containerResolveMock })),
@@ -16,10 +18,18 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({ translate: (key: string) => `t:${key}` })),
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveFeatureCheckContext: jest.fn(async () => ({ scope: { tenantId: 'tenant-1' }, organizationId: 'org-1' })),
-}))
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScopeFilter', () => ({
-  resolveSingleOrganizationIdOrDeny: jest.fn(() => 'org-1'),
+  resolveFeatureCheckContext: jest.fn(async () => ({
+    scope: {
+      tenantId: 'tenant-1',
+      selectedId: 'org-1',
+      filterIds: ['org-1'],
+      allowedIds: ['org-1'],
+    },
+    organizationId: 'org-1',
+    allowedOrganizationIds: ['org-1'],
+  })),
+  isSelectionRejectedByFeatureScope: (...args: unknown[]) => isSelectionRejectedByFeatureScopeMock(...args),
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeForRequestMock(...args),
 }))
 jest.mock('../../../lib/upgrade-actions', () => ({
   findUpgradeAction: (...args: unknown[]) => findUpgradeActionMock(...args),
@@ -37,6 +47,8 @@ jest.mock('../../../services/upgradeActionsService', () => {
 
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { CLEAR_SELECTED_ORG_COOKIE } from '../../../lib/authorizedOrgScope'
 import { GET, metadata, POST } from '../route'
 import {
   executeUpgradeAction,
@@ -52,12 +64,20 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 
 const executeMock = executeUpgradeAction as jest.Mock
 const listPendingMock = listPendingUpgradeActions as jest.Mock
+const resolveFeatureCheckContextMock = resolveFeatureCheckContext as jest.Mock
 
-function postRequest(headers?: Record<string, string>): Request {
+function getRequest(headers?: Record<string, string>): Request {
+  return new Request('http://localhost/api/upgrade_actions/actions', {
+    method: 'GET',
+    headers,
+  })
+}
+
+function postRequest(headers?: Record<string, string>, body: Record<string, unknown> = { actionId: 'cart.register-sweeper-schedules' }): Request {
   return new Request('http://localhost/api/upgrade_actions/actions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify({ actionId: 'cart.register-sweeper-schedules' }),
+    body: JSON.stringify(body),
   })
 }
 
@@ -79,11 +99,27 @@ const orgAction = {
 }
 
 describe('the upgrade actions API', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    isSelectionRejectedByFeatureScopeMock.mockReturnValue(false)
+    jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    resolveFeatureCheckContextMock.mockResolvedValue({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: 'org-1',
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+      },
+      organizationId: 'org-1',
+      allowedOrganizationIds: ['org-1'],
+    })
+  })
+
   it.each(['GET', 'POST'] as const)('rejects unauthenticated %s before resolving services', async (method) => {
     containerResolveMock.mockClear()
     jest.mocked(getAuthFromRequest).mockResolvedValueOnce(null)
     const response = method === 'GET'
-      ? await GET(new Request('http://localhost/api/upgrade_actions/actions'))
+      ? await GET(getRequest())
       : await POST(postRequest())
     expect(response.status).toBe(401)
     expect(containerResolveMock).not.toHaveBeenCalled()
@@ -97,13 +133,25 @@ describe('the upgrade actions API', () => {
 describe('GET /api/upgrade_actions/actions', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    isSelectionRejectedByFeatureScopeMock.mockReturnValue(false)
+    jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    resolveFeatureCheckContextMock.mockResolvedValue({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: 'org-1',
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+      },
+      organizationId: 'org-1',
+      allowedOrganizationIds: ['org-1'],
+    })
     resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: true })
   })
 
   it('hides tenant-wide actions from organization-scoped administrators and falls through to organization actions', async () => {
     resolveFeatureOrganizationAccessMock.mockResolvedValueOnce({ unrestricted: false })
     listPendingMock.mockResolvedValueOnce([action, orgAction])
-    const response = await GET(new Request('http://localhost/api/upgrade_actions/actions'))
+    const response = await GET(getRequest())
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toMatchObject({
       actions: [{ id: orgAction.id, version: orgAction.version }],
@@ -114,18 +162,167 @@ describe('GET /api/upgrade_actions/actions', () => {
   it('exposes tenant-wide actions to callers with unrestricted tenant-wide configs.manage authority', async () => {
     resolveFeatureOrganizationAccessMock.mockResolvedValueOnce({ unrestricted: true })
     listPendingMock.mockResolvedValueOnce([action, orgAction])
-    const response = await GET(new Request('http://localhost/api/upgrade_actions/actions'))
+    const response = await GET(getRequest())
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toMatchObject({
       actions: [{ id: action.id, version: action.version }],
     })
+  })
+
+  it('scopes listPendingUpgradeActions to the selected authorized organization instead of home auth.orgId', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValueOnce({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: 'org-b',
+        filterIds: ['org-b'],
+        allowedIds: ['org-b'],
+      },
+      organizationId: 'org-b',
+      allowedOrganizationIds: ['org-b'],
+    })
+    listPendingMock.mockResolvedValueOnce([orgAction])
+    const response = await GET(getRequest({ cookie: 'om_selected_org=org-b' }))
+    expect(response.status).toBe(200)
+    expect(listPendingMock).toHaveBeenCalledWith(expect.anything(), {
+      tenantId: 'tenant-1',
+      organizationId: 'org-b',
+      version: '1.0.0',
+    })
+  })
+
+  it('returns 422 and clears om_selected_org cookie on stale rejected selection', async () => {
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+        selectionRejected: true,
+      },
+      organizationId: 'org-1',
+      allowedOrganizationIds: ['org-1'],
+    })
+    const response = await GET(getRequest({ cookie: 'om_selected_org=org-stale' }))
+    expect(response.status).toBe(422)
+    expect(response.headers.get('set-cookie')).toBe(CLEAR_SELECTED_ORG_COOKIE)
+    await expect(response.json()).resolves.toEqual({
+      error: 't:directory.errors.organizationSelectionInvalid',
+      code: 'organization_selection_invalid',
+    })
+    expect(listPendingMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 without Set-Cookie when selection is rejected by feature scope', async () => {
+    isSelectionRejectedByFeatureScopeMock.mockReturnValueOnce(true)
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: [],
+        allowedIds: ['org-b'],
+        selectionRejected: true,
+      },
+      organizationId: 'org-home',
+      allowedOrganizationIds: ['org-b'],
+    })
+    const response = await GET(getRequest({ cookie: 'om_selected_org=org-home' }))
+    expect(response.status).toBe(403)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(listPendingMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when featureContext reports outsideScope', async () => {
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: [],
+        allowedIds: ['org-b'],
+      },
+      organizationId: null,
+      allowedOrganizationIds: ['org-b'],
+      outsideScope: true,
+    })
+    const response = await GET(getRequest({ cookie: 'om_selected_org=org-home' }))
+    expect(response.status).toBe(403)
+    expect(listPendingMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 400 on __all__ selection instead of falling back to home auth.orgId', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValueOnce({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      },
+      organizationId: 'org-home',
+      allowedOrganizationIds: null,
+    })
+    const response = await GET(getRequest({ cookie: 'om_selected_org=__all__' }))
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'organization_scope_required',
+    })
+    expect(listPendingMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 for unselected non-superadmin whose home org is outside allowedIds', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValueOnce({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: ['org-b'],
+        allowedIds: ['org-b'],
+      },
+      organizationId: 'org-b',
+      allowedOrganizationIds: ['org-b'],
+    })
+    const response = await GET(getRequest())
+    expect(response.status).toBe(403)
+    expect(listPendingMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 400 on unresolved scope sentinel and 403 on cross-tenant mismatch', async () => {
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: { tenantId: null, selectedId: null, filterIds: null, allowedIds: null },
+      organizationId: null,
+      allowedOrganizationIds: null,
+    })
+    const unresolvedResponse = await GET(getRequest())
+    expect(unresolvedResponse.status).toBe(400)
+    expect(listPendingMock).not.toHaveBeenCalled()
+
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: { tenantId: 'tenant-other', selectedId: 'org-1', filterIds: ['org-1'], allowedIds: ['org-1'] },
+      organizationId: 'org-1',
+      allowedOrganizationIds: ['org-1'],
+    })
+    const crossTenantResponse = await GET(getRequest())
+    expect(crossTenantResponse.status).toBe(403)
+    expect(listPendingMock).not.toHaveBeenCalled()
   })
 })
 
 describe('POST /api/upgrade_actions/actions', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    isSelectionRejectedByFeatureScopeMock.mockReturnValue(false)
     jest.mocked(getTelemetryRuntime).mockReset()
+    jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    resolveFeatureCheckContextMock.mockResolvedValue({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: 'org-1',
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+      },
+      organizationId: 'org-1',
+      allowedOrganizationIds: ['org-1'],
+    })
     resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: true })
     findUpgradeActionMock.mockReturnValue(action)
   })
@@ -242,6 +439,122 @@ describe('POST /api/upgrade_actions/actions', () => {
       organizationId: 'org-1',
       version: '1.0.0',
       allowTenantWide: true,
+    })
+  })
+
+  it('executes strictly in the authorized selected organization rather than home auth.orgId', async () => {
+    findUpgradeActionMock.mockReturnValueOnce(orgAction)
+    jest.mocked(getAuthFromRequest).mockResolvedValueOnce({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: 'org-b',
+        filterIds: ['org-b'],
+        allowedIds: ['org-b'],
+      },
+      organizationId: 'org-b',
+      allowedOrganizationIds: ['org-b'],
+    })
+    executeMock.mockResolvedValueOnce({ action: orgAction, status: 'completed' })
+
+    const response = await POST(
+      postRequest({ cookie: 'om_selected_org=org-b' }, { actionId: orgAction.id }),
+    )
+    expect(response.status).toBe(200)
+    expect(executeMock).toHaveBeenLastCalledWith(expect.anything(), {
+      actionId: orgAction.id,
+      tenantId: 'tenant-1',
+      organizationId: 'org-b',
+      version: '1.0.0',
+      allowTenantWide: false,
+    })
+  })
+
+  it('returns 422 without Set-Cookie on POST when selection is rejected as stale', async () => {
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+        selectionRejected: true,
+      },
+      organizationId: 'org-1',
+      allowedOrganizationIds: ['org-1'],
+    })
+    const response = await POST(postRequest({ cookie: 'om_selected_org=org-stale' }))
+    expect(response.status).toBe(422)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'organization_selection_invalid',
+    })
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects forged organizationId, organization_id, and tenantId in POST body with 403', async () => {
+    const forgedOrgRes = await POST(
+      postRequest(undefined, { actionId: orgAction.id, organizationId: 'org-other' }),
+    )
+    expect(forgedOrgRes.status).toBe(403)
+    expect(executeMock).not.toHaveBeenCalled()
+
+    const forgedSnakeOrgRes = await POST(
+      postRequest(undefined, { actionId: orgAction.id, organization_id: 'org-other' }),
+    )
+    expect(forgedSnakeOrgRes.status).toBe(403)
+    expect(executeMock).not.toHaveBeenCalled()
+
+    const forgedTenantRes = await POST(
+      postRequest(undefined, { actionId: orgAction.id, tenantId: 'tenant-other' }),
+    )
+    expect(forgedTenantRes.status).toBe(403)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 400 on POST with __all__ cookie and does not execute on home org', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValueOnce({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: { tenantId: 'tenant-1', selectedId: null, filterIds: null, allowedIds: null },
+      organizationId: 'org-home',
+      allowedOrganizationIds: null,
+    })
+    const response = await POST(postRequest({ cookie: 'om_selected_org=__all__' }))
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'organization_scope_required',
+    })
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
+  it('resolves superadmin unselected POST through validated home org scope', async () => {
+    findUpgradeActionMock.mockReturnValueOnce(orgAction)
+    jest.mocked(getAuthFromRequest).mockResolvedValueOnce({
+      sub: 'super-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-home',
+      isSuperAdmin: true,
+    })
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: { tenantId: 'tenant-1', selectedId: null, filterIds: null, allowedIds: null },
+      organizationId: null,
+      allowedOrganizationIds: null,
+    })
+    resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: 'org-home',
+      filterIds: ['org-home'],
+      allowedIds: null,
+    })
+    executeMock.mockResolvedValueOnce({ action: orgAction, status: 'completed' })
+
+    const response = await POST(postRequest(undefined, { actionId: orgAction.id }))
+    expect(response.status).toBe(200)
+    expect(executeMock).toHaveBeenLastCalledWith(expect.anything(), {
+      actionId: orgAction.id,
+      tenantId: 'tenant-1',
+      organizationId: 'org-home',
+      version: '1.0.0',
+      allowTenantWide: false,
     })
   })
 })
