@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-18-autologin-mfa-admission",
+  "title": "Autologin bypasses the staff MFA admission gate",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/autologin-mfa-admission",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T21:32:42.257Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/auth/api/__tests__/autologin.test.ts",
+    "red": {
+      "state": "405eb60657c3",
+      "code": 1,
+      "at": "2026-12-18T21:32:19.970Z"
+    },
+    "green": {
+      "state": "7420e5c7dc84",
+      "at": "2026-12-18T21:39:31.721Z"
+    }
+  },
+  "gate": {
+    "state": "7420e5c7dc84",
+    "at": "2026-12-18T21:47:22.818Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 11
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 14
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 91
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 155
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 29
+      }
+    ],
+    "complete": false
+  }
+}
