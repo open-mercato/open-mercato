@@ -105,6 +105,7 @@ export async function POST(req: Request) {
       invitationId: invitation.id,
       userId: user.id,
       tenantId: user.tenantId,
+      organizationId: user.organizationId,
     }).catch(() => undefined)
   }
   return runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: user.tenantId, source: 'public-token', operation: 'customer-invitation-accepted' }, async () => {

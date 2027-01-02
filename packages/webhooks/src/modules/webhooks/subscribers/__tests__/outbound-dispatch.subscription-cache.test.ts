@@ -295,4 +295,128 @@ describe('webhooks outbound dispatch subscriber - subscription cache', () => {
     expect(createWebhookDelivery).toHaveBeenCalledTimes(2)
     expect(enqueueWebhookDelivery).toHaveBeenCalledTimes(2)
   })
+
+  it('never reads or writes the subscription cache when organizationId is absent', async () => {
+    const em = createForkableEntityManager()
+    const cache = createCacheService({ strategy: 'memory' })
+    const getSpy = jest.spyOn(cache, 'get')
+    const setSpy = jest.spyOn(cache, 'set')
+
+    await handler(
+      { id: 'msg-1', email: 'recipient@example.com', tenantId: 'tenant-1' },
+      createContext(em, cache, 'messages.message.email_sent', 'tenant-1', null),
+    )
+
+    expect(getSpy).not.toHaveBeenCalled()
+    expect(setSpy).not.toHaveBeenCalled()
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(createWebhookDelivery).not.toHaveBeenCalled()
+  })
+
+  it('isolates cached subscriptions between organizations in the same tenant', async () => {
+    const em = createForkableEntityManager()
+    const cache = createCacheService({ strategy: 'memory' })
+
+    const orgAWebhook = {
+      id: 'webhook-org-a',
+      tenantId: 'tenant-1',
+      organizationId: 'org-a',
+      subscribedEvents: ['messages.message.email_sent'],
+    }
+    const orgBWebhook = {
+      id: 'webhook-org-b',
+      tenantId: 'tenant-1',
+      organizationId: 'org-b',
+      subscribedEvents: ['messages.message.email_sent'],
+    }
+
+    ;(findWithDecryption as jest.Mock)
+      .mockResolvedValueOnce([orgAWebhook])
+      .mockResolvedValueOnce([orgBWebhook])
+      .mockResolvedValueOnce([orgBWebhook])
+    ;(isWebhookIntegrationEnabled as jest.Mock).mockResolvedValue(true)
+    ;(createWebhookDelivery as jest.Mock)
+      .mockImplementation(async ({ webhook }) => ({
+        id: `delivery-${webhook.id}`,
+        tenantId: webhook.tenantId,
+        organizationId: webhook.organizationId,
+      }))
+    ;(enqueueWebhookDelivery as jest.Mock).mockResolvedValue('job-1')
+
+    await handler(
+      { id: 'm1', email: 'a@example.com' },
+      createContext(em, cache, 'messages.message.email_sent', 'tenant-1', 'org-a'),
+    )
+    await handler(
+      { id: 'm2', email: 'b@example.com' },
+      createContext(em, cache, 'messages.message.email_sent', 'tenant-1', 'org-b'),
+    )
+    await handler(
+      { id: 'm3', email: 'b2@example.com' },
+      createContext(em, cache, 'messages.message.email_sent', 'tenant-1', 'org-b'),
+    )
+
+    expect(findWithDecryption).toHaveBeenNthCalledWith(
+      1,
+      em,
+      expect.anything(),
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-a' }),
+      {},
+      { tenantId: 'tenant-1', organizationId: 'org-a' },
+    )
+    expect(findWithDecryption).toHaveBeenNthCalledWith(
+      2,
+      em,
+      expect.anything(),
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-b' }),
+      {},
+      { tenantId: 'tenant-1', organizationId: 'org-b' },
+    )
+    expect(findWithDecryption).toHaveBeenNthCalledWith(
+      3,
+      em,
+      expect.anything(),
+      expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: 'org-b',
+        id: { $in: ['webhook-org-b'] },
+      }),
+      {},
+      { tenantId: 'tenant-1', organizationId: 'org-b' },
+    )
+    expect(jest.mocked(createWebhookDelivery).mock.calls.map(([input]) => input.webhook.id)).toEqual([
+      'webhook-org-a',
+      'webhook-org-b',
+      'webhook-org-b',
+    ])
+  })
+
+  it('ignores cached entries belonging to another organization even if the cache bucket is polluted', async () => {
+    const em = createForkableEntityManager()
+    const cache = createCacheService({ strategy: 'memory' })
+    const { setCachedActiveWebhooks } = await import('../../lib/subscription-cache')
+
+    await setCachedActiveWebhooks(
+      cache,
+      'tenant-1',
+      'org-a',
+      [
+        {
+          id: 'webhook-org-b',
+          tenantId: 'tenant-1',
+          organizationId: 'org-b',
+          subscribedEvents: ['messages.message.email_sent'],
+        },
+      ],
+      60_000,
+    )
+
+    await handler(
+      { id: 'm1', email: 'a@example.com' },
+      createContext(em, cache, 'messages.message.email_sent', 'tenant-1', 'org-a'),
+    )
+
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(createWebhookDelivery).not.toHaveBeenCalled()
+  })
 })

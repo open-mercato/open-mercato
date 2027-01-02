@@ -12,6 +12,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createCacheService, type CacheStrategy } from '@open-mercato/cache'
 import { createQueue } from '@open-mercato/queue'
 import { registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -86,6 +87,7 @@ import { NOTIFICATION_SSE_EVENTS } from '@open-mercato/core/modules/notification
 import type { Notification } from '@open-mercato/core/modules/notifications/data/entities'
 import { DELETE as deleteAdminUser } from '@open-mercato/core/modules/customer_accounts/api/admin/users/[id]'
 import { DELETE as deletePortalUser } from '@open-mercato/core/modules/customer_accounts/api/portal/users/[id]'
+import { POST as acceptCustomerInvitation } from '@open-mercato/core/modules/customer_accounts/api/invitations/accept'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { eventScopeProvenanceVersion, organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
@@ -217,7 +219,10 @@ function createDispatchEntityManagers() {
   return { rootEm, handlerEm, webhookEm }
 }
 
-function setUpIsolatedSubscriptions(scope: { tenantId: string; organizationId: string }) {
+function setUpIsolatedSubscriptions(
+  scope: { tenantId: string; organizationId: string },
+  options?: { cache?: CacheStrategy },
+) {
   const subscriptions = [
     { ...scope, id: 'matching', subscribedEvents: ['*'] },
     { ...scope, id: 'other-org', organizationId: 'outside-org', subscribedEvents: ['*'] },
@@ -228,6 +233,7 @@ function setUpIsolatedSubscriptions(scope: { tenantId: string; organizationId: s
     queueStrategy: 'local',
     resolve: <T,>(key: string): T => {
       if (key === 'em') return rootEm as T
+      if (key === 'cache' && options?.cache) return options.cache as T
       throw new Error(`Unexpected dependency: ${key}`)
     },
   })
@@ -242,13 +248,18 @@ function setUpIsolatedSubscriptions(scope: { tenantId: string; organizationId: s
       && (!where.organizationId || where.organizationId === subscription.organizationId)),
   )
   ;(isWebhookIntegrationEnabled as jest.Mock).mockResolvedValue(true)
-  ;(createWebhookDelivery as jest.Mock).mockResolvedValue({ ...scope, id: 'delivery' })
+  ;(createWebhookDelivery as jest.Mock).mockImplementation(async ({ webhook }) => ({
+    tenantId: webhook.tenantId,
+    organizationId: webhook.organizationId,
+    id: `delivery-${webhook.id}`,
+  }))
   return bus
 }
 
 async function withWebhookEventWorker(
   bus: ReturnType<typeof setUpIsolatedSubscriptions>,
   run: (processNext: () => Promise<void>) => Promise<void>,
+  options?: { cache?: CacheStrategy },
 ) {
   const queueDirectory = await mkdtemp(join(tmpdir(), 'outbound-webhook-'))
   const env = jest.replaceProperty(process, 'env', {
@@ -259,7 +270,11 @@ async function withWebhookEventWorker(
   try {
     const queue = createQueue<Parameters<typeof handleQueuedEvent>[0]['payload']>(EVENTS_QUEUE_NAME, 'local')
     try {
-      const workerServices: Record<string, unknown> = { eventBus: bus, em: createDispatchEntityManagers().rootEm }
+      const workerServices: Record<string, unknown> = {
+        eventBus: bus,
+        em: createDispatchEntityManagers().rootEm,
+        ...(options?.cache ? { cache: options.cache } : {}),
+      }
       await run(async () => {
         const result = await queue.process((job, context) => handleQueuedEvent(job, {
           ...context,
@@ -356,8 +371,8 @@ describe('outbound dispatch through a real producer', () => {
 
   it.each([
     ['legacy', {}, []],
-    ['stamped', { scopeProvenance: eventScopeProvenanceVersion }, ['matching', 'other-org']],
-  ] as const)('routes a %s tenant-only queued event to its authorized webhook subscriptions', async (kind, stamp, expectedWebhooks) => {
+    ['stamped', { scopeProvenance: eventScopeProvenanceVersion }, []],
+  ] as const)('withholds %s tenant-only queued events from organization-scoped webhooks while notifying other subscribers (#13946)', async (kind, stamp, expectedWebhooks) => {
     const tenantId = 'tenant-1'
     const event = 'test.tenant.announced'
     const payload = {
@@ -517,7 +532,7 @@ describe('outbound dispatch through a real producer', () => {
       const tenantWide = jest.mocked(createWebhookDelivery).mock.calls
         .filter(([delivery]) => delivery.eventId === 'test.tenant.announced')
         .map(([delivery]) => delivery.webhook.id)
-      expect(tenantWide.sort()).toEqual(['matching', 'other-org'])
+      expect(tenantWide).toEqual([])
     } finally {
       if (tenantRuntime) {
         if (previousRuntime === undefined) delete globals[runtimeKey]
@@ -696,5 +711,114 @@ describe('outbound dispatch through a real producer', () => {
       if (previousOrigin === undefined) delete process.env.APP_URL
       else process.env.APP_URL = previousOrigin
     }
+  })
+
+  it('withholds org-less email events from every org webhook and isolates org-scoped deliveries and caches (#13946)', async () => {
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-a' }
+    const cache = createCacheService({ strategy: 'memory' })
+    const cacheGetSpy = jest.spyOn(cache, 'get')
+    const cacheSetSpy = jest.spyOn(cache, 'set')
+    const bus = setUpIsolatedSubscriptions(scope, { cache })
+
+    await withWebhookEventWorker(bus, async (processNext) => {
+      // Step 2 reproduction: superadmin all-orgs send emits messages.message.email_sent without organizationId.
+      await bus.emit(
+        'messages.message.email_sent',
+        { messageId: 'msg-orgless', target: 'external', email: 'secret@example.test', tenantId: scope.tenantId, organizationId: null },
+        { persistent: true, tenantId: scope.tenantId, organizationId: null },
+      )
+      await processNext()
+
+      expect(findWithDecryption).not.toHaveBeenCalled()
+      expect(createWebhookDelivery).not.toHaveBeenCalled()
+      expect(enqueueWebhookDelivery).not.toHaveBeenCalled()
+      expect(cacheGetSpy).not.toHaveBeenCalled()
+      expect(cacheSetSpy).not.toHaveBeenCalled()
+
+      // Step 3 control: same event scoped to outside-org delivers only to outside-org, never org-a,
+      // and subsequent deliveries reuse outside-org's cache entry without leaking to org-a.
+      await bus.emit(
+        'messages.message.email_sent',
+        { messageId: 'msg-org-b-1', target: 'external', email: 'orgb@example.test', tenantId: scope.tenantId, organizationId: 'outside-org' },
+        { persistent: true, tenantId: scope.tenantId, organizationId: 'outside-org' },
+      )
+      await processNext()
+
+      await bus.emit(
+        'messages.message.email_sent',
+        { messageId: 'msg-org-b-2', target: 'external', email: 'orgb2@example.test', tenantId: scope.tenantId, organizationId: 'outside-org' },
+        { persistent: true, tenantId: scope.tenantId, organizationId: 'outside-org' },
+      )
+      await processNext()
+
+      await bus.emit(
+        'messages.message.email_sent',
+        { messageId: 'msg-org-a-1', target: 'external', email: 'orga@example.test', tenantId: scope.tenantId, organizationId: 'org-a' },
+        { persistent: true, tenantId: scope.tenantId, organizationId: 'org-a' },
+      )
+      await processNext()
+    }, { cache })
+
+    const deliveries = jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => [
+      delivery.payload.messageId,
+      delivery.webhook.id,
+    ])
+    expect(deliveries).toEqual([
+      ['msg-org-b-1', 'other-org'],
+      ['msg-org-b-2', 'other-org'],
+      ['msg-org-a-1', 'matching'],
+    ])
+    expect(enqueueWebhookDelivery).toHaveBeenCalledTimes(3)
+  })
+
+  it('delivers customer_accounts.invitation.accepted only to the invited user organization (#13946)', async () => {
+    const scope = {
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+    }
+    const user = {
+      ...scope,
+      id: '33333333-3333-4333-8333-333333333333',
+      email: 'invited@example.test',
+      displayName: 'Invited User',
+    }
+    const services = {
+      customerInvitationService: {
+        acceptInvitation: jest.fn(async () => ({ user, invitation: { id: 'inv-13946' } })),
+      },
+      customerSessionService: {
+        createSession: jest.fn(async () => ({ rawToken: 'session-token', jwt: 'jwt-token' })),
+      },
+      customerRbacService: {
+        getEffectiveFeatures: jest.fn(async () => ['portal.dashboard.view']),
+      },
+      customerAuthSecondFactorGate: null,
+    }
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      dispose: jest.fn(async () => undefined),
+      hasRegistration: (name: string) => Object.prototype.hasOwnProperty.call(services, name),
+      resolve: (name: keyof typeof services) => services[name],
+    })
+    setUpIsolatedSubscriptions(scope)
+
+    const response = await acceptCustomerInvitation(
+      new Request('https://merchant.example/api/customer_accounts/invitations/accept', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'raw-token', password: 'Secret12345!', displayName: 'Invited User' }),
+      }),
+    )
+    expect(response.status).toBe(201)
+
+    const deliveries = jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => [
+      delivery.eventId,
+      delivery.webhook.id,
+      delivery.payload.organizationId,
+    ])
+    expect(deliveries).toEqual([
+      ['customer_accounts.user.created', 'matching', scope.organizationId],
+      ['customer_accounts.invitation.accepted', 'matching', scope.organizationId],
+    ])
+    expect(enqueueWebhookDelivery).toHaveBeenCalledTimes(2)
   })
 })

@@ -3,6 +3,7 @@ import { createCacheService, type CacheStrategy } from '@open-mercato/cache'
 import { WebhookDeliveryEntity } from '../../data/entities'
 import {
   getCachedActiveWebhooks,
+  getWebhookSubscriptionCacheKey,
   invalidateWebhookSubscriptionCacheFor,
   setCachedActiveWebhooks,
 } from '../subscription-cache'
@@ -75,6 +76,20 @@ describe('invalidateWebhookSubscriptionCacheFor', () => {
     }
     await expect(invalidateWebhookSubscriptionCacheFor(() => brokenCache, 'tenant-1')).resolves.toBeUndefined()
     expect(brokenCache.deleteByTags).toHaveBeenCalled()
+  })
+
+  it('normalizes whitespace-only organization scope segments and rejects malformed cached organizationId entries', async () => {
+    expect(getWebhookSubscriptionCacheKey('tenant-1', '   ')).toBe(getWebhookSubscriptionCacheKey('tenant-1', null))
+    expect(getWebhookSubscriptionCacheKey('tenant-1', ' org-1 ')).toBe('webhooks:subscriptions:tenant-1:org-1')
+
+    const malformedCache = {
+      get: jest.fn(async () => [
+        { id: 'w-1', tenantId: 'tenant-1', organizationId: 123, subscribedEvents: ['a.b.c'] },
+      ]),
+      set: jest.fn(async () => undefined),
+      deleteByTags: jest.fn(async () => undefined),
+    }
+    await expect(getCachedActiveWebhooks(malformedCache, 'tenant-1', 'org-1')).resolves.toBeNull()
   })
 })
 

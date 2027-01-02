@@ -76,6 +76,11 @@ export default async function handler(
   // event carrying a wrong or crafted payload.tenantId must not redirect webhook delivery
   // to that tenant's endpoints: this decides WHICH TENANT'S webhooks fire, so it never
   // falls back to the payload. An event with no trusted scope is skipped outright.
+  //
+  // Trusted organization scope is likewise mandatory (#13946): every webhook subscription
+  // belongs to a single organization (`WebhookEntity.organizationId` is non-null). Dropping
+  // the organization filter when an event lacks `ctx.organizationId` would broadcast the
+  // event to webhooks of every organization in the tenant.
   const tenantId = 'tenantId' in ctx ? ctx.tenantId : undefined
   if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
     if (payload.tenantId) {
@@ -85,12 +90,10 @@ export default async function handler(
     }
     return
   }
-  const organizationId = ('organizationId' in ctx ? ctx.organizationId : undefined) ?? undefined
-  if (organizationId !== undefined && (typeof organizationId !== 'string' || organizationId.trim().length === 0)) return
-  if (!organizationId && 'eventScope' in ctx && ctx.eventScope
-    && 'hasOrganizationList' in ctx.eventScope && ctx.eventScope.hasOrganizationList === true) return
+  const organizationId = 'organizationId' in ctx ? ctx.organizationId : undefined
+  if (typeof organizationId !== 'string' || organizationId.trim().length === 0) return
   const signInAttemptId = readStaffSignInAttemptId(eventId, payload)
-  if (signInAttemptId && (!organizationId || tenantId !== payload.tenantId || organizationId !== payload.organizationId)) return
+  if (signInAttemptId && (tenantId !== payload.tenantId || organizationId !== payload.organizationId)) return
 
   if (eventId.startsWith('webhooks.')) return
   if (eventId.startsWith('query_index.')) return
@@ -100,14 +103,18 @@ export default async function handler(
   const cacheTtlMs = getWebhookSubscriptionCacheTtlMs()
   const subscriptionCache = cacheTtlMs > 0 ? resolveWebhookSubscriptionCache(resolve) : null
   const cachedActiveWebhooks = subscriptionCache
-    ? await getCachedActiveWebhooks(subscriptionCache, tenantId, organizationId ?? null)
+    ? await getCachedActiveWebhooks(subscriptionCache, tenantId, organizationId)
     : null
 
   let matchingIds: string[] | null = null
 
   if (cachedActiveWebhooks) {
     matchingIds = cachedActiveWebhooks
-      .filter((entry) => matchAnyWebhookEventPattern(eventId, entry.subscribedEvents))
+      .filter((entry) =>
+        entry.tenantId === tenantId
+        && entry.organizationId === organizationId
+        && matchAnyWebhookEventPattern(eventId, entry.subscribedEvents),
+      )
       .map((entry) => entry.id)
 
     if (!matchingIds.length) return
@@ -122,26 +129,30 @@ export default async function handler(
       isActive: true,
       deletedAt: null,
       tenantId,
-      ...(organizationId ? { organizationId } : {}),
+      organizationId,
       ...(matchingIds ? { id: { $in: matchingIds } } : {}),
     },
     {},
-    { tenantId, organizationId: organizationId ?? null },
+    { tenantId, organizationId },
+  )
+
+  const scopedWebhooks = webhooks.filter((webhook) =>
+    webhook.tenantId === tenantId && webhook.organizationId === organizationId,
   )
 
   if (!matchingIds && subscriptionCache) {
-    const cacheable: CachedActiveWebhook[] = webhooks.map((webhook) => ({
+    const cacheable: CachedActiveWebhook[] = scopedWebhooks.map((webhook) => ({
       id: webhook.id,
       tenantId: webhook.tenantId,
-      organizationId: webhook.organizationId ?? null,
+      organizationId: webhook.organizationId,
       subscribedEvents: webhook.subscribedEvents,
     }))
-    await setCachedActiveWebhooks(subscriptionCache, tenantId, organizationId ?? null, cacheable, cacheTtlMs)
+    await setCachedActiveWebhooks(subscriptionCache, tenantId, organizationId, cacheable, cacheTtlMs)
   }
 
-  if (!webhooks.length) return
+  if (!scopedWebhooks.length) return
 
-  const matchingWebhooks = webhooks.filter((webhook) =>
+  const matchingWebhooks = scopedWebhooks.filter((webhook) =>
     matchAnyWebhookEventPattern(eventId, webhook.subscribedEvents),
   )
 
@@ -209,7 +220,7 @@ export default async function handler(
           deliveryId: createdDeliveryId,
           eventId,
           tenantId,
-          organizationId: organizationId ?? webhook.organizationId,
+          organizationId,
           err: error,
         })
         try {
@@ -248,7 +259,7 @@ export default async function handler(
               deliveryId: createdDeliveryId,
               eventId,
               tenantId,
-              organizationId: organizationId ?? webhook.organizationId,
+              organizationId,
               err: cleanupError,
             })
             try {
