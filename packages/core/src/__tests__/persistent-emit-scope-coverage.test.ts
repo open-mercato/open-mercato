@@ -11,6 +11,15 @@ const ALLOWED_ALL_TENANT_SITES = new Set([
   'packages/cli/src/lib/db/migration-reindex.ts',
 ])
 
+// Existing audited sites that spread a verified `{ tenantId, organizationId }` object variable.
+// New emitters must pass explicit `tenantId` + `organizationId` or `organizationEventScope(...)`.
+const VERIFIED_SCOPE_SPREAD_SITES = new Set([
+  'packages/core/src/modules/auth/api/logout.ts',
+  'packages/core/src/modules/customers/commands/deals.ts',
+  'packages/core/src/modules/integrations/lib/crud-form-outbox.ts',
+  'packages/core/src/modules/translations/subscribers/cleanup.ts',
+])
+
 function walkProductionSourceFiles(dir: string, out: string[] = []): string[] {
   if (!existsSync(dir)) return out
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -165,13 +174,15 @@ function findUnscopedPersistentEmitCalls(source: string, relPath: string): strin
     const optionsArg = args[args.length - 1] ?? ''
     if (!/persistent\s*:\s*true/.test(optionsArg)) continue
 
-    // Ignore CrudSideEffects helper calls (`emitCrudSideEffects({ ..., events: { ..., persistent: true } })`).
-    if (/\bevents\s*:\s*\{/.test(optionsArg) && /\bidentifiers\s*:/.test(optionsArg)) continue
+    // Ignore CrudSideEffects helper calls (`emitCrudSideEffects({ ..., identifiers: ..., events: ... })`).
+    if (args.length === 1 && /\bevents\s*:/.test(optionsArg) && /\bidentifiers\s*:/.test(optionsArg)) continue
 
     const hasScopeHelper = /\b(?:organizationEventScope|matchingOrganizationEventScope)\s*\(/.test(optionsArg)
     const hasExplicitTenant = /\btenantId\b/.test(optionsArg)
     const hasExplicitOrg = /\borganizationId\b/.test(optionsArg)
-    const hasVerifiedScopeSpread = /\.\.\.(?:scope|trustedScope)\b/.test(optionsArg)
+    const hasVerifiedScopeSpread =
+      VERIFIED_SCOPE_SPREAD_SITES.has(relPath) &&
+      /\.\.\.(?:scope|trustedScope)\b/.test(optionsArg)
     const isAllowedAllTenants =
       ALLOWED_ALL_TENANT_SITES.has(relPath) &&
       /\btenantId\s*:\s*null\b/.test(optionsArg) &&
@@ -190,6 +201,21 @@ function findUnscopedPersistentEmitCalls(source: string, relPath: string): strin
 }
 
 describe('persistent event emit trusted scope coverage (#5087)', () => {
+  it('flags missing or partial scope and accepts explicit or helper-scoped persistent emits', () => {
+    const sample = `
+      await emitFooEvent('foo.bar.created', { tenantId: 't', organizationId: 'o' }, { persistent: true })
+      await emitFooEvent('foo.bar.updated', { tenantId: 't' }, { persistent: true, tenantId: 't' })
+      await emitFooEvent('foo.bar.spread', {}, { persistent: true, ...scope })
+      await emitFooEvent('foo.bar.good', {}, { persistent: true, tenantId: 't', organizationId: null })
+      await emitFooEvent('foo.bar.helper', {}, { persistent: true, ...organizationEventScope(entity) })
+    `
+    const findings = findUnscopedPersistentEmitCalls(sample, 'packages/example/src/sample.ts')
+    expect(findings).toHaveLength(3)
+    expect(findings[0]).toContain(':2 (emitFooEvent)')
+    expect(findings[1]).toContain(':3 (emitFooEvent)')
+    expect(findings[2]).toContain(':4 (emitFooEvent)')
+  })
+
   it('requires every production persistent emit call to declare explicit tenantId and organizationId scope in emit options', () => {
     const files = [
       ...walkProductionSourceFiles(join(repoRoot, 'packages')),

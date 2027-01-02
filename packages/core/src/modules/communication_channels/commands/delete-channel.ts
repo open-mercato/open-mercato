@@ -430,8 +430,8 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
       },
       {
         persistent: true,
-        tenantId: input.scope.tenantId,
-        organizationId: channel.organizationId ?? input.scope.organizationId ?? null,
+        tenantId: channel.tenantId ?? input.scope.tenantId,
+        organizationId: channel.organizationId ?? null,
       },
     )
 
