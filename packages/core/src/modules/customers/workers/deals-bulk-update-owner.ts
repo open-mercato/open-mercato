@@ -30,19 +30,23 @@ export default async function handle(
       accessSubject: readAccessSubject(job.payload),
     })
   } catch (error) {
-    const progressService = container.resolve('progressService') as ProgressService
-    await progressService.failJob(
-      job.payload.progressJobId,
-      {
-        errorMessage:
-          error instanceof Error ? error.message : 'Bulk deal owner update failed',
-      },
-      {
-        tenantId: job.payload.scope.tenantId,
-        organizationId: job.payload.scope.organizationId,
-        userId: job.payload.scope.userId,
-      },
-    )
+    const tenantId = typeof job.payload.scope?.tenantId === 'string' ? job.payload.scope.tenantId.trim() : ''
+    const organizationId = typeof job.payload.scope?.organizationId === 'string' ? job.payload.scope.organizationId.trim() : ''
+    if (tenantId && organizationId) {
+      const progressService = container.resolve('progressService') as ProgressService
+      await progressService.failJob(
+        job.payload.progressJobId,
+        {
+          errorMessage:
+            error instanceof Error ? error.message : 'Bulk deal owner update failed',
+        },
+        {
+          tenantId,
+          organizationId,
+          userId: job.payload.scope.userId,
+        },
+      )
+    }
     throw error
   }
 }

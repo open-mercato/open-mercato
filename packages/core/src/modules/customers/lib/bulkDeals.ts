@@ -1,7 +1,9 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager as CoreEntityManager } from '@mikro-orm/core'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
@@ -113,36 +115,133 @@ const BULK_CACHE_ALIASES = ['customers.deals']
 
 export const BULK_DEALS_ACCESS_DENIED_MESSAGE = 'access_denied'
 
+const API_KEY_SUBJECT_PREFIX = 'api_key:'
+const BULK_DEALS_REQUIRED_FEATURES = ['customers.deals.manage']
+
+type NormalizedBulkDealsScope = {
+  organizationId: string
+  tenantId: string
+  userId: string | null
+}
+
+type BulkDealsRbacService = {
+  userHasAllFeatures?: (
+    userId: string,
+    required: string[],
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<boolean>
+}
+
+function normalizeBulkDealsScope(scope: CustomersDealsBulkScope): NormalizedBulkDealsScope {
+  const organizationId = typeof scope.organizationId === 'string' ? scope.organizationId.trim() : ''
+  const tenantId = typeof scope.tenantId === 'string' ? scope.tenantId.trim() : ''
+  const rawUserId = typeof scope.userId === 'string' ? scope.userId.trim() : ''
+  return {
+    organizationId,
+    tenantId,
+    userId: rawUserId.length > 0 ? rawUserId : null,
+  }
+}
+
+function parseBulkDealsAuthContext(scope: NormalizedBulkDealsScope): Exclude<AuthContext, null> | null {
+  if (!scope.tenantId || !scope.organizationId || !scope.userId) return null
+  if (scope.userId.startsWith(API_KEY_SUBJECT_PREFIX)) {
+    const keyId = scope.userId.slice(API_KEY_SUBJECT_PREFIX.length)
+    if (!keyId || keyId.includes(':') || /\s/.test(keyId)) return null
+    return {
+      sub: `${API_KEY_SUBJECT_PREFIX}${keyId}`,
+      tenantId: scope.tenantId,
+      orgId: scope.organizationId,
+      isSuperAdmin: false,
+      isApiKey: true,
+      keyId,
+    }
+  }
+  return {
+    sub: scope.userId,
+    tenantId: scope.tenantId,
+    orgId: scope.organizationId,
+    isSuperAdmin: false,
+  }
+}
+
+function buildBulkDealsAuthContext(scope: NormalizedBulkDealsScope): Exclude<AuthContext, null> {
+  if (!scope.tenantId || !scope.organizationId || !scope.userId) {
+    throw new Error('[internal] Customers bulk deal update requires tenant, organization and user scope')
+  }
+  const auth = parseBulkDealsAuthContext(scope)
+  if (!auth) {
+    throw new Error('[internal] Customers bulk deal update received invalid API key subject')
+  }
+  return auth
+}
+
+function resolveOptionalRbacService(container: AwilixContainer): BulkDealsRbacService | null {
+  const maybeHasRegistration = (container as Partial<AwilixContainer>).hasRegistration
+  if (typeof maybeHasRegistration === 'function') {
+    if (!maybeHasRegistration.call(container, 'rbacService')) return null
+    return (container.resolve('rbacService') as BulkDealsRbacService | undefined) ?? null
+  }
+  // Minimal unit-test containers omit `hasRegistration` and may throw when a service is unmocked.
+  try {
+    return (container.resolve('rbacService') as BulkDealsRbacService | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
+async function verifyBulkDealsAuthorization(
+  container: AwilixContainer,
+  auth: Exclude<AuthContext, null>,
+): Promise<void> {
+  const rbac = resolveOptionalRbacService(container)
+  if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return
+  const allowed = await rbac.userHasAllFeatures(auth.sub, BULK_DEALS_REQUIRED_FEATURES, {
+    tenantId: auth.tenantId,
+    organizationId: auth.orgId,
+  })
+  if (!allowed) {
+    throw forbidden('Access denied')
+  }
+}
+
 export function resolveBulkDealsAccessSubject(
   scope: CustomersDealsBulkScope,
   carried?: AccessSubject | null,
 ): AccessSubject {
   if (carried) return carried
-  const principal = scope.userId
+  const normalized = normalizeBulkDealsScope(scope)
+  const auth = parseBulkDealsAuthContext(normalized)
+  const principal = auth
     ? buildAccessSubject({
-      auth: { sub: scope.userId, tenantId: scope.tenantId, orgId: scope.organizationId },
-      requiredFeatures: ['customers.deals.manage'],
-      effectiveOrganizationId: scope.organizationId,
+      auth,
+      requiredFeatures: BULK_DEALS_REQUIRED_FEATURES,
+      effectiveOrganizationId: normalized.organizationId,
     })
     : null
-  return principal ?? systemAccessSubject(scope.tenantId, 'customers-deals-bulk-update')
+  return principal ?? systemAccessSubject(normalized.tenantId || scope.tenantId, 'customers-deals-bulk-update')
 }
 
 function buildCommandContext(
-  scope: CustomersDealsBulkScope,
+  scope: NormalizedBulkDealsScope,
   container: AwilixContainer,
-): CommandRuntimeContext {
+): { commandContext: CommandRuntimeContext; auth: Exclude<AuthContext, null> } {
+  const auth = buildBulkDealsAuthContext(scope)
   return {
-    container,
-    auth: null,
-    organizationScope: {
-      selectedId: scope.organizationId,
-      filterIds: [scope.organizationId],
-      allowedIds: [scope.organizationId],
+    auth,
+    commandContext: {
+      container,
+      auth,
       tenantId: scope.tenantId,
+      organizationScope: {
+        selectedId: scope.organizationId,
+        filterIds: [scope.organizationId],
+        allowedIds: [scope.organizationId],
+        tenantId: scope.tenantId,
+      },
+      selectedOrganizationId: scope.organizationId,
+      organizationIds: [scope.organizationId],
     },
-    selectedOrganizationId: scope.organizationId,
-    organizationIds: [scope.organizationId],
   }
 }
 
@@ -150,13 +249,14 @@ async function runBulkDealUpdate(params: {
   container: AwilixContainer
   progressJobId: string
   ids: string[]
-  scope: CustomersDealsBulkScope
+  scope: NormalizedBulkDealsScope
+  commandContext: CommandRuntimeContext
   accessSubject?: AccessSubject | null
   cacheSource: string
   buildBody: (id: string) => Record<string, unknown>
   logTag: string
 }): Promise<CustomersDealsBulkSummary> {
-  const { container, progressJobId, ids, scope, cacheSource, buildBody, logTag } = params
+  const { container, progressJobId, ids, scope, commandContext, cacheSource, buildBody, logTag } = params
   const commandBus = container.resolve('commandBus') as CommandBus
   const progressService = container.resolve('progressService') as ProgressService
   const progressContext: ProgressServiceContext = {
@@ -172,7 +272,6 @@ async function runBulkDealUpdate(params: {
     progressContext,
   )
 
-  const commandContext = buildCommandContext(scope, container)
   const updatedIds = new Set<string>()
   const failedItems: CustomersDealsBulkFailedItem[] = []
   let affectedCount = 0
@@ -247,16 +346,20 @@ export async function bulkUpdateDealStageWithProgress(params: {
   scope: CustomersDealsBulkScope
   accessSubject?: AccessSubject | null
 }): Promise<CustomersDealsBulkSummary> {
+  const scope = normalizeBulkDealsScope(params.scope)
+  const { commandContext, auth } = buildCommandContext(scope, params.container)
+  await verifyBulkDealsAuthorization(params.container, auth)
   // Pre-flight check: verify the target stage exists in the caller's tenant scope before
   // doing N per-deal command calls. An invalid stage would otherwise produce N identical
   // failures in `runBulkDealUpdate` and a noisy `failedItems` list.
   const em = params.container.resolve('em') as CoreEntityManager
-  await verifyPipelineStageExists(em, params.pipelineStageId, params.scope)
+  await verifyPipelineStageExists(em, params.pipelineStageId, scope)
   return runBulkDealUpdate({
     container: params.container,
     progressJobId: params.progressJobId,
     ids: params.ids,
-    scope: params.scope,
+    scope,
+    commandContext,
     accessSubject: params.accessSubject,
     cacheSource: 'bulk-update-stage:customers.deals',
     logTag: 'customers.deals.bulk-update-stage',
@@ -272,11 +375,15 @@ export async function bulkUpdateDealOwnerWithProgress(params: {
   scope: CustomersDealsBulkScope
   accessSubject?: AccessSubject | null
 }): Promise<CustomersDealsBulkSummary> {
+  const scope = normalizeBulkDealsScope(params.scope)
+  const { commandContext, auth } = buildCommandContext(scope, params.container)
+  await verifyBulkDealsAuthorization(params.container, auth)
   return runBulkDealUpdate({
     container: params.container,
     progressJobId: params.progressJobId,
     ids: params.ids,
-    scope: params.scope,
+    scope,
+    commandContext,
     accessSubject: params.accessSubject,
     cacheSource: 'bulk-update-owner:customers.deals',
     logTag: 'customers.deals.bulk-update-owner',

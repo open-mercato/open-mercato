@@ -65,6 +65,17 @@ describe('bulk deal access subject', () => {
       requiredFeatures: ['customers.deals.manage'],
       effectiveOrganizationId: 'org-1',
     })
+    expect(resolveBulkDealsAccessSubject({
+      ...scope,
+      userId: 'api_key:11111111-1111-4111-8111-111111111111',
+    })).toEqual({
+      kind: 'principal',
+      userId: 'api_key:11111111-1111-4111-8111-111111111111',
+      tenantId: 'tenant-1',
+      apiKeyId: '11111111-1111-4111-8111-111111111111',
+      requiredFeatures: ['customers.deals.manage'],
+      effectiveOrganizationId: 'org-1',
+    })
     expect(resolveBulkDealsAccessSubject({ ...scope, userId: null })).toEqual(
       systemAccessSubject('tenant-1', 'customers-deals-bulk-update'),
     )

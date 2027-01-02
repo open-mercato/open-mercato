@@ -13,8 +13,10 @@ const progressJobId = '66666666-6666-4666-8666-666666666666'
 
 const createJobMock = jest.fn()
 const enqueueMock = jest.fn()
+const failJobMock = jest.fn()
 const validateCrudMutationGuardMock = jest.fn()
 const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const getGrantedFeaturesMock = jest.fn()
 
 const container = {
   resolve: jest.fn((name: string) => {
@@ -25,18 +27,23 @@ const container = {
       }
     }
     if (name === 'progressService') {
-      return { createJob: createJobMock }
+      return { createJob: createJobMock, failJob: failJobMock }
+    }
+    if (name === 'rbacService') {
+      return { getGrantedFeatures: getGrantedFeaturesMock }
     }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
 
+const getAuthFromRequestMock = jest.fn(async () => ({
+  sub: userId,
+  tenantId,
+  orgId: organizationId,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: jest.fn(async () => ({
-    sub: userId,
-    tenantId,
-    orgId: organizationId,
-  })),
+  getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -67,8 +74,15 @@ import { POST } from '../route'
 describe('customers deals bulk-update-stage route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    getAuthFromRequestMock.mockResolvedValue({
+      sub: userId,
+      tenantId,
+      orgId: organizationId,
+    })
+    getGrantedFeaturesMock.mockResolvedValue(['customers.deals.manage'])
     createJobMock.mockResolvedValue({ id: progressJobId })
     enqueueMock.mockResolvedValue(undefined)
+    failJobMock.mockResolvedValue(undefined)
     validateCrudMutationGuardMock.mockResolvedValue({
       ok: true,
       shouldRunAfterSuccess: true,
@@ -78,6 +92,118 @@ describe('customers deals bulk-update-stage route', () => {
   })
 
   afterEach(() => registerMutationGuards([]))
+
+  it('enqueues the stage selected by a registered update guard', async () => {
+    const rewrittenStageId = '99999999-9999-4999-8999-999999999999'
+    const validate = jest.fn(async () => ({ ok: true, modifiedPayload: { pipelineStageId: rewrittenStageId } }))
+    registerMutationGuards([{ moduleId: 'test', guards: [{
+      id: 'test.deal-stage-rewrite-target',
+      targetEntity: 'customers.deal',
+      operations: ['update'],
+      validate,
+    }] }])
+
+    const response = await POST(
+      new Request('http://localhost/api/customers/deals/bulk-update-stage', {
+        method: 'POST',
+        body: JSON.stringify({ ids: [dealId], pipelineStageId: stageId }),
+      }),
+    )
+
+    expect(response.status).toBe(202)
+    expect(validate).toHaveBeenCalledWith(expect.objectContaining({ operation: 'update', resourceId: dealId }))
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ pipelineStageId: rewrittenStageId }))
+  })
+
+  it('runs registered guard afterSuccess hooks after enqueue and skips them on enqueue failure', async () => {
+    const afterSuccess = jest.fn().mockResolvedValue(undefined)
+    registerMutationGuards([{ moduleId: 'test', guards: [{
+      id: 'test.deal-stage-after',
+      targetEntity: 'customers.deal',
+      operations: ['update'],
+      features: ['customers.deals.manage'],
+      validate: async () => ({
+        ok: true,
+        shouldRunAfterSuccess: true,
+        metadata: { source: 'registry-stage' },
+      }),
+      afterSuccess,
+    }] }])
+
+    const okResponse = await POST(
+      new Request('http://localhost/api/customers/deals/bulk-update-stage', {
+        method: 'POST',
+        body: JSON.stringify({ ids: [dealId], pipelineStageId: stageId }),
+      }),
+    )
+
+    expect(okResponse.status).toBe(202)
+    expect(getGrantedFeaturesMock).toHaveBeenCalledWith(userId, { tenantId, organizationId })
+    expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId,
+      organizationId,
+      userId,
+      resourceKind: 'customers.deal',
+      resourceId: dealId,
+      operation: 'update',
+      metadata: { source: 'registry-stage' },
+    }))
+
+    afterSuccess.mockClear()
+    enqueueMock.mockRejectedValueOnce(new Error('queue offline'))
+
+    const failResponse = await POST(
+      new Request('http://localhost/api/customers/deals/bulk-update-stage', {
+        method: 'POST',
+        body: JSON.stringify({ ids: [dealId], pipelineStageId: stageId }),
+      }),
+    )
+
+    expect(failResponse.status).toBe(500)
+    expect(failJobMock).toHaveBeenCalled()
+    expect(afterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('skips feature-gated registered guards when RBAC does not grant the required feature', async () => {
+    const validate = jest.fn(async () => ({ ok: false, status: 403, body: { error: 'should_not_run' } }))
+    getGrantedFeaturesMock.mockResolvedValueOnce(['customers.deals.view'])
+    registerMutationGuards([{ moduleId: 'test', guards: [{
+      id: 'test.deal-stage-feature-gated',
+      targetEntity: 'customers.deal',
+      operations: ['update'],
+      features: ['customers.deals.manage'],
+      validate,
+    }] }])
+
+    const response = await POST(
+      new Request('http://localhost/api/customers/deals/bulk-update-stage', {
+        method: 'POST',
+        body: JSON.stringify({ ids: [dealId], pipelineStageId: stageId }),
+      }),
+    )
+
+    expect(response.status).toBe(202)
+    expect(validate).not.toHaveBeenCalled()
+  })
+
+  it('returns 401 when auth.sub is blank', async () => {
+    getAuthFromRequestMock.mockResolvedValueOnce({
+      sub: '   ',
+      tenantId,
+      orgId: organizationId,
+    })
+
+    const response = await POST(
+      new Request('http://localhost/api/customers/deals/bulk-update-stage', {
+        method: 'POST',
+        body: JSON.stringify({ ids: [dealId], pipelineStageId: stageId }),
+      }),
+    )
+
+    expect(response.status).toBe(401)
+    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
 
   it('stops before starting a job when a registered update guard denies the operation', async () => {
     registerMutationGuards([{ moduleId: 'test', guards: [{

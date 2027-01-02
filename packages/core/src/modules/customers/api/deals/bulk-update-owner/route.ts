@@ -36,7 +36,8 @@ export const openApi = {
 
 async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promise<NextResponse> {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  const actorSub = typeof auth?.sub === 'string' ? auth.sub.trim() : ''
+  if (!auth?.tenantId || !auth.orgId || !actorSub) {
     return NextResponse.json(
       responseSchema.parse({
         ok: false,
@@ -96,7 +97,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     runRouteMutationGuards({
       container,
       req,
-      auth: { tenantId, organizationId, userId: auth.sub },
+      auth: { tenantId, organizationId, userId: actorSub },
       input: {
         resourceKind: 'customers.deal',
         resourceId: currentPayload.ids.join(','),
@@ -180,7 +181,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
       {
         tenantId: auth.tenantId,
         organizationId,
-        userId: auth.sub,
+        userId: actorSub,
       },
     )
   } catch (createError) {
@@ -199,7 +200,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
       scope: {
         organizationId,
         tenantId: auth.tenantId,
-        userId: auth.sub,
+        userId: actorSub,
       },
     }, resolveRouteAccessSubject({
       request: req,
@@ -223,7 +224,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         {
           tenantId: auth.tenantId,
           organizationId,
-          userId: auth.sub,
+          userId: actorSub,
         },
       )
       .catch((failErr) => {
