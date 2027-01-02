@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-const mockGetCustomerAuth = jest.fn()
+const mockResolveCustomerAuthDetailed = jest.fn()
 const mockFindByToken = jest.fn()
 const mockRevokeSession = jest.fn()
 const mockCreateRequestContainer = jest.fn()
@@ -22,7 +22,7 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
   const actual = jest.requireActual('@open-mercato/core/modules/customer_accounts/lib/customerAuth')
   return {
     ...actual,
-    getCustomerAuthFromRequest: jest.fn((req: Request) => mockGetCustomerAuth(req)),
+    resolveCustomerAuthFromRequestDetailed: jest.fn((req: Request) => mockResolveCustomerAuthDetailed(req)),
   }
 })
 
@@ -46,10 +46,32 @@ function makeRequest(headers: Record<string, string>) {
   })
 }
 
+function readSetCookieHeaders(res: Response): string[] {
+  const headers = res.headers as Headers & { getSetCookie?: () => string[] }
+  if (typeof headers.getSetCookie === 'function') {
+    return headers.getSetCookie()
+  }
+  const combined = res.headers.get('set-cookie')
+  return combined ? [combined] : []
+}
+
 function expectClearedPortalCookies(res: Response) {
-  const setCookie = res.headers.get('set-cookie') || ''
-  expect(setCookie).toContain('customer_auth_token=')
-  expect(setCookie).toContain('customer_session_token=')
+  const cookies = readSetCookieHeaders(res)
+  const authCookie = cookies.find((header) => header.startsWith('customer_auth_token='))
+  const sessionCookie = cookies.find((header) => header.startsWith('customer_session_token='))
+  expect(authCookie).toBeDefined()
+  expect(sessionCookie).toBeDefined()
+  expect(authCookie).toMatch(/^customer_auth_token=;/)
+  expect(sessionCookie).toMatch(/^customer_session_token=;/)
+  expect(authCookie?.toLowerCase()).toContain('max-age=0')
+  expect(sessionCookie?.toLowerCase()).toContain('max-age=0')
+}
+
+function authenticated(sid: string) {
+  return {
+    auth: { sub: userId, sid, tenantId, orgId },
+    status: 'authenticated' as const,
+  }
 }
 
 describe('portal /api/customer_accounts/portal/logout — session revocation', () => {
@@ -58,7 +80,7 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
   beforeEach(() => {
     jest.clearAllMocks()
     mockCreateRequestContainer.mockResolvedValue(mockContainer)
-    mockGetCustomerAuth.mockResolvedValue(null)
+    mockResolveCustomerAuthDetailed.mockResolvedValue({ auth: null, status: 'unauthenticated' })
     mockFindByToken.mockResolvedValue(null)
     mockRevokeSession.mockResolvedValue(undefined)
     unregisterReporter = registerTelemetryErrorReporter(mockReportError)
@@ -70,7 +92,7 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
   })
 
   it('AC-1: logout with only a bearer JWT revokes the session named by the JWT', async () => {
-    mockGetCustomerAuth.mockResolvedValue({ sub: userId, sid: jwtSessionId, tenantId, orgId })
+    mockResolveCustomerAuthDetailed.mockResolvedValue(authenticated(jwtSessionId))
 
     const res = await POST(makeRequest({ authorization: 'Bearer some.customer.jwt' }))
 
@@ -80,7 +102,7 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
   })
 
   it('AC-1: logout with only the customer_auth_token cookie revokes the session named by the JWT', async () => {
-    mockGetCustomerAuth.mockResolvedValue({ sub: userId, sid: jwtSessionId, tenantId, orgId })
+    mockResolveCustomerAuthDetailed.mockResolvedValue(authenticated(jwtSessionId))
 
     const res = await POST(makeRequest({ cookie: 'customer_auth_token=some.customer.jwt' }))
 
@@ -110,7 +132,7 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
 
   it('revokes both sessions when the session cookie and JWT point to different sessions', async () => {
     mockFindByToken.mockResolvedValue({ id: cookieSessionId })
-    mockGetCustomerAuth.mockResolvedValue({ sub: userId, sid: jwtSessionId, tenantId, orgId })
+    mockResolveCustomerAuthDetailed.mockResolvedValue(authenticated(jwtSessionId))
 
     const res = await POST(
       makeRequest({
@@ -129,7 +151,7 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
 
   it('does not revoke twice when the session cookie and JWT point to the same session', async () => {
     mockFindByToken.mockResolvedValue({ id: cookieSessionId })
-    mockGetCustomerAuth.mockResolvedValue({ sub: userId, sid: cookieSessionId, tenantId, orgId })
+    mockResolveCustomerAuthDetailed.mockResolvedValue(authenticated(cookieSessionId))
 
     const res = await POST(
       makeRequest({
@@ -147,7 +169,7 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
   it('still revokes the JWT session when cookie-path findByToken throws', async () => {
     const cookieFailure = new Error('transient lookup error')
     mockFindByToken.mockRejectedValue(cookieFailure)
-    mockGetCustomerAuth.mockResolvedValue({ sub: userId, sid: jwtSessionId, tenantId, orgId })
+    mockResolveCustomerAuthDetailed.mockResolvedValue(authenticated(jwtSessionId))
 
     const res = await POST(
       makeRequest({
@@ -173,7 +195,7 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
     mockRevokeSession
       .mockRejectedValueOnce(revokeFailure)
       .mockResolvedValueOnce(undefined)
-    mockGetCustomerAuth.mockResolvedValue({ sub: userId, sid: jwtSessionId, tenantId, orgId })
+    mockResolveCustomerAuthDetailed.mockResolvedValue(authenticated(jwtSessionId))
 
     const res = await POST(
       makeRequest({
@@ -199,7 +221,7 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
     mockRevokeSession
       .mockRejectedValueOnce(revokeFailure)
       .mockResolvedValueOnce(undefined)
-    mockGetCustomerAuth.mockResolvedValue({ sub: userId, sid: cookieSessionId, tenantId, orgId })
+    mockResolveCustomerAuthDetailed.mockResolvedValue(authenticated(cookieSessionId))
 
     const res = await POST(
       makeRequest({
@@ -225,7 +247,7 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
     mockReportError.mockImplementationOnce(() => {
       throw new Error('telemetry sink failure')
     })
-    mockGetCustomerAuth.mockResolvedValue({ sub: userId, sid: jwtSessionId, tenantId, orgId })
+    mockResolveCustomerAuthDetailed.mockResolvedValue(authenticated(jwtSessionId))
 
     const res = await POST(
       makeRequest({
@@ -240,10 +262,35 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
     expectClearedPortalCookies(res)
   })
 
-  it('still clears cookies and reports telemetry when JWT-path auth or revoke throws', async () => {
-    const jwtFailure = new Error('jwt auth failure')
+  it('still clears cookies and reports telemetry when JWT-path revokeSession throws', async () => {
+    const jwtRevokeFailure = new Error('jwt revoke failure')
     mockFindByToken.mockResolvedValue({ id: cookieSessionId })
-    mockGetCustomerAuth.mockRejectedValue(jwtFailure)
+    mockResolveCustomerAuthDetailed.mockResolvedValue(authenticated(jwtSessionId))
+    mockRevokeSession
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(jwtRevokeFailure)
+
+    const res = await POST(
+      makeRequest({
+        cookie: 'customer_session_token=raw-session-token',
+        authorization: 'Bearer some.customer.jwt',
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(mockRevokeSession).toHaveBeenCalledTimes(2)
+    expect(mockRevokeSession).toHaveBeenNthCalledWith(1, cookieSessionId)
+    expect(mockRevokeSession).toHaveBeenNthCalledWith(2, jwtSessionId)
+    expect(mockReportError).toHaveBeenCalledWith(jwtRevokeFailure, {
+      module: 'customer_accounts',
+      code: 'customer_accounts.portal_logout_jwt_revoke_failed',
+    })
+    expectClearedPortalCookies(res)
+  })
+
+  it('still clears cookies and reports telemetry when JWT auth resolution returns error status', async () => {
+    mockFindByToken.mockResolvedValue({ id: cookieSessionId })
+    mockResolveCustomerAuthDetailed.mockResolvedValue({ auth: null, status: 'error' })
 
     const res = await POST(
       makeRequest({
@@ -255,7 +302,7 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
     expect(res.status).toBe(200)
     expect(mockRevokeSession).toHaveBeenCalledTimes(1)
     expect(mockRevokeSession).toHaveBeenCalledWith(cookieSessionId)
-    expect(mockReportError).toHaveBeenCalledWith(jwtFailure, {
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), {
       module: 'customer_accounts',
       code: 'customer_accounts.portal_logout_jwt_revoke_failed',
     })

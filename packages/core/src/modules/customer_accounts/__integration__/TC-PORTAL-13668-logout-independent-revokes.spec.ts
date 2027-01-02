@@ -65,8 +65,8 @@ test.describe('TC-PORTAL-13668: portal logout independent cookie and JWT session
       expect((await readJsonSafe<OkResponse>(logoutRes))?.ok).toBe(true)
 
       const setCookie = logoutRes.headers()['set-cookie'] ?? ''
-      expect(setCookie).toContain('customer_auth_token=')
-      expect(setCookie).toContain('customer_session_token=')
+      expect(setCookie).toMatch(/customer_auth_token=;[^\n]*Max-Age=0/i)
+      expect(setCookie).toMatch(/customer_session_token=;[^\n]*Max-Age=0/i)
 
       const profileA = await request.get('/api/customer_accounts/portal/profile', {
         headers: portalCookieHeaders(sessionA),
@@ -143,6 +143,7 @@ test.describe('TC-PORTAL-13668: portal logout independent cookie and JWT session
       const detailAfterRes = await apiRequest(request, 'GET', `/api/customer_accounts/admin/users/${user.id}`, {
         token: adminToken,
       })
+      expect(detailAfterRes.status()).toBe(200)
       const detailAfter = await readJsonSafe<AdminUserDetail>(detailAfterRes)
       expect(detailAfter?.sessions ?? [], 'zero active sessions remain').toHaveLength(0)
     } finally {
@@ -197,6 +198,13 @@ test.describe('TC-PORTAL-13668: portal logout independent cookie and JWT session
         headers: { Authorization: `Bearer ${sessionDup.authToken}` },
       })
       expect(profileDupAfter.status(), 'JWT session is revoked even when session cookie is duplicated').toBe(401)
+
+      const detailAfterRes = await apiRequest(request, 'GET', `/api/customer_accounts/admin/users/${user.id}`, {
+        token: adminToken,
+      })
+      expect(detailAfterRes.status()).toBe(200)
+      const detailAfter = await readJsonSafe<AdminUserDetail>(detailAfterRes)
+      expect(detailAfter?.sessions ?? [], 'zero active sessions remain after unknown/duplicated cookie logouts').toHaveLength(0)
     } finally {
       await deleteCustomerUserFixture(request, adminToken, userId)
     }
