@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -17,13 +17,18 @@ import {
   type CustomSendResponse,
 } from '../../data/validators'
 import type { PushNotificationService } from '../../lib/send-custom-push'
+import {
+  buildCrudErrorResponse,
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+} from '../../lib/authorizedOrgScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const logger = createLogger('push_notifications')
 
 const RESOURCE_KIND = 'push_notifications.push_notification_delivery'
 
-const errorResponseSchema = z.object({ error: z.string() })
+const errorResponseSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['push_notifications.send_custom'] },
@@ -34,16 +39,23 @@ export async function POST(req: Request) {
   try {
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(req)
-    if (!auth || !auth.tenantId || !auth.sub) {
+    if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
       return NextResponse.json(
         { error: translate('push_notifications.errors.unauthorized', 'Unauthorized') },
         { status: 401 },
       )
     }
 
-    const body = customSendSchema.parse(await readJsonSafe(req, {}))
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      translate,
+    })
+
+    const body = customSendSchema.parse(await readJsonSafe(req, {}))
 
     // Custom write route → wire the mutation-guard registry (AGENTS → API Routes). The send creates
     // append-only delivery rows; map it to a `create` on the delivery resource keyed by recipient.
@@ -51,9 +63,10 @@ export async function POST(req: Request) {
       container,
       req,
       auth: {
-        tenantId: auth.tenantId,
-        organizationId,
-        userId: auth.sub,
+        tenantId: resolved.tenantId,
+        organizationId: resolved.organizationId,
+        organizationScope: resolved.organizationScope,
+        userId: resolved.scopedAuth.sub,
       },
       input: {
         resourceKind: RESOURCE_KIND,
@@ -69,9 +82,9 @@ export async function POST(req: Request) {
     const service = container.resolve('pushNotificationService') as PushNotificationService
     const result = await service.sendCustomPush({
       resolve: (<T = unknown,>(name: string): T => container.resolve(name) as T),
-      tenantId: auth.tenantId,
+      tenantId: resolved.tenantId,
       userId: body.recipientUserId,
-      organizationId,
+      organizationId: resolved.organizationId,
       deviceId: body.deviceId,
       title: body.title,
       body: body.body ?? null,
@@ -103,7 +116,7 @@ export async function POST(req: Request) {
     }
     return NextResponse.json(responseBody, { status: enqueued === 0 ? 200 : 201 })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     if (err instanceof z.ZodError) {
       return NextResponse.json(
         { error: translate('push_notifications.errors.invalid_payload', 'Invalid request'), details: err.flatten() },
@@ -136,11 +149,19 @@ export const openApi = {
         content: { 'application/json': { schema: customSendResponseSchema } },
       },
       400: {
-        description: 'Invalid request',
+        description: 'Invalid request or organization scope required',
         content: { 'application/json': { schema: errorResponseSchema } },
       },
       401: {
         description: 'Unauthorized',
+        content: { 'application/json': { schema: errorResponseSchema } },
+      },
+      403: {
+        description: 'Forbidden',
+        content: { 'application/json': { schema: errorResponseSchema } },
+      },
+      422: {
+        description: 'Selected organization is no longer available',
         content: { 'application/json': { schema: errorResponseSchema } },
       },
     },
