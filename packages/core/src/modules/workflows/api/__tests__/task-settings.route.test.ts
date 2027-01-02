@@ -34,16 +34,44 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn(),
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
+}))
+
+jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/crud/route-mutation-guard') as Record<string, unknown>
+  return {
+    ...actual,
+    runRouteMutationGuards: jest.fn(async () => ({
+      ok: true,
+      runAfterSuccess: async () => undefined,
+    })),
+  }
+})
+
 const { createRequestContainer } = jest.requireMock(
   '@open-mercato/shared/lib/di/container',
 ) as { createRequestContainer: jest.Mock }
 const { getAuthFromRequest } = jest.requireMock('@open-mercato/shared/lib/auth/server') as {
   getAuthFromRequest: jest.Mock
 }
+const {
+  resolveOrganizationScopeForRequest,
+  isSelectionRejectedByFeatureScope,
+} = jest.requireMock('@open-mercato/core/modules/directory/utils/organizationScope') as {
+  resolveOrganizationScopeForRequest: jest.Mock
+  isSelectionRejectedByFeatureScope: jest.Mock
+}
+const { runRouteMutationGuards } = jest.requireMock('@open-mercato/shared/lib/crud/route-mutation-guard') as {
+  runRouteMutationGuards: jest.Mock
+}
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
 const OTHER_TENANT_ID = '11111111-2222-4333-8444-eeeeeeeeeeee'
 const ORG_ID = '11111111-2222-4333-8444-bbbbbbbbbbbb'
+const ORG_B_ID = '11111111-2222-4333-8444-dddddddddddd'
+const ORG_C_ID = '11111111-2222-4333-8444-ffffffffffff'
 const USER_ID = '11111111-2222-4333-8444-cccccccccccc'
 
 let moduleConfigService: { getValue: jest.Mock; setValue: jest.Mock }
@@ -76,6 +104,17 @@ beforeEach(() => {
   }
   useContainer()
   getAuthFromRequest.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID })
+  resolveOrganizationScopeForRequest.mockImplementation(async ({ auth }: { auth?: { tenantId?: string | null } }) => ({
+    selectedId: ORG_ID,
+    filterIds: [ORG_ID],
+    allowedIds: [ORG_ID],
+    tenantId: auth?.tenantId ?? null,
+  }))
+  isSelectionRejectedByFeatureScope.mockReturnValue(false)
+  runRouteMutationGuards.mockResolvedValue({
+    ok: true,
+    runAfterSuccess: async () => undefined,
+  })
 })
 
 describe('GET /api/workflows/task-settings', () => {
@@ -155,13 +194,12 @@ describe('GET /api/workflows/task-settings', () => {
     await expect(response.json()).resolves.toEqual({ taskPermissionsBusinessContext: true })
   })
 
-  test('an unresolvable container reports true', async () => {
+  test('an unresolvable container fails closed with 503 rather than bypassing organization scope', async () => {
     createRequestContainer.mockRejectedValue(new Error('[internal] no container'))
     const response = await getTaskSettings(
       new Request('http://localhost/api/workflows/task-settings'),
     )
-    expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({ taskPermissionsBusinessContext: true })
+    expect(response.status).toBe(503)
   })
 })
 
@@ -238,6 +276,220 @@ describe('PUT /api/workflows/task-settings', () => {
     createRequestContainer.mockRejectedValue(new Error('[internal] no container'))
     const response = await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))
     expect(response.status).toBe(503)
+  })
+})
+
+describe('organization scope enforcement on /api/workflows/task-settings', () => {
+  test('fails closed with 403 on missing or mismatched resolved tenantId for GET and PUT', async () => {
+    for (const badTenantId of [null, OTHER_TENANT_ID]) {
+      resolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        selectedId: ORG_ID,
+        filterIds: [ORG_ID],
+        allowedIds: [ORG_ID],
+        tenantId: badTenantId,
+      })
+      const getRes = await getTaskSettings(new Request('http://localhost/api/workflows/task-settings'))
+      expect(getRes.status).toBe(403)
+      expect(getRes.headers.get('set-cookie')).toBeNull()
+
+      resolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        selectedId: ORG_ID,
+        filterIds: [ORG_ID],
+        allowedIds: [ORG_ID],
+        tenantId: badTenantId,
+      })
+      const putRes = await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))
+      expect(putRes.status).toBe(403)
+      expect(putRes.headers.get('set-cookie')).toBeNull()
+    }
+    expect(moduleConfigService.getValue).not.toHaveBeenCalled()
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
+  test('fails closed with 403 on explicitly empty allowedIds or filterIds without expiring cookie', async () => {
+    const emptyScopes = [
+      { selectedId: null, filterIds: [ORG_ID], allowedIds: [], tenantId: TENANT_ID },
+      { selectedId: null, filterIds: [], allowedIds: [ORG_ID], tenantId: TENANT_ID },
+      { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID },
+    ]
+    for (const scope of emptyScopes) {
+      resolveOrganizationScopeForRequest.mockResolvedValueOnce(scope)
+      const getRes = await getTaskSettings(new Request('http://localhost/api/workflows/task-settings'))
+      expect(getRes.status).toBe(403)
+      expect(getRes.headers.get('set-cookie')).toBeNull()
+
+      resolveOrganizationScopeForRequest.mockResolvedValueOnce(scope)
+      const putRes = await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))
+      expect(putRes.status).toBe(403)
+      expect(putRes.headers.get('set-cookie')).toBeNull()
+    }
+    expect(moduleConfigService.getValue).not.toHaveBeenCalled()
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
+  test('fails closed with 403 on feature-scope-rejected selection without expiring om_selected_org', async () => {
+    const rejectedScope = {
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+      selectionRejected: true,
+    }
+    isSelectionRejectedByFeatureScope.mockReturnValue(true)
+
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce(rejectedScope)
+    const getRes = await getTaskSettings(new Request('http://localhost/api/workflows/task-settings'))
+    expect(getRes.status).toBe(403)
+    expect(getRes.headers.get('set-cookie')).toBeNull()
+
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce(rejectedScope)
+    const putRes = await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))
+    expect(putRes.status).toBe(403)
+    expect(putRes.headers.get('set-cookie')).toBeNull()
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
+  test('returns 422 organization_selection_invalid on selectionRejected, expiring cookie on GET only', async () => {
+    const rejectedScope = {
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+      selectionRejected: true,
+    }
+    isSelectionRejectedByFeatureScope.mockReturnValue(false)
+
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce(rejectedScope)
+    const getRes = await getTaskSettings(new Request('http://localhost/api/workflows/task-settings'))
+    expect(getRes.status).toBe(422)
+    await expect(getRes.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(getRes.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(getRes.headers.get('set-cookie')).toContain('Max-Age=0')
+
+    // PUT fails before body parsing and preserves om_selected_org cookie
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce(rejectedScope)
+    const badJsonPut = new Request('http://localhost/api/workflows/task-settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: 'not-json',
+    })
+    const putRes = await putTaskSettings(badJsonPut)
+    expect(putRes.status).toBe(422)
+    await expect(putRes.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(putRes.headers.get('set-cookie')).toBeNull()
+    expect(runRouteMutationGuards).not.toHaveBeenCalled()
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
+  test('fails closed with 403 when derived organizationId is outside allowedIds or filterIds', async () => {
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: ORG_C_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    expect((await getTaskSettings(new Request('http://localhost/api/workflows/task-settings'))).status).toBe(403)
+
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: ORG_C_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    expect((await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))).status).toBe(403)
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
+  test('fails closed with 503 when scope resolution throws', async () => {
+    resolveOrganizationScopeForRequest.mockRejectedValueOnce(new Error('[internal] db down'))
+    expect((await getTaskSettings(new Request('http://localhost/api/workflows/task-settings'))).status).toBe(503)
+
+    resolveOrganizationScopeForRequest.mockRejectedValueOnce(new Error('[internal] db down'))
+    expect((await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))).status).toBe(503)
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
+  test('threads validated selected organizationId and organizationScope into mutation guards instead of raw auth.orgId', async () => {
+    const selectedScope = {
+      selectedId: ORG_B_ID,
+      filterIds: [ORG_B_ID],
+      allowedIds: [ORG_ID, ORG_B_ID],
+      tenantId: TENANT_ID,
+    }
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce(selectedScope)
+
+    const response = await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))
+    expect(response.status).toBe(200)
+    expect(runRouteMutationGuards).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({
+          tenantId: TENANT_ID,
+          userId: USER_ID,
+          organizationId: ORG_B_ID,
+          organizationScope: selectedScope,
+        }),
+      }),
+    )
+  })
+
+  test('allows all-organizations scope (selectedId: null) and passes organizationId: null instead of home auth.orgId', async () => {
+    const allOrgsScope = {
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    }
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce(allOrgsScope)
+    expect((await getTaskSettings(new Request('http://localhost/api/workflows/task-settings'))).status).toBe(200)
+
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce(allOrgsScope)
+    const putRes = await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))
+    expect(putRes.status).toBe(200)
+    expect(runRouteMutationGuards).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({
+          tenantId: TENANT_ID,
+          organizationId: null,
+          organizationScope: allOrgsScope,
+        }),
+      }),
+    )
+  })
+
+  test('derives single allowed/filter organizationId when selectedId is null, and null when multiple organizations are allowed', async () => {
+    const singleFilterScope = {
+      selectedId: null,
+      filterIds: [ORG_B_ID],
+      allowedIds: [ORG_ID, ORG_B_ID],
+      tenantId: TENANT_ID,
+    }
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce(singleFilterScope)
+    expect((await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))).status).toBe(200)
+    expect(runRouteMutationGuards).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({
+          organizationId: ORG_B_ID,
+          organizationScope: singleFilterScope,
+        }),
+      }),
+    )
+
+    const multiAllowedScope = {
+      selectedId: null,
+      filterIds: [ORG_ID, ORG_B_ID],
+      allowedIds: [ORG_ID, ORG_B_ID],
+      tenantId: TENANT_ID,
+    }
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce(multiAllowedScope)
+    expect((await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))).status).toBe(200)
+    expect(runRouteMutationGuards).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({
+          organizationId: null,
+          organizationScope: multiAllowedScope,
+        }),
+      }),
+    )
   })
 })
 
