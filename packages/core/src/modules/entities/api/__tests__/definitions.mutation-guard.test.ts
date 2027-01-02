@@ -41,15 +41,24 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => container,
 }))
 
+const mockGetAuthFromRequest = jest.fn(async () => ({
+  sub: 'api_key:test-key',
+  isApiKey: true,
+  userId: 'user-1',
+  tenantId: 'tenant-1',
+  orgId: 'org-1' as string | null,
+  roles: ['admin'],
+}))
+
+const mockResolveOrganizationScopeForRequest = jest.fn(async (): Promise<Record<string, unknown>> => ({
+  tenantId: 'tenant-1',
+  selectedId: 'org-1',
+}))
+
+const mockIsSelectionRejectedByFeatureScope = jest.fn(() => false)
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: async () => ({
-    sub: 'api_key:test-key',
-    isApiKey: true,
-    userId: 'user-1',
-    tenantId: 'tenant-1',
-    orgId: 'org-1',
-    roles: ['admin'],
-  }),
+  getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/entities/data/entities', () => ({
@@ -73,7 +82,13 @@ jest.mock('@open-mercato/shared/lib/data/engine', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => ({ tenantId: 'tenant-1', selectedId: 'org-1' }),
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScopeForRequest(...args),
+  isSelectionRejectedByFeatureScope: (...args: unknown[]) => mockIsSelectionRejectedByFeatureScope(...args),
+  getSelectedOrganizationFromRequest: (req: Request) => {
+    const header = req.headers.get('cookie') ?? ''
+    const match = /(?:^|;\s*)om_selected_org=([^;]+)/.exec(header)
+    return match ? decodeURIComponent(match[1]) : null
+  },
 }))
 
 jest.mock('../definitions.cache', () => ({
@@ -98,6 +113,7 @@ import { POST as ENTITIES_POST, DELETE as ENTITIES_DELETE } from '../entities'
 import { POST as DEFINITIONS_POST, DELETE as DEFINITIONS_DELETE } from '../definitions'
 import { POST as DEFINITIONS_BATCH_POST } from '../definitions.batch'
 import { POST as DEFINITIONS_RESTORE_POST } from '../definitions.restore'
+import { beginEntitiesMutationGuard, FIELD_DEFINITION_RESOURCE_KIND } from '../definitions.mutation-guard'
 
 const allow = () => validateGuard.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
 const block = () => validateGuard.mockResolvedValue({ ok: false, status: 423, body: { error: 'blocked by guard' } })
@@ -112,6 +128,19 @@ const jsonRequest = (url: string, method: string, body: unknown) =>
 describe('entities write routes — mutation guard lifecycle (issue #3226)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'api_key:test-key',
+      isApiKey: true,
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      roles: ['admin'],
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      tenantId: 'tenant-1',
+      selectedId: 'org-1',
+    })
+    mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
     getModuleConfigValue.mockResolvedValue(false)
     registerMutationGuards([{
       moduleId: 'entities',
@@ -155,6 +184,39 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
         expect.objectContaining({ resourceKind: 'entities.entity', operation: 'create' }),
       )
     })
+
+    it('keeps entity creation guards and callbacks in the persisted organization when the selected organization differs', async () => {
+      allow()
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: 'org-2',
+        filterIds: ['org-2'],
+        allowedIds: ['org-1', 'org-2'],
+      })
+
+      const response = await ENTITIES_POST(jsonRequest('http://x/api/entities/entities', 'POST', body))
+
+      expect(response.status).toBe(200)
+      expect(mockEm.findOne).toHaveBeenCalledWith('CustomEntity', {
+        entityId: 'mod:thing',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+      expect(getGrantedFeatures).toHaveBeenCalledWith('api_key:test-key', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+      expect(validateGuard).toHaveBeenCalledWith(expect.objectContaining({
+        resourceKind: 'entities.entity',
+        operation: 'create',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }))
+      expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }))
+    })
   })
 
   describe('DELETE /api/entities/entities', () => {
@@ -178,6 +240,40 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       expect(response.status).toBe(200)
       expect(mockEm.flush).toHaveBeenCalled()
       expect(afterSuccess).toHaveBeenCalled()
+    })
+
+    it('keeps entity deletion guards and callbacks in the persisted organization when the selected organization differs', async () => {
+      allow()
+      mockEm.findOne.mockResolvedValue({ id: 'ent-1', updatedAt: new Date() })
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: 'org-2',
+        filterIds: ['org-2'],
+        allowedIds: ['org-1', 'org-2'],
+      })
+
+      const response = await ENTITIES_DELETE(jsonRequest('http://x/api/entities/entities', 'DELETE', body))
+
+      expect(response.status).toBe(200)
+      expect(mockEm.findOne).toHaveBeenCalledWith('CustomEntity', {
+        entityId: 'mod:thing',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+      expect(getGrantedFeatures).toHaveBeenCalledWith('api_key:test-key', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+      expect(validateGuard).toHaveBeenCalledWith(expect.objectContaining({
+        resourceKind: 'entities.entity',
+        operation: 'delete',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }))
+      expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }))
     })
   })
 
@@ -291,6 +387,216 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       const response = await DEFINITIONS_RESTORE_POST(jsonRequest('http://x/api/entities/definitions/restore', 'POST', body))
       expect(response.status).toBe(200)
       expect(afterSuccess).toHaveBeenCalled()
+    })
+
+    it('allows an org-less admin with authorized selected organization and runs mutation guards in that org', async () => {
+      allow()
+      mockGetAuthFromRequest.mockResolvedValue({
+        sub: 'api_key:test-key',
+        isApiKey: true,
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: null,
+        roles: ['admin'],
+      })
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: 'org-2',
+        filterIds: ['org-2'],
+        allowedIds: ['org-2'],
+      })
+      mockEm.findOne.mockResolvedValue({ id: 'def-2', key: 'color', kind: 'text', updatedAt: new Date() })
+
+      const response = await DEFINITIONS_RESTORE_POST(jsonRequest('http://x/api/entities/definitions/restore', 'POST', body))
+
+      expect(response.status).toBe(200)
+      expect(mockEm.findOne).toHaveBeenCalledWith('CustomFieldDef', {
+        entityId: 'mod:thing',
+        key: 'color',
+        tenantId: 'tenant-1',
+        organizationId: 'org-2',
+      })
+      expect(getGrantedFeatures).toHaveBeenCalledWith('api_key:test-key', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-2',
+      })
+      expect(validateGuard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId: 'tenant-1',
+          organizationId: 'org-2',
+          resourceId: 'def-2',
+        }),
+      )
+      expect(afterSuccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId: 'tenant-1',
+          organizationId: 'org-2',
+        }),
+      )
+    })
+
+    it('evaluates mutation guards against the selected organization instead of raw home auth.orgId', async () => {
+      allow()
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: 'org-2',
+        filterIds: ['org-2'],
+        allowedIds: ['org-1', 'org-2'],
+      })
+      mockEm.findOne.mockResolvedValue({ id: 'def-2', key: 'color', kind: 'text', updatedAt: new Date() })
+
+      const response = await DEFINITIONS_RESTORE_POST(jsonRequest('http://x/api/entities/definitions/restore', 'POST', body))
+
+      expect(response.status).toBe(200)
+      expect(getGrantedFeatures).toHaveBeenCalledWith('api_key:test-key', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-2',
+      })
+      expect(getGrantedFeatures).not.toHaveBeenCalledWith('api_key:test-key', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+      expect(validateGuard).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-2' }))
+    })
+
+    it('returns 422 without clearing om_selected_org when selectionRejected is true', async () => {
+      allow()
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+        selectionRejected: true,
+      })
+
+      const response = await DEFINITIONS_RESTORE_POST(jsonRequest('http://x/api/entities/definitions/restore', 'POST', body))
+
+      expect(response.status).toBe(422)
+      await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(mockEm.findOne).not.toHaveBeenCalled()
+      expect(mockEm.flush).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['empty allowedIds', { tenantId: 'tenant-1', selectedId: null, filterIds: [], allowedIds: [] }],
+      ['empty filterIds', { tenantId: 'tenant-1', selectedId: null, filterIds: [], allowedIds: ['org-1'] }],
+      ['cross-tenant mismatch', { tenantId: 'tenant-2', selectedId: 'org-2', filterIds: ['org-2'], allowedIds: ['org-2'] }],
+      ['finite multi-org scope with null selectedId', { tenantId: 'tenant-1', selectedId: null, filterIds: ['org-1', 'org-2'], allowedIds: ['org-1', 'org-2'] }],
+    ])('returns 403 for %s before querying DB', async (_label, scope) => {
+      allow()
+      mockResolveOrganizationScopeForRequest.mockResolvedValue(scope)
+
+      const response = await DEFINITIONS_RESTORE_POST(jsonRequest('http://x/api/entities/definitions/restore', 'POST', body))
+
+      expect(response.status).toBe(403)
+      expect(mockEm.findOne).not.toHaveBeenCalled()
+      expect(mockEm.flush).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 when selection is rejected by feature scope', async () => {
+      allow()
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: [],
+        allowedIds: ['org-1'],
+        selectionRejected: true,
+      })
+      mockIsSelectionRejectedByFeatureScope.mockReturnValue(true)
+
+      const response = await DEFINITIONS_RESTORE_POST(jsonRequest('http://x/api/entities/definitions/restore', 'POST', body))
+
+      expect(response.status).toBe(403)
+      expect(mockEm.findOne).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('beginEntitiesMutationGuard direct organization scope resolution', () => {
+    const auth = {
+      sub: 'api_key:test-key',
+      isApiKey: true,
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      roles: ['admin'],
+    }
+
+    it('resolves authorized organizationId via resolveOrganizationScopeForRequest when omitted by caller', async () => {
+      allow()
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: 'org-2',
+        filterIds: ['org-2'],
+        allowedIds: ['org-1', 'org-2'],
+      })
+
+      const handle = await beginEntitiesMutationGuard({
+        container: container as never,
+        auth: auth as never,
+        req: jsonRequest('http://x/api/entities/definitions', 'POST', {}),
+        resourceKind: FIELD_DEFINITION_RESOURCE_KIND,
+        resourceId: 'def-9',
+        operation: 'update',
+      })
+
+      expect(handle.blockedResponse).toBeNull()
+      expect(getGrantedFeatures).toHaveBeenCalledWith('api_key:test-key', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-2',
+      })
+      expect(validateGuard).toHaveBeenCalledWith(expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: 'org-2',
+      }))
+    })
+
+    it('blocks with 422 when omitted organizationId resolves to selectionRejected', async () => {
+      allow()
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+        selectionRejected: true,
+      })
+
+      const handle = await beginEntitiesMutationGuard({
+        container: container as never,
+        auth: auth as never,
+        req: jsonRequest('http://x/api/entities/definitions', 'POST', {}),
+        resourceKind: FIELD_DEFINITION_RESOURCE_KIND,
+        resourceId: 'def-9',
+        operation: 'update',
+      })
+
+      expect(handle.blockedResponse?.status).toBe(422)
+      await expect(handle.blockedResponse?.json()).resolves.toMatchObject({
+        code: 'organization_selection_invalid',
+      })
+      expect(validateGuard).not.toHaveBeenCalled()
+    })
+
+    it('blocks with 403 when omitted organizationId resolves to an empty organization scope', async () => {
+      allow()
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+      })
+
+      const handle = await beginEntitiesMutationGuard({
+        container: container as never,
+        auth: auth as never,
+        req: jsonRequest('http://x/api/entities/definitions', 'POST', {}),
+        resourceKind: FIELD_DEFINITION_RESOURCE_KIND,
+        resourceId: 'def-9',
+        operation: 'update',
+      })
+
+      expect(handle.blockedResponse?.status).toBe(403)
+      expect(validateGuard).not.toHaveBeenCalled()
     })
   })
 })
