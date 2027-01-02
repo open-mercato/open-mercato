@@ -1,5 +1,10 @@
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
-import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  isReadHttpMethod,
+  ORGANIZATION_SELECTION_ADJUSTED_CODE,
+} from '@open-mercato/shared/lib/access/effectiveOrganization'
+import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -65,14 +70,25 @@ async function resolveScope(
     }
   }
   const container = await createRequestContainer()
+  const boundRouteFeatures = getRouteFeatureContext(req)?.requireFeatures ?? []
+  const alreadyFeatureChecked = boundRouteFeatures.includes('configs.manage')
   const featureContext = await resolveFeatureCheckContext({
     container,
     auth,
     request: req,
-    requiredFeatures: ['configs.manage'],
+    ...(alreadyFeatureChecked ? {} : { requiredFeatures: ['configs.manage'] }),
   })
   if (featureContext.outsideScope) {
     throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+  }
+  if (featureContext.adjusted && !isReadHttpMethod(req.method)) {
+    throw new CrudHttpError(409, {
+      error: translate(
+        'api.errors.organizationSelectionAdjusted',
+        'Your organization selection was adjusted. Review the page and try again.',
+      ),
+      code: ORGANIZATION_SELECTION_ADJUSTED_CODE,
+    })
   }
   const resolved = await resolveAuthorizedSingleOrgScope({
     container,
@@ -282,6 +298,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid request body or missing context', schema: configErrorSchema },
         { status: 401, description: 'Unauthorized', schema: configErrorSchema },
         { status: 403, description: 'Upgrade actions are disabled, unauthorized organization scope, or require tenant-wide authority', schema: configErrorSchema },
+        { status: 409, description: 'Organization selection was adjusted for this request', schema: configErrorSchema },
         { status: 422, description: 'Selected organization is no longer available', schema: configErrorSchema },
         { status: 500, description: 'Failed to execute upgrade action', schema: configErrorSchema },
       ],

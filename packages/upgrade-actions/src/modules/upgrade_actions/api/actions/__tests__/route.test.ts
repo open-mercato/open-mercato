@@ -46,6 +46,7 @@ jest.mock('../../../services/upgradeActionsService', () => {
 })
 
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { bindRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CLEAR_SELECTED_ORG_COOKIE } from '../../../lib/authorizedOrgScope'
@@ -305,6 +306,66 @@ describe('GET /api/upgrade_actions/actions', () => {
     expect(crossTenantResponse.status).toBe(403)
     expect(listPendingMock).not.toHaveBeenCalled()
   })
+
+  it('omits duplicate requiredFeatures when the dispatcher already bound configs.manage on the request', async () => {
+    const req = getRequest({ cookie: 'om_selected_org=org-1' })
+    bindRouteFeatureContext(req, {
+      requireFeatures: ['configs.manage'],
+      effectiveOrganizationId: 'org-1',
+    })
+    listPendingMock.mockResolvedValueOnce([])
+    const response = await GET(req)
+    expect(response.status).toBe(200)
+    expect(resolveFeatureCheckContextMock).toHaveBeenCalledWith({
+      container: expect.anything(),
+      auth: expect.objectContaining({ sub: 'user-1' }),
+      request: req,
+    })
+  })
+
+  it('passes requiredFeatures on direct requests without bound dispatcher route context', async () => {
+    const req = getRequest({ cookie: 'om_selected_org=org-1' })
+    listPendingMock.mockResolvedValueOnce([])
+    const response = await GET(req)
+    expect(response.status).toBe(200)
+    expect(resolveFeatureCheckContextMock).toHaveBeenCalledWith({
+      container: expect.anything(),
+      auth: expect.objectContaining({ sub: 'user-1' }),
+      request: req,
+      requiredFeatures: ['configs.manage'],
+    })
+  })
+
+  it('routes transient DB and unexpected errors on GET through toRouteErrorResponse with telemetry', async () => {
+    const transient = Object.assign(new Error('sorry, too many clients already'), { code: '53300' })
+    const reportError = jest.fn()
+    jest.mocked(getTelemetryRuntime).mockReturnValueOnce({ reportError } as ReturnType<typeof getTelemetryRuntime>)
+    listPendingMock.mockRejectedValueOnce(transient)
+    const transientResponse = await GET(getRequest({ 'x-request-id': 'upgrade-get-503' }))
+    expect(transientResponse.status).toBe(503)
+    expect(transientResponse.headers.get('Retry-After')).toBe('2')
+    expect(reportError).toHaveBeenCalledWith(transient, {
+      module: 'upgrade_actions',
+      code: 'upgrade_actions.list_failed',
+      attributes: { requestId: 'upgrade-get-503', errorCode: 'DATABASE_UNAVAILABLE' },
+    })
+
+    const unexpected = new Error('boom')
+    const reportError500 = jest.fn()
+    jest.mocked(getTelemetryRuntime).mockReturnValueOnce({ reportError: reportError500 } as ReturnType<typeof getTelemetryRuntime>)
+    listPendingMock.mockRejectedValueOnce(unexpected)
+    const unexpectedResponse = await GET(getRequest({ 'x-request-id': 'upgrade-get-500' }))
+    expect(unexpectedResponse.status).toBe(500)
+    await expect(unexpectedResponse.json()).resolves.toEqual({
+      error: 'Failed to load upgrade actions',
+      requestId: 'upgrade-get-500',
+    })
+    expect(reportError500).toHaveBeenCalledWith(unexpected, {
+      module: 'upgrade_actions',
+      code: 'upgrade_actions.list_failed',
+      attributes: { requestId: 'upgrade-get-500' },
+    })
+  })
 })
 
 describe('POST /api/upgrade_actions/actions', () => {
@@ -508,6 +569,32 @@ describe('POST /api/upgrade_actions/actions', () => {
       postRequest(undefined, { actionId: orgAction.id, tenantId: 'tenant-other' }),
     )
     expect(forgedTenantRes.status).toBe(403)
+    expect(executeMock).not.toHaveBeenCalled()
+
+    const forgedSnakeTenantRes = await POST(
+      postRequest(undefined, { actionId: orgAction.id, tenant_id: 'tenant-other' }),
+    )
+    expect(forgedSnakeTenantRes.status).toBe(403)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 ORGANIZATION_SELECTION_ADJUSTED on POST when featureContext marks selection adjusted', async () => {
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      scope: {
+        tenantId: 'tenant-1',
+        selectedId: 'org-1',
+        filterIds: ['org-1'],
+        allowedIds: ['org-1'],
+      },
+      organizationId: 'org-1',
+      allowedOrganizationIds: ['org-1'],
+      adjusted: true,
+    })
+    const response = await POST(postRequest())
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'ORGANIZATION_SELECTION_ADJUSTED',
+    })
     expect(executeMock).not.toHaveBeenCalled()
   })
 

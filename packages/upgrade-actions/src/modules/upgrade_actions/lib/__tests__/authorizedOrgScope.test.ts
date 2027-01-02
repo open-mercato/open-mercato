@@ -6,7 +6,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeForRequestMock(...args),
 }))
 
-import type { AwilixContainer } from 'awilix'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -56,9 +56,10 @@ describe('authorizedOrgScope', () => {
   })
 
   describe('isUnresolvedScopeSentinel', () => {
-    it('treats null scope, null tenantId, and blank tenantId as unresolved', () => {
+    it('treats null scope, undefined/null tenantId, and blank tenantId as unresolved', () => {
       expect(isUnresolvedScopeSentinel(null)).toBe(true)
       expect(isUnresolvedScopeSentinel(undefined)).toBe(true)
+      expect(isUnresolvedScopeSentinel({ selectedId: null, filterIds: null, allowedIds: null, tenantId: undefined as unknown as null })).toBe(true)
       expect(isUnresolvedScopeSentinel({ selectedId: null, filterIds: null, allowedIds: null, tenantId: null })).toBe(true)
       expect(isUnresolvedScopeSentinel({ selectedId: null, filterIds: null, allowedIds: null, tenantId: '   ' })).toBe(true)
       expect(isUnresolvedScopeSentinel({ selectedId: 'org-1', filterIds: ['org-1'], allowedIds: ['org-1'], tenantId: 'tenant-1' })).toBe(false)
@@ -268,7 +269,7 @@ describe('authorizedOrgScope', () => {
         tenantId: 'tenant-1',
       }
       resolveOrganizationScopeForRequestMock.mockResolvedValueOnce(homeScope)
-      const container = {} as AwilixContainer
+      const container = {} as AppContainer
       const req = makeRequest('GET')
       const resolved = await resolveAuthorizedSingleOrgScope({
         container,
@@ -289,7 +290,7 @@ describe('authorizedOrgScope', () => {
     })
 
     it('rejects superadmin unselected request across switched tenant with 400 instead of leaking actorOrgId', async () => {
-      const container = {} as AwilixContainer
+      const container = {} as AppContainer
       const err = await catchCrudError(() =>
         resolveAuthorizedSingleOrgScope({
           container,
@@ -311,7 +312,7 @@ describe('authorizedOrgScope', () => {
     })
 
     it('rejects superadmin with explicit __all__ cookie with 400', async () => {
-      const container = {} as AwilixContainer
+      const container = {} as AppContainer
       const err = await catchCrudError(() =>
         resolveAuthorizedSingleOrgScope({
           container,
@@ -375,6 +376,16 @@ describe('authorizedOrgScope', () => {
         assertExplicitBodyScopeMatches({ organizationId: 'org-b', organization_id: 'org-home' }, resolved, translate),
       )
       expect(conflictErr.status).toBe(400)
+
+      const reversedConflictErr = await catchCrudError(() =>
+        assertExplicitBodyScopeMatches({ organizationId: 'org-home', organization_id: 'org-b' }, resolved, translate),
+      )
+      expect(reversedConflictErr.status).toBe(400)
+
+      const forgedPlusInvalidErr = await catchCrudError(() =>
+        assertExplicitBodyScopeMatches({ organizationId: 'org-home', organization_id: 123 }, resolved, translate),
+      )
+      expect(forgedPlusInvalidErr.status).toBe(400)
     })
   })
 

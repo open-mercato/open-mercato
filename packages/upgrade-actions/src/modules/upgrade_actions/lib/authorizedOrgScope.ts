@@ -1,4 +1,4 @@
-import type { AwilixContainer } from 'awilix'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import {
@@ -12,10 +12,7 @@ import {
   parseSelectedOrganizationCookie,
 } from '@open-mercato/shared/lib/scope/cookies'
 import { parseEffectiveOrganizationHeader } from '@open-mercato/shared/lib/access/effectiveOrganization'
-import {
-  CrudHttpError,
-  forbidden,
-} from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import {
   isSelectionRejectedByFeatureScope,
   resolveOrganizationScopeForRequest,
@@ -78,12 +75,10 @@ function intersectOrganizationIds(
 }
 
 export function isUnresolvedScopeSentinel(scope: OrganizationScope | null | undefined): boolean {
-  if (!scope) return true
-  if (scope.tenantId === null) return true
-  return typeof scope.tenantId === 'string' && scope.tenantId.trim().length === 0
+  return !scope || normalizeScopeId(scope.tenantId) === null
 }
 
-export function isOrganizationAllowedByScope(
+function isOrganizationAllowedByScope(
   scope: OrganizationScope | null | undefined,
   organizationId: string | null | undefined,
 ): boolean {
@@ -99,7 +94,7 @@ export function isOrganizationAllowedByScope(
   return true
 }
 
-export function isUnrestrictedAllOrganizationsScope(
+function isUnrestrictedAllOrganizationsScope(
   scope: OrganizationScope | null | undefined,
 ): boolean {
   if (!scope || isUnresolvedScopeSentinel(scope)) return false
@@ -119,7 +114,7 @@ function readSelectedOrganizationCookie(request?: Request): string | null {
   return normalizeScopeId(parseSelectedOrganizationCookie(cookieHeader))
 }
 
-export function hasSelectedOrganizationCookie(request?: Request): boolean {
+function hasSelectedOrganizationCookie(request?: Request): boolean {
   return Boolean(readSelectedOrganizationCookie(request))
 }
 
@@ -128,7 +123,7 @@ function hasExplicitOrganizationSelection(request?: Request): boolean {
   return Boolean(request && parseEffectiveOrganizationHeader(request.headers))
 }
 
-export function isAllOrganizationsCookieSelected(request?: Request): boolean {
+function isAllOrganizationsCookieSelected(request?: Request): boolean {
   const value = readSelectedOrganizationCookie(request)
   return Boolean(value && isAllOrganizationsSelection(value))
 }
@@ -142,7 +137,7 @@ function forbiddenError(translate?: ScopeTranslateFn): CrudHttpError {
   return forbidden(translate ? translate(FORBIDDEN_KEY, DEFAULT_FORBIDDEN_MESSAGE) : DEFAULT_FORBIDDEN_MESSAGE)
 }
 
-export function organizationScopeRequiredError(translate?: ScopeTranslateFn): CrudHttpError {
+function organizationScopeRequiredError(translate?: ScopeTranslateFn): CrudHttpError {
   return new CrudHttpError(400, {
     error: translate
       ? translate(SCOPE_REQUIRED_KEY, DEFAULT_SCOPE_REQUIRED_MESSAGE)
@@ -211,7 +206,7 @@ async function resolveSuperAdminDefaultScope(
   scope: OrganizationScope,
   auth: NonNullable<AuthContext>,
   tenantId: string,
-  container?: AwilixContainer,
+  container?: AppContainer,
   request?: Request,
 ): Promise<{ organizationId: string; organizationScope: OrganizationScope } | null> {
   if (!container || !isSuperAdminAuth(auth)) return null
@@ -258,6 +253,31 @@ function resolveAuthorizedOrganizationIdsForSelected(
   return effectiveIds
 }
 
+function parseSingleBodyScopeField(
+  record: Record<string, unknown>,
+  keys: readonly [string, string],
+  translate?: ScopeTranslateFn,
+): string | null {
+  let seen: string | null = null
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue
+    const value = record[key]
+    if (value === undefined || value === null) continue
+    if (typeof value !== 'string') {
+      throw invalidInputError(translate)
+    }
+    const normalized = normalizeScopeId(value)
+    if (!normalized) {
+      throw invalidInputError(translate)
+    }
+    if (seen && seen !== normalized) {
+      throw invalidInputError(translate)
+    }
+    seen = normalized
+  }
+  return seen
+}
+
 export function assertExplicitBodyScopeMatches(
   rawInput: unknown,
   resolved: { organizationId: string; tenantId: string },
@@ -266,51 +286,21 @@ export function assertExplicitBodyScopeMatches(
   if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return rawInput
   const record = rawInput as Record<string, unknown>
 
-  let seenTenantId: string | null = null
-  for (const key of ['tenantId', 'tenant_id'] as const) {
-    if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined && record[key] !== null) {
-      if (typeof record[key] !== 'string') {
-        throw invalidInputError(translate)
-      }
-      const requested = normalizeScopeId(record[key])
-      if (!requested) {
-        throw invalidInputError(translate)
-      }
-      if (seenTenantId && seenTenantId !== requested) {
-        throw invalidInputError(translate)
-      }
-      seenTenantId = requested
-      if (requested !== resolved.tenantId) {
-        throw forbiddenError(translate)
-      }
-    }
-  }
+  const requestedTenantId = parseSingleBodyScopeField(record, ['tenantId', 'tenant_id'], translate)
+  const requestedOrganizationId = parseSingleBodyScopeField(record, ['organizationId', 'organization_id'], translate)
 
-  let seenOrganizationId: string | null = null
-  for (const key of ['organizationId', 'organization_id'] as const) {
-    if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined && record[key] !== null) {
-      if (typeof record[key] !== 'string') {
-        throw invalidInputError(translate)
-      }
-      const requested = normalizeScopeId(record[key])
-      if (!requested) {
-        throw invalidInputError(translate)
-      }
-      if (seenOrganizationId && seenOrganizationId !== requested) {
-        throw invalidInputError(translate)
-      }
-      seenOrganizationId = requested
-      if (requested !== resolved.organizationId) {
-        throw forbiddenError(translate)
-      }
-    }
+  if (requestedTenantId && requestedTenantId !== resolved.tenantId) {
+    throw forbiddenError(translate)
+  }
+  if (requestedOrganizationId && requestedOrganizationId !== resolved.organizationId) {
+    throw forbiddenError(translate)
   }
 
   return rawInput
 }
 
 export async function resolveAuthorizedSingleOrgScope(input: {
-  container?: AwilixContainer
+  container?: AppContainer
   scope: OrganizationScope | null | undefined
   auth: AuthContext | null | undefined
   request?: Request

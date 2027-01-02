@@ -164,6 +164,18 @@ test.describe('TC-UPGRADE-ACTIONS-ORG-SCOPE: authorized organization scope in /a
         organizations: [orgA],
       })
 
+      // Role granting unrestricted tenant-wide configs.manage (organizations: null).
+      const unrestrictedConfigsRoleId = await createRoleFixture(request, superadminToken, {
+        name: `qa-ua-unrestricted-configs-${stamp}`,
+        tenantId,
+      })
+      cleanup.roleIds.push(unrestrictedConfigsRoleId)
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: unrestrictedConfigsRoleId,
+        features: ['configs.manage'],
+        organizations: null,
+      })
+
       // Role with explicitly empty organization scope.
       const emptyScopeRoleId = await createRoleFixture(request, superadminToken, {
         name: `qa-ua-empty-scope-${stamp}`,
@@ -190,6 +202,11 @@ test.describe('TC-UPGRADE-ACTIONS-ORG-SCOPE: authorized organization scope in /a
         label: 'empty',
         homeOrganizationId: orgA,
         roleIds: [emptyScopeRoleId],
+      })
+      const unrestrictedAdmin = await createUserWithRoles(request, superadminToken, cleanup, {
+        label: 'unrestricted',
+        homeOrganizationId: orgA,
+        roleIds: [unrestrictedConfigsRoleId],
       })
 
       // 1. Unauthenticated requests return 401.
@@ -326,12 +343,53 @@ test.describe('TC-UPGRADE-ACTIONS-ORG-SCOPE: authorized organization scope in /a
       })
       expect(forgedTenantPost.status(), 'Forged body tenantId must return 403').toBe(403)
 
-      // 9. Explicit __all__ fails closed with 400 organization_scope_required for both non-superadmin and superadmin.
+      const forgedSnakeTenantPost = await apiRequestWithSelectedOrg(request, 'POST', ACTIONS_PATH, {
+        token: dualRoleUser.token,
+        selectedOrgId: orgB,
+        data: { actionId: ACTION_ID, tenant_id: randomUUID() },
+      })
+      expect(forgedSnakeTenantPost.status(), 'Forged body tenant_id must return 403').toBe(403)
+
+      // 9. Explicit __all__ fails closed with 400 organization_scope_required for restricted non-superadmin,
+      // unrestricted tenant admin, and superadmin (never falling back to home orgA).
       const allOrgsNonSuperGet = await apiRequestWithSelectedOrg(request, 'GET', ACTIONS_PATH, {
         token: orgBOnlyUser.token,
         selectedOrgId: ALL_ORGS,
       })
-      expect([400, 403]).toContain(allOrgsNonSuperGet.status())
+      expect(allOrgsNonSuperGet.status(), 'Restricted non-superadmin GET with __all__ must return 400').toBe(400)
+      expect(await readJsonSafe<{ code?: string }>(allOrgsNonSuperGet)).toMatchObject({
+        code: 'organization_scope_required',
+      })
+
+      const allOrgsNonSuperPost = await apiRequestWithSelectedOrg(request, 'POST', ACTIONS_PATH, {
+        token: orgBOnlyUser.token,
+        selectedOrgId: ALL_ORGS,
+        data: { actionId: ACTION_ID },
+      })
+      expect(allOrgsNonSuperPost.status(), 'Restricted non-superadmin POST with __all__ must return 400').toBe(400)
+      expect(await readJsonSafe<{ code?: string }>(allOrgsNonSuperPost)).toMatchObject({
+        code: 'organization_scope_required',
+      })
+
+      const allOrgsUnrestrictedGet = await apiRequestWithSelectedOrg(request, 'GET', ACTIONS_PATH, {
+        token: unrestrictedAdmin.token,
+        selectedOrgId: ALL_ORGS,
+      })
+      expect(allOrgsUnrestrictedGet.status(), 'Unrestricted tenant admin GET with __all__ must return 400').toBe(400)
+      expect(await readJsonSafe<{ code?: string }>(allOrgsUnrestrictedGet)).toMatchObject({
+        code: 'organization_scope_required',
+      })
+
+      const allOrgsUnrestrictedPost = await apiRequestWithSelectedOrg(request, 'POST', ACTIONS_PATH, {
+        token: unrestrictedAdmin.token,
+        selectedOrgId: ALL_ORGS,
+        data: { actionId: ACTION_ID },
+      })
+      expect(allOrgsUnrestrictedPost.status(), 'Unrestricted tenant admin POST with __all__ must return 400').toBe(400)
+      expect(await readJsonSafe<{ code?: string }>(allOrgsUnrestrictedPost)).toMatchObject({
+        code: 'organization_scope_required',
+      })
+      expect(await countLedgerRowsForOrg(tenantId, orgA, ACTION_ID)).toBe(0)
 
       const allOrgsSuperGet = await apiRequestWithSelectedOrg(request, 'GET', ACTIONS_PATH, {
         token: superadminToken,
