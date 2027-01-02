@@ -1445,25 +1445,16 @@
         "empty": []
       },
       "enterprise/security": {
-        "count": 42,
+        "count": 31,
         "identical": [
           "security.admin.admin.sudo.form.targetIdentifierPlaceholder",
           "security.admin.admin.sudo.table.status",
           "security.admin.admin.sudo.table.ttlValue",
-          "security.admin.enforcement.form.allowedMethodsAll",
-          "security.admin.enforcement.form.allowedMethodsRestricted",
-          "security.admin.enforcement.form.organization",
-          "security.admin.enforcement.form.organizationPlaceholder",
           "security.admin.enforcement.form.tenant",
-          "security.admin.enforcement.form.tenantPlaceholder",
           "security.admin.enforcement.list.status",
           "security.admin.enforcement.methods.passkey",
           "security.admin.enforcement.scope.tenant",
-          "security.admin.sudo.form.group.details",
-          "security.admin.sudo.form.group.target",
-          "security.admin.sudo.form.organizationPlaceholder",
           "security.admin.sudo.form.targetIdentifierPlaceholder",
-          "security.admin.sudo.form.tenantPlaceholder",
           "security.admin.sudo.table.status",
           "security.admin.sudo.table.ttlValue",
           "security.audit.enforcement.create",
@@ -1477,9 +1468,7 @@
           "security.login.mfaChallenge.recovery.placeholder",
           "security.profile.mfa.passkey.description",
           "security.profile.mfa.passkey.nicknamePlaceholder",
-          "security.profile.mfa.passkey.unsupported",
-          "ui.actions.create",
-          "ui.actions.retry"
+          "security.profile.mfa.passkey.unsupported"
         ],
         "short": [
           "security.admin.admin.sudo.table.ttl",
@@ -4014,24 +4003,15 @@
         "empty": []
       },
       "enterprise/security": {
-        "count": 52,
+        "count": 41,
         "identical": [
           "security.admin.admin.sudo.form.targetIdentifierPlaceholder",
           "security.admin.admin.sudo.table.ttlValue",
-          "security.admin.enforcement.form.allowedMethodsAll",
-          "security.admin.enforcement.form.allowedMethodsRestricted",
-          "security.admin.enforcement.form.organization",
-          "security.admin.enforcement.form.organizationPlaceholder",
           "security.admin.enforcement.form.tenant",
-          "security.admin.enforcement.form.tenantPlaceholder",
           "security.admin.enforcement.methods.passkey",
           "security.admin.enforcement.preview.total",
           "security.admin.enforcement.scope.tenant",
-          "security.admin.sudo.form.group.details",
-          "security.admin.sudo.form.group.target",
-          "security.admin.sudo.form.organizationPlaceholder",
           "security.admin.sudo.form.targetIdentifierPlaceholder",
-          "security.admin.sudo.form.tenantPlaceholder",
           "security.admin.sudo.table.ttlValue",
           "security.audit.enforcement.create",
           "security.audit.enforcement.delete",
@@ -4056,9 +4036,7 @@
           "security.profile.mfa.totp.manualHint",
           "security.profile.mfa.totp.scanTitle",
           "security.profile.mfa.totp.setupError",
-          "security.profile.mfa.totp.verifyTitle",
-          "ui.actions.create",
-          "ui.actions.retry"
+          "security.profile.mfa.totp.verifyTitle"
         ],
         "short": [
           "security.admin.admin.sudo.table.ttl",
@@ -8747,26 +8725,18 @@
         "empty": []
       },
       "enterprise/security": {
-        "count": 55,
+        "count": 45,
         "identical": [
           "security.admin.admin.sudo.form.targetIdentifierPlaceholder",
           "security.admin.admin.sudo.table.status",
           "security.admin.admin.sudo.table.ttlValue",
-          "security.admin.enforcement.form.allowedMethodsAll",
-          "security.admin.enforcement.form.allowedMethodsRestricted",
-          "security.admin.enforcement.form.organization",
-          "security.admin.enforcement.form.organizationPlaceholder",
           "security.admin.enforcement.form.tenant",
-          "security.admin.enforcement.form.tenantPlaceholder",
           "security.admin.enforcement.list.status",
           "security.admin.enforcement.methods.passkey",
           "security.admin.enforcement.scope.organisation",
           "security.admin.enforcement.scope.tenant",
           "security.admin.sudo.form.group.details",
-          "security.admin.sudo.form.group.target",
-          "security.admin.sudo.form.organizationPlaceholder",
           "security.admin.sudo.form.targetIdentifierPlaceholder",
-          "security.admin.sudo.form.tenantPlaceholder",
           "security.admin.sudo.table.status",
           "security.admin.sudo.table.ttlValue",
           "security.audit.enforcement.create",
@@ -8792,9 +8762,7 @@
           "security.profile.mfa.totp.manualHint",
           "security.profile.mfa.totp.scanTitle",
           "security.profile.mfa.totp.setupError",
-          "security.profile.mfa.totp.verifyTitle",
-          "ui.actions.create",
-          "ui.actions.retry"
+          "security.profile.mfa.totp.verifyTitle"
         ],
         "short": [
           "security.admin.admin.sudo.table.ttl",
