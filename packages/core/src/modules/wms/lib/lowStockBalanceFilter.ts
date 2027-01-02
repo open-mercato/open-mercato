@@ -40,7 +40,6 @@ export async function resolveLowStockVariantIds(
     from (
       select
         b.catalog_variant_id,
-        b.warehouse_id,
         sum(
           case when l.type in (${nonReservablePlaceholders}) then 0
           when l.id is null or l.deleted_at is not null or w.id is null or not w.is_active or w.deleted_at is not null then 0
@@ -69,7 +68,7 @@ export async function resolveLowStockVariantIds(
         and b.tenant_id = ?
         and b.deleted_at is null
         ${warehouseJoin}
-      group by b.catalog_variant_id, b.warehouse_id
+      group by b.catalog_variant_id
     ) availability
     left join catalog_product_variants v
       on v.id = availability.catalog_variant_id
