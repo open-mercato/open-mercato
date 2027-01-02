@@ -7,6 +7,7 @@ import {
   deleteOrganizationIfExists,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteIntegrationCredentialsInDb } from '@open-mercato/core/helpers/integration/dbFixtures'
 
 const MASKED_SECRET_VALUE = '__om_secret_unchanged__'
 
@@ -16,11 +17,16 @@ test.describe('TC-INT-012: retained secrets stay bound to their destination (#91
     { id: 'channel_imap', secret: 'imapPassword', credentials: { imapHost: 'imap.example.com', imapPort: '993', smtpHost: 'smtp.example.com', smtpPort: '465' }, destination: 'imapHost', replacement: 'other.example.com' },
     { id: 'channel_imap', secret: 'smtpPassword', credentials: { imapHost: 'imap.example.com', imapPort: '993', smtpHost: 'smtp.example.com', smtpPort: '465' }, destination: 'smtpHost', replacement: 'other.example.com' },
     { id: 'sync_akeneo', secret: 'clientSecret', credentials: { apiUrl: 'https://akeneo.example.com' }, destination: 'apiUrl', replacement: 'https://other.example.com' },
+    { id: 'storage_s3', secret: 'secretAccessKey', credentials: { accessKeyId: 'fixture-access-key', bucket: 'fixture-bucket', region: 'eu-central-1', forcePathStyle: false }, destination: 'bucket', replacement: 'other-fixture-bucket' },
+    { id: 'storage_s3', secret: 'secretAccessKey', credentials: { accessKeyId: 'fixture-access-key', bucket: 'fixture-bucket', region: 'eu-central-1', forcePathStyle: false }, destination: 'region', replacement: 'us-east-1' },
   ]) {
-    test(`${provider.id}/${provider.secret}: rejects mask retargeting and keeps unrelated edits and replacement`, async ({ request }) => {
+    test(`${provider.id}/${provider.secret}/${provider.destination}: rejects mask retargeting and keeps unrelated edits and replacement`, async ({ request }) => {
       const token = await getAuthToken(request, 'superadmin')
       const available = await apiRequest(request, 'GET', `/api/integrations/${provider.id}/credentials`, { token })
-      test.skip(available.status() === 404, `${provider.id} is not enabled in this build`)
+      const unavailableReason = provider.id === 'storage_s3'
+        ? 'storage_s3 requires OM_ENABLE_STORAGE_S3=true during generation and app build; API runtime coverage was not exercised'
+        : `${provider.id} is not enabled in this build`
+      test.skip(available.status() === 404, unavailableReason)
       expect(available.status()).toBe(200)
       const { tenantId } = getTokenContext(token)
       let organizationId: string | null = null
@@ -56,18 +62,21 @@ test.describe('TC-INT-012: retained secrets stay bound to their destination (#91
         expect(afterDenied?.credentials[provider.destination]).toBe(originalDestination)
         expect(afterDenied?.credentials[provider.secret]).toBe(MASKED_SECRET_VALUE)
         expect(afterDenied?.secretFieldsConfigured[provider.secret]).toBe(true)
-        expect((await write({ ...masked, displayName: 'Changed label' })).status()).toBe(200)
+        const unrelatedEdit = provider.id === 'storage_s3' ? { forcePathStyle: true } : { displayName: 'Changed label' }
+        expect((await write({ ...masked, ...unrelatedEdit })).status()).toBe(200)
+        const afterUnrelated = await readJsonSafe<{ credentials: Record<string, unknown>; secretFieldsConfigured: Record<string, boolean> }>(await read())
+        expect(afterUnrelated?.credentials[provider.destination]).toBe(originalDestination)
+        expect(afterUnrelated?.secretFieldsConfigured[provider.secret]).toBe(true)
+        if (provider.id === 'storage_s3') expect(afterUnrelated?.credentials.forcePathStyle).toBe(true)
         expect((await write({ ...retargeted, [provider.secret]: `replacement-${randomUUID()}` })).status()).toBe(200)
         const afterReplacement = await readJsonSafe<{ credentials: Record<string, unknown> }>(await read())
         expect(afterReplacement?.credentials[provider.destination]).toBe(provider.replacement)
       } finally {
-        if (organizationId) {
-          const cleared = await apiRequestWithSelectedOrg(request, 'PUT', credentialsPath, {
-            token, selectedOrgId: organizationId, data: { credentials: {} },
-          })
-          expect(cleared.status()).toBe(200)
+        try {
+          await deleteIntegrationCredentialsInDb(organizationId)
+        } finally {
+          await deleteOrganizationIfExists(request, token, organizationId)
         }
-        await deleteOrganizationIfExists(request, token, organizationId)
       }
     })
   }
