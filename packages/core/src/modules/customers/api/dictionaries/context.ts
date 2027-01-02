@@ -14,6 +14,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { COMPANY_RELATIONSHIP_TYPE_KIND, COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND } from '../../lib/companyRelationshipTypeConstants'
+import { CUSTOMER_ROLE_TYPE_KIND, CUSTOMER_ROLE_TYPE_ROUTE_KIND } from '../../lib/customerRoleTypes'
 import { DEAL_TYPE_KIND, DEAL_TYPE_ROUTE_KIND } from '../../lib/dealTypeConstants'
 import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../lib/dictionaries'
 import { RELATIONSHIP_HEALTH_KIND, RELATIONSHIP_HEALTH_ROUTE_KIND } from '../../lib/relationshipHealthConstants'
@@ -32,6 +33,7 @@ const EXTRA_KIND_READ_FEATURES: Readonly<Record<string, readonly string[]>> = {
   interaction_status: ['customers.interactions.view', 'customers.activities.view'],
   pipeline_stage: ['customers.pipelines.view'],
   person_company_role: ['customers.roles.view'],
+  [CUSTOMER_ROLE_TYPE_KIND]: ['customers.roles.view'],
 }
 
 export function resolveCustomerDictionaryReadFeatures(mappedKind?: string): string[] {
@@ -102,6 +104,7 @@ export const BUILTIN_DICTIONARY_ROUTE_KINDS = [
   'renewal-quarters',
   RELATIONSHIP_HEALTH_ROUTE_KIND,
   'person-company-roles',
+  CUSTOMER_ROLE_TYPE_ROUTE_KIND,
   COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND,
   'interaction-statuses',
 ] as const
@@ -136,6 +139,7 @@ const KIND_MAP: Record<BuiltinDictionaryRouteKind, DictionaryEntityKind> = {
   'renewal-quarters': 'renewal_quarter',
   [RELATIONSHIP_HEALTH_ROUTE_KIND]: RELATIONSHIP_HEALTH_KIND,
   'person-company-roles': 'person_company_role',
+  [CUSTOMER_ROLE_TYPE_ROUTE_KIND]: CUSTOMER_ROLE_TYPE_KIND,
   [COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND]: COMPANY_RELATIONSHIP_TYPE_KIND,
   'interaction-statuses': 'interaction_status',
 }

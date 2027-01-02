@@ -30,7 +30,7 @@ import { deleteStaffEntityIfExists } from '@open-mercato/core/helpers/integratio
 export const integrationMeta = { dependsOnModules: ['customers', 'staff'] }
 
 const MISSING_USER_ID = '00000000-0000-4000-8000-000000000000'
-const ROLE_TYPES_PATH = '/api/customers/dictionaries/person-company-roles'
+const ROLE_TYPES_PATH = '/api/customers/dictionaries/customer-role-types'
 
 type RoleListItem = { id: string; roleType: string; userId: string }
 

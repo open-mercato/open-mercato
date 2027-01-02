@@ -53,8 +53,9 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 }))
 
 jest.mock('../RoleAssignmentRow', () => ({
-  RoleAssignmentRow: ({ role, onChangeUser }: { role: { id: string; userName?: string }; onChangeUser?: () => void }) => (
+  RoleAssignmentRow: ({ role, roleTypeLabel, onChangeUser }: { role: { id: string; userName?: string }; roleTypeLabel: string; onChangeUser?: () => void }) => (
     <div>
+      <span>{roleTypeLabel}</span>
       <span>{role.userName}</span>
       <button type="button" onClick={onChangeUser}>{`change-${role.id}`}</button>
     </div>
@@ -131,7 +132,7 @@ describe('RolesSection', () => {
       if (path === '/api/customers/companies/company-1/roles') {
         return { items: [] }
       }
-      if (path === '/api/customers/dictionaries/person-company-roles') {
+      if (path === '/api/customers/dictionaries/customer-role-types') {
         return { items: [] }
       }
       return { items: [] }
@@ -240,7 +241,7 @@ describe('RolesSection', () => {
 
     expect(await screen.findByText('Roles at Acme')).toBeInTheDocument()
     expect(readApiResultOrThrowMock).toHaveBeenCalledWith('/api/customers/companies/company-1/roles')
-    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith('/api/customers/dictionaries/person-company-roles')
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith('/api/customers/dictionaries/customer-role-types')
   })
 
   it.each(['company', 'person'] as const)('shows one configuration link when the role type dictionary is empty for a %s', async (entityType) => {
@@ -253,7 +254,7 @@ describe('RolesSection', () => {
 
     await waitFor(() => {
       expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
-        '/api/customers/dictionaries/person-company-roles',
+        '/api/customers/dictionaries/customer-role-types',
         )
     })
 
@@ -261,7 +262,7 @@ describe('RolesSection', () => {
     const configureLink = screen.getByRole('link', { name: 'Configure role types' })
 
     expect(emptyState).toContainElement(configureLink)
-    expect(configureLink).toHaveAttribute('href', '/backend/config/customers')
+    expect(configureLink).toHaveAttribute('href', '/backend/config/customers#customer-dictionary-customer-role-types')
     expect(screen.queryByRole('button', { name: 'Assign role' })).not.toBeInTheDocument()
   })
 
@@ -287,7 +288,7 @@ describe('RolesSection', () => {
     const configureLinks = screen.queryAllByRole('link', { name: 'Configure role types' })
     expect(configureLinks).toHaveLength(expectedLinks)
     for (const link of configureLinks) {
-      expect(link).toHaveAttribute('href', '/backend/config/customers')
+      expect(link).toHaveAttribute('href', '/backend/config/customers#customer-dictionary-customer-role-types')
     }
     expect(screen.queryByText('No role types configured')).not.toBeInTheDocument()
   })
@@ -311,7 +312,7 @@ describe('RolesSection', () => {
   it('renders the company-scoped group title "Roles at {name}"', async () => {
     readApiResultOrThrowMock.mockImplementation(async (path: string) => {
       if (path === '/api/customers/companies/company-acme/roles') return { items: [] }
-      if (path === '/api/customers/dictionaries/person-company-roles') return { items: [] }
+      if (path === '/api/customers/dictionaries/customer-role-types') return { items: [] }
       return { items: [] }
     })
 
@@ -364,7 +365,7 @@ describe('RolesSection', () => {
   function mockRolesAndTypes(roles: Array<{ id: string; roleType: string; userId: string }>) {
     readApiResultOrThrowMock.mockImplementation(async (path: string) => {
       if (path === '/api/customers/companies/company-1/roles') return { items: roles }
-      if (path === '/api/customers/dictionaries/person-company-roles') {
+      if (path === '/api/customers/dictionaries/customer-role-types') {
         return {
           items: [
             { id: 'rt-1', value: 'account_manager', label: 'Account manager' },
@@ -375,6 +376,39 @@ describe('RolesSection', () => {
       return { items: [] }
     })
   }
+
+  it('keeps the contact role label on an assignment made before staff role types, without offering contact roles', async () => {
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => {
+      if (path === '/api/customers/companies/company-1/roles') {
+        return { items: [{ id: 'role-1', roleType: 'budget_holder', userId: 'user-1', userName: 'Employee' }] }
+      }
+      if (path === '/api/customers/dictionaries/customer-role-types') {
+        return { items: [{ id: 'rt-1', value: 'sales_owner', label: 'Sales Owner' }] }
+      }
+      if (path === '/api/customers/dictionaries/person-company-roles') {
+        return {
+          items: [
+            { id: 'cr-1', value: 'budget_holder', label: 'Budget holder' },
+            { id: 'cr-2', value: 'influencer', label: 'Influencer' },
+          ],
+        }
+      }
+      return { items: [] }
+    })
+    renderWithProviders(<RolesSection entityType="company" entityId="company-1" entityName="Acme" />)
+
+    expect(await screen.findByText('Budget holder')).toBeInTheDocument()
+    expect(screen.getByText('Sales Owner')).toBeInTheDocument()
+    expect(screen.queryByText('Influencer')).not.toBeInTheDocument()
+  })
+
+  it('does not load contact roles when every assignment uses a staff role type', async () => {
+    mockRolesAndTypes([{ id: 'role-1', roleType: 'account_manager', userId: 'user-1' }])
+    renderWithProviders(<RolesSection entityType="company" entityId="company-1" entityName="Acme" />)
+
+    expect(await screen.findByText('Service owner')).toBeInTheDocument()
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith('/api/customers/dictionaries/person-company-roles')
+  })
 
   it('offers Assign role only while an unassigned role type remains (#7490)', async () => {
     mockRolesAndTypes([{ id: 'role-1', roleType: 'account_manager', userId: 'user-1' }])
@@ -476,7 +510,7 @@ describe('RolesSection', () => {
             : [{ id: 'role-1', roleType: 'account_manager', userId: 'user-other', userName: 'Priya Nair' }],
         }
       }
-      if (path === '/api/customers/dictionaries/person-company-roles') {
+      if (path === '/api/customers/dictionaries/customer-role-types') {
         return {
           items: [
             { id: 'rt-1', value: 'account_manager', label: 'Account manager' },
@@ -517,7 +551,7 @@ describe('RolesSection', () => {
             : [],
         }
       }
-      if (path === '/api/customers/dictionaries/person-company-roles') {
+      if (path === '/api/customers/dictionaries/customer-role-types') {
         return {
           items: [{ id: 'rt-1', value: 'account_manager', label: 'Account manager' }],
         }
@@ -553,7 +587,7 @@ describe('RolesSection', () => {
         rolesFetches += 1
         return { items: [] }
       }
-      if (path === '/api/customers/dictionaries/person-company-roles') {
+      if (path === '/api/customers/dictionaries/customer-role-types') {
         return { items: [{ id: 'rt-1', value: 'account_manager', label: 'Account manager' }] }
       }
       return { items: [] }
@@ -592,7 +626,7 @@ describe('RolesSection', () => {
           ],
         }
       }
-      if (path === '/api/customers/dictionaries/person-company-roles') {
+      if (path === '/api/customers/dictionaries/customer-role-types') {
         return { items: [{ id: 'rt-1', value: 'account_manager', label: 'Account manager' }] }
       }
       return { items: [] }

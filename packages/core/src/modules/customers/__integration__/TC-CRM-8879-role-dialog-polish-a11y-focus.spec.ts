@@ -19,7 +19,7 @@ test.describe('TC-CRM-8879: Role assignment dialog Polish copy, spacing, ARIA, a
     let teamMemberId: string | null = null
 
     try {
-      const rt1Res = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+      const rt1Res = await apiRequest(request, 'POST', '/api/customers/dictionaries/customer-role-types', {
         token,
         data: { value: `qa_8879_r1_${stamp}`, label: `QA Rola 1 ${stamp}` },
       })
@@ -27,7 +27,7 @@ test.describe('TC-CRM-8879: Role assignment dialog Polish copy, spacing, ARIA, a
       const rt1Id = expectId((await readJsonSafe<{ id?: string }>(rt1Res))?.id, 'rt1Id')
       roleTypeIds.push(rt1Id)
 
-      const rt2Res = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+      const rt2Res = await apiRequest(request, 'POST', '/api/customers/dictionaries/customer-role-types', {
         token,
         data: { value: `qa_8879_r2_${stamp}`, label: `QA Rola 2 ${stamp}` },
       })
@@ -35,7 +35,7 @@ test.describe('TC-CRM-8879: Role assignment dialog Polish copy, spacing, ARIA, a
       const rt2Id = expectId((await readJsonSafe<{ id?: string }>(rt2Res))?.id, 'rt2Id')
       roleTypeIds.push(rt2Id)
 
-      const rt3Res = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+      const rt3Res = await apiRequest(request, 'POST', '/api/customers/dictionaries/customer-role-types', {
         token,
         data: { value: `qa_8879_r3_${stamp}`, label: `QA Rola 3 ${stamp}` },
       })
@@ -128,7 +128,7 @@ test.describe('TC-CRM-8879: Role assignment dialog Polish copy, spacing, ARIA, a
       await deleteStaffEntityIfExists(request, token, '/api/staff/team-members', teamMemberId)
       await deleteUserIfExists(request, token, userId)
       for (const id of roleTypeIds) {
-        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(id)}`, {
+        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/customer-role-types/${encodeURIComponent(id)}`, {
           token,
         }).catch(() => {})
       }

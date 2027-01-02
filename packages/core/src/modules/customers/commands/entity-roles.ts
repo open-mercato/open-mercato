@@ -24,6 +24,7 @@ import {
   type EntityRoleUpdateInput,
   type EntityRoleDeleteInput,
 } from '../data/validators'
+import { CUSTOMER_ROLE_TYPE_KIND } from '../lib/customerRoleTypes'
 import {
   ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
@@ -191,7 +192,7 @@ async function assertRoleTypeConfigured(
     {
       tenantId: scope.tenantId,
       organizationId: { $in: organizationChain },
-      kind: 'person_company_role',
+      kind: CUSTOMER_ROLE_TYPE_KIND,
       value: roleType,
     },
     { fields: ['id'] },

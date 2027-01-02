@@ -86,8 +86,13 @@ export function DictionarySortSettings() {
     },
     {
       kind: 'person-company-roles',
-      title: t('customers.config.dictionaries.sections.personCompanyRoles.title', 'Role types'),
-      description: t('customers.config.dictionaries.sections.personCompanyRoles.description', 'Manage the ownership roles available in People tab assignments.'),
+      title: t('customers.config.dictionaries.sections.personCompanyRoles.title', 'Contact roles'),
+      description: t('customers.config.dictionaries.sections.personCompanyRoles.description', 'Manage the roles a person can have at a company, such as decision maker or budget holder.'),
+    },
+    {
+      kind: 'customer-role-types',
+      title: t('customers.config.dictionaries.sections.customerRoleTypes.title', 'Staff role types'),
+      description: t('customers.config.dictionaries.sections.customerRoleTypes.description', 'Manage the roles your staff can hold on a company or person, such as sales owner or account manager.'),
     },
     {
       kind: 'job-titles',

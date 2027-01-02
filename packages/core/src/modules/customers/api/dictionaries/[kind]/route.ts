@@ -32,6 +32,7 @@ import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localizati
 import { localizeCustomerDictionaryEntries } from '../../../lib/dictionaryLabels'
 import { COMPANY_RELATIONSHIP_TYPE_KIND } from '../../../lib/companyRelationshipTypeConstants'
 import { resolveCompanyRelationshipTypeOrganizationChain } from '../../../lib/companyRelationshipTypes'
+import { isRoleTypeKind } from '../../../lib/customerRoleTypes'
 import { DEAL_TYPE_KIND } from '../../../lib/dealTypeConstants'
 import { resolveDealTypeOrganizationChain } from '../../../lib/dealTypes'
 import { RELATIONSHIP_HEALTH_KIND } from '../../../lib/relationshipHealthConstants'
@@ -111,7 +112,7 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
       }
       scopedOrganizationIds = chain
     }
-    const canUseCache = Boolean(cache) && mappedKind !== 'person_company_role'
+    const canUseCache = Boolean(cache) && !isRoleTypeKind(mappedKind)
 
     let cacheKey: string | null = null
     if (canUseCache && cache) {
@@ -161,9 +162,10 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
 
     const preferredEntryList = Array.from(preferredEntries.values())
     const usageByEntryKey =
-      mappedKind === 'person_company_role'
+      isRoleTypeKind(mappedKind)
         ? await loadRoleTypeUsageMap(em, {
             tenantId,
+            kind: mappedKind,
             entries: preferredEntryList.map((entry) => ({
               organizationId: entry.organizationId,
               value: entry.value,
@@ -184,7 +186,7 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
           isInherited: entry.organizationId !== organizationId,
           createdAt: entry.createdAt,
           updatedAt: entry.updatedAt,
-          ...(mappedKind === 'person_company_role'
+          ...(isRoleTypeKind(mappedKind)
             ? {
                 usageCount:
                   usageByEntryKey.get(resolveRoleTypeUsageKey(entry.organizationId, entry.value))?.total ?? 0,

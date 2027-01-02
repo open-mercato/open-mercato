@@ -37,7 +37,7 @@ test.describe('TC-CRM-078: Entity role assignment lifecycle', () => {
       const { userId } = getTokenScope(token);
       expect(userId.length > 0, 'admin token carries a user id').toBe(true);
 
-      const dictRes = await apiRequest(request, 'GET', '/api/customers/dictionaries/person-company-roles', { token });
+      const dictRes = await apiRequest(request, 'GET', '/api/customers/dictionaries/customer-role-types', { token });
       expect(dictRes.ok(), `role types dictionary should load: ${dictRes.status()}`).toBeTruthy();
       const existingValues = new Set(
         (((await readJsonSafe<{ items?: Array<{ value?: string }> }>(dictRes))?.items) ?? [])
@@ -50,7 +50,7 @@ test.describe('TC-CRM-078: Entity role assignment lifecycle', () => {
         ['vendor', 'Vendor'],
       ] as const) {
         if (existingValues.has(value)) continue;
-        const createDictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+        const createDictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/customer-role-types', {
           token,
           data: { value, label },
         });
@@ -118,13 +118,13 @@ test.describe('TC-CRM-078: Entity role assignment lifecycle', () => {
           await apiRequest(request, 'DELETE', `/api/customers/companies/${companyId}/roles?roleId=${roleId}`, { token }).catch(() => undefined);
         }
       }
-      for (const roleTypeId of createdRoleTypeIds) {
-        if (token) {
-          await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(roleTypeId)}`, { token }).catch(() => undefined);
-        }
-      }
       await deleteEntityIfExists(request, token, '/api/customers/people', personId);
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId);
+      for (const roleTypeId of createdRoleTypeIds) {
+        if (token) {
+          await apiRequest(request, 'DELETE', `/api/customers/dictionaries/customer-role-types/${encodeURIComponent(roleTypeId)}`, { token }).catch(() => undefined);
+        }
+      }
     }
   });
 });

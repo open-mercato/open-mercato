@@ -29,11 +29,11 @@ test.describe('TC-CRM-037: Company people and roles payload extensions', () => {
 
     try {
       token = await getAuthToken(request, 'admin')
-      const dictRes = await apiRequest(request, 'GET', '/api/customers/dictionaries/person-company-roles', { token })
+      const dictRes = await apiRequest(request, 'GET', '/api/customers/dictionaries/customer-role-types', { token })
       expect(dictRes.ok(), `role types dictionary should load: ${dictRes.status()}`).toBeTruthy()
       const dictBody = (await readJsonSafe<{ items?: Array<{ value?: string }> }>(dictRes)) ?? {}
       if (!(dictBody.items ?? []).some((item) => item.value === 'account_manager')) {
-        const createDictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+        const createDictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/customer-role-types', {
           token,
           data: { value: 'account_manager', label: 'Account manager' },
         })
@@ -135,7 +135,7 @@ test.describe('TC-CRM-037: Company people and roles payload extensions', () => {
         await apiRequest(request, 'DELETE', `/api/customers/companies/${encodeURIComponent(companyId)}/roles?roleId=${encodeURIComponent(createdRoleId)}`, { token }).catch(() => {})
       }
       if (token && createdRoleTypeId) {
-        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(createdRoleTypeId)}`, { token }).catch(() => {})
+        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/customer-role-types/${encodeURIComponent(createdRoleTypeId)}`, { token }).catch(() => {})
       }
       await deleteEntityIfExists(request, token, '/api/customers/people', personId)
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)

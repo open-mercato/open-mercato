@@ -116,7 +116,7 @@ describe('DictionarySettings', () => {
     window.location.hash = originalHash
     confirmMock.mockResolvedValue(false)
     readApiResultOrThrowMock.mockImplementation(async (path: string) => {
-      if (path === '/api/customers/dictionaries/person-company-roles?labels=base') {
+      if (/\/(person-company-roles|customer-role-types)\?labels=base$/.test(path)) {
         return {
           items: [
             {
@@ -141,18 +141,21 @@ describe('DictionarySettings', () => {
     }
   })
 
-  it('blocks deleting role types that are already in use before sending the request', async () => {
+  it.each([
+    ['Contact roles', 'person-company-roles'],
+    ['Staff role types', 'customer-role-types'],
+  ])('blocks deleting %s that are already in use before sending the request', async (title, kind) => {
     renderWithProviders(<DictionarySettings />)
 
     await waitFor(() => {
       expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
-        '/api/customers/dictionaries/person-company-roles?labels=base',
+        `/api/customers/dictionaries/${kind}?labels=base`,
         undefined,
         expect.any(Object),
       )
     })
 
-    fireEvent.click(await screen.findByRole('button', { name: 'delete-Role types' }))
+    fireEvent.click(await screen.findByRole('button', { name: `delete-${title}` }))
 
     expect(confirmMock).toHaveBeenCalledWith(
       expect.objectContaining({

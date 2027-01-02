@@ -42,7 +42,7 @@ test.describe('TC-UNDO-001 customers.entityRoles undo', () => {
     let roleTypeId: string | null = null
     const roleType = `account_manager_${stamp}`
     try {
-      const roleTypeRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+      const roleTypeRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/customer-role-types', {
         token,
         data: { value: roleType, label: roleType },
       })
@@ -72,8 +72,8 @@ test.describe('TC-UNDO-001 customers.entityRoles undo', () => {
       await expectTokenConsumed(request, token, createOp.undoToken, 'entityRoles.create double-undo (I5)')
     } finally {
       if (personId && roleId) await apiRequest(request, 'DELETE', `/api/customers/people/${personId}/roles?roleId=${roleId}`, { token }).catch(() => {})
-      if (roleTypeId) await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(roleTypeId)}`, { token }).catch(() => {})
       await deleteEntityIfExists(request, token, '/api/customers/people', personId)
+      if (roleTypeId) await apiRequest(request, 'DELETE', `/api/customers/dictionaries/customer-role-types/${encodeURIComponent(roleTypeId)}`, { token }).catch(() => {})
     }
   })
 })

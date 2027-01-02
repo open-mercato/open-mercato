@@ -32,6 +32,7 @@ import {
   type DictionaryTableEntry,
 } from '@open-mercato/core/modules/dictionaries/components/DictionaryTable'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isRoleTypeRouteKind } from '../lib/customerRoleTypes'
 import { invalidateCustomerDictionary } from './detail/hooks/useCustomerDictionary'
 import { isCustomerDictionaryOrganizationRequired } from './detail/utils'
 
@@ -79,8 +80,13 @@ export default function DictionarySettings() {
   const sections = React.useMemo<SectionDefinition[]>(() => [
     {
       kind: 'person-company-roles',
-      title: t('customers.config.dictionaries.sections.personCompanyRoles.title', 'Role types'),
-      description: t('customers.config.dictionaries.sections.personCompanyRoles.description', 'Manage the ownership roles available in People tab assignments.'),
+      title: t('customers.config.dictionaries.sections.personCompanyRoles.title', 'Contact roles'),
+      description: t('customers.config.dictionaries.sections.personCompanyRoles.description', 'Manage the roles a person can have at a company, such as decision maker or budget holder.'),
+    },
+    {
+      kind: 'customer-role-types',
+      title: t('customers.config.dictionaries.sections.customerRoleTypes.title', 'Staff role types'),
+      description: t('customers.config.dictionaries.sections.customerRoleTypes.description', 'Manage the roles your staff can hold on a company or person, such as sales owner or account manager.'),
     },
     {
       kind: 'statuses',
@@ -324,7 +330,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
       flash(inheritedActionBlocked, 'info')
       return
     }
-    if (kind === 'person-company-roles' && (entry.usageCount ?? 0) > 0) {
+    if (isRoleTypeRouteKind(kind) && (entry.usageCount ?? 0) > 0) {
       await confirm({
         title: roleTypeDeleteBlockedTitle,
         description: formatCountMessage(roleTypeDeleteBlockedText, entry.usageCount ?? 0),
@@ -357,7 +363,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
       await loadEntries()
     } catch (err) {
       logger.error('customers.dictionaries.delete failed', { err })
-      if (kind === 'person-company-roles' && (err as DictionaryDeleteError)?.code === 'role_type_in_use') {
+      if (isRoleTypeRouteKind(kind) && (err as DictionaryDeleteError)?.code === 'role_type_in_use') {
         const usageCount = Number((err as DictionaryDeleteError).usageCount ?? 0)
         await confirm({
           title: roleTypeDeleteBlockedTitle,
@@ -469,7 +475,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
     emptyLabel: organizationRequired
       ? t('customers.config.dictionaries.organizationRequired')
       : t('customers.config.dictionaries.empty', 'No entries yet.'),
-    usageCountLabel: kind === 'person-company-roles' ? usageCountLabel : undefined,
+    usageCountLabel: isRoleTypeRouteKind(kind) ? usageCountLabel : undefined,
     searchPlaceholder,
   }), [inheritedLabel, inheritedTooltip, kind, organizationRequired, searchPlaceholder, t, title, usageCountLabel])
 

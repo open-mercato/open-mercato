@@ -300,6 +300,7 @@ describe('customer dictionary route', () => {
     ['customers.activities.view', 'activity-types'],
     ['customers.interactions.view', 'interaction-statuses'],
     ['customers.roles.view', 'person-company-roles'],
+    ['customers.roles.view', 'customer-role-types'],
   ])('allows %s to read %s dictionary entries', async (grantedFeature, kind) => {
     userHasAllFeaturesMock.mockImplementation(async (_actor: string, required: string[]) => required[0] === grantedFeature)
     em.find.mockResolvedValueOnce([])

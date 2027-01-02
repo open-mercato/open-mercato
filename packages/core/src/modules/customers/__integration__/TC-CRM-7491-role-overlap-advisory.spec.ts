@@ -27,7 +27,7 @@ import { deleteStaffEntityIfExists } from '@open-mercato/core/helpers/integratio
 
 export const integrationMeta = { dependsOnModules: ['customers', 'staff'] }
 
-const ROLE_TYPES_PATH = '/api/customers/dictionaries/person-company-roles'
+const ROLE_TYPES_PATH = '/api/customers/dictionaries/customer-role-types'
 const TEAM_MEMBERS_PATH = '/api/staff/team-members'
 const SEVERAL_ROLES_HINT = 'One person can hold several roles on this record.'
 

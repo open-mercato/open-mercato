@@ -23,11 +23,11 @@ test.describe('TC-UX-003: Multi-Role Assignment', () => {
 
     try {
       token = await getAuthToken(request, 'admin')
-      const dictRes = await apiRequest(request, 'GET', '/api/customers/dictionaries/person-company-roles', { token })
+      const dictRes = await apiRequest(request, 'GET', '/api/customers/dictionaries/customer-role-types', { token })
       expect(dictRes.ok(), `role types dictionary should load: ${dictRes.status()}`).toBeTruthy()
       const dictBody = (await dictRes.json()) as { items?: Array<{ value?: string }> }
       if (!(dictBody.items ?? []).some((item) => item.value === 'sales_owner')) {
-        const createDictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+        const createDictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/customer-role-types', {
           token,
           data: { value: 'sales_owner', label: 'Sales owner' },
         })
@@ -100,7 +100,7 @@ test.describe('TC-UX-003: Multi-Role Assignment', () => {
         await apiRequest(request, 'DELETE', `/api/customers/companies/${companyId}/roles?roleId=${createdRoleId}`, { token }).catch(() => {})
       }
       if (token && createdRoleTypeId) {
-        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(createdRoleTypeId)}`, { token }).catch(() => {})
+        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/customer-role-types/${encodeURIComponent(createdRoleTypeId)}`, { token }).catch(() => {})
       }
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
     }

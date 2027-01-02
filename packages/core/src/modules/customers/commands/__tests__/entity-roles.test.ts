@@ -66,10 +66,11 @@ function makeHarness(overrides?: {
     { id: otherTenantUserId, tenantId: otherTenantId, deletedAt: null },
   ]
   const dictionaryEntries = overrides?.dictionaryEntries ?? [
-    { id: 'dict-1', tenantId, organizationId: orgId, kind: 'person_company_role', value: 'budget_holder' },
-    { id: 'dict-2', tenantId, organizationId: parentOrgId, kind: 'person_company_role', value: 'inherited_role' },
-    { id: 'dict-3', tenantId, organizationId: siblingOrgId, kind: 'person_company_role', value: 'sibling_only_role' },
-    { id: 'dict-4', tenantId: otherTenantId, organizationId: orgId, kind: 'person_company_role', value: 'foreign_tenant_role' },
+    { id: 'dict-1', tenantId, organizationId: orgId, kind: 'customer_role_type', value: 'budget_holder' },
+    { id: 'dict-2', tenantId, organizationId: parentOrgId, kind: 'customer_role_type', value: 'inherited_role' },
+    { id: 'dict-3', tenantId, organizationId: siblingOrgId, kind: 'customer_role_type', value: 'sibling_only_role' },
+    { id: 'dict-5', tenantId, organizationId: orgId, kind: 'person_company_role', value: 'contact_only_role' },
+    { id: 'dict-4', tenantId: otherTenantId, organizationId: orgId, kind: 'customer_role_type', value: 'foreign_tenant_role' },
   ]
   const roles = overrides?.existingRoles ?? []
 
@@ -149,7 +150,7 @@ describe('customers.entityRoles commands', () => {
     }
   })
 
-  it.each(['not_a_role_xyz', 'sibling_only_role', 'foreign_tenant_role', 'BUDGET_HOLDER'])(
+  it.each(['not_a_role_xyz', 'contact_only_role', 'sibling_only_role', 'foreign_tenant_role', 'BUDGET_HOLDER'])(
     'rejects role type "%s" with 400 before writing',
     async (roleType) => {
       const { em, ctx } = makeHarness()
