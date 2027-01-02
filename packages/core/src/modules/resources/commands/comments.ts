@@ -17,7 +17,7 @@ import {
 import { resourcesResourceCommentCrudEvents } from '../lib/crud'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
-import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload, requireResource, resolveResourceAuthorUserId } from './shared'
+import { ensureOrganizationScope, ensureSameScope, ensureTenantScope, extractUndoPayload, requireResource, resolveResourceAuthorUserId } from './shared'
 import { E } from '#generated/entities.ids.generated'
 
 const commentCrudIndexer: CrudIndexerConfig<ResourcesResourceComment> = {
@@ -72,6 +72,7 @@ const createCommentCommand: CommandHandler<
     const resource = await requireResource(em, parsed.entityId, 'Resource not found')
     ensureTenantScope(ctx, resource.tenantId)
     ensureOrganizationScope(ctx, resource.organizationId)
+    ensureSameScope(resource, parsed.organizationId, parsed.tenantId)
     const normalizedAuthor = await resolveResourceAuthorUserId(em, parsed.authorUserId, ctx, {
       tenantId: resource.tenantId,
       organizationId: resource.organizationId,
@@ -220,6 +221,7 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
       const resource = await requireResource(em, parsed.entityId, 'Resource not found')
       ensureTenantScope(ctx, resource.tenantId)
       ensureOrganizationScope(ctx, resource.organizationId)
+      ensureSameScope(resource, comment.organizationId, comment.tenantId)
       comment.resource = resource
     }
     if (parsed.body !== undefined) comment.body = parsed.body

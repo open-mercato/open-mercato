@@ -21,6 +21,7 @@ import {
 import { resourcesResourceCrudEvents } from '../lib/crud'
 import { lockResourceType } from '../lib/resourceTypeLock'
 import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 import { RESOURCES_CAPACITY_UNIT_DICTIONARY_KEY } from '../lib/capacityUnits'
 import { isDictionariesModuleEnabled } from '../lib/optionalModules'
 import { E } from '#generated/entities.ids.generated'
@@ -515,7 +516,7 @@ const updateResourceCommand: CommandHandler<ResourcesResourceUpdateInput, { reso
       ResourcesResource,
       { id: parsed.id, deletedAt: null },
       undefined,
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
+      { tenantId: ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null, organizationId: resolveCommandOrganizationId(ctx) },
     )
     const { translate } = await resolveTranslations()
     const notFoundMsg = translate('resources.resources.form.errors.notFound', 'Resource not found.')
@@ -731,7 +732,7 @@ const deleteResourceCommand: CommandHandler<{ id?: string }, { resourceId: strin
       ResourcesResource,
       { id, deletedAt: null },
       undefined,
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
+      { tenantId: ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null, organizationId: resolveCommandOrganizationId(ctx) },
     )
     const { translate } = await resolveTranslations()
     const notFoundMsg = translate('resources.resources.form.errors.notFound', 'Resource not found.')

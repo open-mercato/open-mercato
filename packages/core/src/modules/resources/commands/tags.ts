@@ -13,6 +13,7 @@ import {
   type ResourcesResourceTagUpdateInput,
 } from '../data/validators'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 
 const createTagCommand: CommandHandler<ResourcesResourceTagCreateInput, { tagId: string }> = {
   id: 'resources.resourceTags.create',
@@ -50,8 +51,8 @@ const createTagCommand: CommandHandler<ResourcesResourceTagCreateInput, { tagId:
       actionLabel: translate('resources.audit.resourceTags.create', 'Create resource tag'),
       resourceKind: 'resources.resourceTag',
       resourceId: result?.tagId ?? null,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }
@@ -92,13 +93,16 @@ const updateTagCommand: CommandHandler<ResourcesResourceTagUpdateInput, { tagId:
       actionLabel: translate('resources.audit.resourceTags.update', 'Update resource tag'),
       resourceKind: 'resources.resourceTag',
       resourceId: result?.tagId ?? input?.id ?? null,
-      tenantId: tag?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: tag?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: tag?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: tag?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }
 
-const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
+const deleteTagCommand: CommandHandler<
+  { id?: string },
+  { tagId: string; tenantId?: string; organizationId?: string }
+> = {
   id: 'resources.resourceTags.delete',
   async execute(input, ctx) {
     const id = typeof input?.id === 'string' ? input.id : null
@@ -110,13 +114,18 @@ const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
     if (!tag) throw new CrudHttpError(404, { error: notFoundMsg })
     ensureTenantScope(ctx, tag.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, tag.organizationId)
+    const { tenantId, organizationId } = tag
     await withAtomicFlush(em, [
       async () => {
-        await em.nativeDelete(ResourcesResourceTagAssignment, { tag: tag.id })
+        await em.nativeDelete(ResourcesResourceTagAssignment, {
+          tag: tag.id,
+          tenantId,
+          organizationId,
+        })
         em.remove(tag)
       },
     ], { transaction: true })
-    return { tagId: id }
+    return { tagId: id, tenantId, organizationId }
   },
   buildLog: async ({ input, result, ctx }) => {
     const { translate } = await resolveTranslations()
@@ -124,8 +133,8 @@ const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
       actionLabel: translate('resources.audit.resourceTags.delete', 'Delete resource tag'),
       resourceKind: 'resources.resourceTag',
       resourceId: result?.tagId ?? input?.id ?? null,
-      tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: result?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: result?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }

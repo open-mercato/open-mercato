@@ -1,6 +1,6 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { normalizeAuthorUserId } from '@open-mercato/shared/lib/commands/helpers'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -8,7 +8,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { ResourcesResource } from '../data/entities'
 
-export { ensureOrganizationScope, ensureTenantScope, extractUndoPayload }
+export { ensureOrganizationScope, ensureSameScope, ensureTenantScope, extractUndoPayload }
 
 export async function requireResource(
   em: EntityManager,

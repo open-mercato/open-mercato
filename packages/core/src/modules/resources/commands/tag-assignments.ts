@@ -13,6 +13,7 @@ import {
 } from '../data/validators'
 import { resourcesResourceTagAssignmentCrudEvents } from '../lib/crud'
 import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 
 type ResourceTagAssignmentSnapshot = {
   tagId: string
@@ -88,7 +89,10 @@ const assignResourceTagCommand: CommandHandler<ResourcesResourceTagAssignmentInp
       ResourcesResourceTagAssignment,
       { id: result.assignmentId },
       { populate: ['tag', 'resource'] },
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null },
+      {
+        tenantId: ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+        organizationId: resolveCommandOrganizationId(ctx),
+      },
     )
     if (!assignment) return null
     const tagId = typeof assignment.tag === 'string' ? assignment.tag : assignment.tag.id
@@ -117,6 +121,8 @@ const assignResourceTagCommand: CommandHandler<ResourcesResourceTagAssignmentInp
     const payload = extractUndoPayload<ResourceTagAssignmentUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.nativeDelete(ResourcesResourceTagAssignment, {
       tag: before.tagId,
@@ -131,6 +137,8 @@ const assignResourceTagCommand: CommandHandler<ResourcesResourceTagAssignmentInp
     if (!before) {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for tag assignment' })
     }
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const tag = await em.findOne(ResourcesResourceTag, {
       id: before.tagId,
@@ -242,13 +250,19 @@ const unassignResourceTagCommand: CommandHandler<ResourcesResourceTagAssignmentI
     const payload = extractUndoPayload<ResourceTagAssignmentUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tag = await em.findOne(ResourcesResourceTag, { id: before.tagId })
+    const tag = await em.findOne(ResourcesResourceTag, {
+      id: before.tagId,
+      tenantId: before.tenantId,
+      organizationId: before.organizationId,
+    })
     if (!tag) throw new CrudHttpError(404, { error: 'Tag not found.' })
     const resource = await findOneWithDecryption(
       em,
       ResourcesResource,
-      { id: before.resourceId, deletedAt: null },
+      { id: before.resourceId, tenantId: before.tenantId, organizationId: before.organizationId, deletedAt: null },
       undefined,
       { tenantId: before.tenantId, organizationId: before.organizationId },
     )
