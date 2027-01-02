@@ -4,6 +4,11 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import deDict from '../../i18n/de.json'
+import enDict from '../../i18n/en.json'
+import esDict from '../../i18n/es.json'
+import koDict from '../../i18n/ko.json'
+import plDict from '../../i18n/pl.json'
 import CurrencyFetchingConfig from '../CurrencyFetchingConfig'
 
 let mockScope = 1
@@ -216,6 +221,67 @@ describe('CurrencyFetchingConfig', () => {
 
       // The error message renders through the DS Alert primitive (role="alert"), not a raw red <div>.
       expect(screen.getByRole('alert')).toHaveTextContent('Provider unavailable')
+    })
+
+    it('renders localized Polish sync status badges instead of raw English status strings', async () => {
+      apiCallMock.mockResolvedValue({
+        result: {
+          configs: [
+            { ...enabledNbp, lastSyncAt: '2026-12-31T08:00:00.000Z', lastSyncStatus: 'success', lastSyncCount: 12 },
+            { ...disabledNbpAverage, isEnabled: true, lastSyncAt: '2026-12-31T08:00:00.000Z', lastSyncStatus: 'partial', lastSyncCount: 0 },
+            { ...disabledRaiffeisen, isEnabled: true, lastSyncAt: '2026-12-31T08:00:00.000Z', lastSyncStatus: 'error', lastSyncCount: 0 },
+          ],
+        },
+      })
+
+      renderWithProviders(<CurrencyFetchingConfig />, { locale: 'pl', dict: plDict })
+
+      expect(await screen.findByText('Sukces')).toBeInTheDocument()
+      expect(screen.getByText('Częściowo')).toBeInTheDocument()
+      expect(screen.getByText('Niepowodzenie')).toBeInTheDocument()
+      expect(screen.queryByText(/^success$/i)).toBeNull()
+      expect(screen.queryByText(/^partial$/i)).toBeNull()
+      expect(screen.queryByText(/^error$/i)).toBeNull()
+    })
+
+    it('normalizes known statuses and falls back safely for unknown or blank statuses', async () => {
+      apiCallMock.mockResolvedValue({
+        result: {
+          configs: [
+            { ...enabledNbp, lastSyncStatus: ' SUCCESS ' },
+            { ...disabledNbpAverage, isEnabled: true, lastSyncStatus: 'custom_state' },
+            { ...disabledRaiffeisen, isEnabled: true, lastSyncStatus: 'toString' },
+          ],
+        },
+      })
+
+      renderWithProviders(<CurrencyFetchingConfig />, { locale: 'en', dict: enDict })
+
+      expect(await screen.findByText('Success')).toBeInTheDocument()
+      expect(screen.getByText('custom_state')).toBeInTheDocument()
+      expect(screen.getByText('toString')).toBeInTheDocument()
+    })
+
+    it('provides localized status badge translations across all five supported locales', () => {
+      const keys = [
+        'currencies.fetch.status.success',
+        'currencies.fetch.status.partial',
+        'currencies.fetch.status.error',
+      ] as const
+      const nonEnglish = [
+        ['pl', plDict],
+        ['de', deDict],
+        ['es', esDict],
+        ['ko', koDict],
+      ] as const
+
+      for (const key of keys) {
+        expect(enDict[key].trim().length).toBeGreaterThan(0)
+        for (const [, dict] of nonEnglish) {
+          expect(dict[key].trim().length).toBeGreaterThan(0)
+          expect(dict[key]).not.toBe(enDict[key])
+        }
+      }
     })
 
     it.each([
