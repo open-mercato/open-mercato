@@ -29,7 +29,7 @@ One database migration adds an index to `attachments`. It is built concurrently,
   The same permission is needed to change what a shipped workflow runs. Changing what somebody else's workflow runs, also by customizing over it, stays with its author. A holder of the permission can do it only by saving the workflow with a declared grant (`grantedFeatures`) that they hold themselves. Use that way when the author has left. For a person, workflows without an author, such as older ones and seeded examples, and workflows that an API key wrote count as written by somebody else.
 - **Workflow and business rule actions** stop with an error when the account they run for was deactivated, deleted or never confirmed. Runs that an API key started stop when the key was deleted or has expired, or when its creator is no longer active. Give unattended workflows a declared grant instead of relying on a person's account, above all workflows with compensation steps. Otherwise a rollback also stops when the account is gone.
 - **Encryption settings.** The settings of audit tables can no longer be changed, and `decrypt-database` and `rotate-encryption-key` process the fields that the module declares for them. For other entities a hash column must be one that the module declares for that field. A rule saved earlier can be kept, but not moved.
-- **Personal data of customers.** Exporting or erasing the data of a person now includes the files of their activities and interactions. Look for files that remain from people who were erased before the upgrade.
+- **Personal data of customers.** Exporting or erasing the data of a person now includes the files of their activities and interactions. Look for files that remain from people who were erased before the upgrade (step 7 below).
 - **Custom entities.** Removing the access restriction of an entity, or deactivating or deleting a restricted entity, needs `entities.records.<entityId>.manage`.
 - **Personal AI and MCP keys** end when the password of their owner changes. Create a new key afterwards. Organization API keys and the key that connects the app to its MCP server keep working. Keys created before version 0.10.0 do not record whom they act as, so delete those by hand.
 - **Login tokens.** A key that holds only `auth.login_tokens.issue` can no longer sign in users who have other permissions. Give the role of the key every permission of the users it signs in. A key that is bound to one organization cannot sign in users whose role has no organization limit: use a tenant-wide key, or limit the role. The server log of the `auth` module says why a request was refused. A token is also refused when its issuer was deactivated or lost the permission in the meantime. A token whose issuer is no longer known is refused. Tokens live for at most 10 minutes, so request a new one after the upgrade.
@@ -39,7 +39,7 @@ One database migration adds an index to `attachments`. It is built concurrently,
 **Customers and portal clients**
 
 - **Warranty claims.** `purchaseDate` and `warrantyMonths` in portal requests are still accepted, but staff only see them as an unverified note. The entitlement comes from the order line. For a claim line that is linked to an order line, the product name and SKU also come from there, and what the customer stated instead is kept in the same note.
-- **Form invitations.** One personal invitation leads to one submission. A second start resumes the first one. Saving answers and uploading files answer `410` as soon as the invitation is revoked or expired.
+- **Form invitations.** One personal invitation leads to one submission. A second start resumes the first one. Saving answers and uploading files are refused as soon as the invitation is revoked or expired: with `401`, or with `410` when that happens during the request.
 
 **Operators**
 
@@ -101,6 +101,15 @@ One database migration adds an index to `attachments`. It is built concurrently,
 
    ```sql
    SELECT id, tenant_id, code FROM attachment_partitions WHERE lower(code) IN ('uploads', 'storage');
+   ```
+7. Look for files whose activity or interaction no longer exists. They can belong to people who were erased before the upgrade, or to entries that were deleted one by one. Review them first. Nobody can open or delete them in the application any more, so delete them with `yarn mercato attachments delete --ids <id1>,<id2>`. That cannot be undone.
+
+   ```sql
+   SELECT a.id, a.tenant_id, a.organization_id, a.entity_id, a.record_id, a.created_at
+   FROM attachments a
+   WHERE a.entity_id IN ('customers:customer_activity', 'customers:customer_interaction')
+     AND NOT EXISTS (SELECT 1 FROM customer_activities c WHERE c.id::text = a.record_id)
+     AND NOT EXISTS (SELECT 1 FROM customer_interactions i WHERE i.id::text = a.record_id);
    ```
 
 ### For developers

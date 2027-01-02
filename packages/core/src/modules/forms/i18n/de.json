@@ -303,6 +303,7 @@
   "forms.runner.encrypted_label": "Verschlüsselt",
   "forms.runner.encrypted_tooltip": "Verschlüsselt — nur für Sie und autorisiertes Personal sichtbar.",
   "forms.runner.ending.restart": "Von vorne beginnen",
+  "forms.runner.error.closed": "Dieses Formular nimmt Ihre Antworten nicht mehr an. Ihre letzten Eingaben wurden nicht gesendet.",
   "forms.runner.error.generic": "Beim Laden des Formulars ist etwas schiefgelaufen.",
   "forms.runner.error.no_published_version": "Dieses Formular hat noch keine veröffentlichte Version.",
   "forms.runner.error.not_found": "Dieses Formular konnte nicht gefunden werden.",

@@ -352,7 +352,7 @@ type PublicGetResponse = {
 }
 
 function authHeaders(accessToken: string): Record<string, string> {
-  return { authorization: `Bearer ${accessToken}` }
+  return { authorization: `Bearer ${accessToken}`, 'x-om-unauthorized-redirect': '0' }
 }
 
 export function createAnonymousRuntimeClient(

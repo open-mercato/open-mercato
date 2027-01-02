@@ -132,6 +132,7 @@ import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/u
 import { apiFetch } from '@open-mercato/ui/backend/utils/api'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { flashDefinitionActionError } from '../../../components/flashDefinitionActionError'
 import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from '@open-mercato/ui/backend/injection/recordContext'
 import { readJsonSafe } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -2218,7 +2219,7 @@ function ScopedVisualEditor() {
 
     } catch (error) {
       logger.error('Error saving workflow definition', { err: error })
-      flash(t('workflows.messages.saveFailed', 'Failed to save'), 'error')
+      flashDefinitionActionError(error, t('workflows.messages.saveFailed', 'Failed to save'))
     } finally {
       draftSuspendedRef.current = false
       setIsSaving(false)
@@ -2533,6 +2534,8 @@ function ScopedVisualEditor() {
         'success',
       )
       router.replace(`/backend/definitions/visual-editor?id=${encodeURIComponent(mintedVersion.id)}`)
+    } catch (error) {
+      flashDefinitionActionError(error, t('workflows.visualEditor.editSafety.createVersionFailed', 'Could not create a new version.'))
     } finally {
       setIsCreatingVersion(false)
     }
@@ -2549,17 +2552,19 @@ function ScopedVisualEditor() {
         { method: 'POST' },
       )
       if (!result.ok) {
-        flash(result.result?.error || 'Failed to customize workflow', 'error')
+        flash(result.result?.error || t('workflows.messages.updateFailed', 'Failed to update workflow'), 'error')
         return
       }
       const newId = result.result?.data?.id
       if (!newId) return
       router.push(`/backend/definitions/visual-editor?id=${encodeURIComponent(newId)}`)
       router.refresh()
+    } catch (error) {
+      flashDefinitionActionError(error, t('workflows.messages.updateFailed', 'Failed to update workflow'))
     } finally {
       setIsSaving(false)
     }
-  }, [definitionId, router])
+  }, [definitionId, router, t])
 
   // Reset a code-override back to its code definition. Mirrors the
   // non-visual edit page action, with the same confirm dialog.
@@ -2580,13 +2585,15 @@ function ScopedVisualEditor() {
         { method: 'POST' },
       )
       if (!result.ok) {
-        flash(result.result?.error || 'Failed to reset workflow', 'error')
+        flash(result.result?.error || t('workflows.messages.updateFailed', 'Failed to update workflow'), 'error')
         return
       }
       const codeId = result.result?.data?.id || (workflowId ? `code:${workflowId}` : null)
       if (!codeId) return
       router.push(`/backend/definitions/visual-editor?id=${encodeURIComponent(codeId)}`)
       router.refresh()
+    } catch (error) {
+      flashDefinitionActionError(error, t('workflows.messages.updateFailed', 'Failed to update workflow'))
     } finally {
       setIsSaving(false)
     }

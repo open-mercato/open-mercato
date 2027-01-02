@@ -880,11 +880,18 @@ export function createCustomersPrivacyHandler(
 
         const filesToDelete: string[] = []
         if (attachmentService?.listByRecordRefs) {
+          const otherSoleDealActivities = mode === 'hard_delete' && sharedDealIds.length === 0 && soleDealIds.length > 0
+            ? await ownerEm.find(
+                CustomerActivity,
+                { deal: { $in: soleDealIds }, entity: { $ne: person.id }, ...base },
+                { fields: ['id'] },
+              )
+            : []
           const attachmentRefs = [
             { entityType: 'customers:customer_entity', recordId: person.id },
             ...profiles.map((profile) => ({ entityType: 'customers:customer_person_profile', recordId: profile.id })),
             ...soleDealIds.map((dealId) => ({ entityType: 'customers:customer_deal', recordId: dealId })),
-            ...timelineAttachmentRefs(activities, interactions),
+            ...timelineAttachmentRefs([...activities, ...otherSoleDealActivities], interactions),
           ]
           const attachments = await attachmentService.listByRecordRefs(request.scope, attachmentRefs)
           for (const item of attachments) {

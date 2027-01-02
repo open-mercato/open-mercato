@@ -23,6 +23,7 @@ const DEAL_SHARED_ID = '77777777-7777-4777-8777-777777777777'
 const DEAL_LINE_ID = '88888888-8888-4888-8888-888888888888'
 const ACTIVITY_ID = '99999999-9999-4999-8999-999999999999'
 const INTERACTION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const DEAL_ACTIVITY_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 function makeCustomersEm(options: {
   hasSharedDeal?: boolean
@@ -70,6 +71,7 @@ function makeCustomersEm(options: {
   const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
     if (entity === CustomerPersonProfile) return [profile]
     if (entity === CustomerAddress) return [{ id: 'addr-1' }]
+    if (entity === CustomerActivity && where.deal) return [{ id: DEAL_ACTIVITY_ID }]
     if (entity === CustomerActivity && options.hasTimeline) return [{ id: ACTIVITY_ID }]
     if (entity === CustomerInteraction && options.hasTimeline) return [{ id: INTERACTION_ID }]
     if (entity === CustomerDealCompanyLink && options.hasSharedDeal) return [{ deal: DEAL_SHARED_ID }]
@@ -201,6 +203,24 @@ describe('customersPrivacyHandler.eraseSubject', () => {
     ])
     expect(nativeDelete).not.toHaveBeenCalled()
     expect(flush).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { mode: 'hard_delete' as const, hasSharedDeal: false, included: true },
+    { mode: 'hard_delete' as const, hasSharedDeal: true, included: false },
+    { mode: 'anonymize' as const, hasSharedDeal: false, included: false },
+  ])('covers the files of the other activities on a sole deal only when they are deleted: %j', async ({ mode, hasSharedDeal, included }) => {
+    const { em } = makeCustomersEm({ hasSoleDeal: true, hasSharedDeal })
+    const listByRecordRefs = jest.fn(async (_scope: unknown, refs: ReadonlyArray<{ recordId: string }>) =>
+      refs.map(({ recordId }) => ({ attachmentId: recordId })))
+    const handler = createCustomersPrivacyHandler(em, { listByRecordRefs } as unknown as AttachmentService)
+
+    const erased = await handler.eraseSubject!(
+      { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'customers:person', id: PERSON_ID }, lookup: {} },
+      { dryRun: true, mode, fallbackToAnonymize: hasSharedDeal },
+    )
+
+    expect(erased.filesToDelete?.includes(DEAL_ACTIVITY_ID)).toBe(included)
   })
 
   it('hard-deletes a clean-slate person including sole deals and profile rows', async () => {

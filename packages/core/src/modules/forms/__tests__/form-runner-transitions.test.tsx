@@ -57,6 +57,25 @@ function client(formId: string): jest.Mocked<RuntimeClient> {
 
 const scope = { formKey: 'intake', subjectType: 'customer', subjectId: 'subject' }
 
+describe('form runner refusals', () => {
+  it.each([
+    [401, 'forms.runner.error.closed'],
+    [410, 'forms.runner.error.closed'],
+    [500, 'forms.runner.submit.error'],
+  ])('explains a submit refused with %i', async (status, message) => {
+    const runtime = client('form')
+    runtime.submit.mockResolvedValue({ status, result: null })
+    const { result } = renderHook(() => useFormRunner({ ...scope, client: runtime }))
+    await waitFor(() => expect(result.current.stage).toBe('resume_gate'))
+    await act(() => result.current.resumeExistingSubmission('candidate'))
+
+    await act(() => result.current.submit())
+
+    expect(result.current.stage).toBe('review')
+    expect(result.current.saveState).toEqual({ status: 'error', message })
+  })
+})
+
 describe('form runner draft transitions', () => {
   it('reports a current resume failure while showing the runner error', async () => {
     jest.mocked(reportTelemetryError).mockClear()

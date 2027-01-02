@@ -303,6 +303,7 @@
   "forms.runner.encrypted_label": "Cifrado",
   "forms.runner.encrypted_tooltip": "Cifrado: visible solo para usted y el personal autorizado.",
   "forms.runner.ending.restart": "Empezar de nuevo",
+  "forms.runner.error.closed": "Este formulario ya no acepta sus respuestas. Sus últimas entradas no se han enviado.",
   "forms.runner.error.generic": "Algo salió mal al cargar el formulario.",
   "forms.runner.error.no_published_version": "Este formulario aún no tiene una versión publicada.",
   "forms.runner.error.not_found": "No pudimos encontrar ese formulario.",

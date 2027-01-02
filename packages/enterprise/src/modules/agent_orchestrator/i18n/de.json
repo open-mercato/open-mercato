@@ -1379,6 +1379,7 @@
   "agent_orchestrator.evalSets.export.action": "Exportieren",
   "agent_orchestrator.evalSets.export.downgraded": "Judge-Assertions können in einer Datei nicht blockieren, daher wurden diese mit dem Schweregrad „warn“ exportiert: {keys}",
   "agent_orchestrator.evalSets.export.error": "Das Eval-Set konnte nicht exportiert werden.",
+  "agent_orchestrator.evalSets.export.forbidden": "Sie dürfen dieses Eval-Set nicht exportieren. Es kann Fälle aus Agentenläufen enthalten, deren Inhalt Sie nicht ansehen dürfen.",
   "agent_orchestrator.evalSets.export.json": "JSON-Datei",
   "agent_orchestrator.evalSets.export.notExportable": "Dieses Eval-Set kann nicht als Datei geschrieben werden (es ist zu groß oder enthält eine ungültige Assertion).",
   "agent_orchestrator.evalSets.export.yaml": "YAML-Datei",

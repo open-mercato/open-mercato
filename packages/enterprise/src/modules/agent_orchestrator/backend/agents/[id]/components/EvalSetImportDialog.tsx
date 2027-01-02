@@ -131,7 +131,7 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
         operation: () =>
           apiCall<Record<string, unknown>>('/api/agent_orchestrator/eval-sets/import', {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', 'x-om-forbidden-redirect': '0' },
             body: JSON.stringify({ text, format, approve }),
           }),
         context: { retryLastMutation },

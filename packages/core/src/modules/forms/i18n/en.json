@@ -303,6 +303,7 @@
   "forms.runner.encrypted_label": "Encrypted",
   "forms.runner.encrypted_tooltip": "Encrypted — visible only to you and authorized staff.",
   "forms.runner.ending.restart": "Start over",
+  "forms.runner.error.closed": "This form no longer accepts your answers. Your latest entries were not sent.",
   "forms.runner.error.generic": "Something went wrong loading the form.",
   "forms.runner.error.no_published_version": "This form has no published version yet.",
   "forms.runner.error.not_found": "We couldn't find that form.",

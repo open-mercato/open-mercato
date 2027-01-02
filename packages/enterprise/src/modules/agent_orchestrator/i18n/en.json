@@ -1379,6 +1379,7 @@
   "agent_orchestrator.evalSets.export.action": "Export",
   "agent_orchestrator.evalSets.export.downgraded": "Judge assertions cannot gate in a file, so these were exported with severity \"warn\": {keys}",
   "agent_orchestrator.evalSets.export.error": "Could not export the eval set.",
+  "agent_orchestrator.evalSets.export.forbidden": "You don't have permission to export this eval set. It can contain cases from agent runs whose content you may not view.",
   "agent_orchestrator.evalSets.export.json": "JSON file",
   "agent_orchestrator.evalSets.export.notExportable": "This eval set cannot be written as a file (it is too large or holds an invalid assertion).",
   "agent_orchestrator.evalSets.export.yaml": "YAML file",

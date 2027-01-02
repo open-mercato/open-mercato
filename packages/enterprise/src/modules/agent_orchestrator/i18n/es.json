@@ -1379,6 +1379,7 @@
   "agent_orchestrator.evalSets.export.action": "Exportar",
   "agent_orchestrator.evalSets.export.downgraded": "Las aserciones de juez no pueden bloquear en un archivo, así que se exportaron con severidad \"warn\": {keys}",
   "agent_orchestrator.evalSets.export.error": "No se pudo exportar el conjunto de evaluación.",
+  "agent_orchestrator.evalSets.export.forbidden": "No puedes exportar este conjunto de evaluación. Puede contener casos de ejecuciones de agentes cuyo contenido no puedes ver.",
   "agent_orchestrator.evalSets.export.json": "Archivo JSON",
   "agent_orchestrator.evalSets.export.notExportable": "Este conjunto de evaluación no se puede escribir como archivo (es demasiado grande o contiene una aserción no válida).",
   "agent_orchestrator.evalSets.export.yaml": "Archivo YAML",
