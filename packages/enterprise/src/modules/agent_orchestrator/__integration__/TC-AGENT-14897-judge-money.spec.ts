@@ -12,7 +12,11 @@ import {
   startFakeLlmServer,
   withFakeLlmEnvironment,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/__integration__/helpers/fakeLlmServer'
-import { deleteAgentRunsWithTraceByIds, insertAgentRunFixtures } from './helpers/agentPerfFixtures'
+import {
+  deleteAgentRunsWithTraceByIds,
+  insertAgentRunFixtures,
+  stampAgentRunColumns,
+} from './helpers/agentPerfFixtures'
 import { deleteEvalSuiteRunsByIds, insertEvalSuiteRunFixture } from './helpers/evalReportFixtures'
 
 export const integrationMeta = { dependsOnModules: ['agent_orchestrator', 'currencies', 'ai_assistant'] }
@@ -52,6 +56,7 @@ test('TC-AGENT-14897: judge money stays exact through preview, persisted evidenc
       )
     })
     runIds.push(...await insertAgentRunFixtures([{ ...scope, agentId, createdAt: new Date(), input: { fixture: 'judge-money' } }]))
+    await stampAgentRunColumns(runIds[0], { invokerKind: 'user', invokerUserId: actor.userId })
     suiteRunId = await insertEvalSuiteRunFixture({ ...scope, agentDefinitionId: agentId, status: 'completed' })
     await withClient(async (client) => {
       await client.query(
