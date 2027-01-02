@@ -22,6 +22,8 @@ import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { loadLedgerAccountGroupOptions } from '../../lib/optionLoaders'
+import { loadOrganizationListPage } from '../../lib/organizationList'
+import { useSelectedOrganizationId } from '../../lib/selectedOrganization'
 
 type LedgerAccountTypeRow = {
   id: string
@@ -35,14 +37,6 @@ type LedgerAccountTypeRow = {
   updatedAt: string | null
 }
 
-type ResponsePayload = {
-  items: LedgerAccountTypeRow[]
-  total: number
-  page: number
-  totalPages: number
-  totalIsCapped?: boolean
-}
-
 export default function LedgerAccountTypesPage() {
   const t = useT()
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
@@ -50,6 +44,7 @@ export default function LedgerAccountTypesPage() {
   // users must not see New/Edit/Delete on this list page).
   const { payload } = useBackendChrome()
   const canManage = hasFeature(payload?.grantedFeatures, 'ledger.accounts.manage')
+  const organizationId = useSelectedOrganizationId()
   const [rows, setRows] = React.useState<LedgerAccountTypeRow[]>([])
   const [page, setPage] = React.useState(1)
   const [total, setTotal] = React.useState(0)
@@ -73,35 +68,27 @@ export default function LedgerAccountTypesPage() {
   })
 
   React.useEffect(() => {
+    if (organizationId === undefined) return
+    const selectedOrganizationId = organizationId
     let cancelled = false
     async function load() {
       setIsLoading(true)
       try {
         const params = new URLSearchParams()
-        params.set('page', String(page))
-        params.set('pageSize', '50')
         if (search) params.set('search', search)
         if (filters.normalBalance) params.set('normalBalance', String(filters.normalBalance))
         if (filters.accountGroupId) params.set('accountGroupId', String(filters.accountGroupId))
 
-        const fallback: ResponsePayload = { items: [], total: 0, page, totalPages: 1 }
-        const call = await apiCall<ResponsePayload>(
-          `/api/ledger/account-types?${params.toString()}`,
-          undefined,
-          { fallback },
-        )
-        if (!call.ok) {
+        const result = await loadOrganizationListPage<LedgerAccountTypeRow>('/api/ledger/account-types', params, selectedOrganizationId, page, 50)
+        if (!result.ok) {
           flash(t('ledger.account_types.list.error.load', 'Failed to load account types'), 'error')
           return
         }
-        const payload = call.result ?? fallback
         if (!cancelled) {
-          const items = Array.isArray(payload.items) ? payload.items : []
-          setRows(items)
-          setTotal(payload.total || 0)
-          setTotalPages(payload.totalPages || 1)
-          setTotalIsCapped(payload.totalIsCapped === true)
-
+          setRows(result.items)
+          setTotal(result.total)
+          setTotalPages(result.totalPages)
+          setTotalIsCapped(result.totalIsCapped)
         }
       } catch {
         if (!cancelled) flash(t('ledger.account_types.list.error.load', 'Failed to load account types'), 'error')
@@ -113,13 +100,14 @@ export default function LedgerAccountTypesPage() {
     return () => {
       cancelled = true
     }
-  }, [page, search, filters, reloadToken, scopeVersion, t])
+  }, [page, search, filters, reloadToken, scopeVersion, organizationId, t])
 
   // The zespoły are system-seeded reference data (nine rows), so they are
   // loaded once and serve both the group column and the group filter.
   React.useEffect(() => {
+    if (organizationId === undefined) return
     let cancelled = false
-    loadLedgerAccountGroupOptions()
+    loadLedgerAccountGroupOptions(undefined, { organizationId })
       .then((options) => {
         if (!cancelled) setGroupOptions(options.map((option) => ({ value: String(option.value), label: option.label })))
       })
@@ -129,7 +117,7 @@ export default function LedgerAccountTypesPage() {
     return () => {
       cancelled = true
     }
-  }, [scopeVersion])
+  }, [scopeVersion, organizationId])
 
   const groupLabels = React.useMemo(
     () => Object.fromEntries(groupOptions.map((option) => [option.value, option.label])),

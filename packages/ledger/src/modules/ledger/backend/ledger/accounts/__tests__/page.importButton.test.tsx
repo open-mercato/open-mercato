@@ -46,18 +46,13 @@ jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  PageHeader: ({ actions }: { actions?: React.ReactNode }) => <div data-testid="accounts-header">{actions}</div>,
 }))
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ actions, isLoading }: { actions?: React.ReactNode; isLoading?: boolean }) => (
-    <div data-testid="accounts-table" data-loading={isLoading ? 'true' : 'false'}>
-      {actions}
-    </div>
+  DataTable: ({ isLoading }: { isLoading?: boolean }) => (
+    <div data-testid="accounts-table" data-loading={isLoading ? 'true' : 'false'} />
   ),
-}))
-
-jest.mock('../../../lib/optionLoaders', () => ({
-  loadLedgerAccountTypeLabelsByIds: jest.fn().mockResolvedValue({}),
 }))
 
 import LedgerAccountsPage from '../page'
@@ -72,7 +67,11 @@ function deferred(): Deferred {
 }
 
 function totalsResponse(total: number) {
-  return { ok: true, status: 200, result: { items: [], total, page: 1, totalPages: 1 } }
+  const items = Array.from({ length: total }, (_, index) => ({
+    id: `row-${index}`, number: `${100 + index}`, name: `Row ${index}`, accountTypeId: 'row-0',
+    normalBalance: 'DEBIT', accountGroupId: null, description: null, organizationId: 'o', tenantId: 't', updatedAt: null,
+  }))
+  return { ok: true, status: 200, result: { items, total, page: 1, totalPages: 1 } }
 }
 
 function mockTotals(accounts: number | Deferred, accountTypes: number | Deferred) {
@@ -80,7 +79,8 @@ function mockTotals(accounts: number | Deferred, accountTypes: number | Deferred
     if (url.startsWith('/api/ledger/account-types')) {
       return typeof accountTypes === 'number' ? totalsResponse(accountTypes) : accountTypes.promise
     }
-    if (url.startsWith('/api/ledger/accounts')) {
+    if (url.startsWith('/api/ledger/account-groups')) return totalsResponse(0)
+    if (url.startsWith('/api/ledger/accounts?')) {
       return typeof accounts === 'number' ? totalsResponse(accounts) : accounts.promise
     }
     return { ok: false, status: 404, result: null }
@@ -102,7 +102,7 @@ describe('ledger accounts page: import default chart of accounts action', () => 
     mockTotals(0, 0)
     renderWithProviders(<LedgerAccountsPage />)
     expect(await screen.findByRole('button', { name: IMPORT_LABEL })).toBeInTheDocument()
-    expect(apiCallMock).toHaveBeenCalledWith('/api/ledger/account-types?pageSize=1')
+    expect(apiCallMock).toHaveBeenCalledWith('/api/ledger/account-types?page=1&pageSize=100')
   })
 
   it('does not offer a retry when the key lookup failed before submission', async () => {
@@ -209,7 +209,7 @@ describe('ledger accounts page: import default chart of accounts action', () => 
     mockTotals(0, 1)
     renderWithProviders(<LedgerAccountsPage />)
     await waitForAccountsLoaded()
-    await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith('/api/ledger/account-types?pageSize=1'))
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith('/api/ledger/account-types?page=1&pageSize=100'))
     expect(screen.queryByRole('button', { name: IMPORT_LABEL })).not.toBeInTheDocument()
   })
 
@@ -224,7 +224,7 @@ describe('ledger accounts page: import default chart of accounts action', () => 
     const accountTypes = deferred()
     mockTotals(0, accountTypes)
     renderWithProviders(<LedgerAccountsPage />)
-    await waitForAccountsLoaded()
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith('/api/ledger/accounts?page=1&pageSize=100'))
     expect(screen.queryByRole('button', { name: IMPORT_LABEL })).not.toBeInTheDocument()
 
     accountTypes.resolve(totalsResponse(0))
@@ -234,11 +234,12 @@ describe('ledger accounts page: import default chart of accounts action', () => 
   it('stays hidden when the account-types total cannot be read', async () => {
     apiCallMock.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/ledger/account-types')) return { ok: false, status: 500, result: null }
-      return totalsResponse(0)
+      if (url.startsWith('/api/ledger/')) return totalsResponse(0)
+      return { ok: false, status: 404, result: null }
     })
     renderWithProviders(<LedgerAccountsPage />)
     await waitForAccountsLoaded()
-    await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith('/api/ledger/account-types?pageSize=1'))
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith('/api/ledger/account-types?page=1&pageSize=100'))
     expect(screen.queryByRole('button', { name: IMPORT_LABEL })).not.toBeInTheDocument()
   })
 

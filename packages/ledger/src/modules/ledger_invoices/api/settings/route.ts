@@ -12,8 +12,8 @@ import {
   type ModuleConfigCacheInvalidator,
   type SalesInvoiceGlPostingSettings,
 } from '../../lib/moduleConfig'
+import { resolveScopedRouteContext, routeErrorResponse, type ScopedRouteContext } from '../../lib/routeContext'
 import { readJsonBody } from '../../lib/routeRequest'
-import { resolveSettingsContext, settingsErrorResponse, type SettingsContext } from '../../lib/settingsContext'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['ledger_invoices.settings.manage'] },
@@ -28,7 +28,19 @@ const settingsResponseSchema = z.object({
   updatedAt: z.string().nullable(),
 })
 
-function tryResolveConfigService(container: SettingsContext['container']): ModuleConfigCacheInvalidator | null {
+const SETTINGS_ERRORS = {
+  busy: {
+    key: 'ledger_invoices.errors.settingsBusy',
+    fallback: 'The settings are being saved by someone else. Try again.',
+  },
+  invalid: {
+    key: 'ledger_invoices.errors.invalidRequest',
+    fallback: 'The settings request is invalid.',
+  },
+  failureCode: 'ledger_invoices.settings_route_failed',
+}
+
+function tryResolveConfigService(container: ScopedRouteContext['container']): ModuleConfigCacheInvalidator | null {
   try {
     return container.resolve('moduleConfigService') as ModuleConfigCacheInvalidator
   } catch {
@@ -46,21 +58,25 @@ function serialize(settings: SalesInvoiceGlPostingSettings) {
   }
 }
 
+function errorResponse(err: unknown, method: string) {
+  return routeErrorResponse(err, `ledger_invoices.settings.${method}`, SETTINGS_ERRORS)
+}
+
 async function GET(req: Request) {
   try {
-    const context = await resolveSettingsContext(req)
+    const context = await resolveScopedRouteContext(req)
     assertConfigsEnabled(context.translate)
     const em = context.container.resolve('em') as EntityManager
     const settings = await readSettingsSnapshot(em, context.scope)
     return NextResponse.json(serialize(settings))
   } catch (err) {
-    return settingsErrorResponse(err, 'ledger_invoices.settings.GET')
+    return errorResponse(err, 'GET')
   }
 }
 
 async function PUT(req: Request) {
   try {
-    const context = await resolveSettingsContext(req)
+    const context = await resolveScopedRouteContext(req)
     assertConfigsEnabled(context.translate)
     const body = settingsUpdateSchema.parse(await readJsonBody(req, context.translate))
     const { updatedAt, ...requested } = body
@@ -100,7 +116,7 @@ async function PUT(req: Request) {
 
     return NextResponse.json(serialize(saved))
   } catch (err) {
-    return settingsErrorResponse(err, 'ledger_invoices.settings.PUT')
+    return errorResponse(err, 'PUT')
   }
 }
 

@@ -21,6 +21,9 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
+import { loadOrganizationListPage } from '../../lib/organizationList'
+import { loadOrganizationNames } from '../../lib/organizationNames'
+import { useSelectedOrganizationId } from '../../lib/selectedOrganization'
 
 type FiscalPeriodRow = {
   id: string
@@ -31,14 +34,6 @@ type FiscalPeriodRow = {
   tenantId: string
   createdAt: string | null
   updatedAt: string | null
-}
-
-type ResponsePayload = {
-  items: FiscalPeriodRow[]
-  total: number
-  page: number
-  totalPages: number
-  totalIsCapped?: boolean
 }
 
 // `lock`/`unlock` are custom write routes, not a field-level CRUD edit — see
@@ -61,7 +56,9 @@ export default function FiscalPeriodsPage() {
   // Client-side gate matching backend/accounts/page.tsx's own (view-only
   // users must not see New/Edit/Delete on this list page).
   const { payload } = useBackendChrome()
-  const canManage = hasFeature(payload?.grantedFeatures, 'ledger.periods.manage')
+  const organizationId = useSelectedOrganizationId()
+  const canManage = hasFeature(payload?.grantedFeatures, 'ledger.periods.manage') && typeof organizationId === 'string'
+  const [organizationNames, setOrganizationNames] = React.useState<Record<string, string>>({})
   const mutationContextId = 'ledger-fiscal-periods-list:mutation'
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -74,30 +71,26 @@ export default function FiscalPeriodsPage() {
   })
 
   React.useEffect(() => {
+    if (organizationId === undefined) return
+    const selectedOrganizationId = organizationId
     let cancelled = false
     async function load() {
       setIsLoading(true)
       try {
         const params = new URLSearchParams()
-        params.set('page', String(page))
-        params.set('pageSize', '50')
         if (filters.isLocked === 'true') params.set('isLocked', 'true')
         if (filters.isLocked === 'false') params.set('isLocked', 'false')
 
-        const fallback: ResponsePayload = { items: [], total: 0, page, totalPages: 1 }
-        const call = await apiCall<ResponsePayload>(`/api/ledger/fiscal-periods?${params.toString()}`, undefined, {
-          fallback,
-        })
-        if (!call.ok) {
+        const result = await loadOrganizationListPage<FiscalPeriodRow>('/api/ledger/fiscal-periods', params, selectedOrganizationId, page, 50)
+        if (!result.ok) {
           flash(t('ledger.fiscal_periods.list.error.load', 'Failed to load fiscal periods'), 'error')
           return
         }
-        const payload = call.result ?? fallback
         if (!cancelled) {
-          setRows(Array.isArray(payload.items) ? payload.items : [])
-          setTotal(payload.total || 0)
-          setTotalPages(payload.totalPages || 1)
-          setTotalIsCapped(payload.totalIsCapped === true)
+          setRows(result.items)
+          setTotal(result.total)
+          setTotalPages(result.totalPages)
+          setTotalIsCapped(result.totalIsCapped)
         }
       } catch {
         if (!cancelled) flash(t('ledger.fiscal_periods.list.error.load', 'Failed to load fiscal periods'), 'error')
@@ -109,7 +102,20 @@ export default function FiscalPeriodsPage() {
     return () => {
       cancelled = true
     }
-  }, [page, filters, reloadToken, scopeVersion, t])
+  }, [page, filters, reloadToken, scopeVersion, organizationId, t])
+
+  React.useEffect(() => {
+    if (organizationId !== null) return
+    let cancelled = false
+    loadOrganizationNames()
+      .then((names) => {
+        if (!cancelled) setOrganizationNames(names)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [organizationId, scopeVersion])
 
   const toggleLock = React.useCallback(
     async (row: FiscalPeriodRow, lock: boolean) => {
@@ -193,13 +199,21 @@ export default function FiscalPeriodsPage() {
           </Badge>
         ),
       },
+      ...(organizationId === null
+        ? [{
+            accessorKey: 'organizationId',
+            header: t('ledger.fiscal_periods.list.columns.organization', 'Organization'),
+            enableSorting: false,
+            cell: ({ row }: { row: { original: FiscalPeriodRow } }) => organizationNames[row.original.organizationId] ?? row.original.organizationId,
+          } satisfies ColumnDef<FiscalPeriodRow>]
+        : []),
       {
         accessorKey: 'createdAt',
         header: t('ledger.fiscal_periods.list.columns.createdAt', 'Created'),
         cell: ({ row }) => (row.original.createdAt ? new Date(row.original.createdAt).toLocaleString() : '—'),
       },
     ],
-    [t],
+    [t, organizationId, organizationNames],
   )
 
   const filterDefs = React.useMemo<FilterDef[]>(
@@ -238,7 +252,7 @@ export default function FiscalPeriodsPage() {
           }}
           actions={
             canManage ? (
-              <div className="flex items-center gap-2">
+              <>
                 <Button asChild variant="outline">
                   <Link href="/backend/ledger/fiscal-periods/generate">
                     <CalendarPlus className="mr-2 h-4 w-4" />
@@ -251,7 +265,7 @@ export default function FiscalPeriodsPage() {
                     {t('ledger.fiscal_periods.list.actions.create', 'New fiscal period')}
                   </Link>
                 </Button>
-              </div>
+              </>
             ) : undefined
           }
           rowActions={(row) => (

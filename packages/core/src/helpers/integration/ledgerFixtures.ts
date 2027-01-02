@@ -295,3 +295,23 @@ export async function setLedgerScopeStateInDb(input: {
     return { idempotencyEpoch: row.idempotency_epoch, reportRevision: row.report_revision, idempotencyKeyRequired: row.idempotency_key_required };
   });
 }
+
+export async function seedJournalEntryActionLogInDb(input: {
+  tenantId: string;
+  organizationId: string;
+  journalEntryId: string;
+  sequenceNumber: number;
+  actorUserId?: string | null;
+}): Promise<string> {
+  const id = randomUUID();
+  await withClient((client) => client.query(
+    `insert into action_logs
+       (id, tenant_id, organization_id, actor_user_id, command_id, action_label, resource_kind, resource_id,
+        execution_state, command_payload, created_at, updated_at)
+     values ($1, $2, $3, $4, 'ledger.postJournalEntry', 'Post journal entry', 'ledger.journal_entry', $5,
+        'done', $6::jsonb, now(), now())`,
+    [id, input.tenantId, input.organizationId, input.actorUserId ?? null, input.journalEntryId,
+      JSON.stringify({ sequenceNumber: input.sequenceNumber })],
+  ));
+  return id;
+}

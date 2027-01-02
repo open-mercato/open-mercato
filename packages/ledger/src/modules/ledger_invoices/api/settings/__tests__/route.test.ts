@@ -183,6 +183,33 @@ describe('settings storage without the configs module', () => {
   })
 })
 
+describe('settings storage without the configs module', () => {
+  const unavailable = () => {
+    mockAssertConfigs.mockImplementation(() => {
+      throw new CrudHttpError(503, { error: 'Posting settings cannot be stored.', code: 'SETTINGS_STORAGE_UNAVAILABLE' })
+    })
+  }
+
+  it('answers GET with 503 SETTINGS_STORAGE_UNAVAILABLE before reading', async () => {
+    unavailable()
+    const { GET } = await import('../route')
+    const response = await GET(get())
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toMatchObject({ code: 'SETTINGS_STORAGE_UNAVAILABLE' })
+    expect(mockRead).not.toHaveBeenCalled()
+  })
+
+  it('answers PUT with 503 SETTINGS_STORAGE_UNAVAILABLE before guards and writes', async () => {
+    unavailable()
+    const { PUT } = await import('../route')
+    const response = await PUT(put(body))
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toMatchObject({ code: 'SETTINGS_STORAGE_UNAVAILABLE' })
+    expect(mockGuard).not.toHaveBeenCalled()
+    expect(mockSave).not.toHaveBeenCalled()
+  })
+})
+
 describe('PUT /api/ledger_invoices/settings', () => {
   it('saves through the module config library, invalidates through the config service and runs the guard callbacks', async () => {
     const { PUT } = await import('../route')

@@ -39,12 +39,15 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
-  useBackendChrome: () => ({ payload: { grantedFeatures: ['ledger.accounts.view', 'ledger.accounts.manage'] } }),
+  useBackendChrome: () => ({
+    payload: { grantedFeatures: ['ledger.accounts.view', 'ledger.accounts.manage'], currentOrganization: { id: 'org' } },
+  }),
 }))
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  PageHeader: () => null,
 }))
 
 jest.mock('@open-mercato/ui/backend/RowActions', () => ({
@@ -61,18 +64,22 @@ jest.mock('@open-mercato/ui/backend/RowActions', () => ({
   ),
 }))
 
+type MockRow = { id: string; number?: string; subRows?: MockRow[] }
+
+// The chart renders accounts as sub-rows of their account type, so the mock
+// flattens the tree and renders row actions for every row it gets.
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   DataTable: ({
     data,
     rowActions,
     isLoading,
   }: {
-    data: Array<{ id: string; number: string }>
-    rowActions?: (row: { id: string; number: string }) => React.ReactNode
+    data: MockRow[]
+    rowActions?: (row: MockRow) => React.ReactNode
     isLoading?: boolean
   }) => (
     <div data-testid="accounts-table" data-loading={isLoading ? 'true' : 'false'}>
-      {data.map((row) => (
+      {data.flatMap((row) => [row, ...(row.subRows ?? [])]).map((row) => (
         <div key={row.id} data-testid={`account-row-${row.id}`}>
           <span>{row.number}</span>
           {rowActions?.(row)}
@@ -80,10 +87,6 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
       ))}
     </div>
   ),
-}))
-
-jest.mock('../../../lib/optionLoaders', () => ({
-  loadLedgerAccountTypeLabelsByIds: jest.fn().mockResolvedValue({}),
 }))
 
 import LedgerAccountsPage from '../page'
@@ -99,13 +102,25 @@ const ACCOUNT_ROW = {
   updatedAt: '2026-01-01T00:00:00.000Z',
 }
 
+const ACCOUNT_TYPE = {
+  id: ACCOUNT_ROW.accountTypeId,
+  number: '200',
+  name: 'Receivables',
+  normalBalance: 'DEBIT',
+  accountGroupId: null,
+  organizationId: 'org',
+}
+
 function setupAccountsList(deleteHandler: () => Promise<unknown>) {
   apiCallMock.mockImplementation(async (url: string, init?: RequestInit) => {
     if (url === '/api/ledger/accounts' && init?.method === 'DELETE') {
       return deleteHandler()
     }
     if (url.startsWith('/api/ledger/account-types')) {
-      return { ok: true, status: 200, result: { items: [], total: 1, page: 1, totalPages: 1 } }
+      return { ok: true, status: 200, result: { items: [ACCOUNT_TYPE], total: 1, page: 1, totalPages: 1 } }
+    }
+    if (url.startsWith('/api/ledger/account-groups')) {
+      return { ok: true, status: 200, result: { items: [], total: 0, page: 1, totalPages: 1 } }
     }
     if (url.startsWith('/api/ledger/accounts')) {
       return { ok: true, status: 200, result: { items: [ACCOUNT_ROW], total: 1, page: 1, totalPages: 1 } }

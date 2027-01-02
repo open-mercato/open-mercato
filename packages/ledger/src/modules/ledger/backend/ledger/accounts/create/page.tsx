@@ -12,13 +12,17 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { loadLedgerAccountTypeOptions } from '../../../lib/optionLoaders'
+import { DataLoader } from '@open-mercato/ui/primitives/DataLoader'
+import { useSelectedOrganizationId } from '../../../lib/selectedOrganization'
+import { OrganizationRequiredNotice } from '../../../lib/OrganizationRequiredNotice'
 import { AccountNumberField } from '../../../lib/prefixedNumberFields'
 import { accountIntentKey, reconcileExpiredAccount, submitAccountIntent } from '../../../lib/accountWriteIntent'
 
 export default function CreateLedgerAccountPage() {
   const t = useT()
   const router = useRouter()
-  const { organizationId, tenantId } = useOrganizationScopeDetail()
+  const { tenantId } = useOrganizationScopeDetail()
+  const organizationId = useSelectedOrganizationId()
   const userId = useCurrentUserId()
 
   const groups = React.useMemo<CrudFormGroup[]>(
@@ -33,7 +37,7 @@ export default function CreateLedgerAccountPage() {
             type: 'select',
             label: t('ledger.accounts.form.field.accountType', 'Account type'),
             required: true,
-            loadOptions: (query?: string) => loadLedgerAccountTypeOptions(query),
+            loadOptions: (query?: string) => loadLedgerAccountTypeOptions(query, { organizationId }),
           },
           {
             id: 'number',
@@ -55,8 +59,37 @@ export default function CreateLedgerAccountPage() {
         ],
       },
     ],
-    [t],
+    [t, organizationId],
   )
+
+  if (organizationId === undefined) {
+    return (
+      <Page>
+        <PageBody>
+          <DataLoader isLoading loadingMessage={t('ledger.accounts.form.loading', 'Loading account…')}>
+            <></>
+          </DataLoader>
+        </PageBody>
+      </Page>
+    )
+  }
+
+  if (organizationId === null) {
+    return (
+      <Page>
+        <PageBody>
+          <OrganizationRequiredNotice
+            testId="ledger-account-create-organization-required"
+            title={t('ledger.common.organizationRequired.title', 'Choose one organization')}
+            description={t(
+              'ledger.accounts.create.organizationRequired',
+              'A new account belongs to one organization. Choose it in the organization switcher.',
+            )}
+          />
+        </PageBody>
+      </Page>
+    )
+  }
 
   return (
     <Page>

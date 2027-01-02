@@ -9,12 +9,16 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { loadLedgerAccountGroupOptions } from '../../../lib/optionLoaders'
+import { DataLoader } from '@open-mercato/ui/primitives/DataLoader'
+import { useSelectedOrganizationId } from '../../../lib/selectedOrganization'
+import { OrganizationRequiredNotice } from '../../../lib/OrganizationRequiredNotice'
 import { TypeNumberField } from '../../../lib/prefixedNumberFields'
 
 export default function CreateLedgerAccountTypePage() {
   const t = useT()
   const router = useRouter()
-  const { organizationId, tenantId } = useOrganizationScopeDetail()
+  const { tenantId } = useOrganizationScopeDetail()
+  const organizationId = useSelectedOrganizationId()
 
   const groups = React.useMemo<CrudFormGroup[]>(
     () => [
@@ -32,7 +36,7 @@ export default function CreateLedgerAccountTypePage() {
               'ledger.account_types.form.field.accountGroupHelp',
               'Optional. The Polish "zespoły" classification group — system-seeded reference data, not editable from this form.',
             ),
-            loadOptions: (query?: string) => loadLedgerAccountGroupOptions(query),
+            loadOptions: (query?: string) => loadLedgerAccountGroupOptions(query, { organizationId }),
           },
           {
             id: 'number',
@@ -66,8 +70,37 @@ export default function CreateLedgerAccountTypePage() {
         ],
       },
     ],
-    [t],
+    [t, organizationId],
   )
+
+  if (organizationId === undefined) {
+    return (
+      <Page>
+        <PageBody>
+          <DataLoader isLoading loadingMessage={t('ledger.account_types.form.loading', 'Loading account type…')}>
+            <></>
+          </DataLoader>
+        </PageBody>
+      </Page>
+    )
+  }
+
+  if (organizationId === null) {
+    return (
+      <Page>
+        <PageBody>
+          <OrganizationRequiredNotice
+            testId="ledger-account-type-create-organization-required"
+            title={t('ledger.common.organizationRequired.title', 'Choose one organization')}
+            description={t(
+              'ledger.account_types.create.organizationRequired',
+              'A new account type belongs to one organization. Choose it in the organization switcher.',
+            )}
+          />
+        </PageBody>
+      </Page>
+    )
+  }
 
   return (
     <Page>

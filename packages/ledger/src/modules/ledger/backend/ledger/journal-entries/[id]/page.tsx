@@ -2,19 +2,34 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { Badge } from '@open-mercato/ui/primitives/badge'
+import { VersionHistoryAction, type VersionHistoryConfig } from '@open-mercato/ui/backend/version-history'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
+import { FileText, ListOrdered } from 'lucide-react'
+import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { DataLoader } from '@open-mercato/ui/primitives/DataLoader'
+import { KeyIcon } from '@open-mercato/ui/primitives/key-icon'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
-import { formatAmountOrBlank, formatAmountUnits, formatPostedDecimal, sumAmountUnits } from '../../../../lib/decimalAmount'
+import { formatAmountOrBlank, formatAmountUnits, formatPostedDecimal } from '../../../../lib/decimalAmount'
+import {
+  entryBalance,
+  findPeriodForDate,
+  formatLongDate,
+  formatPeriodLabel,
+  type FiscalPeriodSummary,
+} from '../../../lib/journalEntryDetail'
+import { REVERSE_FEATURES, reverseAvailability } from '../../../lib/reverseEntryAction'
+import { ReverseEntryButton } from '../../../lib/ReverseEntryButton'
+import { useSelectedOrganizationId } from '../../../lib/selectedOrganization'
 
-// Read-only detail of one posted journal entry: header fields and the posted
-// lines with their recorded amounts and exchange rates. Nothing here edits or deletes —
-// a posted entry is only ever corrected by a reversal (see
-// api/journal-entries/route.ts and commands/reverseJournalEntry.ts).
 type JournalEntryType = 'NORMAL' | 'OPENING' | 'CLOSING' | 'REVERSAL'
 
 type JournalEntryLineRow = {
@@ -22,6 +37,8 @@ type JournalEntryLineRow = {
   accountId: string
   accountNumber: string | null
   accountName: string | null
+  description?: string | null
+  costCenter?: string | null
   debit: string
   credit: string
   currencyId: string
@@ -32,6 +49,7 @@ type JournalEntryLineRow = {
 
 type JournalEntryDetail = {
   id: string
+  organizationId: string
   sequenceNumber: number
   postedAt: string
   operationDate: string
@@ -41,6 +59,7 @@ type JournalEntryDetail = {
   postedBy: string | null
   description: string
   type: JournalEntryType
+  currencyId: string
   referenceType: string | null
   referenceId: string | null
   lines?: JournalEntryLineRow[]
@@ -48,12 +67,10 @@ type JournalEntryDetail = {
 
 type EntryRef = { id: string; sequenceNumber: number }
 
-const TYPE_BADGE_VARIANT: Record<JournalEntryType, 'default' | 'secondary' | 'destructive'> = {
-  NORMAL: 'default',
-  OPENING: 'secondary',
-  CLOSING: 'secondary',
-  REVERSAL: 'destructive',
-}
+type PeriodState = { status: 'loading' } | { status: 'found'; period: FiscalPeriodSummary } | { status: 'none' }
+
+const PERIOD_PAGE_LIMIT = 20
+const UNIT_RATE = '1.00000000'
 
 function typeLabel(type: JournalEntryType, t: TranslateFn): string {
   switch (type) {
@@ -70,20 +87,76 @@ function typeLabel(type: JournalEntryType, t: TranslateFn): string {
   }
 }
 
+type ScopedFiscalPeriod = FiscalPeriodSummary & { organizationId: string }
+
+async function loadPeriods(): Promise<ScopedFiscalPeriod[] | null> {
+  const periods: ScopedFiscalPeriod[] = []
+  for (let page = 1; page <= PERIOD_PAGE_LIMIT; page += 1) {
+    const call = await apiCall<{ items?: ScopedFiscalPeriod[]; totalPages?: number }>(
+      `/api/ledger/fiscal-periods?page=${page}&pageSize=100&sortField=startDate&sortDir=asc`,
+    )
+    if (!call.ok) return null
+    periods.push(...(call.result?.items ?? []))
+    if (page >= (call.result?.totalPages ?? 1)) break
+  }
+  return periods
+}
+
+function ReadOnlyField({ label, children, className }: { label: string; children: React.ReactNode; className?: string }) {
+  return (
+    <div className={className}>
+      <dt className="mb-1 text-xs font-medium text-muted-foreground">{label}</dt>
+      <dd className="flex min-h-10 items-center rounded-md border border-input bg-muted/40 px-3 py-2 text-sm text-foreground">
+        {children}
+      </dd>
+    </div>
+  )
+}
+
+function SectionCard({ title, children, testId }: { title: string; children: React.ReactNode; testId?: string }) {
+  return (
+    <section className="space-y-4 rounded-xl border bg-card p-6 text-card-foreground" aria-label={title} data-testid={testId}>
+      <h2 className="flex items-center gap-3 text-lg font-medium">
+        <FileText className="size-5 text-muted-foreground" aria-hidden="true" />
+        {title}
+      </h2>
+      {children}
+    </section>
+  )
+}
+
 export default function JournalEntryDetailPage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const locale = useLocale()
   const id = params?.id
+  const { payload } = useBackendChrome()
+  const scopeVersion = useOrganizationScopeVersion()
+  const canViewPeriods = hasFeature(payload?.grantedFeatures, 'ledger.periods.view')
+  const canViewAccounts = hasFeature(payload?.grantedFeatures, 'ledger.accounts.view')
+  const canViewCurrencies = hasFeature(payload?.grantedFeatures, 'currencies.view')
+  const canPostEntries = hasFeature(payload?.grantedFeatures, REVERSE_FEATURES[0])
+  const canViewEntries = hasFeature(payload?.grantedFeatures, REVERSE_FEATURES[1])
+  const selectedOrganizationId = useSelectedOrganizationId()
 
   const [entry, setEntry] = React.useState<JournalEntryDetail | null>(null)
   const [original, setOriginal] = React.useState<EntryRef | null>(null)
   const [reversal, setReversal] = React.useState<EntryRef | null>(null)
+  const historyConfig = React.useMemo<VersionHistoryConfig | null>(
+    () => (entry ? { resourceKind: 'ledger.journal_entry', resourceId: entry.id, organizationId: entry.organizationId } : null),
+    [entry],
+  )
+  const [periodState, setPeriodState] = React.useState<PeriodState>({ status: 'loading' })
+  const [entryCurrencyCode, setEntryCurrencyCode] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
 
   React.useEffect(() => {
     let cancelled = false
+    setIsNotFound(false)
+    setError(null)
+    setOriginal(null)
+    setReversal(null)
     async function load() {
       try {
         const response = await apiCall<{ items: JournalEntryDetail[] }>(
@@ -94,8 +167,6 @@ export default function JournalEntryDetailPage({ params }: { params?: { id?: str
           const loaded = response.result.items[0]
           setEntry(loaded)
 
-          // Best-effort links between an entry and its reversal; the page is
-          // complete without them.
           if (loaded.type === 'REVERSAL' && loaded.referenceType === 'journal_entry' && loaded.referenceId) {
             const originalCall = await apiCall<{ items: EntryRef[] }>(
               `/api/ledger/journal-entries?id=${encodeURIComponent(loaded.referenceId)}`,
@@ -128,7 +199,52 @@ export default function JournalEntryDetailPage({ params }: { params?: { id?: str
     return () => {
       cancelled = true
     }
-  }, [id, t])
+  }, [id, t, scopeVersion])
+
+  React.useEffect(() => {
+    if (!entry) return
+    let cancelled = false
+    if (!canViewPeriods) {
+      setPeriodState({ status: 'none' })
+      return
+    }
+    loadPeriods()
+      .then((periods) => {
+        if (cancelled) return
+        const period = periods ? findPeriodForDate(periods, entry.operationDate, entry.organizationId) : null
+        setPeriodState(period ? { status: 'found', period } : { status: 'none' })
+      })
+      .catch(() => {
+        if (!cancelled) setPeriodState({ status: 'none' })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [entry, canViewPeriods, scopeVersion])
+
+  React.useEffect(() => {
+    if (!entry) return
+    const fromLines = (entry.lines ?? []).find((line) => line.currencyId === entry.currencyId && line.currencyCode && line.currencyCode !== line.currencyId)
+    if (fromLines?.currencyCode) {
+      setEntryCurrencyCode(fromLines.currencyCode)
+      return
+    }
+    if (!canViewCurrencies) return
+    let cancelled = false
+    apiCall<{ items?: Array<{ id: string; code?: string }> }>(
+      `/api/currencies/currencies?id=${encodeURIComponent(entry.currencyId)}`,
+      undefined,
+      { fallback: { items: [] } },
+    )
+      .then((call) => {
+        const code = call.ok ? call.result?.items?.find((item) => item.id === entry.currencyId)?.code : undefined
+        if (!cancelled && code) setEntryCurrencyCode(code)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [entry, canViewCurrencies])
 
   if (loading) {
     return (
@@ -169,139 +285,204 @@ export default function JournalEntryDetailPage({ params }: { params?: { id?: str
   }
 
   const lines = entry.lines ?? []
-  const totalDebit = sumAmountUnits(lines.map((line) => line.debit))
-  const totalCredit = sumAmountUnits(lines.map((line) => line.credit))
+  const balance = entryBalance(lines)
+  const showCostCenter = lines.some((line) => typeof line.costCenter === 'string' && line.costCenter.length > 0)
+  const showOriginalCurrency = lines.some((line) => line.exchangeRate !== UNIT_RATE)
   const documentParts = [entry.documentType, entry.documentNumber].filter(Boolean).join(' ')
-
-  const fields: Array<{ key: string; label: string; value: React.ReactNode }> = [
-    {
-      key: 'operationDate',
-      label: t('ledger.journal_entries.detail.field.operationDate', 'Operation date'),
-      value: entry.operationDate,
-    },
-    {
-      key: 'type',
-      label: t('ledger.journal_entries.detail.field.type', 'Type'),
-      value: <Badge variant={TYPE_BADGE_VARIANT[entry.type]}>{typeLabel(entry.type, t)}</Badge>,
-    },
-    {
-      key: 'document',
-      label: t('ledger.journal_entries.detail.field.document', 'Document'),
-      value: documentParts
-        ? `${documentParts}${entry.documentDate ? ` (${entry.documentDate})` : ''}`
-        : '—',
-    },
-    {
-      key: 'postedAt',
-      label: t('ledger.journal_entries.detail.field.postedAt', 'Posted at'),
-      value: new Date(entry.postedAt).toLocaleString(),
-    },
-    {
-      key: 'postedBy',
-      label: t('ledger.journal_entries.detail.field.postedBy', 'Posted by'),
-      value: entry.postedBy ? <span className="font-mono text-xs">{entry.postedBy}</span> : '—',
-    },
-  ]
-  if (original) {
-    fields.push({
-      key: 'reverses',
-      label: t('ledger.journal_entries.detail.field.reverses', 'Reverses entry'),
-      value: (
-        <Link className="underline" href={`/backend/ledger/journal-entries/${encodeURIComponent(original.id)}`}>
-          #{original.sequenceNumber}
-        </Link>
-      ),
-    })
-  }
-  if (reversal) {
-    fields.push({
-      key: 'reversedBy',
-      label: t('ledger.journal_entries.detail.field.reversedBy', 'Reversed by entry'),
-      value: (
-        <Link className="underline" href={`/backend/ledger/journal-entries/${encodeURIComponent(reversal.id)}`}>
-          #{reversal.sequenceNumber}
-        </Link>
-      ),
-    })
-  }
+  const reference = documentParts
+    ? `${documentParts}${entry.documentDate ? ` (${formatLongDate(entry.documentDate, locale)})` : ''}`
+    : '—'
+  const typeText = typeLabel(entry.type, t)
+  const reverse = reverseAvailability({
+    entry,
+    hasReversal: reversal !== null,
+    canPost: canPostEntries,
+    canView: canViewEntries,
+    selectedOrganizationId,
+  })
 
   return (
     <Page>
+      <PageHeader
+        appearance="page"
+        title={t('ledger.journal_entries.detail.title', 'Journal entry #{{number}}', { number: entry.sequenceNumber })}
+        description={t('ledger.journal_entries.detail.subtitle', '{{type}} · {{description}}', {
+          type: typeText,
+          description: entry.description,
+        })}
+        leading={(
+          <KeyIcon size={48}>
+            <FileText aria-hidden="true" />
+          </KeyIcon>
+        )}
+      />
       <PageBody>
-        <div className="space-y-6">
-          <div className="space-y-1">
-            <Link className="text-sm text-muted-foreground underline" href="/backend/ledger/journal-entries">
-              {t('ledger.journal_entries.detail.backToList', 'Back to journal entries')}
-            </Link>
-            <h1 className="text-2xl font-semibold">
-              {t('ledger.journal_entries.detail.title', 'Journal entry #{{number}}', { number: entry.sequenceNumber })}
-            </h1>
-            <p className="text-muted-foreground">{entry.description}</p>
-          </div>
-
-          <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {fields.map((field) => (
-              <div key={field.key} className="space-y-1">
-                <dt className="text-sm text-muted-foreground">{field.label}</dt>
-                <dd>{field.value}</dd>
+        <div className="space-y-4">
+          <SectionCard title={t('ledger.journal_entries.detail.document.title', 'Document details')} testId="journal-entry-document">
+            <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <ReadOnlyField label={t('ledger.journal_entries.detail.field.type', 'Entry type')}>{typeText}</ReadOnlyField>
+              <ReadOnlyField label={t('ledger.journal_entries.detail.field.operationDate', 'Operation date')}>
+                {formatLongDate(entry.operationDate, locale)}
+              </ReadOnlyField>
+              <ReadOnlyField label={t('ledger.journal_entries.detail.field.postingDate', 'Posting date')}>
+                {formatLongDate(entry.postedAt, locale)}
+              </ReadOnlyField>
+              <ReadOnlyField label={t('ledger.journal_entries.detail.field.period', 'Period')}>
+                {periodState.status === 'found'
+                  ? formatPeriodLabel(periodState.period, locale)
+                  : periodState.status === 'loading' ? '…' : '—'}
+              </ReadOnlyField>
+              <ReadOnlyField className="lg:col-span-2" label={t('ledger.journal_entries.detail.field.description', 'Entry description')}>
+                {entry.description}
+              </ReadOnlyField>
+              <ReadOnlyField label={t('ledger.journal_entries.detail.field.reference', 'Reference')}>{reference}</ReadOnlyField>
+              <div className="grid grid-cols-2 gap-4">
+                <ReadOnlyField label={t('ledger.journal_entries.detail.field.currency', 'Currency')}>
+                  {entryCurrencyCode ?? entry.currencyId}
+                </ReadOnlyField>
+                <ReadOnlyField label={t('ledger.journal_entries.detail.field.number', 'Number')}>{entry.sequenceNumber}</ReadOnlyField>
               </div>
-            ))}
-          </dl>
+              {original ? (
+                <ReadOnlyField label={t('ledger.journal_entries.detail.field.reverses', 'Reverses entry')}>
+                  <Link className="text-primary underline" href={`/backend/ledger/journal-entries/${encodeURIComponent(original.id)}`}>
+                    #{original.sequenceNumber}
+                  </Link>
+                </ReadOnlyField>
+              ) : null}
+              {reversal ? (
+                <ReadOnlyField label={t('ledger.journal_entries.detail.field.reversedBy', 'Reversed by entry')}>
+                  <Link className="text-primary underline" href={`/backend/ledger/journal-entries/${encodeURIComponent(reversal.id)}`}>
+                    #{reversal.sequenceNumber}
+                  </Link>
+                </ReadOnlyField>
+              ) : null}
+              {entry.postedBy ? (
+                <ReadOnlyField label={t('ledger.journal_entries.detail.field.postedBy', 'Posted by')}>
+                  <span className="font-mono text-xs">{entry.postedBy}</span>
+                </ReadOnlyField>
+              ) : null}
+            </dl>
+            {periodState.status === 'found' ? (
+              <div>
+                <StatusBadge variant={periodState.period.isLocked ? 'neutral' : 'success'} dot>
+                  {periodState.period.isLocked
+                    ? t('ledger.journal_entries.detail.period.locked', 'Period locked')
+                    : t('ledger.journal_entries.detail.period.open', 'Period open')}
+                </StatusBadge>
+              </div>
+            ) : null}
+          </SectionCard>
 
-          <section className="space-y-2">
-            <h2 className="text-lg font-semibold">{t('ledger.journal_entries.detail.lines.title', 'Lines')}</h2>
-            <div className="overflow-x-auto rounded-md border">
-              <table className="w-full text-sm">
-                <thead className="bg-muted text-left">
-                  <tr>
-                    <th className="px-3 py-2 font-medium">
-                      {t('ledger.journal_entries.detail.lines.columns.accountNumber', 'Account number')}
-                    </th>
-                    <th className="px-3 py-2 font-medium">
-                      {t('ledger.journal_entries.detail.lines.columns.accountName', 'Account name')}
-                    </th>
-                    <th className="px-3 py-2 font-medium">
-                      {t('ledger.journal_entries.detail.lines.columns.currency', 'Currency')}
-                    </th>
-                    <th className="px-3 py-2 text-right font-medium">
-                      {t('ledger.journal_entries.detail.lines.columns.exchangeRate', 'Exchange rate')}
-                    </th>
-                    <th className="px-3 py-2 text-right font-medium">
-                      {t('ledger.journal_entries.detail.lines.columns.originalAmount', 'Original amount')}
-                    </th>
-                    <th className="px-3 py-2 text-right font-medium">
-                      {t('ledger.journal_entries.detail.lines.columns.debit', 'Debit')}
-                    </th>
-                    <th className="px-3 py-2 text-right font-medium">
-                      {t('ledger.journal_entries.detail.lines.columns.credit', 'Credit')}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {lines.map((line) => (
-                    <tr key={line.id} className="border-t">
-                      <td className="px-3 py-2 font-mono">{line.accountNumber ?? line.accountId}</td>
-                      <td className="px-3 py-2">{line.accountName || '—'}</td>
-                      <td className="px-3 py-2">{line.currencyCode || line.currencyId}</td>
-                      <td className="px-3 py-2 text-right font-mono tabular-nums">{formatPostedDecimal(line.exchangeRate, locale)}</td>
-                      <td className="px-3 py-2 text-right font-mono tabular-nums">{formatPostedDecimal(line.amountCurrency, locale)}</td>
-                      <td className="px-3 py-2 text-right font-mono tabular-nums">{formatAmountOrBlank(line.debit, locale)}</td>
-                      <td className="px-3 py-2 text-right font-mono tabular-nums">{formatAmountOrBlank(line.credit, locale)}</td>
-                    </tr>
+          <SectionCard title={t('ledger.journal_entries.detail.lines.title', 'Entry lines')} testId="journal-entry-lines">
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader className="text-xs">
+                  <TableRow>
+                    <TableHead className="w-8 px-2 py-2">#</TableHead>
+                    <TableHead className="px-3 py-2">{t('ledger.journal_entries.detail.lines.columns.account', 'Account')}</TableHead>
+                    <TableHead className="px-3 py-2">{t('ledger.journal_entries.detail.lines.columns.description', 'Line description')}</TableHead>
+                    {showCostCenter ? (
+                      <TableHead className="px-3 py-2">{t('ledger.journal_entries.detail.lines.columns.costCenter', 'Cost center')}</TableHead>
+                    ) : null}
+                    <TableHead className="px-3 py-2 text-right">{t('ledger.journal_entries.detail.lines.columns.debit', 'Debit')}</TableHead>
+                    <TableHead className="px-3 py-2 text-right">{t('ledger.journal_entries.detail.lines.columns.credit', 'Credit')}</TableHead>
+                    {showOriginalCurrency ? (
+                      <>
+                        <TableHead className="px-3 py-2">{t('ledger.journal_entries.detail.lines.columns.currency', 'Currency')}</TableHead>
+                        <TableHead className="px-3 py-2 text-right">{t('ledger.journal_entries.detail.lines.columns.exchangeRate', 'Exchange rate')}</TableHead>
+                        <TableHead className="px-3 py-2 text-right">{t('ledger.journal_entries.detail.lines.columns.originalAmount', 'Original amount')}</TableHead>
+                      </>
+                    ) : null}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {lines.map((line, index) => (
+                    <TableRow key={line.id}>
+                      <TableCell className="px-2 py-3 text-xs text-muted-foreground">{index + 1}</TableCell>
+                      <TableCell className="px-3 py-3">
+                        <span className="font-mono">{line.accountNumber ?? line.accountId}</span>
+                        {line.accountName ? <span> {line.accountName}</span> : null}
+                      </TableCell>
+                      <TableCell className="px-3 py-3">{line.description || '—'}</TableCell>
+                      {showCostCenter ? <TableCell className="px-3 py-3">{line.costCenter || '—'}</TableCell> : null}
+                      <TableCell className="px-3 py-3 text-right font-mono tabular-nums">{formatAmountOrBlank(line.debit, locale)}</TableCell>
+                      <TableCell className="px-3 py-3 text-right font-mono tabular-nums">{formatAmountOrBlank(line.credit, locale)}</TableCell>
+                      {showOriginalCurrency ? (
+                        <>
+                          <TableCell className="px-3 py-3">{line.currencyCode || line.currencyId}</TableCell>
+                          <TableCell className="px-3 py-3 text-right font-mono tabular-nums">{formatPostedDecimal(line.exchangeRate, locale)}</TableCell>
+                          <TableCell className="px-3 py-3 text-right font-mono tabular-nums">{formatPostedDecimal(line.amountCurrency, locale)}</TableCell>
+                        </>
+                      ) : null}
+                    </TableRow>
                   ))}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t bg-muted/50 font-medium">
-                    <td className="px-3 py-2" colSpan={5}>
-                      {t('ledger.journal_entries.detail.lines.total', 'Total')}
-                    </td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums">{formatAmountUnits(totalDebit, locale)}</td>
-                    <td className="px-3 py-2 text-right font-mono tabular-nums">{formatAmountUnits(totalCredit, locale)}</td>
-                  </tr>
-                </tfoot>
-              </table>
+                </TableBody>
+              </Table>
             </div>
-          </section>
+            <div
+              className="flex flex-wrap items-center gap-6 rounded-md border px-4 py-4"
+              data-testid="journal-entry-totals"
+            >
+              <div>
+                <div className="text-xs font-medium text-muted-foreground">{t('ledger.journal_entries.detail.totals.debit', 'Debit')}</div>
+                <div className="text-lg font-semibold tabular-nums" data-testid="journal-entry-total-debit">{formatAmountUnits(balance.debit, locale)}</div>
+              </div>
+              <div>
+                <div className="text-xs font-medium text-muted-foreground">{t('ledger.journal_entries.detail.totals.credit', 'Credit')}</div>
+                <div className="text-lg font-semibold tabular-nums" data-testid="journal-entry-total-credit">{formatAmountUnits(balance.credit, locale)}</div>
+              </div>
+              <div>
+                <div className="text-xs font-medium text-muted-foreground">{t('ledger.journal_entries.detail.totals.difference', 'Difference')}</div>
+                <div
+                  className={balance.balanced ? 'text-lg font-semibold tabular-nums text-primary' : 'text-lg font-semibold tabular-nums text-status-error-text'}
+                  data-testid="journal-entry-total-difference"
+                >
+                  {formatAmountUnits(balance.difference, locale)}
+                </div>
+              </div>
+              <div className="ml-auto">
+                {balance.balanced ? (
+                  <StatusBadge variant="success" dot>
+                    {t('ledger.journal_entries.detail.totals.balanced', 'Balanced')}
+                  </StatusBadge>
+                ) : (
+                  <StatusBadge variant="error" dot>
+                    {t('ledger.journal_entries.detail.totals.unbalanced', 'Not balanced')}
+                  </StatusBadge>
+                )}
+              </div>
+            </div>
+            {balance.balanced ? null : (
+              <Alert status="warning">
+                <AlertDescription>
+                  {t(
+                    'ledger.journal_entries.detail.totals.unbalancedHint',
+                    'Debit and credit of this entry differ by {{difference}}. A posted entry must balance; report this entry to an administrator.',
+                    { difference: formatAmountUnits(balance.difference, locale) },
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+          </SectionCard>
+
+          <div className="flex flex-wrap items-start gap-3">
+            {canViewAccounts ? (
+              <Button variant="outline" asChild>
+                <Link href="/backend/ledger/accounts">
+                  <ListOrdered className="size-4" aria-hidden="true" />
+                  {t('ledger.journal_entries.detail.links.chartOfAccounts', 'Open chart of accounts')}
+                </Link>
+              </Button>
+            ) : null}
+            <VersionHistoryAction config={historyConfig} t={t} autoCheckAcl />
+            {reverse.visible ? (
+              <ReverseEntryButton
+                entry={entry}
+                disabledReason={reverse.disabledReason}
+                reversalSequenceNumber={reversal?.sequenceNumber ?? null}
+              />
+            ) : null}
+          </div>
         </div>
       </PageBody>
     </Page>

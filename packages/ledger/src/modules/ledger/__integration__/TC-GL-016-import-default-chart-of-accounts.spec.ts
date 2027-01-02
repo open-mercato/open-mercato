@@ -519,14 +519,14 @@ test.describe('TC-GL-016: import-default-chart-of-accounts 200/409/403, groups p
       // The success flash names the row counts; the table then shows an
       // imported row's number (e.g. "100-1" — Zespół 1, first template row).
       await expect(page.getByText(/imported 42 account types and 46 accounts/i)).toBeVisible({ timeout: 15_000 });
-      await expect(page.getByText('100-1', { exact: true }).first()).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByRole('link', { name: /^100-1 / }).first()).toBeVisible({ timeout: 10_000 });
 
       // The chart now has accounts, so the import action is no longer offered
       // (it would only end in a 409) — right after the refresh and after a
       // full reload.
       await expect(page.getByRole('button', { name: /import default chart of accounts/i })).toHaveCount(0);
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await expect(page.getByText('100-1', { exact: true }).first()).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByRole('link', { name: /^100-1 / }).first()).toBeVisible({ timeout: 10_000 });
       await expect(page.getByRole('button', { name: /import default chart of accounts/i })).toHaveCount(0);
     } finally {
       await deleteUserIfExists(request, superadminToken, managerUserId);

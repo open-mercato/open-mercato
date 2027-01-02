@@ -7,7 +7,8 @@ import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import CreateAccountTypePage from '../account-types/create/page'
 import CreateAccountPage from '../accounts/create/page'
 
-let mockForm: CrudFormProps<Record<string, unknown>>
+let mockForm: CrudFormProps<Record<string, unknown>> | undefined
+let mockSelectedOrganizationId: string | null | undefined
 const mockScope = { organizationId: null as string | null, tenantId: null as string | null }
 const mockParameters = jest.fn()
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
@@ -15,6 +16,11 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => (key: st
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeDetail: () => mockScope,
 }))
+jest.mock('../../lib/selectedOrganization', () => ({
+  useSelectedOrganizationId: () => mockSelectedOrganizationId,
+}))
+jest.mock('../../lib/OrganizationRequiredNotice', () => ({ OrganizationRequiredNotice: () => null }))
+jest.mock('@open-mercato/ui/primitives/DataLoader', () => ({ DataLoader: () => null }))
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: React.PropsWithChildren) => children,
   PageBody: ({ children }: React.PropsWithChildren) => children,
@@ -32,7 +38,14 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 
+const pages = [
+  { resource: 'account types', Page: CreateAccountTypePage },
+  { resource: 'accounts', Page: CreateAccountPage },
+]
+
 beforeEach(() => {
+  mockForm = undefined
+  mockSelectedOrganizationId = 'org-1'
   jest.clearAllMocks()
   localStorage.clear()
   mockScope.organizationId = null
@@ -42,26 +55,33 @@ beforeEach(() => {
   mockParameters.mockResolvedValue({ ok: true, result: { keyRequired: false, issueDate: '2026-03-01', epoch: '1' } })
 })
 
-it.each([
-  { resource: 'account types', Page: CreateAccountTypePage },
-  { resource: 'accounts', Page: CreateAccountPage },
-])('omits unresolved scope when creating $resource', async ({ Page }) => {
+it.each(pages)('omits an unresolved tenant when creating $resource', async ({ Page }) => {
   render(<Page />)
-  await mockForm.onSubmit?.({ number: '456', name: 'QA Materials', normalBalance: 'DEBIT', accountTypeId: 'type' })
+  await mockForm?.onSubmit?.({ number: '456', name: 'QA Materials', normalBalance: 'DEBIT', accountTypeId: 'type' })
   const [, payload] = jest.mocked(createCrud).mock.calls[0]
   const body = JSON.parse(JSON.stringify(payload))
   expect(body).not.toHaveProperty('tenantId')
-  expect(body).not.toHaveProperty('organizationId')
+  expect(body.organizationId).toBe('org-1')
+})
+
+it.each(pages)('does not offer the $resource form without one selected organization', ({ Page }) => {
+  for (const selected of [null, undefined]) {
+    mockSelectedOrganizationId = selected
+    render(<Page />)
+    expect(mockForm).toBeUndefined()
+  }
+  expect(createCrud).not.toHaveBeenCalled()
 })
 
 it('reuses the pending key after a lost response and reload, but starts a fresh intent after acknowledgement', async () => {
   mockScope.organizationId = 'org'
   mockScope.tenantId = 'tenant'
+  mockSelectedOrganizationId = 'org'
   mockParameters.mockResolvedValue({ ok: true, result: { keyRequired: true, issueDate: '2026-03-01', epoch: '7' } })
   jest.mocked(createCrud)
     .mockRejectedValueOnce(new TypeError('Failed to fetch'))
     .mockRejectedValueOnce({ status: 401, error: 'Unauthorized' })
-  const submit = () => mockForm.onSubmit?.({ number: ' 456 ', accountTypeId: 'type', description: 'Private description' })
+  const submit = () => mockForm?.onSubmit?.({ number: ' 456 ', accountTypeId: 'type', description: 'Private description' })
   const first = render(<CreateAccountPage />)
   await expect(submit()).rejects.toThrow('ledger.idempotency.errors.outcomeUnknown')
   expect(JSON.stringify(localStorage)).not.toContain('Private description')
@@ -85,11 +105,12 @@ it('reuses the pending key after a lost response and reload, but starts a fresh 
 it('retains the key on a missing response body and reconciles the original account ID after expiry', async () => {
   mockScope.organizationId = 'org'
   mockScope.tenantId = 'tenant'
+  mockSelectedOrganizationId = 'org'
   jest.mocked(createCrud)
     .mockResolvedValueOnce({ ok: true, status: 201, response: {} as Response, result: null, cacheStatus: null })
     .mockRejectedValueOnce({ status: 409, error: 'idempotency_key_expired', outcome: { status: 201, reference: 'created' } })
   render(<CreateAccountPage />)
-  const submit = () => mockForm.onSubmit?.({ number: '456', accountTypeId: 'type' })
+  const submit = () => mockForm?.onSubmit?.({ number: '456', accountTypeId: 'type' })
   await expect(submit()).rejects.toThrow('ledger.idempotency.errors.outcomeUnknown')
   mockParameters.mockResolvedValueOnce({ ok: true, result: { items: [{ id: 'created', ...mockScope }] } })
   await submit()
@@ -101,6 +122,6 @@ it('retains the key on a missing response body and reconciles the original accou
 it('does not send a keyless request when keys are required and scope is unresolved', async () => {
   mockParameters.mockResolvedValue({ ok: true, result: { keyRequired: true, issueDate: '2026-03-01', epoch: '1' } })
   render(<CreateAccountPage />)
-  await expect(mockForm.onSubmit?.({ number: '456', accountTypeId: 'type' })).rejects.toThrow('ledger.idempotency.errors.storageUnavailable')
+  await expect(mockForm?.onSubmit?.({ number: '456', accountTypeId: 'type' })).rejects.toThrow('ledger.idempotency.errors.storageUnavailable')
   expect(createCrud).not.toHaveBeenCalled()
 })

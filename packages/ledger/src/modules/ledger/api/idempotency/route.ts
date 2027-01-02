@@ -4,6 +4,10 @@
  * epoch, today's UTC issue date, whether keys are required, and the replay
  * window and issue horizon. Spec: "Approved account-create migration" (the
  * client reads the current scope epoch before generating a key).
+ *
+ * Also used by the manual journal entry form (one key per posting attempt), so
+ * either ledger.accounts.manage or ledger.entries.post may read it; the route
+ * metadata only requires a session and the handler checks the two features.
  */
 
 import { NextResponse } from 'next/server'
@@ -14,6 +18,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readScopeState } from '../../lib/scopeState'
@@ -24,7 +29,20 @@ import { reportErrorBodySchema, reportErrorResponse } from '../../lib/reportHttp
 const logger = createLogger('ledger').child({ component: 'api/idempotency' })
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['ledger.accounts.manage'] },
+  GET: { requireAuth: true },
+}
+
+const IDEMPOTENCY_PARAMETER_FEATURES = ['ledger.accounts.manage', 'ledger.entries.post'] as const
+
+async function canMintKeys(
+  rbac: RbacService,
+  userId: string,
+  scope: { tenantId: string; organizationId: string | null },
+): Promise<boolean> {
+  for (const feature of IDEMPOTENCY_PARAMETER_FEATURES) {
+    if (await rbac.userHasAllFeatures(userId, [feature], scope)) return true
+  }
+  return false
 }
 
 export async function GET(req: Request) {
@@ -38,6 +56,10 @@ export async function GET(req: Request) {
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope.tenantId ?? auth.tenantId
     const organizationId = scope.selectedId
+    const rbac = container.resolve('rbacService') as RbacService
+    if (tenantId && !(await canMintKeys(rbac, auth.sub, { tenantId, organizationId: organizationId ?? null }))) {
+      return reportErrorResponse(403, 'forbidden', translate('ledger.errors.forbidden', 'You do not have permission to perform this action.'))
+    }
     if (!tenantId || !organizationId || (Array.isArray(scope.filterIds) && !scope.filterIds.includes(organizationId))) {
       return reportErrorResponse(400, 'organization_required', translate('ledger.errors.organizationRequired', 'Organization context is required'))
     }
@@ -77,14 +99,14 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Idempotency key parameters',
   methods: {
     GET: {
-      summary: 'Get the parameters for minting an account-create Idempotency-Key',
+      summary: 'Get the parameters for minting an Idempotency-Key (account create, manual journal entry)',
       description:
-        'Returns the selected organization\'s current idempotency epoch and today\'s issue date. A key is `<epoch>.<issueDate>.<random>` with at least 128 random bits (22+ base64url characters). Save the key with the create intent before sending and reuse it on every retry. Requires ledger.accounts.manage.',
+        'Returns the selected organization\'s current idempotency epoch and today\'s issue date. A key is `<epoch>.<issueDate>.<random>` with at least 128 random bits (22+ base64url characters). Save the key with the create intent before sending and reuse it on every retry. Requires ledger.accounts.manage or ledger.entries.post.',
       responses: [{ status: 200, description: 'Key parameters', schema: responseSchema }],
       errors: [
         { status: 400, description: 'No single selected organization (organization_required)', schema: reportErrorBodySchema },
         { status: 401, description: 'Unauthorized', schema: reportErrorBodySchema },
-        { status: 403, description: 'Missing ledger.accounts.manage' },
+        { status: 403, description: 'Neither ledger.accounts.manage nor ledger.entries.post (forbidden)', schema: reportErrorBodySchema },
       ],
     },
   },

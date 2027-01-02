@@ -12,10 +12,13 @@ import { createLedgerCrudOpenApi, createPagedListResponseSchema } from '../opena
 import { currencyCodeOrId, loadCurrencyCodes } from '../../lib/currencyCodes'
 import { isIdsParamProvided, mergeIdFilter, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
+import { manualJournalEntryRequestSchema } from '../../data/validators'
+import { MANUAL_JOURNAL_ENTRY_FEATURE } from '../../lib/manualJournalEntry'
+import { postManualJournalEntry } from '../../lib/manualJournalEntryHttp'
 
-// `/api/ledger/journal-entries` — read-only list. No POST/PUT/DELETE:
-// entries are only ever created through `postJournalEntry` /
-// `reverseJournalEntry` (see commands/), never through this route.
+// `/api/ledger/journal-entries` — list, plus `POST` for a manual entry
+// (lib/manualJournalEntryHttp.ts), which posts through `postJournalEntry`.
+// No PUT/DELETE: a posted entry is immutable, corrected by a reversal.
 //
 // A request narrowed to one entry (`?id=`) also returns that entry's posted
 // lines (account number, name, debit, credit, currency code) for the read-only
@@ -30,6 +33,7 @@ import { readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
 // Queries/API section.
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['ledger.entries.view'] },
+  POST: { requireAuth: true, requireFeatures: [MANUAL_JOURNAL_ENTRY_FEATURE] },
 }
 
 export const metadata = routeMetadata
@@ -293,6 +297,15 @@ const journalEntryLineSchema = z.object({
   amountCurrency: z.string(),
 })
 
+export async function POST(req: Request) {
+  return postManualJournalEntry(req)
+}
+
+const manualJournalEntryCreatedSchema = z.object({
+  journalEntryId: z.uuid(),
+  sequenceNumber: z.number().int().min(1),
+})
+
 export const openApi = createLedgerCrudOpenApi({
   resourceName: 'Journal entry',
   pluralName: 'Journal entries',
@@ -300,4 +313,10 @@ export const openApi = createLedgerCrudOpenApi({
   listResponseSchema: createPagedListResponseSchema(
     journalEntryListItemSchema.extend({ lines: z.array(journalEntryLineSchema).optional() }),
   ),
+  create: {
+    schema: manualJournalEntryRequestSchema,
+    responseSchema: manualJournalEntryCreatedSchema,
+    description:
+      'Posts a manual journal entry at once (no draft) in the organization selected in the organization switcher. Requires ledger.entries.post. The body carries only dates (YYYY-MM-DD), description, document type and number, and at least two lines with an account and exactly one of debit/credit; the server adds the base currency of the organization and type NORMAL. 400 for an invalid or unbalanced entry (translated `details` per field), 422 when "All organizations" is selected, when no open fiscal period covers the operation date, when an account is not in the organization, or when no base currency is configured. Optional `Idempotency-Key` header `<epoch>.<issue date YYYY-MM-DD>.<random, 22+ base64url chars>` (epoch from GET /api/ledger/idempotency): a retry with the same key and body replays the original status and body with `Idempotency-Replayed: true`; 503 idempotency_outcome_unknown (Retry-After) while the original is pending; 422 idempotency_key_mismatch for another body; 409 idempotency_key_expired or idempotency_key_unverifiable; 400 idempotency_key_invalid; 428 idempotency_key_required without the header once the organization requires keys.',
+  },
 })

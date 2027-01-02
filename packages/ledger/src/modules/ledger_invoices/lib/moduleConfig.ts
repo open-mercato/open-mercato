@@ -1,13 +1,12 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { LockMode } from '@mikro-orm/core'
 import { ModuleConfig } from '@open-mercato/core/modules/configs/data/entities'
-import { LedgerAccount } from '@open-mercato/ledger/modules/ledger/data/entities'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildOptimisticLockConflictBody } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { assertAccountsInScope } from './accounts'
 
 export const SETTINGS_MODULE_ID = 'ledger_invoices'
 export const SETTINGS_RESOURCE_KIND = 'ledger_invoices.settings'
@@ -139,34 +138,6 @@ export async function checkSettingsAccountDeletion(
   }
 }
 
-async function assertAccountsInScope(
-  em: EntityManager,
-  scope: SettingsScope,
-  input: SalesInvoiceGlPostingSettingsInput,
-  translate: SaveSettingsOptions['translate'],
-): Promise<void> {
-  const requested = [input.receivableAccountId, input.vatOutputAccountId, input.roundingAccountId]
-    .filter((id): id is string => typeof id === 'string')
-  const unique = Array.from(new Set(requested))
-  const found = await findWithDecryption(
-    em,
-    LedgerAccount,
-    { id: { $in: unique }, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-    { fields: ['id'], lockMode: LockMode.PESSIMISTIC_READ, orderBy: { id: 'asc' } },
-    { tenantId: scope.tenantId, organizationId: scope.organizationId },
-  )
-  const foundIds = new Set(found.map((account) => account.id))
-  if (unique.some((id) => !foundIds.has(id))) {
-    throw new CrudHttpError(422, {
-      error: translate(
-        'ledger_invoices.errors.accountOutOfScope',
-        'Each account must be an active ledger account of the selected organization.',
-      ),
-      code: 'ACCOUNT_OUT_OF_SCOPE',
-    })
-  }
-}
-
 function assertExpectedVersion(current: SalesInvoiceGlPostingSettings, rowCount: number, expected: string | null): void {
   if (expected === null) {
     if (rowCount === 0) return
@@ -258,7 +229,14 @@ export async function saveSettings(
       current.receivableAccountId === input.receivableAccountId &&
       current.vatOutputAccountId === input.vatOutputAccountId &&
       current.roundingAccountId === input.roundingAccountId
-    if (!disablingOnly) await assertAccountsInScope(txEm, scope, input, options.translate)
+    if (!disablingOnly) {
+      await assertAccountsInScope(
+        txEm,
+        scope,
+        [input.receivableAccountId, input.vatOutputAccountId, input.roundingAccountId],
+        options.translate,
+      )
+    }
     const version = nextVersion(current.updatedAt)
     await upsertSettingsRows(txEm, scope, input, version)
     return { ...input, updatedAt: version }

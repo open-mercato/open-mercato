@@ -8,6 +8,7 @@ import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { badRequest, conflict, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { LEDGER_ERROR_CODES, withErrorCode } from '../lib/ledgerErrorCodes'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { JournalEntry, JournalEntryLine } from '../data/entities'
@@ -35,12 +36,15 @@ function requireReversalNotBeforeOriginal(
   translate: TranslateWithFallbackFn,
 ): void {
   if (dayOf(input.operationDate) < dayOf(original.operationDate)) {
-    throw badRequest(
-      translate(
-        'ledger.errors.reversalDateBeforeOriginal',
-        'The reversal date cannot be earlier than the date of the entry it reverses ({{originalDate}}).',
-        { originalDate: dayOf(original.operationDate) },
+    throw withErrorCode(
+      badRequest(
+        translate(
+          'ledger.errors.reversalDateBeforeOriginal',
+          'The reversal date cannot be earlier than the date of the entry it reverses ({{originalDate}}).',
+          { originalDate: dayOf(original.operationDate) },
+        ),
       ),
+      LEDGER_ERROR_CODES.reversalDateBeforeOriginal,
     )
   }
 }
@@ -80,13 +84,21 @@ async function loadOriginalEntry(
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
   })
-  if (!entry) throw notFound(translate('ledger.errors.journalEntryNotFound', 'Journal entry not found.'))
+  if (!entry) {
+    throw withErrorCode(
+      notFound(translate('ledger.errors.journalEntryNotFound', 'Journal entry not found.')),
+      LEDGER_ERROR_CODES.journalEntryNotFound,
+    )
+  }
   if (entry.type === 'REVERSAL') {
-    throw conflict(
-      translate(
-        'ledger.errors.cannotReverseAReversal',
-        'This journal entry is itself a reversal and cannot be reversed. Reverse the original entry instead.',
+    throw withErrorCode(
+      conflict(
+        translate(
+          'ledger.errors.cannotReverseAReversal',
+          'This journal entry is itself a reversal and cannot be reversed. Reverse the original entry instead.',
+        ),
       ),
+      LEDGER_ERROR_CODES.cannotReverseReversal,
     )
   }
   const existingReversal = await em.findOne(JournalEntry, {
@@ -97,7 +109,10 @@ async function loadOriginalEntry(
     referenceId: entry.id,
   })
   if (existingReversal) {
-    throw conflict(translate('ledger.errors.journalEntryAlreadyReversed', 'This journal entry has already been reversed.'))
+    throw withErrorCode(
+      conflict(translate('ledger.errors.journalEntryAlreadyReversed', 'This journal entry has already been reversed.')),
+      LEDGER_ERROR_CODES.journalEntryAlreadyReversed,
+    )
   }
   // `JournalEntryLine.contractorSnapshot` is encrypted at rest
   // (encryption.ts) and gets copied verbatim into the reversal's own

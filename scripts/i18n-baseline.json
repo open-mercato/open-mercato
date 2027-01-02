@@ -4179,9 +4179,8 @@
         "empty": []
       },
       "ledger/ledger": {
-        "count": 3,
+        "count": 2,
         "identical": [
-          "ledger.journal_entries.detail.lines.total",
           "ledger.journal_entries.type.normal"
         ],
         "short": [
