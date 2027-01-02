@@ -1,8 +1,11 @@
 import {
   applyPayPageAmountValue,
   buildPayPageSubmitBody,
+  findPayPageCustomAmountPrecisionError,
   formatPayPageAmount,
+  formatPayPageAmountInput,
   parsePayPageAmountInput,
+  resolvePayPageCurrencyDecimalPlaces,
   toPayPageAmount,
   validatePayPageCustomAmount,
 } from '../payPageAmount'
@@ -106,6 +109,84 @@ describe('validatePayPageCustomAmount', () => {
   it('compares against the numbers when exact bounds are missing', () => {
     expect(validatePayPageCustomAmount({ customAmountMin: 5, customAmountMax: 10 }, { amount: 4.99, amountExact: null })).toBe('min')
     expect(validatePayPageCustomAmount({ customAmountMin: 5, customAmountMax: 10 }, { amount: 10, amountExact: null })).toBeNull()
+  })
+
+  it('flags precision errors when customAmountCurrencyCode is provided', () => {
+    const plnBounds = {
+      customAmountMin: 10,
+      customAmountMax: 200,
+      customAmountCurrencyCode: 'PLN',
+    }
+    expect(validatePayPageCustomAmount(plnBounds, parsePayPageAmountInput('15,999', 'pl'))).toBe('precision')
+    expect(validatePayPageCustomAmount(plnBounds, parsePayPageAmountInput('15.999', 'pl'))).toBe('precision')
+    expect(validatePayPageCustomAmount(plnBounds, parsePayPageAmountInput('5,999', 'pl'))).toBe('precision')
+    expect(validatePayPageCustomAmount(plnBounds, parsePayPageAmountInput('15,99', 'pl'))).toBeNull()
+    expect(validatePayPageCustomAmount(plnBounds, parsePayPageAmountInput('15,990', 'pl'))).toBeNull()
+    expect(validatePayPageCustomAmount(plnBounds, parsePayPageAmountInput('5,99', 'pl'))).toBe('min')
+    expect(validatePayPageCustomAmount(plnBounds, parsePayPageAmountInput('250,99', 'pl'))).toBe('max')
+  })
+})
+
+describe('locale input parsing and currency precision validation', () => {
+  it('parses and formats locale decimal inputs across dot and comma locales', () => {
+    expect(parsePayPageAmountInput('15,999', 'pl')).toEqual({ amount: 15.999, amountExact: '15.999' })
+    expect(parsePayPageAmountInput('15.999', 'pl')).toEqual({ amount: 15.999, amountExact: '15.999' })
+    expect(formatPayPageAmountInput(15.999, 'pl', '15.999')).toBe('15,999')
+    expect(formatPayPageAmountInput(15.999, 'de', '15.999')).toBe('15,999')
+    expect(formatPayPageAmountInput(15.999, 'es', '15.999')).toBe('15,999')
+    expect(formatPayPageAmountInput(15.999, 'en', '15.999')).toBe('15.999')
+    expect(formatPayPageAmountInput(15.999, 'ko', '15.999')).toBe('15.999')
+  })
+
+  it('resolves currency decimal places from ISO minor units and optional configured caps', () => {
+    expect(resolvePayPageCurrencyDecimalPlaces('PLN')).toBe(2)
+    expect(resolvePayPageCurrencyDecimalPlaces('JPY')).toBe(0)
+    expect(resolvePayPageCurrencyDecimalPlaces('KWD')).toBe(3)
+    expect(resolvePayPageCurrencyDecimalPlaces('ETH')).toBeNull()
+    expect(resolvePayPageCurrencyDecimalPlaces('PLN', 4)).toBe(2)
+    expect(resolvePayPageCurrencyDecimalPlaces('PLN', 1)).toBe(1)
+    expect(resolvePayPageCurrencyDecimalPlaces('ETH', 18)).toBe(18)
+  })
+
+  it('returns locale-formatted precision errors when decimals exceed currency minor units', () => {
+    expect(
+      findPayPageCustomAmountPrecisionError(parsePayPageAmountInput('15,999', 'pl'), 'PLN', 'pl'),
+    ).toEqual({
+      amount: '15.999',
+      formattedAmount: '15,999',
+      currencyCode: 'PLN',
+      decimalPlaces: 2,
+    })
+    expect(
+      findPayPageCustomAmountPrecisionError(parsePayPageAmountInput('15.999', 'pl'), 'PLN', 'pl'),
+    ).toEqual({
+      amount: '15.999',
+      formattedAmount: '15,999',
+      currencyCode: 'PLN',
+      decimalPlaces: 2,
+    })
+    expect(
+      findPayPageCustomAmountPrecisionError(parsePayPageAmountInput('15,999', 'en'), 'PLN', 'en'),
+    ).toEqual({
+      amount: '15.999',
+      formattedAmount: '15.999',
+      currencyCode: 'PLN',
+      decimalPlaces: 2,
+    })
+    expect(
+      findPayPageCustomAmountPrecisionError(parsePayPageAmountInput('1500,5', 'pl'), 'JPY', 'pl'),
+    ).toEqual({
+      amount: '1500.5',
+      formattedAmount: '1500,5',
+      currencyCode: 'JPY',
+      decimalPlaces: 0,
+    })
+    expect(
+      findPayPageCustomAmountPrecisionError(parsePayPageAmountInput('15,999', 'pl'), 'KWD', 'pl'),
+    ).toBeNull()
+    expect(
+      findPayPageCustomAmountPrecisionError(parsePayPageAmountInput('1.000000000000000001', 'en'), 'ETH', 'en'),
+    ).toBeNull()
   })
 })
 

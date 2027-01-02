@@ -88,7 +88,7 @@ describe('pay page exact amount display', () => {
     }, '1.000000000000000001')
 
     expect(screen.getByPlaceholderText('ETH 0.000000000000000001 - ETH 9.999999999999999999')).toBeTruthy()
-    expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('1.000000000000000001')
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('1.000000000000000001')
   })
 
   it('renders an exact price-list item and selected summary', () => {

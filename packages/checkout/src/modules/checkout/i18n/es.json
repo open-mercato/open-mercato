@@ -468,6 +468,7 @@
   "checkout.payPage.summary.amountDue": "Importe pendiente",
   "checkout.payPage.summary.awaitingSelection": "Selecciona un importe",
   "checkout.payPage.summary.checkoutLabel": "Pago",
+  "checkout.payPage.summary.invalidAmount": "Importe no válido",
   "checkout.payPage.summary.liveState": "Activo",
   "checkout.payPage.summary.previewState": "Vista previa",
   "checkout.payPage.summary.providerLabel": "Proveedor",

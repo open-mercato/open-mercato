@@ -468,6 +468,7 @@
   "checkout.payPage.summary.amountDue": "Kwota do zapłaty",
   "checkout.payPage.summary.awaitingSelection": "Wybierz kwotę",
   "checkout.payPage.summary.checkoutLabel": "Checkout",
+  "checkout.payPage.summary.invalidAmount": "Nieprawidłowa kwota",
   "checkout.payPage.summary.liveState": "Aktywne",
   "checkout.payPage.summary.previewState": "Podgląd",
   "checkout.payPage.summary.providerLabel": "Operator",
