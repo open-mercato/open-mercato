@@ -4256,6 +4256,20 @@ function CrudFormImpl<
     setDynamicOptions(dynamicOptionsRef.current)
   }, [])
 
+  // Options belong to the loader that fetched them. Forgetting them when the loader changes
+  // makes the next store commit even an equal list; otherwise the equality check above skips
+  // the state update and fieldOptionsById never picks the options up for the new loader.
+  const trackOptionLoader = React.useCallback(
+    (fieldId: string, loader: NonNullable<CrudBuiltinField['loadOptions']>) => {
+      if (dynamicOptionLoadersRef.current.get(fieldId) === loader) return
+      dynamicOptionLoadersRef.current.set(fieldId, loader)
+      if (!(fieldId in dynamicOptionsRef.current)) return
+      const { [fieldId]: _staleOptions, ...remaining } = dynamicOptionsRef.current
+      dynamicOptionsRef.current = remaining
+    },
+    [],
+  )
+
   // Stable key prevents infinite re-render loop (see #814) — do not depend on allFields directly.
   React.useEffect(() => {
     let cancelled = false
@@ -4267,7 +4281,7 @@ function CrudFormImpl<
         )
         .map(async (f) => {
           try {
-            dynamicOptionLoadersRef.current.set(f.id, f.loadOptions)
+            trackOptionLoader(f.id, f.loadOptions)
             const opts = await f.loadOptions()
             if (!cancelled && dynamicOptionLoadersRef.current.get(f.id) === f.loadOptions) storeDynamicOptions(f.id, opts)
           } catch {
@@ -4280,18 +4294,16 @@ function CrudFormImpl<
     return () => {
       cancelled = true
     }
-  }, [dynamicOptionLoaderKey, storeDynamicOptions])
+  }, [dynamicOptionLoaderKey, storeDynamicOptions, trackOptionLoader])
 
   const loadFieldOptions = React.useCallback(async (field: CrudField, query?: string): Promise<CrudFieldOption[]> => {
     if (!('type' in field) || field.type === 'custom') return EMPTY_OPTIONS
     const builtin = field as CrudBuiltinField
     const loader = builtin.loadOptions
     if (typeof loader === 'function') {
-      const previousLoader = dynamicOptionLoadersRef.current.get(field.id)
-      const loaderChanged = previousLoader !== loader
-      dynamicOptionLoadersRef.current.set(field.id, loader)
+      trackOptionLoader(field.id, loader)
       const cached = dynamicOptionsRef.current[field.id]
-      if (query === undefined && !loaderChanged && Array.isArray(cached)) {
+      if (query === undefined && Array.isArray(cached)) {
         return cached
       }
       try {
@@ -4306,7 +4318,7 @@ function CrudFormImpl<
       }
     }
     return dynamicOptionsRef.current[field.id] || builtin.options || EMPTY_OPTIONS
-  }, [storeDynamicOptions])
+  }, [storeDynamicOptions, trackOptionLoader])
 
   const fieldOptionsById = React.useMemo(() => {
     const map = new globalThis.Map<string, CrudFieldOption[]>()
