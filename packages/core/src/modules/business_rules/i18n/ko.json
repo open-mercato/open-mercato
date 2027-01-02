@@ -405,6 +405,7 @@
   "business_rules.validation.action.indexError": "작업 {{index}}: {{errors}}",
   "business_rules.validation.action.invalidWebhookUrl": "올바른 웹훅 URL을 입력하세요.",
   "business_rules.validation.action.required": "작업은 필수입니다",
+  "business_rules.validation.action.secretHeaderNotAllowed": "\"{header}\" 헤더에는 리터럴 비밀 값을 저장할 수 없습니다. 대신 {{secret.<integrationId>.<field>}} 참조를 사용하세요.",
   "business_rules.validation.action.typeRequired": "작업 유형은 필수입니다",
   "business_rules.validation.action.unknownType": "알 수 없는 작업 유형 \"{{type}}\"입니다. 유효한 유형: {{validTypes}}",
   "business_rules.validation.actionTypes.ALLOW_TRANSITION": "전환 허용",

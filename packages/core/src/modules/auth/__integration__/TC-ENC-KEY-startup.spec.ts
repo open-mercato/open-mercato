@@ -77,9 +77,20 @@ test('TC-ENC-KEY-001 production server ignores the development escape', async ()
   }, ['server', 'start'])
 })
 
+test('TC-ENC-KEY-001 refuses a weak tenant key before starting a worker in production', async () => {
+  await withWorker({
+    TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'short-private-key-20',
+    OM_ALLOW_PUBLISHED_DEV_KEY: '',
+  }, async worker => {
+    expect(await worker.exit).toBe(1)
+    expect(worker.stderr()).toContain('TENANT_DATA_ENCRYPTION_FALLBACK_KEY')
+    expect(worker.output()).not.toContain('short-private-key-20')
+    expect(worker.output()).not.toContain('Starting worker for queue')
+  })
+})
+
 for (const setup of [
   { title: 'development escape', key: tenantProbe, escape: '1', message: 'OM_ALLOW_PUBLISHED_DEV_KEY is set in production' },
-  { title: 'weak tenant key', key: 'short-private-key-20', escape: '', message: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY is weak' },
 ]) {
   test(`TC-ENC-KEY-001 starts the isolated worker with one diagnostic for a ${setup.title}`, async () => {
     await withWorker({

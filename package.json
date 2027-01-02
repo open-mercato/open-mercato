@@ -89,6 +89,7 @@
     "i18n:fix": "tsx scripts/i18n-check-sync.ts --fix",
     "logger:check-console": "node scripts/logger-check-console.mjs",
     "logger:check-console:ci": "node scripts/logger-check-console.mjs --strict",
+    "encryption:check-backfills": "node scripts/check-encryption-map-backfills.mjs",
     "money:check-new-code": "node scripts/money-check-new-code.mjs",
     "telemetry:check-client": "node scripts/check-client-telemetry.mjs",
     "check:classic-di-injection": "node scripts/check-classic-di-injection.mjs",

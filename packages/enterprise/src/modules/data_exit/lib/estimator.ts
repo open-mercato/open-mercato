@@ -245,7 +245,7 @@ export async function estimatePlan(input: {
     fileBytes,
   )
 
-  if (profile === 'gdpr_return') {
+  if (profile === 'gdpr_return' || unresolvedSources.length > 0) {
     return {
       profile,
       modules,

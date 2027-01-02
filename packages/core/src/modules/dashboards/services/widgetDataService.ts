@@ -4,7 +4,7 @@ import { hasRoutedReadsInScope } from '@open-mercato/shared/lib/db/read-routing'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createHash } from 'node:crypto'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { buildEncryptionAad, decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -985,7 +985,7 @@ export class WidgetDataService {
     let undecryptableRows = 0
 
     for (const row of results as Array<Record<string, unknown>>) {
-      const resolvedKey = this.resolveDecryptedGroupKey(row.group_source, source, deks)
+      const resolvedKey = this.resolveDecryptedGroupKey(row.group_source, source, deks, scope.tenantId)
       // An undecryptable source joins the null ("Unknown") bucket rather than being dropped, so the
       // widget total still matches the underlying rows.
       if (resolvedKey === undefined) undecryptableRows += 1
@@ -1062,13 +1062,18 @@ export class WidgetDataService {
     rawValue: unknown,
     source: EncryptedGroupSource,
     deks: readonly TenantDek[],
+    tenantId?: string | null,
   ): string | null | undefined {
     if (rawValue === null || rawValue === undefined) return null
 
     let value: unknown = rawValue
     if (typeof value === 'string' && this.isEncryptedPayload(value)) {
       if (!deks.length) return undefined
-      const decrypted = this.decryptWithDeks(value, deks)
+      const decrypted = this.decryptWithDeks(value, deks, {
+        entityId: source.entityId,
+        field: source.dbColumn,
+        tenantId: tenantId ?? null,
+      })
       if (decrypted === null) return undefined
       value = parseDecryptedFieldValue(decrypted)
     }
@@ -1160,14 +1165,19 @@ export class WidgetDataService {
 
         const encryptionService = resolveTenantEncryptionService(this.em as any)
         const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(scope.tenantId) : []
+        const ormEntityId = this.resolveEntityId(meta) ?? this.resolveEncryptionEntityId(table)
         let hasEncryptedLabels = false
         let hasDecryptedLabels = false
 
-        const readLabel = (raw: unknown): unknown => {
+        const readLabel = (raw: unknown, columnName: string): unknown => {
           if (typeof raw === 'string' && this.isEncryptedPayload(raw)) {
             hasEncryptedLabels = true
             if (!deks.length) return null
-            const decrypted = this.decryptWithDeks(raw, deks)
+            const decrypted = this.decryptWithDeks(
+              raw,
+              deks,
+              ormEntityId ? { entityId: ormEntityId, field: columnName, tenantId: scope.tenantId } : undefined,
+            )
             if (decrypted === null) return null
             hasDecryptedLabels = true
             return decrypted
@@ -1179,9 +1189,9 @@ export class WidgetDataService {
         const labelMap = new Map<string, string>()
         for (const record of records as Array<Record<string, unknown>>) {
           const id = record[idProp]
-          let labelValue = readLabel(record[labelProp])
-          if ((labelValue == null || labelValue === '') && fallbackProp) {
-            labelValue = readLabel(record[fallbackProp])
+          let labelValue = readLabel(record[labelProp], labelColumn)
+          if ((labelValue == null || labelValue === '') && fallbackProp && fallbackColumn) {
+            labelValue = readLabel(record[fallbackProp], fallbackColumn)
           }
 
           if (typeof id === 'string' && labelValue != null && labelValue !== '') {
@@ -1237,7 +1247,12 @@ export class WidgetDataService {
           }
         }
         if (value && deks.length && this.isEncryptedPayload(value)) {
-          const decrypted = this.decryptWithDeks(value, deks)
+          const resolvedEntityId = entityId ?? this.resolveEncryptionEntityId(table)
+          const decrypted = this.decryptWithDeks(
+            value,
+            deks,
+            resolvedEntityId ? { entityId: resolvedEntityId, field: column, tenantId: scope.tenantId } : undefined,
+          )
           if (decrypted !== null) value = decrypted
         }
         if (value && this.isEncryptedPayload(value)) return null
@@ -1320,16 +1335,24 @@ export class WidgetDataService {
   }
 
   private isEncryptedPayload(value: string): boolean {
-    const parts = value.split(':')
-    return parts.length === 4 && parts[3] === 'v1'
+    return isEncryptedPayloadShape(value)
   }
 
-  private decryptWithDeks(value: string, deks: readonly TenantDek[]): string | null {
+  private decryptWithDeks(
+    value: string,
+    deks: readonly TenantDek[],
+    aadTarget?: { entityId: string; field: string; tenantId?: string | null },
+  ): string | null {
     for (const dek of deks) {
-      const first = decryptWithAesGcm(value, dek.key)
-      if (first === null) continue
-      if (!this.isEncryptedPayload(first)) return first
-      return decryptWithAesGcm(first, dek.key) ?? first
+      const aad = aadTarget
+        ? buildEncryptionAad({
+            keyId: dek.tenantId ?? aadTarget.tenantId ?? null,
+            entityId: aadTarget.entityId,
+            field: aadTarget.field,
+          })
+        : undefined
+      const first = decryptWithAesGcm(value, dek.key, aad ? { aad } : undefined)
+      if (first !== null) return first
     }
     return null
   }

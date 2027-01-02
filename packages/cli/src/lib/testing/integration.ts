@@ -265,6 +265,7 @@ type EphemeralEnvironmentState = {
   logPath?: string
   superadminPassword?: string
   jwtSecret?: string
+  authTokenSecret?: string
 }
 
 type PlaywrightRunOptions = Pick<InteractiveIntegrationOptions, 'verbose' | 'captureScreenshots' | 'workers' | 'retries'> & {
@@ -369,9 +370,16 @@ export function buildResendStubEnvironment(baseUrl: string, env: NodeJS.ProcessE
   }
 }
 
-const DEFAULT_EPHEMERAL_JWT_SECRET = 'om-ephemeral-integration-jwt-secret'
+const PUBLISHED_EPHEMERAL_JWT_SECRET = 'om-ephemeral-integration-jwt-secret'
+const DEFAULT_EPHEMERAL_JWT_SECRET = randomBytes(32).toString('hex')
+const DEFAULT_EPHEMERAL_AUTH_TOKEN_SECRET = randomBytes(32).toString('hex')
+const EPHEMERAL_OPTIONAL_AUTH_SECRET_KEYS = [
+  'AUTH_TOKEN_SECRET',
+  'AUTH_SECRET',
+  'NEXTAUTH_SECRET',
+] as const
 const PUBLISHED_PREVIEW_JWT_SECRETS = new Set([
-  DEFAULT_EPHEMERAL_JWT_SECRET,
+  PUBLISHED_EPHEMERAL_JWT_SECRET,
   'ci-ephemeral-test-jwt-secret-32-chars-min',
 ])
 const PUBLISHED_EPHEMERAL_SUPERADMIN_PASSWORD = 'Om-Ephemeral-Superadmin-2026!'
@@ -380,6 +388,24 @@ const PREVIEW_GENERATED_SECRETS = new Map<string, string>()
 
 export function isPreviewDeploymentEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
   return parseBooleanToken(env.OM_PREVIEW_DEPLOYMENT ?? '') === true
+}
+
+export function resolveEphemeralAuthSecretOverrides(
+  env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  if (isPreviewDeploymentEnvironment(env)) {
+    return {}
+  }
+  const overrides: NodeJS.ProcessEnv = {}
+  for (const key of EPHEMERAL_OPTIONAL_AUTH_SECRET_KEYS) {
+    const inherited = env[key]?.trim()
+    if (!inherited || isUnsafeJwtSecret(inherited)) {
+      // Pin to empty string so child processes running dotenv against a developer's
+      // apps/mercato/.env do not re-inject published placeholders like change-me-dev-auth-secret.
+      overrides[key] = ''
+    }
+  }
+  return overrides
 }
 
 export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env): string {
@@ -396,10 +422,16 @@ export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env):
   if (inherited && !isUnsafeJwtSecret(inherited)) return inherited
   if (inherited !== undefined) {
     console.warn(
-      '[integration] Ignoring the inherited JWT_SECRET: it is a placeholder or too short and the ephemeral app runs with NODE_ENV=production. Using the ephemeral default instead.',
+      '[integration] Ignoring the inherited JWT_SECRET: it is a placeholder or too short and the ephemeral app runs with NODE_ENV=production. Using a generated ephemeral secret instead.',
     )
   }
   return DEFAULT_EPHEMERAL_JWT_SECRET
+}
+
+export function resolveEphemeralAuthTokenSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const inherited = env.AUTH_TOKEN_SECRET?.trim()
+  if (inherited && !isUnsafeJwtSecret(inherited)) return inherited
+  return DEFAULT_EPHEMERAL_AUTH_TOKEN_SECRET
 }
 
 export function resolveEphemeralSuperadminPassword(env: NodeJS.ProcessEnv = process.env): string {
@@ -2162,11 +2194,15 @@ export async function writeEphemeralEnvironmentState(input: {
   logPath?: string
   superadminPassword?: string
   jwtSecret?: string
+  authTokenSecret?: string
 }): Promise<void> {
   const providedTenantKey = input.tenantEncryptionKey?.trim()
   const providedFormsKey = input.formsEncryptionMasterKey?.trim()
   const providedJwtSecret = !isPreviewDeploymentEnvironment() && input.jwtSecret?.trim()
     ? input.jwtSecret
+    : undefined
+  const providedAuthTokenSecret = !isPreviewDeploymentEnvironment() && input.authTokenSecret?.trim()
+    ? input.authTokenSecret
     : undefined
   const generatedKeys =
     !providedTenantKey || !providedFormsKey
@@ -2186,6 +2222,7 @@ export async function writeEphemeralEnvironmentState(input: {
     tenantEncryptionKey: providedTenantKey || generatedKeys!.tenantEncryptionKey,
     formsEncryptionMasterKey: providedFormsKey || generatedKeys!.formsEncryptionMasterKey,
     ...(providedJwtSecret !== undefined ? { jwtSecret: providedJwtSecret } : {}),
+    ...(providedAuthTokenSecret !== undefined ? { authTokenSecret: providedAuthTokenSecret } : {}),
     ...(typeof input.ownerPid === 'number' && Number.isInteger(input.ownerPid) && input.ownerPid > 0
       ? { ownerPid: input.ownerPid }
       : {}),
@@ -2278,6 +2315,12 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     record.jwtSecret.trim().length > 0
       ? record.jwtSecret
       : undefined
+  const authTokenSecret =
+    !isPreviewDeploymentEnvironment() &&
+    typeof record.authTokenSecret === 'string' &&
+    record.authTokenSecret.trim().length > 0
+      ? record.authTokenSecret
+      : undefined
   const logPath = typeof record.logPath === 'string' && record.logPath.length > 0 ? record.logPath : undefined
 
   return {
@@ -2294,6 +2337,7 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
       ? record.superadminPassword
       : undefined,
     ...(jwtSecret !== undefined ? { jwtSecret } : {}),
+    ...(authTokenSecret !== undefined ? { authTokenSecret } : {}),
     ...(tenantEncryptionKey !== undefined ? { tenantEncryptionKey } : {}),
     ...(formsEncryptionMasterKey !== undefined ? { formsEncryptionMasterKey } : {}),
     ...(ownerPid !== undefined ? { ownerPid } : {}),
@@ -3111,6 +3155,7 @@ function buildReusableEnvironment(
   superadminPassword: string,
   encryptionKeys: EphemeralEncryptionKeys,
   jwtSecret?: string,
+  authTokenSecret?: string,
 ): NodeJS.ProcessEnv {
   const isPreview = isPreviewDeploymentEnvironment()
   const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
@@ -3131,6 +3176,10 @@ function buildReusableEnvironment(
       // stale CRUD response until the TTL (TC-CRM-028/079, TC-SX-001).
       CACHE_STRATEGY: 'sqlite',
       CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
+      ...resolveEphemeralAuthSecretOverrides(),
+      ...(!isPreview
+        ? { AUTH_TOKEN_SECRET: authTokenSecret || resolveEphemeralAuthTokenSecret() }
+        : {}),
       JWT_SECRET: !isPreview && jwtSecret ? jwtSecret : resolveEphemeralJwtSecret(),
       OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
         'OM_SECURITY_MFA_SETUP_SECRET',
@@ -3331,6 +3380,7 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
       state.superadminPassword,
       storedEncryptionKeys,
       state.jwtSecret,
+      state.authTokenSecret,
     ),
     ownedByCurrentProcess: false,
     stop: async () => {},
@@ -4900,6 +4950,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         APP_URL: applicationBaseUrl,
         NEXT_PUBLIC_APP_URL: applicationBaseUrl,
         PLATFORM_PORTAL_BASE_URL: applicationBaseUrl,
+        ...resolveEphemeralAuthSecretOverrides(),
+        ...(!isPreview ? { AUTH_TOKEN_SECRET: resolveEphemeralAuthTokenSecret() } : {}),
         JWT_SECRET: resolveEphemeralJwtSecret(),
         OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
           'OM_SECURITY_MFA_SETUP_SECRET',
@@ -5337,6 +5389,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         logPath: process.env[DETACHED_EPHEMERAL_LOG_PATH_ENV_VAR]?.trim() || undefined,
         superadminPassword: commandEnvironment.OM_INIT_SUPERADMIN_PASSWORD,
         jwtSecret: isPreview ? undefined : commandEnvironment.JWT_SECRET,
+        authTokenSecret: isPreview ? undefined : commandEnvironment.AUTH_TOKEN_SECRET,
       })
       return {
         baseUrl: applicationBaseUrl,

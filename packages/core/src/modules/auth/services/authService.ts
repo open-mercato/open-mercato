@@ -6,7 +6,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { User, Role, UserRole, Session, PasswordReset, LoginToken, type SessionSsoProvenance } from '@open-mercato/core/modules/auth/data/entities'
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
-import { generateAuthToken, hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
+import { authTokenLookupFilter, generateAuthToken, hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
@@ -193,8 +193,8 @@ export class AuthService {
   }
 
   async deleteSessionByTokenWithResult(token: string): Promise<boolean> {
-    const hashedToken = hashAuthToken(token)
-    const deleted = await this.em.nativeDelete(Session, { token: hashedToken })
+    const tokenFilter = authTokenLookupFilter(token)
+    const deleted = await this.em.nativeDelete(Session, { token: tokenFilter })
     return deleted > 0
   }
 
@@ -229,13 +229,18 @@ export class AuthService {
 
   private async refreshFromSessionTokenWithSealedReads(token: string) {
     const now = new Date()
-    const hashedToken = hashAuthToken(token)
-    const sess = await this.em.findOne(Session, { token: hashedToken })
+    const primaryHash = hashAuthToken(token)
+    const tokenFilter = authTokenLookupFilter(token, now)
+    const sess = await this.em.findOne(Session, { token: tokenFilter })
     if (!sess || sess.deletedAt || sess.expiresAt <= now) return null
     const user = await findOneWithDecryption(this.em, User, { id: sess.user.id, deletedAt: null })
     if (!user) return null
     if (!(await isStaffTenantActive(this.em, user.tenantId))) return null
     if (!(await this.isSessionEligible(sess, user))) return null
+    if (typeof sess.token === 'string' && sess.token !== primaryHash && typeof this.em.nativeUpdate === 'function') {
+      await this.em.nativeUpdate(Session, { id: sess.id, token: sess.token }, { token: primaryHash })
+      sess.token = primaryHash
+    }
     const roles = await this.getUserRoles(user, user.tenantId ?? null)
     return { user, roles, session: sess }
   }
@@ -266,8 +271,8 @@ export class AuthService {
 
   private async findUnconsumedPasswordReset(token: string): Promise<PasswordReset | null> {
     const now = new Date()
-    const hashedToken = hashAuthToken(token)
-    const row = await this.em.findOne(PasswordReset, { token: hashedToken })
+    const tokenFilter = authTokenLookupFilter(token, now)
+    const row = await this.em.findOne(PasswordReset, { token: tokenFilter })
     if (!row) return null
     if (row.usedAt && row.usedAt <= now) return null
     if (row.expiresAt <= now) return null
@@ -296,7 +301,7 @@ export class AuthService {
       const now = new Date()
       const affected = await txEm.nativeUpdate(
         PasswordReset,
-        { id: row.id, user: userId, token: hashAuthToken(token), usedAt: null, expiresAt: { $gt: now } },
+        { id: row.id, user: userId, token: row.token ?? hashAuthToken(token), usedAt: null, expiresAt: { $gt: now } },
         { usedAt: now },
       )
       if (affected === 0) return null

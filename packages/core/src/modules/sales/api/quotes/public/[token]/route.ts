@@ -7,7 +7,7 @@ import { isCrudHttpError, notFound } from "@open-mercato/shared/lib/crud/errors"
 import type { OpenApiRouteDoc } from "@open-mercato/shared/lib/openapi";
 import type { EntityManager } from "@mikro-orm/postgresql";
 import { findOneWithDecryption, findWithDecryption } from "@open-mercato/shared/lib/encryption/find";
-import { hashAuthToken } from "../../../../../auth/lib/tokenHash";
+import { authTokenLookupFilter, hashAuthToken } from "../../../../../auth/lib/tokenHash";
 import {
   SalesQuote,
   SalesQuoteLine,
@@ -39,9 +39,10 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
     const { token } = paramsSchema.parse(ctx.params ?? {});
     const container = await createRequestContainer();
     const em = container.resolve("em") as EntityManager;
-    const hashedToken = hashAuthToken(token);
+    const primaryHash = hashAuthToken(token);
+    const tokenFilter = authTokenLookupFilter(token);
     const quote = await findOneWithDecryption(em, SalesQuote, {
-      acceptanceToken: hashedToken,
+      acceptanceToken: tokenFilter,
       deletedAt: null,
     });
     const { translate } = await resolveTranslations();
@@ -56,6 +57,18 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
     const recordAccess = createRecordReadGuard(container, systemAccessSubject(quote.tenantId, "public-quote-token"));
     if (!(await recordAccess.canRead(E.sales.sales_quote, quote.id))) {
       throw notFound(translate("sales.quotes.public.notFound", "Quote not found."));
+    }
+    if (
+      typeof quote.acceptanceToken === "string" &&
+      quote.acceptanceToken !== primaryHash &&
+      typeof em.nativeUpdate === "function"
+    ) {
+      await em.nativeUpdate(
+        SalesQuote,
+        { id: quote.id, acceptanceToken: quote.acceptanceToken },
+        { acceptanceToken: primaryHash },
+      );
+      quote.acceptanceToken = primaryHash;
     }
 
     const now = new Date();

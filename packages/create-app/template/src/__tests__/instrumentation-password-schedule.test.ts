@@ -21,6 +21,7 @@ describe('configured password verification startup', () => {
   const failureMessage = '[internal] Password verification startup preparation failed; check configuration and adapter readiness.\n'
   const modules: Record<string, unknown> = {
     '@open-mercato/shared/lib/boolean': { parseBooleanWithDefault },
+    '@open-mercato/shared/lib/env/secretEnv': { preloadSecretEnvFiles: jest.fn() },
     './bootstrap-api': { bootstrap },
     '@open-mercato/shared/lib/telemetry/runtime': { isTelemetryBackendEnabled: () => false },
     '@open-mercato/shared/lib/auth/jwt': { assertJwtSecretPolicy: jest.fn() },

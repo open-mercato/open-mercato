@@ -512,6 +512,34 @@ describe('WidgetDataService encrypted group sources', () => {
     expect(JSON.stringify(response)).not.toContain(':v1')
   })
 
+  test('decrypts v2 AAD-bound group values into separate buckets with unchanged totals', async () => {
+    const { buildEncryptionAad } = await import('@open-mercato/shared/lib/encryption/aes')
+    const aad = buildEncryptionAad({
+      keyId: 'tenant-1',
+      entityId: 'sales:sales_order',
+      field: 'shipping_address_snapshot',
+    })
+    const v2Mazowieckie = encryptWithAesGcm(JSON.stringify({ region: 'Mazowieckie' }), dek, { aad }).value
+    const v2Pomorskie = encryptWithAesGcm(JSON.stringify({ region: 'Pomorskie' }), dek, { aad }).value
+    expect(v2Mazowieckie.endsWith(':v2')).toBe(true)
+
+    const execute = jest.fn(async (): Promise<ExecuteResult> => [
+      { group_source: v2Mazowieckie, metric_value: '125' },
+      { group_source: v2Pomorskie, metric_value: '75.5' },
+      { group_source: v2Mazowieckie, metric_value: '25' },
+    ])
+
+    const service = createEncryptedService(execute)
+    const response = await service.fetchWidgetData(regionRequest)
+
+    expect(response.data).toEqual([
+      { groupKey: 'Mazowieckie', value: 150 },
+      { groupKey: 'Pomorskie', value: 75.5 },
+    ])
+    expect(response.value).toBe(225.5)
+    expect(JSON.stringify(response)).not.toContain(':v2')
+  })
+
   test('groups rows that only the second read key opens together with rows the first key opens', async () => {
     const execute = jest.fn(async (): Promise<ExecuteResult> => [
       { group_source: encryptSnapshot({ region: 'Mazowieckie' }, otherDek), metric_value: '100.5' },

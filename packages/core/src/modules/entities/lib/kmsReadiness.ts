@@ -1,4 +1,5 @@
 import {
+  buildEncryptionAad,
   decryptWithAesGcm,
   isEncryptedPayloadShape,
   looksLikeEncryptedPayload,
@@ -790,6 +791,7 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
     keyId: string | null,
     envelope: string,
     derivedCopy: boolean,
+    aad?: string,
   ): Promise<{ cls: KmsReadinessClass; plaintext: string | null; keyDeleted?: boolean; invalidKey?: boolean }> => {
     if (!keyId) {
       return { cls: derivedCopy ? 'reindex_needed' : 'neither', plaintext: null }
@@ -801,7 +803,7 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
         tenantStatuses[keyId] = 'invalid_key'
         return { cls: 'neither', plaintext: null, invalidKey: true }
       }
-      const plaintext = decryptWithAesGcm(envelope, vaultResult.key)
+      const plaintext = decryptWithAesGcm(envelope, vaultResult.key, aad ? { aad } : undefined)
       if (plaintext !== null) {
         return { cls: 'vault', plaintext }
       }
@@ -816,7 +818,7 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
       const derivedDeks = await resolveReadDeks(derivedReader, keyId)
       const derivedDek = derivedDeks[0] ?? null
       if (derivedDek) {
-        const plaintext = decryptWithAesGcm(envelope, derivedDek.key)
+        const plaintext = decryptWithAesGcm(envelope, derivedDek.key, aad ? { aad } : undefined)
         if (plaintext !== null) {
           return { cls: derivedCopy ? 'reindex_needed' : 'fallback_only', plaintext, keyDeleted }
         }
@@ -830,6 +832,7 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
     keyId: string | null
     store: string
     entityId: string | null
+    aadField?: string | null
     derivedCopy: boolean
     deadDataReason?: string
     onClassified?: (cls: KmsReadinessClass, jsonPath: ReadonlyArray<string>, meta: { keyDeleted?: boolean; invalidKey?: boolean }) => Promise<void>
@@ -855,7 +858,11 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
           addDeadData(params.store, 1, params.deadDataReason)
           return
         }
-        const outcome = await classifySingle(params.keyId, strValue, params.derivedCopy)
+        const storeField = params.aadField || params.store.split('.').at(-1) || ''
+        const aad = params.keyId && params.entityId && storeField
+          ? buildEncryptionAad({ keyId: params.keyId, entityId: params.entityId, field: storeField })
+          : undefined
+        const outcome = await classifySingle(params.keyId, strValue, params.derivedCopy, aad)
         recordBucket(params.keyId, params.store, params.entityId, outcome.cls)
         if (params.onClassified) {
           await params.onClassified(outcome.cls, path, outcome)
@@ -1139,11 +1146,15 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
                     pgvectorKey,
                     jsonTopLevelKey: docKey,
                   })
+                  const rowEntityId = typeof row.entity_type === 'string' && row.entity_type.trim()
+                    ? row.entity_type.trim()
+                    : (entityMeta?.entityId ?? null)
                   await walkValue({
                     value: docVal,
                     keyId,
                     store,
-                    entityId: entityMeta?.entityId ?? null,
+                    entityId: rowEntityId,
+                    aadField: docKey,
                     derivedCopy: true,
                     jsonPath: [docKey],
                     onClassified: async (cls, _jsonPath, meta) => {

@@ -1,3 +1,4 @@
+import { posix as posixPath } from 'node:path'
 import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch'
 /**
  * Workflows Module - Activity Executor Service
@@ -46,9 +47,21 @@ import { reportErrorSafely } from './report-error-safely'
 import { isUnattendedWorkflowInitiator, normalizeWorkflowUserId } from './unattended-initiator'
 import {
   callWebhookConfigSchema,
+  callWebhookRuntimeConfigSchema,
   invokeAgentConfigSchema,
   setVariableConfigSchema,
 } from '../data/activity-config-schemas'
+import {
+  containsSecretRefTemplate,
+  findLegacyTemplatedSecretHeaders,
+  resolveWebhookSecretHeaderRefs,
+  type CredentialsResolverLike,
+} from './webhook-secret-refs'
+import {
+  hasWebhookSecretResolutionFeature,
+  isRestrictedCallApiEndpoint,
+} from '@open-mercato/shared/lib/webhooks/secret-headers'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import {
   buildSetVariableContextPatch,
   isSetVariableOutput,
@@ -461,6 +474,8 @@ export async function enqueueActivity(
       activity.activityName
     )
   }
+
+  if (activity.activityType === 'CALL_WEBHOOK') parseCallWebhookRuntimeConfig(activity.config)
 
   // Interpolate config variables NOW (before queuing) — strict mode is
   // enforced here, at enqueue-time, before the job serializes frozen config.
@@ -1036,6 +1051,9 @@ async function executeActivityByType(
   context: ActivityContext,
   signal?: AbortSignal
 ): Promise<any> {
+  const webhookHeaderTemplates = activity.activityType === 'CALL_WEBHOOK'
+    ? parseCallWebhookRuntimeConfig(activity.config).headers
+    : undefined
   const interpolatedConfig =
     activity.activityType === 'INVOKE_AGENT'
       ? await interpolateInvokeAgentConfig(activity, context)
@@ -1139,6 +1157,7 @@ async function executeActivityByType(
     signal,
     timeoutMs: resolveActivityTimeoutMs(activity),
     activityId: activity.activityId,
+    ...(webhookHeaderTemplates ? { webhookHeaderTemplates } : {}),
   })
 }
 
@@ -1635,6 +1654,10 @@ export type CallWebhookDeps = {
   fetchImpl?: typeof fetch
   signal?: AbortSignal
   timeoutMs?: number
+  container?: AwilixContainer
+  em?: PostgreSqlEntityManager
+  grantedFeatures?: readonly string[]
+  headerTemplates?: Record<string, string>
 }
 
 const WEBHOOK_TIMEOUT_MS = 30_000
@@ -1668,20 +1691,101 @@ async function readWebhookResponse(response: Response, signal: AbortSignal): Pro
   }
 }
 
-export async function executeCallWebhook(
-  config: unknown,
-  context: ActivityContext,
-  deps: CallWebhookDeps = {}
-): Promise<any> {
-  const parsed = callWebhookConfigSchema.safeParse(config)
+function parseCallWebhookRuntimeConfig(config: unknown, headerTemplates?: Record<string, string>) {
+  const candidate = headerTemplates && config !== null && typeof config === 'object' && !Array.isArray(config)
+    ? { ...config, headers: headerTemplates }
+    : config
+  const parsed = callWebhookRuntimeConfigSchema.safeParse(candidate)
   if (!parsed.success) {
     const issues = parsed.error.issues
       .map((issue) => `${issue.path.join('.') || 'config'}: ${issue.message}`)
       .join('; ')
     throw new Error(`CALL_WEBHOOK config invalid: ${issues}`)
   }
-  const { url, method, headers: rawHeaders, body } = parsed.data
-  const headers = rawHeaders ?? {}
+  return parsed.data
+}
+
+function readCallWebhookHeaders(config: unknown): Record<string, string> {
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) return {}
+  const rawHeaders = (config as Record<string, unknown>).headers
+  if (rawHeaders === undefined) return {}
+  if (rawHeaders === null || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) {
+    throw new Error('[internal] CALL_WEBHOOK headers must be a string record')
+  }
+  const headers: Record<string, string> = {}
+  for (const [name, value] of Object.entries(rawHeaders)) {
+    if (typeof value !== 'string') {
+      throw new Error('[internal] CALL_WEBHOOK header must be a string')
+    }
+    headers[name] = value
+  }
+  return headers
+}
+
+export async function executeCallWebhook(
+  config: unknown,
+  context: ActivityContext,
+  deps: CallWebhookDeps = {}
+): Promise<any> {
+  const { url, method, headers: rawHeaders, body } = parseCallWebhookRuntimeConfig(config, deps.headerTemplates)
+  let headers = readCallWebhookHeaders(config)
+  if (deps.headerTemplates && (
+    Object.keys(headers).length !== Object.keys(deps.headerTemplates).length
+    || Object.keys(headers).some((name) => !Object.prototype.hasOwnProperty.call(deps.headerTemplates, name))
+  )) {
+    throw new Error('[internal] CALL_WEBHOOK headers differ from the authored configuration')
+  }
+  const legacyTemplatedHeaders = findLegacyTemplatedSecretHeaders(rawHeaders)
+  if (legacyTemplatedHeaders.length > 0) {
+    logger.warn('CALL_WEBHOOK uses deprecated non-secret template in sensitive header; migrate to {{secret.<integrationId>.<field>}}', {
+      workflowInstanceId: context.workflowInstance.id,
+      headers: legacyTemplatedHeaders,
+    })
+  }
+  const hasSecretRef = Object.values(rawHeaders ?? {}).some(
+    (value) => typeof value === 'string' && containsSecretRefTemplate(value),
+  )
+  if (hasSecretRef) {
+    let grantedFeatures: readonly string[] | undefined = deps.grantedFeatures
+    if (!grantedFeatures && deps.em) {
+      const definition = await loadInstanceDefinition(deps.em, context.workflowInstance)
+      if (definitionDeclaresGrant(definition) && Array.isArray((definition as { grantedFeatures?: unknown })?.grantedFeatures)) {
+        grantedFeatures = (definition as { grantedFeatures: string[] }).grantedFeatures
+      }
+    }
+    const canResolveSecrets = hasWebhookSecretResolutionFeature(grantedFeatures)
+    if (!canResolveSecrets) {
+      throw new Error(
+        'CALL_WEBHOOK {{secret.*}} references require an explicit workflow definition grant for integrations.credentials.manage',
+      )
+    }
+    const credentialsService = deps.container
+      ? tryResolve<CredentialsResolverLike>(deps.container, 'integrationCredentialsService')
+      : null
+    const deferredHeaders = Object.fromEntries(Object.entries(rawHeaders ?? {})
+      .filter(([, value]) => containsSecretRefTemplate(value)))
+    const resolvedHeaders = await resolveWebhookSecretHeaderRefs(
+      deferredHeaders,
+      credentialsService,
+      {
+        tenantId: context.workflowInstance.tenantId,
+        organizationId: context.workflowInstance.organizationId,
+      },
+      'workflows.call_webhook',
+      { targetUrl: url },
+    )
+    headers = { ...headers, ...resolvedHeaders }
+  }
+  if (!deps.headerTemplates) {
+    const authoredHeaders = rawHeaders ?? {}
+    for (const headerName of legacyTemplatedHeaders) {
+      const value: unknown = interpolateActivityConfig(authoredHeaders[headerName], context, 'CALL_WEBHOOK')
+      if (typeof value !== 'string') {
+        throw new Error('[internal] CALL_WEBHOOK header template must resolve to a string')
+      }
+      headers[headerName] = value
+    }
+  }
 
   const allowPrivate = deps.allowPrivate ?? isAllowPrivateWorkflowWebhookUrlsEnabled()
 
@@ -2454,6 +2558,13 @@ export async function executeCallApi(
     )
   }
 
+  // Defense-in-depth against confused-deputy secret exfiltration: when CALL_API
+  // runs under the initiating user's ambient roles (no explicit definition
+  // `grantedFeatures`), refuse secret/credential/key/auth management endpoints.
+  if (actingUserId !== null) {
+    assertAllowedInitiatorCallApiUrl(requestUrl)
+  }
+
   const effectiveTimeoutMs =
     options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : CALL_API_TIMEOUT_MS
 
@@ -2493,12 +2604,16 @@ export async function executeCallApi(
         let response: Response | undefined
         let fixtureRecorded = false
         try {
-          const guarded = await fetchCallApiWithGuardedRedirects(requestUrl, {
-            method,
-            headers: requestHeaders,
-            body: body ? JSON.stringify(body) : undefined,
-            signal: effectiveSignal,
-          })
+          const guarded = await fetchCallApiWithGuardedRedirects(
+            requestUrl,
+            {
+              method,
+              headers: requestHeaders,
+              body: body ? JSON.stringify(body) : undefined,
+              signal: effectiveSignal,
+            },
+            actingUserId !== null ? assertAllowedInitiatorCallApiUrl : undefined,
+          )
           response = guarded.response
           const responseUrl = guarded.url
 
@@ -2845,6 +2960,50 @@ async function resolveCallApiUrl(endpoint: string): Promise<URL> {
   return unwrapCallApiEndpointResolution(resolveConcreteCallApiUrl(endpoint, appUrl))
 }
 
+function assertAllowedInitiatorCallApiUrl(targetUrl: URL | string): void {
+  let normalizedPath = (targetUrl instanceof URL ? targetUrl : new URL(targetUrl)).pathname
+  for (let decodePass = 0; decodePass < 2; decodePass += 1) {
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(normalizedPath)
+    } catch {
+      if (decodePass === 0) {
+        throw new CallApiRefusalError(
+          `[CALL_API] Refusing to invoke endpoint with malformed percent-encoding under initiator permissions.`,
+        )
+      }
+      // A literal '%' decoded from a valid '%25' (for example '100%25%20cotton' -> '100% cotton')
+      // is not malformed input; only re-decode valid %XX octets on the second pass.
+      decoded = normalizedPath.replace(/%[0-9a-fA-F]{2}/g, (match) => {
+        try {
+          return decodeURIComponent(match)
+        } catch {
+          return match
+        }
+      })
+    }
+    if (decoded === normalizedPath) break
+    normalizedPath = decoded
+  }
+  if (/[\x00-\x1f\x7f]/.test(normalizedPath)) {
+    throw new CallApiRefusalError(
+      `[CALL_API] Refusing to invoke endpoint containing control characters under initiator permissions.`,
+    )
+  }
+  const collapsed = posixPath
+    .normalize(normalizedPath.replace(/\\/g, '/'))
+    .replace(/\/+/g, '/')
+    .toLowerCase()
+  const apiIdx = collapsed.indexOf('/api/')
+  const pathname = apiIdx >= 0 ? collapsed.slice(apiIdx) : collapsed
+  if (isRestrictedCallApiEndpoint(pathname)) {
+    throw new CallApiRefusalError(
+      `[CALL_API] Refusing to invoke sensitive endpoint "${pathname}" under initiator permissions. ` +
+      `Declare explicit workflow definition grantedFeatures to authorize access.`,
+    )
+  }
+}
+
 /**
  * Send a CALL_API request without letting fetch follow redirects on its own.
  * A redirect is followed only when its target passes `resolveCallApiUrl`, so the
@@ -2853,6 +3012,7 @@ async function resolveCallApiUrl(endpoint: string): Promise<URL> {
 async function fetchCallApiWithGuardedRedirects(
   initialUrl: URL,
   init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal },
+  assertAllowedRedirectTarget?: (targetUrl: URL) => void,
 ): Promise<{ response: Response; url: URL }> {
   let url = initialUrl
   let { method, headers, body } = init
@@ -2894,6 +3054,12 @@ async function fetchCallApiWithGuardedRedirects(
     } catch {
       await response.body?.cancel().catch(() => undefined)
       throw await refuse()
+    }
+    try {
+      assertAllowedRedirectTarget?.(url)
+    } catch (error) {
+      await response.body?.cancel().catch(() => undefined)
+      throw error
     }
 
     await response.body?.cancel().catch(() => undefined)
@@ -2988,6 +3154,12 @@ function resolveInterpolationBaseValue(
       default:
         return { status: 'unknown-workflow-key', workflowKey }
     }
+  }
+
+  if (path.startsWith('secret.')) {
+    // Keep {{secret.<integrationId>.<field>}} deferred until execution time so
+    // resolved secrets are never serialized into workflow contexts or queue jobs.
+    return { status: 'resolved', value: `{{${path}}}` }
   }
 
   if (path.startsWith('env.')) {

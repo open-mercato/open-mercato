@@ -12,8 +12,9 @@ export function buildNextDevArgs(
   environment: NodeJS.ProcessEnv = process.env,
 ): { args: string[]; bundler: NextDevBundler } {
   const bundler = resolveNextDevBundler(environment)
+  const hostname = environment.OM_DEV_HOSTNAME?.trim() || environment.OM_SERVER_HOSTNAME?.trim() || '127.0.0.1'
   return {
-    args: [nextBinary, 'dev', bundler === 'webpack' ? '--webpack' : '--turbopack'],
+    args: [nextBinary, 'dev', bundler === 'webpack' ? '--webpack' : '--turbopack', '--hostname', hostname],
     bundler,
   }
 }

@@ -1,4 +1,5 @@
 import { parseBooleanToken } from '../boolean'
+import { readSecretEnv } from '../env/secretEnv'
 import { createLogger } from '../logger'
 import { readSelectedKmsDriverId } from './kms-driver'
 
@@ -50,7 +51,10 @@ function isEncryptionEnabledInEnv(env: KeyRequirementEnv): boolean {
 }
 
 function hasTenantKeySource(env: KeyRequirementEnv): boolean {
-  if (normalizeEnv(env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY) || normalizeEnv(env.TENANT_DATA_ENCRYPTION_KEY)) return true
+  if (
+    normalizeEnv(readSecretEnv('TENANT_DATA_ENCRYPTION_FALLBACK_KEY', env as NodeJS.ProcessEnv))
+    || normalizeEnv(readSecretEnv('TENANT_DATA_ENCRYPTION_KEY', env as NodeJS.ProcessEnv))
+  ) return true
   const vaultTokenSource = normalizeEnv(env.VAULT_TOKEN_FILE) || normalizeEnv(env.VAULT_TOKEN)
   return Boolean(normalizeEnv(env.VAULT_ADDR).replace(/\/+$/, '') && vaultTokenSource)
 }

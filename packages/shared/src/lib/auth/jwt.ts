@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { createLogger } from '../logger'
+import { readSecretEnv } from '../env/secretEnv'
 import { parseNumberWithDefault } from '../number'
 
 const logger = createLogger('auth').child({ component: 'jwt' })
@@ -91,6 +92,11 @@ const PLACEHOLDER_SECRETS = new Set([
   'change-me-dev-auth-secret',
   'your-strong-jwt-secret',
   'your-secure-jwt-secret-change-me',
+  'devcontainer-jwt-secret-do-not-use-in-prod',
+  'ci-ephemeral-test-jwt-secret-32-chars-min',
+  'ci-standalone-test-jwt-secret-32-chars-min',
+  'om-ephemeral-integration-jwt-secret',
+  'ci-standalone-test-auth-secret',
   'dev',
   'development',
   'test',
@@ -158,16 +164,30 @@ function enforceSecretPolicy(name: string, secret: string | undefined | null): v
  * misconfigured production deployment fails immediately and loudly instead of at the first login
  * attempt. Throws in production; logs a warning elsewhere.
  */
+export function assertAuthSecretPolicy(): void {
+  const candidates: Array<[string, string | undefined]> = [
+    ['AUTH_TOKEN_SECRET', readSecretEnv('AUTH_TOKEN_SECRET')],
+    ['AUTH_SECRET', readSecretEnv('AUTH_SECRET')],
+    ['NEXTAUTH_SECRET', readSecretEnv('NEXTAUTH_SECRET')],
+  ]
+  for (const [name, value] of candidates) {
+    if (value !== undefined && value.trim().length > 0) {
+      enforceSecretPolicy(name, value)
+    }
+  }
+}
+
 export function assertJwtSecretPolicy(): void {
-  enforceSecretPolicy('JWT_SECRET', process.env.JWT_SECRET)
+  enforceSecretPolicy('JWT_SECRET', readSecretEnv('JWT_SECRET'))
   for (const [key, value] of Object.entries(process.env)) {
     if (!/^JWT_[A-Z0-9]+(?:_[A-Z0-9]+)*_SECRET$/.test(key)) continue
     enforceSecretPolicy(key, value)
   }
+  assertAuthSecretPolicy()
 }
 
 function readBaseSecret(explicit?: string): string {
-  const secret = explicit ?? process.env.JWT_SECRET
+  const secret = explicit ?? readSecretEnv('JWT_SECRET')
   if (!secret) throw new Error('JWT_SECRET is not set')
   if (explicit === undefined) enforceSecretPolicy('JWT_SECRET', secret)
   return secret

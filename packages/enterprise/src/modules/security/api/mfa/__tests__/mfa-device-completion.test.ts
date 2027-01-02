@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { randomBytes } from 'node:crypto'
 import { AUTH_DEVICE_COOKIE, createAuthDeviceToken } from '@open-mercato/core/modules/auth/lib/deviceCookie'
+import { deriveStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 import { POST as verifyPost } from '../verify/route'
 import { POST as recoveryPost } from '../recovery/route'
 
@@ -87,7 +88,7 @@ describe('MFA verify and recovery device completion', () => {
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
       userId: USER_ID,
-      attemptId: SESSION_ID,
+      attemptId: deriveStaffSignInAttemptId(SESSION_ID),
       userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/131.0.0.0 Safari/537.36',
       deviceId: match![1],
     })
@@ -112,7 +113,7 @@ describe('MFA verify and recovery device completion', () => {
       expect.objectContaining({
         tenantId: TENANT_ID,
         userId: USER_ID,
-        attemptId: SESSION_ID,
+        attemptId: deriveStaffSignInAttemptId(SESSION_ID),
         deviceId: existing.deviceId,
       }),
     )

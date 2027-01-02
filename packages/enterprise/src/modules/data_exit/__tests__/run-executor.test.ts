@@ -131,6 +131,78 @@ describe('executeDataExit', () => {
     expect(manifestRows?.rows).toBe(expectedNotes)
   })
 
+  it('preserves plain export projection diagnostics across a sealed checkpoint and resume', async () => {
+    const db = {
+      notes: Array.from({ length: DATA_EXIT_BATCH_SIZE + 1 }, (_, index) => ({
+        id: uuid(index + 1),
+        tenant_id: TENANT,
+        body: `note ${index + 1}`,
+        metadata: index === 0 ? { label: 'visible', internal_detail: 'omitted' } : { label: 'visible' },
+      })),
+    }
+    const plan = buildDataExitPlan({
+      tables: [{ ...tables[0], columns: [...tables[0].columns, 'metadata'] }],
+      declarations: [{
+        moduleId: 'notes',
+        gdprReturn: {
+          entities: {
+            'notes:note': {
+              allowFields: ['id', 'body'],
+              allowNestedPaths: { metadata: ['label'] },
+              dynamicNestedColumns: ['metadata'],
+              resolveDynamicNestedPaths: async ({ row }) => row.id === uuid(1)
+                ? { unresolved: { target: 'notes:unclassified', reason: 'unclassified_custom_entity_doc' } }
+                : null,
+            },
+          },
+        },
+      }],
+      scope,
+      mode: 'plain',
+    })
+    expect(plan.unresolvedSources).toEqual([])
+    const sealed: SealedPart[] = []
+    const input = {
+      runId: 'run-plain-projection-resume', scope, mode: 'plain' as const, includeFiles: false,
+      partSizeBytes: 64 * 1024, plan, workspaceDir: workspace,
+    }
+    let checkpoint: ExecutorCheckpoint | null = null
+    let checks = 0
+    const deps = baseDeps(db, sealed, { decrypt: async (_entityId, row) => row })
+    const cancelled = await executeDataExit(input, {
+      ...deps,
+      isCancelled: async () => ++checks === 2,
+      onSeal: async (part, state) => {
+        await deps.onSeal(part, state)
+        checkpoint = JSON.parse(JSON.stringify(state)) as ExecutorCheckpoint
+      },
+    })
+    expect(cancelled.status).toBe('cancelled')
+    expect(cancelled.totals.records).toBe(DATA_EXIT_BATCH_SIZE)
+    expect(sealed).toHaveLength(1)
+    if (!checkpoint) throw new Error('[internal] Expected a plain export checkpoint')
+
+    const resumed = await executeDataExit({ ...input, resume: checkpoint }, deps)
+    expect(resumed.status).toBe('incomplete')
+    expect(resumed.manifest).toMatchObject({
+      status: 'incomplete',
+      unresolvedSources: [{
+        kind: 'entity_projection',
+        moduleId: 'notes',
+        target: 'notes:unclassified',
+        reason: 'unclassified_custom_entity_doc',
+      }],
+      omittedColumns: { 'notes:note': ['tenant_id'] },
+      omittedNestedPaths: { 'notes:note': ['metadata.internal_detail'] },
+    })
+    expect(checkpoint).toMatchObject({
+      runtimeUnresolvedSources: resumed.manifest?.unresolvedSources,
+      runtimeOmittedColumns: { 'notes:note': ['tenant_id'] },
+      runtimeOmittedNestedPaths: { 'notes:note': ['metadata.internal_detail'] },
+    })
+    expect(collectRows(sealed).notes).toEqual(db.notes.map((row) => row.id))
+  })
+
   it.each([
     { label: 'oversize parts', partSizeBytes: 64 * 1024, fileSize: 80_000 },
     { label: 'shared parts', partSizeBytes: 250 * 1024, fileSize: 100_000 },

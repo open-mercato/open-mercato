@@ -347,6 +347,10 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
                 ...entry,
                 failed: entry.failed.map((failure) => ({ ...failure })),
               })),
+            }
+          : {}),
+        ...(isGdprReturn || input.mode === 'plain'
+          ? {
               runtimeUnresolvedSources: runtimeUnresolvedSources.map((entry) => ({ ...entry })),
               runtimeOmittedColumns: serializeRecordSets(omittedColumnsMap),
               runtimeOmittedNestedPaths: serializeRecordSets(omittedNestedPathsMap),
@@ -484,7 +488,7 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
             }
             state.recordsDone += batch.rows.length
             cursor = batch.cursor
-            if (isGdprReturn) {
+            if (isGdprReturn || input.mode === 'plain') {
               const targetKey = item.entityId ?? item.plan.table.tableName
               if (batch.omittedFields?.length) {
                 const set = omittedColumnsMap.get(targetKey) ?? new Set<string>()
@@ -515,7 +519,8 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
                   }
                 }
               }
-            } else if (item.entityId === ATTACHMENT_ENTITY_ID) {
+            }
+            if (!isGdprReturn && item.entityId === ATTACHMENT_ENTITY_ID) {
               for (const row of batch.rows) if (typeof row.id === 'string') pendingAttachmentIds.push(row.id)
             }
             if (chunk.bytes >= JSONL_CHUNK_FLUSH_BYTES || pendingAttachmentIds.length > 0 || batch.done) {
@@ -799,8 +804,9 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
         return item.kind === 'table' && item.unmapped ? true : undefined
       })(),
     }))
+    const usesPlainAllowlist = isGdprReturn || input.mode === 'plain'
     const mergedUnresolved: ManifestUnresolvedSource[] = []
-    if (isGdprReturn) {
+    if (usesPlainAllowlist) {
       const seen = new Set<string>()
       for (const entry of [...(input.plan.unresolvedSources ?? []), ...runtimeUnresolvedSources]) {
         const key = `${entry.kind}|${entry.moduleId}|${entry.target}|${entry.reason}`
@@ -816,8 +822,8 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
           left.reason.localeCompare(right.reason),
       )
     }
-    const mergedOmittedColumns = isGdprReturn ? serializeRecordSets(omittedColumnsMap) : input.plan.omittedColumns
-    const mergedOmittedNestedPaths = isGdprReturn ? serializeRecordSets(omittedNestedPathsMap) : undefined
+    const mergedOmittedColumns = usesPlainAllowlist ? serializeRecordSets(omittedColumnsMap) : input.plan.omittedColumns
+    const mergedOmittedNestedPaths = usesPlainAllowlist ? serializeRecordSets(omittedNestedPathsMap) : undefined
     const maps = input.mode === 'encrypted' && deps.encryptionMaps ? await deps.encryptionMaps() : null
     let manifest: DataExitManifest | null = null
     await partSet.finish((_sealedParts, finalSeq, oversize) => {
@@ -834,12 +840,12 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
         generatedAt: { startedAt, finishedAt },
         modules: manifestItems,
         omittedColumns: mergedOmittedColumns,
-        ...(isGdprReturn
+        ...(usesPlainAllowlist
           ? {
               omittedNestedPaths: mergedOmittedNestedPaths,
               policyExemptions: input.plan.policyExemptions ?? [],
               unresolvedSources: mergedUnresolved,
-              externalObjects: externalObjectResults,
+              ...(isGdprReturn ? { externalObjects: externalObjectResults } : {}),
             }
           : {}),
         excludedTables: input.plan.skipped,

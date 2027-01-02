@@ -109,6 +109,7 @@ export type ArchivePasswordFieldsProps = {
   passwordError?: string | null
   confirmError?: string | null
   disabled?: boolean
+  required?: boolean
   onEnabledChange: (enabled: boolean) => void
   onPasswordChange: (value: string) => void
   onConfirmPasswordChange: (value: string) => void
@@ -121,6 +122,7 @@ export function ArchivePasswordFields({
   passwordError,
   confirmError,
   disabled,
+  required = false,
   onEnabledChange,
   onPasswordChange,
   onConfirmPasswordChange,
@@ -131,6 +133,7 @@ export function ArchivePasswordFields({
   const checkboxId = React.useId()
 
   const handleToggle = (checked: boolean) => {
+    if (required && !checked) return
     onEnabledChange(checked)
     if (!checked) {
       onPasswordChange('')
@@ -166,7 +169,7 @@ export function ArchivePasswordFields({
         <Checkbox
           id={checkboxId}
           checked={enabled}
-          disabled={disabled}
+          disabled={disabled || required}
           data-testid="archive-encrypt-toggle"
           onCheckedChange={(value) => handleToggle(value === true)}
           className="mt-0.5"

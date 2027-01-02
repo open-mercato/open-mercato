@@ -137,6 +137,16 @@ describe('runBulkReplay', () => {
   beforeEach(() => {
     executeWorkflow.mockClear()
     completeWorkflow.mockClear()
+    findOneWithDecryption.mockReset()
+    findOneWithDecryption.mockImplementation((...args: unknown[]) => {
+      const [em, entity, where, options] = args as [
+        { findOne: (entity: unknown, where: unknown, options?: unknown) => Promise<unknown> },
+        unknown,
+        unknown,
+        unknown,
+      ]
+      return options !== undefined ? em.findOne(entity, where, options) : em.findOne(entity, where)
+    })
     executeWorkflow.mockImplementation(async () => ({ status: 'RUNNING' }))
   })
 

@@ -261,14 +261,18 @@ Values are merged from Railway service references, generated secrets, static pro
 | `OM_AI_MODEL` | Loaded from the env file; defaults to `gpt-5.4-mini`. |
 | AI provider API keys | Passed through when present. Missing AI keys do not block deployment. |
 | `AUTH_SECRET` | Generated once per Railway environment and stored on Railway. |
-| `JWT_SECRET` | Generated backward-compatible auth secret. |
-| `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` | Generated fallback key for tenant data encryption. |
+| `JWT_SECRET` | Generated once per Railway environment for JWT signing. |
+| `AUTH_TOKEN_SECRET` | Generated fresh once per Railway environment for HMAC token hashing (shared with the worker; never reuses `AUTH_SECRET` or `JWT_SECRET`). On upgrades from deployments that only had `AUTH_SECRET`/`NEXTAUTH_SECRET`, a bounded 7-day `AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT` window allows existing tokens to verify and re-hash on use. |
+| `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` | Generated fallback key for tenant data encryption. For production workloads, migrate key custody to an external non-exporting KMS (OpenBao Transit, AWS KMS, GCP Cloud KMS, or Azure Key Vault) so encryption keys are not co-located with `DATABASE_URL`. |
+| `QUEUE_PAYLOAD_ENCRYPTION_KEY` / `QUEUE_PAYLOAD_ENCRYPTION_MODE` | Generated 32-byte base64 key with `write` mode enabled so background queue job payloads are encrypted at rest in Redis. |
 | `QUEUE_STRATEGY` | Set to `async`. |
 | `NEXT_PUBLIC_QUEUE_STRATEGY` | Set to `async`. |
 | `AUTO_SPAWN_WORKERS` / `OM_AUTO_SPAWN_WORKERS` | Disabled in the app when a dedicated worker is provisioned; the worker service also disables nested worker spawning. |
 | `PORT` | Injected by Railway and respected by the app start command. |
 
-Generated secrets remain only in Railway unless you pass `--write-env`. Before using that flag, verify the target env file is ignored by Git. The CLI refuses to write generated secrets to an env file that is not ignored.
+App-only HTTP signing secrets (`JWT_SECRET`, `AUTH_SECRET`, `NEXTAUTH_SECRET`) and local developer tokens (`RAILWAY_*`, `GITHUB_TOKEN`, `NPM_TOKEN`) are not copied to the worker service. `AUTH_TOKEN_SECRET` stays shared with the worker so background jobs hash newly issued tokens with the same dedicated secret.
+
+Generated secrets remain only in Railway unless you pass `--write-env`. The CLI refuses to read or write any env file that is tracked by Git or not ignored by `.gitignore` (ensure `.gitignore` includes `.env.*` with `!.env.example`).
 
 The variable scanner blocks values that resemble the Railway Account token or common credential formats. Use `--allow-secret-passthrough <key>` only for a reviewed, exact key. There is no global scanner bypass.
 

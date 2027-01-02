@@ -1514,6 +1514,101 @@ describe('Activity Executor (Unit Tests)', () => {
       }
     })
 
+    test('executes a stored sensitive-header template through the synchronous activity boundary', async () => {
+      ;(global.fetch as jest.Mock).mockResolvedValue(new Response('complete'))
+      const activity: ActivityDefinition = {
+        activityId: 'legacy-webhook',
+        activityType: 'CALL_WEBHOOK',
+        config: {
+          url: 'https://example.com/webhook',
+          headers: { Authorization: 'Bearer {{context.legacyToken}}' },
+          body: { opaque: '{{context.opaque}}' },
+        },
+      }
+      const result = await activityExecutor.executeActivity(mockEm, mockContainer, activity, {
+        ...mockContext,
+        workflowContext: { legacyToken: 'stored-context-token', opaque: '{{context.unexpanded}}' },
+      })
+
+      expect(result.success).toBe(true)
+      expect(global.fetch).toHaveBeenCalledWith('https://example.com/webhook', expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer stored-context-token' }),
+        body: JSON.stringify({ opaque: '{{context.unexpanded}}' }),
+      }))
+    })
+
+    test.each([
+      { name: 'explicit grant and matching destination', grantedFeatures: ['integrations.credentials.manage'], destination: 'https://example.com', succeeds: true },
+      { name: 'missing explicit grant', grantedFeatures: [], destination: 'https://example.com', succeeds: false },
+      { name: 'different credential destination', grantedFeatures: ['integrations.credentials.manage'], destination: 'https://other.example.com', succeeds: false },
+    ])('retains $name checks when executing proven frozen headers', async ({ grantedFeatures, destination, succeeds }) => {
+      const fetchImpl = jest.fn(async () => new Response('complete'))
+      const resolve = jest.fn(async () => ({ apiUrl: destination, apiKey: 'resolved-at-dispatch' }))
+      mockContainer.resolve.mockReturnValue({ resolve })
+      const pending = activityExecutor.executeCallWebhook({
+        url: 'https://example.com/webhook',
+        headers: {
+          Authorization: 'Bearer frozen-context-token',
+          'X-Api-Key': '{{secret.my_crm.apiKey}}',
+          'X-Record': 'frozen-record-1',
+        },
+      }, mockContext, {
+        fetchImpl,
+        allowPrivate: true,
+        container: mockContainer,
+        grantedFeatures,
+        headerTemplates: {
+          Authorization: 'Bearer {{context.legacyToken}}',
+          'X-Api-Key': '{{secret.my_crm.apiKey}}',
+          'X-Record': '{{context.recordId}}',
+        },
+      })
+      if (succeeds) {
+        await expect(pending).resolves.toMatchObject({ status: 200 })
+        expect(fetchImpl).toHaveBeenCalledWith('https://example.com/webhook', expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer frozen-context-token',
+            'X-Api-Key': 'resolved-at-dispatch',
+            'X-Record': 'frozen-record-1',
+          }),
+        }))
+      } else {
+        await expect(pending).rejects.toThrow()
+        expect(fetchImpl).not.toHaveBeenCalled()
+      }
+    })
+
+    test('refuses a new literal sensitive header even when its config claims legacy trust', async () => {
+      const result = await activityExecutor.executeActivity(mockEm, mockContainer, {
+        activityId: 'literal-webhook',
+        activityType: 'CALL_WEBHOOK',
+        config: {
+          url: 'https://example.com/webhook',
+          headers: { Authorization: 'Bearer new-literal-token' },
+          legacyHeaderTrusted: true,
+        },
+      }, mockContext)
+
+      expect(result.success).toBe(false)
+      expect(result.error).toContain('cannot store a literal secret')
+      expect(global.fetch).not.toHaveBeenCalled()
+    })
+
+    test('still refuses a missing legacy header token before dispatch in strict mode', async () => {
+      const result = await activityExecutor.executeActivity(mockEm, mockContainer, {
+        activityId: 'strict-legacy-webhook',
+        activityType: 'CALL_WEBHOOK',
+        config: {
+          url: 'https://example.com/webhook',
+          headers: { Authorization: 'Bearer {{context.missingToken}}' },
+        },
+      }, { ...mockContext, interpolationMode: 'strict' })
+
+      expect(result.success).toBe(false)
+      expect(result.error).toContain('Cannot interpolate')
+      expect(global.fetch).not.toHaveBeenCalled()
+    })
+
     test('should execute CALL_WEBHOOK activity successfully', async () => {
       ;(global.fetch as jest.Mock).mockResolvedValue(new Response(JSON.stringify({ success: true, orderId: 'order-123' }), {
         status: 200,
@@ -1575,7 +1670,7 @@ describe('Activity Executor (Unit Tests)', () => {
           url: 'https://example.com/webhook',
           method: 'POST',
           headers: {
-            Authorization: 'Bearer {{env.OM_WORKFLOWS_TEST_WEBHOOK_SECRET}}',
+            'X-Custom-Header': 'prefix-{{env.OM_WORKFLOWS_TEST_WEBHOOK_SECRET}}',
           },
           body: {
             secret: '{{env.OM_WORKFLOWS_TEST_WEBHOOK_SECRET}}',
@@ -1596,7 +1691,7 @@ describe('Activity Executor (Unit Tests)', () => {
           'https://example.com/webhook',
           expect.objectContaining({
             headers: expect.objectContaining({
-              Authorization: 'Bearer ',
+              'X-Custom-Header': 'prefix-',
             }),
             body: JSON.stringify({ secret: '' }),
           })

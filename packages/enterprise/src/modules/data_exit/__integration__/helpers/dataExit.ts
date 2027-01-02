@@ -20,6 +20,12 @@ export type RunSummary = { id: string; status: string; resumable: boolean; total
 export type RunDetail = { run: RunSummary; items: Array<{ moduleId: string; status: string }>; parts: Array<{ seq: number; available: boolean }> }
 
 const TERMINAL = new Set(['completed', 'incomplete', 'failed', 'cancelled', 'expired', 'refused'])
+export const DEFAULT_PLAIN_ARCHIVE_PASSWORD = 'QaPlainArchivePassword123!'
+const runArchivePasswords = new Map<string, string>()
+
+export function getRunArchivePassword(runId: string): string | undefined {
+  return runArchivePasswords.get(runId)
+}
 
 export async function createExportOrganization(request: APIRequestContext, token: string) {
   const { tenantId } = getTokenContext(token)
@@ -85,8 +91,17 @@ export async function requireTwoPersonErasureApproval(
 }
 
 export async function createRun(request: APIRequestContext, token: string, data: Record<string, unknown>) {
-  const response = await apiRequest(request, 'POST', '/api/data_exit/runs', { token, data })
-  return { status: response.status(), response, body: await readJsonSafe<{ runId?: string; status?: string; code?: string }>(response) }
+  const isPlainScopeRun = data.kind !== 'subject' && (data.mode === 'plain' || data.profile === 'gdpr_return')
+  const effectiveData =
+    isPlainScopeRun && !Object.prototype.hasOwnProperty.call(data, 'archivePassword')
+      ? { ...data, archivePassword: DEFAULT_PLAIN_ARCHIVE_PASSWORD }
+      : data
+  const response = await apiRequest(request, 'POST', '/api/data_exit/runs', { token, data: effectiveData })
+  const body = await readJsonSafe<{ runId?: string; status?: string; code?: string }>(response)
+  if (body?.runId && typeof effectiveData.archivePassword === 'string' && effectiveData.archivePassword.length > 0) {
+    runArchivePasswords.set(body.runId, effectiveData.archivePassword)
+  }
+  return { status: response.status(), response, body }
 }
 
 export async function getRunDetail(request: APIRequestContext, token: string, runId: string) {
@@ -187,13 +202,19 @@ export async function removeFixtures(cleanup: Array<() => Promise<unknown>>): Pr
   if (failures.length) throw new AggregateError(failures, 'Data exit fixture cleanup failed')
 }
 
-export async function readRunArchive(request: APIRequestContext, token: string, runId: string): Promise<Map<string, Buffer>> {
+export async function readRunArchive(
+  request: APIRequestContext,
+  token: string,
+  runId: string,
+  options?: { password?: string },
+): Promise<Map<string, Buffer>> {
   await drainIntegrationQueue('data-exit-run')
   const detail = await waitForTerminal(request, token, runId)
   expect(detail.run.status).toBe('completed')
   expect(detail.parts.length).toBeGreaterThan(0)
   expect(JSON.stringify(detail)).not.toContain('storageKey')
   const archiveDirectory = await mkdtemp(join(tmpdir(), 'qa-data-exit-'))
+  const archivePassword = options?.password ?? runArchivePasswords.get(runId)
   try {
     const entries = new Map<string, Buffer>()
     for (const part of detail.parts) {
@@ -202,7 +223,7 @@ export async function readRunArchive(request: APIRequestContext, token: string, 
       expect(download.headers()['content-type']).toContain('application/zip')
       const file = join(archiveDirectory, `${part.seq}.zip`)
       await writeFile(file, await download.body())
-      for (const entry of readZip(file)) {
+      for (const entry of readZip(file, archivePassword ? { password: archivePassword } : undefined)) {
         if (entry.name === 'README.txt') continue
         expect(entries.has(entry.name)).toBe(false)
         entries.set(entry.name, entry.data)

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { decryptFixtureField } from './decryptFixtureField'
 import type { RlsLiveRuntime, RlsPrincipal } from './liveRuntime'
 
 export async function createPeopleBrowserFixtures(runtime: RlsLiveRuntime) {
@@ -41,7 +42,11 @@ export async function createPeopleBrowserFixtures(runtime: RlsLiveRuntime) {
     }
     const persistedPerson = async (id: string) => {
       const result = await admin.query('select entity.id,entity.tenant_id,entity.organization_id,entity.deleted_at,person.last_name from customer_entities entity left join customer_people person on person.entity_id=entity.id where entity.id=$1', [id])
-      return result.rows as { id: string; tenant_id: string; organization_id: string; deleted_at: Date | null; last_name: string | null }[]
+      const rows = result.rows as { id: string; tenant_id: string; organization_id: string; deleted_at: Date | null; last_name: string | null }[]
+      return Promise.all(rows.map(async (row) => ({
+        ...row,
+        last_name: await decryptFixtureField(row.last_name, row.tenant_id, 'customers:customer_person_profile', 'last_name'),
+      })))
     }
     const retainedCustomers = async () => (await admin.query('select id,tenant_id,organization_id,display_name,updated_at,deleted_at from customer_entities where id=any($1::uuid[]) order by id', [[runtime.first.customerId, runtime.second.customerId]])).rows as Record<string, unknown>[]
     return { actors, cleanup, persistedPerson, retainedCustomers }

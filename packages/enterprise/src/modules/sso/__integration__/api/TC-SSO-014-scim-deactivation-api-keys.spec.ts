@@ -53,7 +53,7 @@ test.describe('TC-SSO-014: SCIM deactivation revokes session-bound API keys', ()
       return withCredentialIsolatedRequest(async (isolated) => {
         const response = await apiRequest(isolated, 'POST', '/api/ai_assistant/mcp-key', {
           token: userToken,
-          data: { name },
+          data: { name, password },
         })
         expect(response.status(), `MCP key "${name}" creation should succeed`).toBe(200)
         const body = await readJsonSafe<{ id?: string; secret?: string }>(response)

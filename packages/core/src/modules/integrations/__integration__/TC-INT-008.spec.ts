@@ -127,11 +127,12 @@ test.describe('TC-INT-008: Integration credentials organization isolation', () =
       })
       expect(orgBSave.status(), 'org-B user should save its own credentials').toBe(200)
 
-      // Each org reads back only its own value — proves bidirectional isolation.
+      // Each org reads back only its own masked configured state — proves bidirectional isolation
+      // without exposing plaintext secret values.
       const adminAfter = await readCredentials(request, adminToken, integrationId)
-      expect(adminAfter.credentials.tcInt008Marker, 'org-A still reads its own credential').toBe(orgAMarker)
+      expect(adminAfter.credentials.tcInt008Marker, 'org-A still has its own credential configured (masked)').toBe('__om_secret_unchanged__')
       const orgBAfter = await readCredentials(request, userBToken, integrationId)
-      expect(orgBAfter.credentials.tcInt008Marker, 'org-B reads its own credential').toBe(orgBMarker)
+      expect(orgBAfter.credentials.tcInt008Marker, 'org-B has its own credential configured (masked)').toBe('__om_secret_unchanged__')
 
       // hasCredentials on the detail read is also resolved per-org.
       const orgBDetail = await readJson(

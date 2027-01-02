@@ -405,6 +405,7 @@
   "business_rules.validation.action.indexError": "Action {{index}}: {{errors}}",
   "business_rules.validation.action.invalidWebhookUrl": "Enter a valid webhook URL.",
   "business_rules.validation.action.required": "Action is required",
+  "business_rules.validation.action.secretHeaderNotAllowed": "Header \"{header}\" cannot store a literal secret. Use a {{secret.<integrationId>.<field>}} reference instead.",
   "business_rules.validation.action.typeRequired": "Action type is required",
   "business_rules.validation.action.unknownType": "Unknown action type \"{{type}}\". Valid types are: {{validTypes}}",
   "business_rules.validation.actionTypes.ALLOW_TRANSITION": "Allow Transition",

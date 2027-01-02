@@ -38,6 +38,8 @@ type EncryptionMapResponse = {
   entityId: string
   fields?: Array<{ field: string; hashField?: string | null }>
   isActive?: boolean
+  mandatoryFields?: string[]
+  locked?: boolean
   updatedAt?: string | null
 }
 
@@ -231,7 +233,7 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
       if (!trimmed.length) {
         throw new Error(t('entities.encryption.errors.noFields', 'Add at least one field to encrypt'))
       }
-      const payload = { entityId: selectedEntityId, fields: trimmed, isActive }
+      const payload = { entityId: selectedEntityId, fields: trimmed, isActive: isMapLocked ? true : isActive }
       // Route the write through the guarded mutation helper so global injection
       // modules (mutation guard, record-lock conflict handling) can run, and send
       // the loaded map's version so a stale tab cannot silently overwrite a newer
@@ -277,6 +279,16 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
     void saveGuard.run(() => mutation.mutateAsync()).catch(() => undefined)
   }
 
+  const mandatoryFieldSet = React.useMemo(() => {
+    const raw = Array.isArray(map?.mandatoryFields) ? map.mandatoryFields : []
+    return new Set(raw.map((field) => normalizeToken(field)))
+  }, [map?.mandatoryFields])
+  const isMapLocked = Boolean(map?.locked) || mandatoryFieldSet.size > 0
+  const isMandatoryField = React.useCallback(
+    (field: string) => mandatoryFieldSet.has(normalizeToken(field)),
+    [mandatoryFieldSet],
+  )
+
   const addField = () => {
     setHasUserEdited(true)
     setFields((prev) => [...prev, { id: buildRowId(), field: '', hashField: null }])
@@ -289,7 +301,7 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
 
   const removeField = (id: string) => {
     setHasUserEdited(true)
-    setFields((prev) => prev.filter((row) => row.id !== id))
+    setFields((prev) => prev.filter((row) => row.id !== id || isMandatoryField(row.field)))
   }
 
   const renderFields = () => {
@@ -346,12 +358,14 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
             {fields.map((row) => {
               const fieldOpts = withFallbackOption(row.field)
               const hashOpts = withFallbackOption(row.hashField)
+              const lockedRow = isMandatoryField(row.field)
               return (
                 <tr key={row.id} className="border-t">
                   <td className="px-3 py-2 align-top">
                     <Select
                       value={row.field || undefined}
                       onValueChange={(value) => updateField(row.id, { field: value ?? '' })}
+                      disabled={lockedRow}
                     >
                       <SelectTrigger>
                         <SelectValue placeholder={t('entities.encryption.fields.selectField', 'Select field')} />
@@ -364,11 +378,17 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
                         ))}
                       </SelectContent>
                     </Select>
+                    {lockedRow ? (
+                      <p className="mt-1 text-overline text-muted-foreground">
+                        {t('entities.encryption.fields.mandatoryHint', 'Required by module security policy and cannot be removed.')}
+                      </p>
+                    ) : null}
                   </td>
                   <td className="px-3 py-2 align-top">
                     <Select
                       value={row.hashField || undefined}
                       onValueChange={(value) => updateField(row.id, { hashField: value || null })}
+                      disabled={lockedRow && Boolean(row.hashField)}
                     >
                       <SelectTrigger>
                         <SelectValue placeholder={t('entities.encryption.fields.selectHash', 'Select hash field (optional)')} />
@@ -392,6 +412,7 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
                       size="sm"
                       className="h-9 w-9 px-0"
                       aria-label={t('entities.encryption.actions.remove', 'Remove')}
+                      disabled={lockedRow}
                       onClick={() => removeField(row.id)}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -450,13 +471,21 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
             <div className="inline-flex items-center gap-2 text-sm">
               <Checkbox
                 id="entities-encryption-active"
-                checked={isActive}
-                onCheckedChange={(checked) => setIsActive(checked === true)}
+                checked={isMapLocked ? true : isActive}
+                disabled={isMapLocked}
+                onCheckedChange={(checked) => {
+                  if (!isMapLocked) setIsActive(checked === true)
+                }}
               />
               <label htmlFor="entities-encryption-active">
                 {t('entities.encryption.active', 'Encryption enabled for this entity')}
               </label>
             </div>
+            {isMapLocked ? (
+              <p className="text-xs text-muted-foreground">
+                {t('entities.encryption.lockedHint', 'Module-declared encryption is required for this entity and cannot be turned off.')}
+              </p>
+            ) : null}
           </div>
         </div>
         <div className="rounded-lg border bg-background/80 p-4">

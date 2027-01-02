@@ -233,7 +233,7 @@ describe('isEncryptedPayloadShape (issue #5951)', () => {
     expect(isEncryptedPayloadShape('')).toBe(false)
     expect(isEncryptedPayloadShape(null)).toBe(false)
     expect(isEncryptedPayloadShape(42)).toBe(false)
-    expect(isEncryptedPayloadShape((encryptWithAesGcm('x', fixedKey).value as string).replace(/:v1$/, ':v2'))).toBe(false)
+    expect(isEncryptedPayloadShape((encryptWithAesGcm('x', fixedKey).value as string).replace(/:v1$/, ':v99'))).toBe(false)
   })
 
   it('recognizes the shape of an encrypted empty string', () => {

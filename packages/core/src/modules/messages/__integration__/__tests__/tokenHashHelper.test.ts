@@ -59,7 +59,7 @@ describe('messages integration tokenHashHelper', () => {
     expect(secret).toBe('change-me-dev-auth-secret')
   })
 
-  it('honors process.env empty string over .env value (matching @next/env)', () => {
+  it('honors process.env empty string over .env value (matching @next/env) and never falls back to JWT_SECRET', () => {
     const envFile = writeTempFile(
       '.env',
       'AUTH_SECRET=from-dotenv\nJWT_SECRET=from-dotenv-jwt\n',
@@ -71,17 +71,18 @@ describe('messages integration tokenHashHelper', () => {
       ephemeralStatePaths: [],
     })
 
-    expect(secret).toBe('from-process-jwt')
+    expect(secret).toBeUndefined()
   })
 
-  it('prefers live matching ephemeral-env.json jwtSecret over placeholder or host process.env JWT_SECRET', () => {
-    const envFile = writeTempFile('.env', 'JWT_SECRET=change-me-dev-secret\n')
+  it('prefers live matching ephemeral-env.json authTokenSecret over placeholder .env AUTH_SECRET and ignores JWT_SECRET', () => {
+    const envFile = writeTempFile('.env', 'AUTH_SECRET=change-me-dev-auth-secret\nJWT_SECRET=change-me-dev-secret\n')
     const stateFile = writeTempFile(
       'ephemeral-env.json',
       JSON.stringify({
         status: 'running',
         baseUrl: 'http://127.0.0.1:5001',
-        jwtSecret: 'om-ephemeral-integration-jwt-secret',
+        authTokenSecret: 'ephemeral-auth-token-secret',
+        jwtSecret: 'ephemeral-jwt-secret-ignored',
         ownerPid: process.pid,
       }),
     )
@@ -93,26 +94,26 @@ describe('messages integration tokenHashHelper', () => {
         envFilePaths: [envFile],
         ephemeralStatePaths: [stateFile],
       }),
-    ).toBe('om-ephemeral-integration-jwt-secret')
+    ).toBe('ephemeral-auth-token-secret')
 
-    // Stale ownerPid must be ignored so process.env.JWT_SECRET is used instead.
+    // Stale ownerPid must be ignored so .env AUTH_SECRET is used instead.
     const staleStateFile = writeTempFile(
       'stale-ephemeral-env.json',
       JSON.stringify({
         status: 'running',
         baseUrl: 'http://127.0.0.1:5001',
-        jwtSecret: 'stale-ephemeral-jwt',
+        authTokenSecret: 'stale-ephemeral-auth-token-secret',
         ownerPid: 999999999,
       }),
     )
     expect(
       resolveMessageTokenHashSecret({
-        env: { JWT_SECRET: 'live-process-jwt' },
+        env: { AUTH_SECRET: 'live-process-auth' },
         baseUrl: 'http://localhost:5001',
         envFilePaths: [envFile],
         ephemeralStatePaths: [staleStateFile],
       }),
-    ).toBe('live-process-jwt')
+    ).toBe('live-process-auth')
 
     // Different port must not reuse the ephemeral state secret.
     expect(
@@ -122,7 +123,7 @@ describe('messages integration tokenHashHelper', () => {
         envFilePaths: [envFile],
         ephemeralStatePaths: [stateFile],
       }),
-    ).toBe('change-me-dev-secret')
+    ).toBe('change-me-dev-auth-secret')
   })
 
   it('loads Next.js .env.production.local > .env.local > .env.production > .env from app root', () => {
@@ -181,12 +182,13 @@ describe('messages integration tokenHashHelper', () => {
     }
   })
 
-  it('prefers AUTH_TOKEN_SECRET > AUTH_SECRET > NEXTAUTH_SECRET > ephemeral jwtSecret > process.env.JWT_SECRET', () => {
+  it('prefers process.env AUTH_TOKEN_SECRET > AUTH_SECRET > NEXTAUTH_SECRET > ephemeral authTokenSecret > .env and ignores JWT_SECRET', () => {
     const stateFile = writeTempFile(
       'ephemeral-env.json',
       JSON.stringify({
         status: 'running',
         baseUrl: 'http://127.0.0.1:5001',
+        authTokenSecret: 'ephemeral-auth-token',
         jwtSecret: 'ephemeral-jwt',
       }),
     )
@@ -237,15 +239,25 @@ describe('messages integration tokenHashHelper', () => {
         },
         baseUrl: 'http://127.0.0.1:5001',
         envFilePaths: [],
+        ephemeralStatePaths: [stateFile],
+      }),
+    ).toBe('ephemeral-auth-token')
+
+    expect(
+      resolveMessageTokenHashSecret({
+        env: {
+          JWT_SECRET: 'd',
+        },
+        baseUrl: 'http://127.0.0.1:5001',
+        envFilePaths: [],
         ephemeralStatePaths: [],
       }),
-    ).toBe('d')
+    ).toBeUndefined()
 
     expect(
       resolveMessageTokenHashSecret({
         env: {
           AUTH_TOKEN_SECRET: undefined,
-          AUTH_SECRET: 'fallback-after-undefined',
         },
         baseUrl: 'http://127.0.0.1:5001',
         envFilePaths: [writeTempFile('.env-undef', 'AUTH_TOKEN_SECRET=from-file\n')],
@@ -262,7 +274,7 @@ describe('messages integration tokenHashHelper', () => {
       JSON.stringify({
         status: 'running',
         baseUrl: 'http://127.0.0.1:5001',
-        jwtSecret: secret,
+        authTokenSecret: secret,
       }),
     )
 

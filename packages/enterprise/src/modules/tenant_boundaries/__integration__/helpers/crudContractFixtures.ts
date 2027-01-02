@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { expect, type APIRequestContext } from '@playwright/test'
 import { z } from 'zod'
+import { decryptFixtureField } from './decryptFixtureField'
 import type { RlsLiveRuntime } from './liveRuntime'
 
 export async function createCrudContractFixtures(runtime: RlsLiveRuntime) {
@@ -36,7 +37,13 @@ export async function createCrudContractFixtures(runtime: RlsLiveRuntime) {
       definitions: async () => (await admin.query('select tenant_id,organization_id,key,config_json from custom_field_defs where tenant_id=any($1::uuid[]) and key=any($2::text[]) order by tenant_id,key', [tenantIds, [key, secretKey]])).rows,
       values: async (tenantId: string) => (await admin.query<{ field_key: string; value_text: string; tenant_id: string; organization_id: string }>('select field_key,value_text,tenant_id,organization_id from custom_field_values where tenant_id=$1 and entity_id=$2 and field_key=any($3::text[]) and deleted_at is null order by field_key', [tenantId, entityId, [key, secretKey]])).rows,
       person: async (id: string) => (await admin.query('select id,tenant_id,organization_id,display_name,updated_at,deleted_at from customer_entities where id=$1', [id])).rows,
-      commands: async (tenantId: string, id: string) => (await admin.query<{ command_id: string; actor_user_id: string; execution_state: string }>('select command_id,actor_user_id,execution_state from action_logs where tenant_id=$1 and resource_id=$2 order by created_at', [tenantId, id])).rows,
+      commands: async (tenantId: string, id: string) => {
+        const rows = (await admin.query<{ command_id: string; actor_user_id: string; execution_state: string }>('select command_id,actor_user_id,execution_state from action_logs where tenant_id=$1 and resource_id=$2 order by created_at', [tenantId, id])).rows
+        return Promise.all(rows.map(async (row) => ({
+          ...row,
+          command_id: (await decryptFixtureField(row.command_id, tenantId, 'audit_logs:action_log', 'command_id')) ?? row.command_id,
+        })))
+      },
     }
   } catch (error) {
     try { await cleanup() } catch (cleanupError) { throw new AggregateError([error, cleanupError], '[internal] CRUD fixture setup and cleanup failed') }

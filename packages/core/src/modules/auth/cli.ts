@@ -27,7 +27,7 @@ import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { buildEncryptionAad, decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { env } from 'process'
 import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import crypto from 'node:crypto'
@@ -188,9 +188,10 @@ function fingerprintDek(dek: TenantDek | null): string | null {
 function decryptWithOldKey(
   payload: string,
   dek: TenantDek | null,
+  aad?: string,
 ): string | null {
   if (!dek?.key) return null
-  return decryptWithAesGcm(payload, dek.key)
+  return decryptWithAesGcm(payload, dek.key, aad ? { aad } : undefined)
 }
 
 const seedRoles: ModuleCli = {
@@ -306,11 +307,7 @@ const rotateEncryptionKey: ModuleCli = {
       const tableName = meta?.tableName || 'users'
       const schema = meta?.schema
       const qualifiedTable = schema ? `"${schema}"."${tableName}"` : `"${tableName}"`
-      const isEncryptedPayload = (value: unknown): boolean => {
-        if (typeof value !== 'string') return false
-        const parts = value.split(':')
-        return parts.length === 4 && parts[3] === 'v1'
-      }
+      const isEncryptedPayload = (value: unknown): boolean => isEncryptedPayloadShape(value)
       const printedDek = new Set<string>()
       const oldDekCache = new Map<string, TenantDek | null>()
       const unrecoverableRows: Array<{ rowId: string; tenantId: string; organizationId: string }> = []
@@ -376,10 +373,11 @@ const rotateEncryptionKey: ModuleCli = {
               oldDek = await oldKms.getTenantDek(scopeTenantId)
               oldDekCache.set(scopeTenantId, oldDek)
             }
-            const maybeEmail = decryptWithOldKey(rawEmail, oldDek)
+            const emailAad = buildEncryptionAad({ keyId: scopeTenantId, entityId: 'auth:user', field: 'email' })
+            const maybeEmail = decryptWithOldKey(rawEmail, oldDek, emailAad)
             if (typeof maybeEmail !== 'string' || isEncryptedPayload(maybeEmail)) {
               if (currentDek === undefined) currentDek = await encryptionService.getWriteDek(scopeTenantId)
-              if (currentDek && decryptWithAesGcm(rawEmail, currentDek.key) !== null) continue
+              if (currentDek && decryptWithAesGcm(rawEmail, currentDek.key, { aad: emailAad }) !== null) continue
               unrecoverableRows.push({ rowId: row.id, tenantId: scopeTenantId, organizationId: scopeOrganizationId })
               continue
             }

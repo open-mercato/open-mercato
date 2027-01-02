@@ -79,7 +79,10 @@ const estimateCommand: ModuleCli = {
   async run(rest) {
     let args
     try {
-      args = parseExportArgs(rest.filter((token) => token !== '--out' && token !== '--store'))
+      args = parseExportArgs(
+        rest.filter((token) => token !== '--out' && token !== '--store'),
+        { requireArchivePassword: false },
+      )
     } catch (error) {
       console.error(USAGE)
       console.error(await formatExportArgumentError(error))
@@ -225,6 +228,7 @@ const exportCommand: ModuleCli = {
       const runtime = await loadDataExitPlan(container, {
         scope,
         profile: args.profile,
+        mode: args.mode,
         includeFiles: args.includeFiles,
         moduleIds: args.moduleIds,
       })

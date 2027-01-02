@@ -1,6 +1,7 @@
 import { LockMode, TransactionContext, type EntityManager } from '@mikro-orm/postgresql'
 import { ZodError } from 'zod'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import { deriveStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -544,13 +545,14 @@ export class MfaVerificationService {
     if (!verified || !tenantId || !sessionId || !readSignInActivityConfig().enabled) return verified
 
     const verifiedAt = new Date()
+    const attemptId = deriveStaffSignInAttemptId(sessionId)
     let challenge: MfaChallenge | null = null
     try {
       challenge = await this.em.transactional(async (em) => {
         const exactChallenge = await findOneWithDecryption(em, MfaChallenge, {
           tenantId,
           ...principalFilter(principal),
-          signInAttemptId: sessionId,
+          signInAttemptId: attemptId,
         }, { refresh: true }, { tenantId })
         if (exactChallenge) exactChallenge.verifiedAt ??= verifiedAt
         return exactChallenge
@@ -563,7 +565,7 @@ export class MfaVerificationService {
           {
             userId: principal.id,
             principalType: principal.type,
-            signInAttemptId: sessionId,
+            signInAttemptId: attemptId,
             methodType: 'recovery',
             verifiedAt: verifiedAt.toISOString(),
           },
@@ -748,11 +750,12 @@ export class MfaVerificationService {
         { refresh: true, lockMode },
         decryptScope,
       )
+      const expectedAttemptId = scope.sessionId ? deriveStaffSignInAttemptId(scope.sessionId) : scope.sessionId
       if (
         !challenge
         || (challenge.signInAttemptId && (
           (scope.tenantId !== undefined && scope.tenantId !== challenge.tenantId)
-          || (scope.sessionId !== undefined && scope.sessionId !== challenge.signInAttemptId)
+          || (scope.sessionId !== undefined && challenge.signInAttemptId !== expectedAttemptId && challenge.signInAttemptId !== scope.sessionId)
         ))
       ) {
         return null
@@ -767,7 +770,7 @@ export class MfaVerificationService {
         {
           tenantId: scope.tenantId,
           ...principalFilter(principal),
-          signInAttemptId: scope.sessionId,
+          signInAttemptId: deriveStaffSignInAttemptId(scope.sessionId),
         },
         { refresh: true, lockMode },
         decryptScope,
@@ -862,11 +865,12 @@ export class MfaVerificationService {
       userId: scope.userId,
       principalType: normalizePrincipalType(scope.principalType),
     }, { refresh: true, lockMode })
+    const expectedAttemptId = scope.sessionId ? deriveStaffSignInAttemptId(scope.sessionId) : scope.sessionId
     if (
       !challenge
       || (challenge.signInAttemptId && (
         (scope.tenantId !== undefined && scope.tenantId !== challenge.tenantId)
-        || (scope.sessionId !== undefined && scope.sessionId !== challenge.signInAttemptId)
+        || (scope.sessionId !== undefined && challenge.signInAttemptId !== expectedAttemptId && challenge.signInAttemptId !== scope.sessionId)
       ))
     ) {
       throw new MfaVerificationServiceError('MFA challenge not found', 404)

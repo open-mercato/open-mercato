@@ -99,7 +99,7 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-function readMatchingEphemeralJwtSecret(paths: string[], targetBaseUrl: string): string | undefined {
+function readMatchingEphemeralAuthTokenSecret(paths: string[], targetBaseUrl: string): string | undefined {
   for (const statePath of paths) {
     let parsed: unknown
     try {
@@ -108,14 +108,14 @@ function readMatchingEphemeralJwtSecret(paths: string[], targetBaseUrl: string):
       continue
     }
     if (!parsed || typeof parsed !== 'object') continue
-    const record = parsed as { status?: unknown; baseUrl?: unknown; jwtSecret?: unknown; ownerPid?: unknown }
+    const record = parsed as { status?: unknown; baseUrl?: unknown; authTokenSecret?: unknown; ownerPid?: unknown }
     if (record.status !== 'running') continue
     if (typeof record.ownerPid === 'number' && Number.isInteger(record.ownerPid) && record.ownerPid > 0) {
       if (!isPidAlive(record.ownerPid)) continue
     }
     if (typeof record.baseUrl !== 'string' || !isSameTargetOrigin(targetBaseUrl, record.baseUrl)) continue
-    if (typeof record.jwtSecret === 'string' && record.jwtSecret.trim().length > 0) {
-      return record.jwtSecret
+    if (typeof record.authTokenSecret === 'string' && record.authTokenSecret.trim().length > 0) {
+      return record.authTokenSecret
     }
   }
   return undefined
@@ -153,12 +153,14 @@ function resolveDefaultPaths(env: NodeJS.ProcessEnv, hasExplicitEnv: boolean): {
 
 /**
  * Resolves the HMAC secret the target app server uses in `hashAuthToken`:
- * 1. `AUTH_TOKEN_SECRET` / `AUTH_SECRET` / `NEXTAUTH_SECRET` from `process.env`
- *    (or the app's Next.js `.env*` files when unset in `process.env`).
- * 2. `jwtSecret` from a live matching `.ai/qa/ephemeral-env.json` (the ephemeral
- *    runner overrides both placeholder and unrelated host `JWT_SECRET` values).
- * 3. `JWT_SECRET` from `process.env`.
- * 4. `JWT_SECRET` from the app's Next.js `.env*` files (for non-ephemeral servers).
+ * 1. `AUTH_TOKEN_SECRET` / `AUTH_SECRET` / `NEXTAUTH_SECRET` from `process.env`.
+ * 2. `authTokenSecret` from a live matching `.ai/qa/ephemeral-env.json` (the
+ *    ephemeral runner generates a dedicated per-run `AUTH_TOKEN_SECRET` and
+ *    blanks unsafe `.env` placeholders).
+ * 3. `AUTH_TOKEN_SECRET` / `AUTH_SECRET` / `NEXTAUTH_SECRET` from the app's
+ *    Next.js `.env*` files when unset in `process.env`.
+ *
+ * `JWT_SECRET` is never used for token hashing.
  */
 export function resolveMessageTokenHashSecret(options?: ResolveMessageTokenHashOptions): string | undefined {
   const hasExplicitEnv = options?.env !== undefined
@@ -169,18 +171,18 @@ export function resolveMessageTokenHashSecret(options?: ResolveMessageTokenHashO
   const fileEnv = readMergedEnvFiles(envFilePaths)
 
   for (const key of SECRET_KEYS) {
-    const value = env[key] !== undefined ? env[key] : fileEnv[key]
+    const value = env[key]
     if (value) return value
   }
 
   const targetBaseUrl = options?.baseUrl?.trim() || env.BASE_URL?.trim() || 'http://localhost:3000'
-  const ephemeralJwtSecret = readMatchingEphemeralJwtSecret(ephemeralStatePaths, targetBaseUrl)
-  if (ephemeralJwtSecret) return ephemeralJwtSecret
+  const ephemeralAuthTokenSecret = readMatchingEphemeralAuthTokenSecret(ephemeralStatePaths, targetBaseUrl)
+  if (ephemeralAuthTokenSecret) return ephemeralAuthTokenSecret
 
-  if (env.JWT_SECRET !== undefined) {
-    if (env.JWT_SECRET) return env.JWT_SECRET
-  } else if (fileEnv.JWT_SECRET) {
-    return fileEnv.JWT_SECRET
+  for (const key of SECRET_KEYS) {
+    if (env[key] === undefined && fileEnv[key]) {
+      return fileEnv[key]
+    }
   }
 
   return undefined

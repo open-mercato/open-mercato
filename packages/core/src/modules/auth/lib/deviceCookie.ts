@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
+import { hashAuthToken, hashAuthTokenLegacyCandidates } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
@@ -12,6 +12,13 @@ const MAC_PATTERN = /^[a-f0-9]{64}$/
 
 function computeDeviceTokenMac(deviceId: string): string {
   return hashAuthToken(`om_device_id:${TOKEN_VERSION}:${deviceId}`)
+}
+
+function computeDeviceTokenMacCandidates(deviceId: string): string[] {
+  const payload = `om_device_id:${TOKEN_VERSION}:${deviceId}`
+  const primary = hashAuthToken(payload)
+  const legacy = hashAuthTokenLegacyCandidates(payload)
+  return legacy.length === 0 ? [primary] : [primary, ...legacy]
 }
 
 function readCookieHeaderValues(req: Pick<Request, 'headers'>, cookieName: string): string[] {
@@ -85,12 +92,13 @@ export function resolveVerifiedDeviceId(req: Pick<Request, 'headers'>): string |
       continue
     }
     try {
-      const expectedMac = computeDeviceTokenMac(deviceId)
-      if (!MAC_PATTERN.test(expectedMac)) continue
       const providedBuf = Buffer.from(providedMac, 'hex')
-      const expectedBuf = Buffer.from(expectedMac, 'hex')
-      if (providedBuf.length === expectedBuf.length && timingSafeEqual(providedBuf, expectedBuf)) {
-        return deviceId
+      for (const expectedMac of computeDeviceTokenMacCandidates(deviceId)) {
+        if (!MAC_PATTERN.test(expectedMac)) continue
+        const expectedBuf = Buffer.from(expectedMac, 'hex')
+        if (providedBuf.length === expectedBuf.length && timingSafeEqual(providedBuf, expectedBuf)) {
+          return deviceId
+        }
       }
     } catch {
       reportTelemetryError(new Error('[internal] Failed to verify auth device token'), {

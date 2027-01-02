@@ -57,6 +57,12 @@ describe('OM_SEARCH_FIELD_BLOCKLIST parsing', () => {
     }
   })
 
+  it.each(['apiKey', 'privateKey', 'APIKEY', 'PRIVATEKEY'])('blocks the built-in secret field %s regardless of case', (field) => {
+    delete process.env.OM_SEARCH_FIELD_BLOCKLIST
+    expect(isSearchFieldBlocklisted(field, 'custom:record', resolveSearchConfig())).toBe(true)
+    expect(isSearchFieldBlocklisted('publicLabel', 'custom:record', resolveSearchConfig())).toBe(false)
+  })
+
   it('always includes the built-in defaults', () => {
     delete process.env.OM_SEARCH_FIELD_BLOCKLIST
     const config = resolveSearchConfig()

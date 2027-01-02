@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto'
 import { Pool } from 'pg'
+import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import type { RlsLiveRuntime } from './liveRuntime'
 
 export async function createPublicCapabilityFixtures(runtime: RlsLiveRuntime) {
@@ -10,9 +11,10 @@ export async function createPublicCapabilityFixtures(runtime: RlsLiveRuntime) {
   const email = `rls-public-${randomUUID()}@example.test`
   const password = `Initial-${randomUUID()}!`
   const nextPassword = `Reset-${randomUUID()}!`
+  const emailHashes = lookupHashCandidates(email)
   const users = async () => (await database.query<{
     id: string; tenant_id: string; organization_id: string; person_entity_id: string | null; email_verified_at: Date | null
-  }>('select id,tenant_id,organization_id,person_entity_id,email_verified_at from customer_users where tenant_id=any($1::uuid[]) and email=$2 order by tenant_id', [tenantIds, email])).rows
+  }>('select id,tenant_id,organization_id,person_entity_id,email_verified_at from customer_users where tenant_id=any($1::uuid[]) and (email=$2 or email_hash=any($3::text[])) order by tenant_id', [tenantIds, email, emailHashes])).rows
   const cleanup = async () => {
     const failures: unknown[] = []
     try {
@@ -35,7 +37,7 @@ export async function createPublicCapabilityFixtures(runtime: RlsLiveRuntime) {
       await database.query('insert into customer_people(id,tenant_id,organization_id,entity_id,first_name,created_at,updated_at) values($1,$2,$3,$4,$5,now(),now())', [randomUUID(), actor.tenantId, actor.orgId, personIds[index], 'Public'])
     }
     const tokenState = async (rawToken: string) => (await database.query<{ user_id: string; used_at: Date | null }>('select user_id,used_at from customer_user_password_resets where token=$1', [createHash('sha256').update(rawToken).digest('hex')])).rows
-    const sessions = async () => (await database.query<{ user_id: string }>('select user_id from customer_user_sessions where user_id in (select id from customer_users where tenant_id=any($1::uuid[]) and email=$2)', [tenantIds, email])).rows
+    const sessions = async () => (await database.query<{ user_id: string }>('select user_id from customer_user_sessions where user_id in (select id from customer_users where tenant_id=any($1::uuid[]) and (email=$2 or email_hash=any($3::text[])))', [tenantIds, email, emailHashes])).rows
     const retainedPeople = async () => (await database.query('select id,tenant_id,organization_id,primary_email,updated_at from customer_entities where id=any($1::uuid[]) order by id', [personIds])).rows as Record<string, unknown>[]
     return { email, password, nextPassword, personIds, roleId, users, tokenState, sessions, retainedPeople, cleanup }
   } catch (error) {

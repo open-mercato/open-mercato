@@ -8,7 +8,7 @@ import { getDefaultEncryptionMaps } from '@open-mercato/shared/modules/registry'
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
-import { decryptWithAesGcm, hashForLookup, isRotationCiphertextShape } from '@open-mercato/shared/lib/encryption/aes'
+import { buildEncryptionAad, decryptWithAesGcm, hashForLookup, isRotationCiphertextShape } from '@open-mercato/shared/lib/encryption/aes'
 import { isCustomEntityDocumentCiphertext } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import type { RotationProtectionContext, RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { parseDecryptedFieldValue, resolveEncryptionKeyId } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -33,7 +33,7 @@ export type PostgresRotationOptions = {
   progress?: ProgressSink
   runId?: string
 }
-type Rule = { tenantId: string | null; organizationId: string | null; column: string; hashColumn: string | null; active: boolean; credentialsEnvelope?: true; allowPlaintext?: true }
+type Rule = { entityId: string; field: string; tenantId: string | null; organizationId: string | null; column: string; hashColumn: string | null; active: boolean; credentialsEnvelope?: true; allowPlaintext?: true }
 type Column = { name: string; type: string }
 type Table = { name: string; columns: Column[]; primaryKeys: string[]; rules: Rule[]; custom: boolean; unmappedColumns?: readonly string[]; systemKeyId?: string; accessLogAggregate?: Record<string, string[]>; withoutOrganizationColumn?: true }
 type SqlRow = Record<string, string | null>
@@ -179,6 +179,8 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
       const column = property.fieldNames[0]!
       const hashColumn = hashProperty?.fieldNames[0] ?? null
       return {
+        entityId: map.entityId,
+        field: field.field,
         tenantId: map.tenantId ?? null,
         organizationId: map.organizationId ?? null,
         column,
@@ -219,6 +221,8 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
       custom: false,
       systemKeyId: keyId,
       rules: map.fields.map(rule => ({
+        entityId: map.entityId,
+        field: rule.field,
         tenantId: null,
         organizationId: null,
         column: propertyColumn(meta, rule.field),
@@ -356,15 +360,16 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
     const schema = digest(JSON.stringify([metadata, policies, ownership, roles, memberships, outputSettings]))
     return { database: digest(JSON.stringify(identity[0])), scope: JSON.stringify({ tenantId: context.tenantId, organizationId: context.organizationId, excludedSystemEntities: [...systemEntities].sort((left, right) => left < right ? -1 : left > right ? 1 : 0), emptyMaps: emptyMaps.sort((left, right) => left < right ? -1 : left > right ? 1 : 0) }), schema, coverage: digest(JSON.stringify([CODEC_VERSION, controls, definitions, orderedTables, hashForLookup('rotation-verification-lookup-configuration-v1')])), provider: options.provider, backupDigest: options.backupDigest }
   }
-  const decode = async (value: string, tenantId: string, phase: 'before' | 'after'): Promise<string> => {
+  const decode = async (value: string, tenantId: string, phase: 'before' | 'after', aad?: string): Promise<string> => {
+    const decryptOpts = aad ? { requireValidUtf8: true, aad } : { requireValidUtf8: true }
     if (phase === 'before') {
       const old = await providers.previousKms?.getTenantDek(tenantId)
-      const original = old ? decryptWithAesGcm(value, old.key, { requireValidUtf8: true }) : null
+      const original = old ? decryptWithAesGcm(value, old.key, decryptOpts) : null
       if (original !== null) return original
     }
     const key = await providers.kms.getTenantDek(tenantId)
     if (!key) throw new Error('[internal] ROTATION_KEY_CHANGED')
-    const plaintext = decryptWithAesGcm(value, key.key, { requireValidUtf8: true })
+    const plaintext = decryptWithAesGcm(value, key.key, decryptOpts)
     if (plaintext === null) throw new Error('[internal] ROTATION_DATA_MISMATCH')
     return plaintext
   }
@@ -460,7 +465,8 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
               if (rule.allowPlaintext) continue
               throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
             }
-            const plaintext = envelope === null ? value : await decode(envelope, tenantId, phase)
+            const ruleAad = buildEncryptionAad({ keyId: table.systemKeyId ?? tenantId, entityId: rule.entityId, field: rule.field })
+            const plaintext = envelope === null ? value : await decode(envelope, tenantId, phase, ruleAad)
             let parsed = logical(parseRotationFieldValue(rule.credentialsEnvelope ? plaintext.trimStart() : plaintext, source => new ExactJsonNumber(source)))
             if (rule.credentialsEnvelope && parsed && typeof parsed === 'object'
               && !Array.isArray(parsed) && !(parsed instanceof ExactJsonNumber)
@@ -491,7 +497,8 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
             const type = table.columns.find(entry => entry.name === column)!.type
             const envelope: unknown = type === 'json' || type === 'jsonb' ? JSON.parse(value) : value
             if (typeof envelope !== 'string' || !isRotationCiphertextShape(envelope)) continue
-            const plaintext = await decode(envelope, tenantId, phase)
+            const aggregateAad = buildEncryptionAad({ keyId: tenantId, entityId: accessLogRotationEntityId, field: column })
+            const plaintext = await decode(envelope, tenantId, phase, aggregateAad)
             values.set(column, { authenticated: logical(parseRotationFieldValue(plaintext, source => new ExactJsonNumber(source))) })
           }
           for (const column of table.unmappedColumns ?? []) {

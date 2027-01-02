@@ -43,7 +43,7 @@ export const checksSchema = z.array(z.discriminatedUnion('type', [
   z.object({ type: z.literal('row-count'), entityKey: z.string(), minimum: decimal, maximum: decimal }).strict(),
   z.object({ type: z.literal('artifact-integrity') }).strict(),
   z.object({ type: z.literal('migration-fingerprint'), expectedSha256: digest.optional() }).strict(),
-  z.object({ type: z.literal('encrypted-canary'), entityKey: z.string(), field: z.string().min(1).max(63), key: z.record(z.string(), z.string().max(4096)).refine((value) => Object.keys(value).length > 0 && Object.keys(value).length <= 8), keyHandle: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/), expectedSha256: digest }).strict(),
+  z.object({ type: z.literal('encrypted-canary'), entityKey: z.string(), field: z.string().min(1).max(63), key: z.record(z.string(), z.string().max(4096)).refine((value) => Object.keys(value).length > 0 && Object.keys(value).length <= 8), keyHandle: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/), expectedSha256: digest, aad: z.string().min(1).max(512).optional() }).strict(),
 ])).max(100)
 export type Manifest = z.infer<typeof manifestSchema>
 export type BackupIndex = z.infer<typeof indexSchema>

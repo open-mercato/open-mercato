@@ -13,6 +13,7 @@ import { TILLIO_TIMEZONE } from './tz'
 import { TILLIO_INTEGRATION_ID } from '../integration'
 import {
   buildTenantDomain,
+  computeEnvDestinationFingerprint,
   computeEnvFingerprint,
   operatorPluginSchema,
   operatorsBlobSchema,
@@ -189,6 +190,7 @@ export async function attachOperator(
     // edited the pairing is stale, and comparing this fingerprint is what raises `environment_drift`
     // instead of pulling against an instance the operator never belonged to.
     envFingerprint: computeEnvFingerprint(environment),
+    envDestinationFingerprint: computeEnvDestinationFingerprint(environment),
   }
 
   try {
@@ -255,7 +257,22 @@ export async function detachOperator(
 
   const environment = await resolveEnvironment(deps.credentialsService, deps.scope)
   let revoked = false
+  const destinationDrifted = environment
+    ? (operator.envDestinationFingerprint
+      ? operator.envDestinationFingerprint !== computeEnvDestinationFingerprint(environment)
+      : operator.envFingerprint !== computeEnvFingerprint(environment))
+    : false
   if (!environment) {
+    if (!options.force) throw new TillioRevocationFailedError(true)
+  } else if (destinationDrifted) {
+    // Environment destination (API URL / tenant system ID) changed since this operator was
+    // attached (or legacy record lacks destination fingerprint and drifted). Refuse to send
+    // the stored operator token to a different address; callers must pass `force: true` to
+    // drop the local record without a remote call.
+    logger.warn('Refusing to revoke Tillio operator token against a drifted environment', {
+      operatorId,
+      force: Boolean(options.force),
+    })
     if (!options.force) throw new TillioRevocationFailedError(true)
   } else {
     try {

@@ -7,6 +7,7 @@ import type { CacheStrategy } from '@open-mercato/cache'
 import {
   TenantDataEncryptionError,
   TenantDataEncryptionErrorCode,
+  buildEncryptionAad,
   decryptWithAesGcm,
   encryptWithAesGcm,
   hashForLookup,
@@ -302,20 +303,46 @@ export function parseDecryptedFieldValue(decrypted: string): unknown {
   }
 }
 
+type FieldAadContext = {
+  entityId: string
+  keyId: string | null
+}
+
+function buildRuleAad(aadContext: FieldAadContext | undefined, field: string): string | undefined {
+  if (!aadContext) return undefined
+  return buildEncryptionAad({
+    keyId: aadContext.keyId,
+    entityId: aadContext.entityId,
+    field: toSnakeCase(field),
+  })
+}
+
+const PLAINTEXT_READ_WARNING_COOLDOWN_MS = 60_000
+const plaintextReadWarnings = new Map<string, number>()
+
+function warnPlaintextRead(entityId: string, field: string): void {
+  const key = `${entityId}:${field}`
+  const now = Date.now()
+  const last = plaintextReadWarnings.get(key)
+  if (last !== undefined && now - last < PLAINTEXT_READ_WARNING_COOLDOWN_MS) return
+  plaintextReadWarnings.set(key, now)
+  logger.warn('Encrypted column returned plaintext value; run encryption backfill/rotation for legacy rows', {
+    entityId,
+    field,
+  })
+}
+
 /**
  * A value is only treated as "already encrypted" when it actually decrypts
- * under the tenant DEK — i.e. the AES-GCM authentication tag verifies. A purely
- * structural `<iv>:<ct>:<tag>:v1` shape check is forgeable: attacker-controlled
- * field values (e.g. their own profile email/phone) could impersonate ciphertext
- * to skip encryption-at-rest and the lookup hash entirely (issue #2720). Binding
- * the check to a successful authenticated decrypt makes forgery infeasible, so a
- * fake payload simply gets encrypted like any other plaintext.
+ * under the tenant DEK — i.e. the AES-GCM authentication tag verifies. For v2
+ * envelopes, the AAD MUST also match this exact `(keyId, entityId, field)`,
+ * preventing cross-entity and cross-field ciphertext replay.
  */
-function isEncryptedWithDek(value: unknown, dek: TenantDek): boolean {
+function isEncryptedWithDek(value: unknown, dek: TenantDek, aad?: string): boolean {
   if (typeof value !== 'string') return false
   const parts = value.split(':')
-  if (parts.length !== 4 || parts[3] !== 'v1') return false
-  return decryptWithAesGcm(value, dek.key) !== null
+  if (parts.length !== 4 || (parts[3] !== 'v1' && parts[3] !== 'v2')) return false
+  return decryptWithAesGcm(value, dek.key, aad ? { aad } : undefined) !== null
 }
 
 /**
@@ -361,11 +388,16 @@ function isUnopenedEnvelope(
   return value === original[key] && isEncryptedPayloadShape(value)
 }
 
-function isSealedUnderAnotherKey(payload: Record<string, unknown>, field: string, dek: TenantDek): boolean {
+function isSealedUnderAnotherKey(
+  payload: Record<string, unknown>,
+  field: string,
+  dek: TenantDek,
+  aad?: string,
+): boolean {
   const key = findKey(payload, field)
   if (!key) return false
   const value = payload[key]
-  return isEncryptedPayloadShape(value) && !isEncryptedWithDek(value, dek)
+  return isEncryptedPayloadShape(value) && !isEncryptedWithDek(value, dek, aad)
 }
 
 function normalizeEncryptedFieldRules(
@@ -650,6 +682,7 @@ export class TenantDataEncryptionService {
   private readonly inflightDeks: Map<string, Promise<TenantDek | null>>
   private readonly readDekLists: Map<string, ReadDekList>
   private readonly inflightReadDekLists: Map<string, PendingReadDekList>
+  private readonly declaredDefaultMaps: Map<string, ModuleEncryptionMap>
   private readonly systemDefaultMaps: Map<string, ModuleEncryptionMap>
   private readonly strictProvider: boolean
   private readonly keyedHashFields = new Map<string, Set<string>>()
@@ -681,12 +714,36 @@ export class TenantDataEncryptionService {
     this.strictWriteDeks = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalStrictWriteDeks
     this.inflightStrictWriteDeks = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalInflightStrictWriteDeks
     const declaredMaps = opts?.defaultEncryptionMaps ?? tryGetModules()?.flatMap((module) => module.defaultEncryptionMaps ?? []) ?? []
+    const mergedDeclaredMaps = new Map<string, ModuleEncryptionMap>()
     for (const map of declaredMaps) {
       const keyedFields = map.fields.flatMap((rule) => rule.requireKeyedHash && rule.hashField ? [toSnakeCase(rule.hashField)] : [])
-      if (keyedFields.length) this.keyedHashFields.set(map.entityId, new Set(keyedFields))
+      if (keyedFields.length) {
+        const existingKeyed = this.keyedHashFields.get(map.entityId) ?? new Set<string>()
+        for (const f of keyedFields) existingKeyed.add(f)
+        this.keyedHashFields.set(map.entityId, existingKeyed)
+      }
+      const prev = mergedDeclaredMaps.get(map.entityId)
+      if (!prev) {
+        mergedDeclaredMaps.set(map.entityId, { ...map, fields: [...map.fields] })
+      } else {
+        const seen = new Set(prev.fields.map((f) => toSnakeCase(f.field)))
+        const mergedFields = [...prev.fields]
+        for (const f of map.fields) {
+          if (!seen.has(toSnakeCase(f.field))) {
+            seen.add(toSnakeCase(f.field))
+            mergedFields.push(f)
+          }
+        }
+        mergedDeclaredMaps.set(map.entityId, {
+          ...prev,
+          keyScope: prev.keyScope === 'system' || map.keyScope === 'system' ? 'system' : prev.keyScope,
+          fields: mergedFields,
+        })
+      }
     }
+    this.declaredDefaultMaps = mergedDeclaredMaps
     this.systemDefaultMaps = new Map(
-      declaredMaps
+      [...mergedDeclaredMaps.values()]
         .filter((map) => map.keyScope === 'system')
         .map((map) => [map.entityId, map]),
     )
@@ -1493,21 +1550,46 @@ export class TenantDataEncryptionService {
     return null
   }
 
-  private applySystemDefault(record: EncryptionMapRecord | null, entityId: string): EncryptionMapRecord | null {
-    const declared = this.systemDefaultMaps.get(entityId)
+  private applyDeclaredDefault(record: EncryptionMapRecord | null, entityId: string): EncryptionMapRecord | null {
+    const declared = this.declaredDefaultMaps.get(entityId) ?? this.systemDefaultMaps.get(entityId)
     if (!declared) return record
-    const fields: EncryptedFieldRule[] = declared.fields.map((field) => ({
+    if (declared.keyScope === 'system') {
+      const fields: EncryptedFieldRule[] = declared.fields.map((field) => ({
+        field: field.field,
+        hashField: field.hashField ?? null,
+      }))
+      const declaredFields = new Set(fields.map((field) => field.field))
+      for (const field of record?.fields ?? []) {
+        if (!declaredFields.has(field.field)) fields.push(field)
+      }
+      return {
+        entityId,
+        keyScope: 'system',
+        fields,
+      }
+    }
+    const existingFields: EncryptedFieldRule[] = (record?.fields ?? []).map((field) => ({
       field: field.field,
       hashField: field.hashField ?? null,
     }))
-    const declaredFields = new Set(fields.map((field) => field.field))
-    for (const field of record?.fields ?? []) {
-      if (!declaredFields.has(field.field)) fields.push(field)
+    const existingByKey = new Map(existingFields.map((field) => [toSnakeCase(field.field), field]))
+    for (const field of declared.fields) {
+      const norm = toSnakeCase(field.field)
+      const current = existingByKey.get(norm)
+      if (!current) {
+        const added: EncryptedFieldRule = {
+          field: field.field,
+          hashField: field.hashField ?? null,
+        }
+        existingFields.push(added)
+        existingByKey.set(norm, added)
+      } else if (!current.hashField && field.hashField && !field.requireKeyedHash) {
+        current.hashField = field.hashField
+      }
     }
     return {
       entityId,
-      keyScope: 'system',
-      fields,
+      fields: existingFields,
     }
   }
 
@@ -1546,7 +1628,7 @@ export class TenantDataEncryptionService {
   }
 
   private applyPolicyDefaults(entityId: string, policy: ResolvedEncryptionPolicy): ResolvedEncryptionPolicy {
-    const map = this.applySystemDefault(policy.map, entityId)
+    const map = this.applyDeclaredDefault(policy.map, entityId)
     const mapFields = map === policy.map ? policy.fields : normalizeEncryptedFieldRules(map?.fields)
     const fields = policy.organizationFields
       ? mergeEncryptedFieldRules([mapFields, policy.organizationFields])
@@ -1707,6 +1789,8 @@ export class TenantDataEncryptionService {
     fields: EncryptedFieldRule[],
     dek: TenantDek,
     keyedHashFields?: ReadonlySet<string>,
+    aadContext?: FieldAadContext,
+    writeV2Aad = false,
   ): Record<string, unknown> {
     const clone: Record<string, unknown> = { ...obj }
     for (const rule of fields) {
@@ -1717,22 +1801,13 @@ export class TenantDataEncryptionService {
       const keyedOnly = !!hashField && keyedHashFields?.has(toSnakeCase(hashField))
       if (value === null && hashField && keyedOnly) clone[findKey(clone, hashField) ?? hashField] = null
       if (value === null || value === undefined) continue
-      // Avoid double-encrypting payloads that genuinely decrypt under this DEK.
-      // A forged ciphertext-shaped string fails this check and is encrypted as
-      // plaintext, closing the encryption-at-rest bypass (issue #2720).
-      if (isEncryptedWithDek(value, dek)) continue
-      // Failing that check does not prove the value is plaintext. A well-formed
-      // envelope sealed under a *different* key — the previous DEK mid-rotation, or
-      // the derived key the KMS falls back to during a Vault outage — lands here too,
-      // and encrypting it again would nest one envelope inside another: unreadable by
-      // any normal decrypt, indistinguishable from correct ciphertext by inspection,
-      // and it would overwrite the lookup hash with a hash of ciphertext (issue #5951).
-      // Fail the write closed instead. Nothing is ever stored verbatim, so #2720 stays
-      // shut: a forgery whose shape is not length-valid still gets encrypted as plaintext
-      // above, and a length-valid one is rejected rather than persisted.
+      const aad = buildRuleAad(aadContext, rule.field)
+      // Avoid double-encrypting payloads that genuinely decrypt under this DEK
+      // (and matching entity/field AAD for v2 envelopes, even when writeV2Aad is off).
+      if (isEncryptedWithDek(value, dek, aad)) continue
       assertNotSealedUnderAnotherKey(value, rule.field)
       const serialized = typeof value === 'string' ? value : JSON.stringify(value)
-      const payload = encryptWithAesGcm(serialized, dek.key)
+      const payload = encryptWithAesGcm(serialized, dek.key, writeV2Aad && aad ? { aad } : undefined)
       clone[key] = payload.value
       if (hashField) {
         const hash = hashForLookup(serialized)
@@ -1750,23 +1825,13 @@ export class TenantDataEncryptionService {
   private decryptFields(
     obj: Record<string, unknown>,
     fields: EncryptedFieldRule[],
-    deks: readonly TenantDek[]
+    deks: readonly TenantDek[],
+    aadContext?: FieldAadContext,
   ): Record<string, unknown> {
     const clone: Record<string, unknown> = { ...obj }
-    const decryptWithDek = (payload: string, dek: TenantDek): string | null => {
-      const first = decryptWithAesGcm(payload, dek.key)
-      if (first === null) return null
-      // Handle accidental double-encryption: if the first pass still looks like a v1 payload, try once more.
-      const parts = first.split(':')
-      if (parts.length === 4 && parts[3] === 'v1') {
-        const second = decryptWithAesGcm(first, dek.key)
-        return second ?? first
-      }
-      return first
-    }
-    const maybeDecrypt = (payload: string): string | null => {
+    const maybeDecrypt = (payload: string, aad?: string): string | null => {
       for (const dek of deks) {
-        const decrypted = decryptWithDek(payload, dek)
+        const decrypted = decryptWithAesGcm(payload, dek.key, aad ? { aad } : undefined)
         if (decrypted !== null) return decrypted
       }
       return null
@@ -1775,8 +1840,18 @@ export class TenantDataEncryptionService {
       const key = findKey(clone, rule.field)
       if (!key) continue
       const value = clone[key]
-      if (typeof value !== 'string') continue
-      const decrypted = maybeDecrypt(value)
+      if (typeof value !== 'string') {
+        if (value !== null && value !== undefined && typeof value === 'object' && aadContext) {
+          warnPlaintextRead(aadContext.entityId, rule.field)
+        }
+        continue
+      }
+      if (value.length > 0 && !isEncryptedPayloadShape(value)) {
+        if (aadContext) warnPlaintextRead(aadContext.entityId, rule.field)
+        continue
+      }
+      const aad = buildRuleAad(aadContext, rule.field)
+      const decrypted = maybeDecrypt(value, aad)
       if (decrypted === null) continue
       // Entity fields are typed columns (string/text). Never auto-parse to an object —
       // it triggers React-render crashes when a string value happens to be valid JSON
@@ -1890,8 +1965,17 @@ export class TenantDataEncryptionService {
     keyId: string | null,
   ): Promise<Record<string, unknown>> {
     debug('🔒 encrypt_entity', { entityId, fields: fields.length })
-    const reopened = await this.reopenSealedUnderOtherReadKeys(payload, fields, dek, keyId)
-    return this.encryptFields(reopened, fields, dek, this.keyedHashFields.get(entityId))
+    const useV2Aad = (process.env.OM_ENCRYPTION_ENVELOPE_VERSION ?? '').trim().toLowerCase() === 'v2'
+    const aadContext: FieldAadContext = { entityId, keyId }
+    const reopened = await this.reopenSealedUnderOtherReadKeys(payload, fields, dek, keyId, aadContext)
+    return this.encryptFields(
+      reopened,
+      fields,
+      dek,
+      this.keyedHashFields.get(entityId),
+      aadContext,
+      useV2Aad,
+    )
   }
 
   /**
@@ -1905,27 +1989,33 @@ export class TenantDataEncryptionService {
     fields: EncryptedFieldRule[],
     dek: TenantDek,
     keyId: string | null,
+    aadContext?: FieldAadContext,
   ): Promise<Record<string, unknown>> {
-    const sealedElsewhere = fields.filter((rule) => isSealedUnderAnotherKey(payload, rule.field, dek))
+    const sealedElsewhere = fields.filter((rule) =>
+      isSealedUnderAnotherKey(payload, rule.field, dek, buildRuleAad(aadContext, rule.field)),
+    )
     if (!sealedElsewhere.length || !keyId) return payload
     const otherDeks = await this.getOtherReadDeks(keyId, dek)
     if (!otherDeks.length) return payload
     debug('🔒 encrypt_entity.reseal_other_keys', { fields: sealedElsewhere.length })
-    return this.decryptFields(payload, sealedElsewhere, otherDeks)
+    return this.decryptFields(payload, sealedElsewhere, otherDeks, aadContext)
   }
 
-  private createDecryptTimer(metricsActive: boolean = isEncryptionMetricsActive()): DecryptTimer {
+  private createDecryptTimer(
+    metricsActive: boolean = isEncryptionMetricsActive(),
+    aadContext?: FieldAadContext,
+  ): DecryptTimer {
     let shouldTime: boolean | undefined
     let durationMs = 0
     let timed = false
     return {
       run: (target, rules, deks) => {
-        if (!metricsActive) return this.decryptFields(target, rules, deks)
+        if (!metricsActive) return this.decryptFields(target, rules, deks, aadContext)
         if (shouldTime === undefined) shouldTime = shouldSampleDecryptDuration()
-        if (!shouldTime) return this.decryptFields(target, rules, deks)
+        if (!shouldTime) return this.decryptFields(target, rules, deks, aadContext)
         const startedAt = performance.now()
         try {
-          return this.decryptFields(target, rules, deks)
+          return this.decryptFields(target, rules, deks, aadContext)
         } finally {
           durationMs += Math.max(0, performance.now() - startedAt)
           timed = true
@@ -2112,11 +2202,12 @@ export class TenantDataEncryptionService {
     }
     const plan = await this.prepareEntityDecrypt(entityId, tenantId, organizationId, options)
     if (plan.kind === 'skip') return { decrypt: (payload) => ({ payload, needsSlowPath: false }) }
+    const aadContext: FieldAadContext = { entityId: plan.entityId, keyId: plan.keyId }
     const metricsActive = isEncryptionMetricsActive()
-    const untimed = metricsActive ? null : this.createDecryptTimer(false)
+    const untimed = metricsActive ? null : this.createDecryptTimer(false, aadContext)
     return {
       decrypt: (payload) => {
-        const timer = untimed ?? this.createDecryptTimer(true)
+        const timer = untimed ?? this.createDecryptTimer(true, aadContext)
         const reopen = () => {
           timer.discard()
           return this.decryptEntityPayload(entityId, payload, tenantId, organizationId, options)
@@ -2157,7 +2248,8 @@ export class TenantDataEncryptionService {
   ): Promise<Record<string, unknown>> {
     const plan = await this.prepareEntityDecrypt(entityId, tenantId, organizationId, options)
     if (plan.kind === 'skip') return payload
-    const timer = this.createDecryptTimer()
+    const aadContext: FieldAadContext = { entityId: plan.entityId, keyId: plan.keyId }
+    const timer = this.createDecryptTimer(isEncryptionMetricsActive(), aadContext)
     try {
       const outcome = this.openEntityRow(plan, payload, timer, options?.status)
       return outcome.needsSlowPath ? await outcome.finish() : outcome.payload

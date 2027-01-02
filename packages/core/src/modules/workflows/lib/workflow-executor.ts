@@ -1606,7 +1606,8 @@ async function persistFailedStatusAfterRollback(
   const errorMessage = error instanceof Error ? error.message : String(error)
   const errorDetails = error instanceof WorkflowExecutionError ? error.details : undefined
   const markFailed = async (trx: EntityManager): Promise<void> => {
-    const instance = await trx.findOne(
+    const instance = await findOneWithDecryption(
+      trx as PostgreSqlEntityManager,
       WorkflowInstance,
       { id: instanceId },
       { lockMode: LockMode.PESSIMISTIC_WRITE },
@@ -2158,9 +2159,12 @@ export async function reconcileWorkflowAfterActivities(
     // waiting on a writer holding the lock on the pre-commit RUNNING row and
     // returns null immediately, dropping the resume if the last async job
     // finishes before the transition transaction commits.
-    const instance = await trx.findOne(WorkflowInstance, {
-      id: instanceId,
-    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    const instance = await findOneWithDecryption(
+      trx as PostgreSqlEntityManager,
+      WorkflowInstance,
+      { id: instanceId },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    )
 
     if (!instance || instance.status !== 'WAITING_FOR_ACTIVITIES') {
       return { outcome: 'not_waiting', waitCleared: false, continueExecution: false }
@@ -2632,7 +2636,7 @@ export async function getWorkflowInstance(
   em: EntityManager,
   instanceId: string
 ): Promise<WorkflowInstance | null> {
-  return em.findOne(WorkflowInstance, { id: instanceId })
+  return findOneWithDecryption(em as PostgreSqlEntityManager, WorkflowInstance, { id: instanceId })
 }
 
 const workflowStepInstanceIdSchema = z.string().uuid()
@@ -2661,7 +2665,8 @@ async function getWorkflowInstanceForExecution(
   instanceId: string,
   options?: { refresh?: boolean }
 ): Promise<WorkflowInstance | null> {
-  return em.findOne(
+  return findOneWithDecryption(
+    em as PostgreSqlEntityManager,
     WorkflowInstance,
     { id: instanceId },
     {

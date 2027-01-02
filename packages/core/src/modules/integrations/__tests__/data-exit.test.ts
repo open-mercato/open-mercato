@@ -112,9 +112,16 @@ describe('integrations data-exit GDPR return declaration', () => {
     expect(declaredIds.filter((id) => id in excludedEntities)).toEqual([])
     expect([...declaredIds, ...excludedIds].sort()).toEqual(entities.map((entry) => entry.entityId).sort())
 
-    // Encrypted credential entity must stay excluded.
+    // Encrypted credential entity must stay excluded, and any projected entity
+    // carrying encrypted fields must omit every encrypted column from allowFields.
+    expect('integrations:integration_credentials' in excludedEntities).toBe(true)
     for (const map of integrationsEncryptionMaps) {
-      expect(map.entityId in excludedEntities).toBe(true)
+      if (map.entityId in excludedEntities) continue
+      const policy = declaredEntities[map.entityId]
+      expect(policy).toBeDefined()
+      for (const fieldDef of map.fields) {
+        expect(policy.allowFields).not.toContain(fieldDef.field)
+      }
     }
 
     for (const entry of entities) {

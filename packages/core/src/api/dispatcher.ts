@@ -20,6 +20,9 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
 import {
+  ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
+} from '@open-mercato/shared/lib/encryption/inputGuard'
+import {
   getTelemetryRuntime,
   hasTelemetryHttpObserver,
   hasTelemetryMetricConsumer,
@@ -76,6 +79,8 @@ import {
   ORGANIZATION_OUTSIDE_SCOPE_CODE,
   ORGANIZATION_SELECTION_ADJUSTED_CODE,
 } from '@open-mercato/shared/lib/access/effectiveOrganization'
+
+import { prepareCiphertextInputGuard, type CiphertextInputGuard } from './lib/ciphertext-input'
 
 const logger = createLogger('api')
 const ADMISSION_REJECTED_ROUTE_LABEL = '<admission>'
@@ -1216,8 +1221,44 @@ async function routeAdmittedRequest(
           return NextResponse.json(admission.body, { status: admission.statusCode })
         }
       }
+      let inputGuard: CiphertextInputGuard | undefined
+      let handlerRequest = req
+      const inputFailureResponse = () => {
+        const failure = inputGuard?.failure()
+        if (!failure) return null
+        void handlerRequest.body?.cancel().catch(() => undefined)
+        return failure === 'too_large'
+          ? NextResponse.json({ error: t('api.errors.payloadTooLarge', 'Payload too large.') }, { status: 413 })
+          : NextResponse.json({
+              error: t('api.errors.invalidPayload', 'Invalid payload.'),
+              ...(failure === 'ciphertext' ? { code: ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE } : {}),
+            }, { status: 400 })
+      }
+      if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+        inputGuard = await prepareCiphertextInputGuard(req)
+        handlerRequest = inputGuard.request()
+        if (handlerRequest !== req) {
+          const sharedHandlerResolution = shareDispatcherAuthResolution(handlerRequest, authResolution)
+          if (!sharedHandlerResolution && isDatabaseRuntimeEnabled() && authResolution.status === 'authenticated' && auth) {
+            attachTrustedAuthContext(handlerRequest, { auth, status: authResolution.status })
+          }
+          const featureContext = getRouteFeatureContext(req)
+          if (featureContext) bindRouteFeatureContext(handlerRequest, featureContext)
+        }
+        const rejected = inputFailureResponse()
+        if (rejected) return rejected
+      }
       const handlerContext: HandlerContext = { params: match.params, auth, ...verifiedContext }
-      const runHandler = () => runWithCacheTenant(cacheTenantId, () => handler(req, handlerContext))
+      const runHandler = async () => {
+        try {
+          const response = await runWithCacheTenant(cacheTenantId, () => handler(handlerRequest, handlerContext))
+          return inputFailureResponse() ?? response
+        } catch (error) {
+          const rejected = inputFailureResponse()
+          if (rejected) return rejected
+          throw error
+        }
+      }
       const handlerResponse = methodMetadata?.skipModuleResourceUsageTracking !== true
         ? await withModuleResourceUsage(
           {

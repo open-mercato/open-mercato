@@ -117,7 +117,10 @@ test.describe('TC-INTEG-CRUDFORM-001: Integration credentials CrudForm persists 
 
       const afterSave = await readCredentials(request, token, integrationId);
       expect(afterSave.status, 'read-back after save should be 200').toBe(200);
-      assertScalarFieldsPersisted(afterSave.credentials, savedCredentials, 'after-save');
+      for (const key of Object.keys(savedCredentials)) {
+        expect(afterSave.credentials[key], `after-save.${key} should be masked write-only`).toBe('__om_secret_unchanged__');
+        expect(afterSave.secretFieldsConfigured[key], `after-save.${key} should report configured`).toBe(true);
+      }
 
       const updatedCredentials: CrudRecord = {
         stringToken: `token_crudform_${stamp}_ROTATED`,
@@ -135,8 +138,15 @@ test.describe('TC-INTEG-CRUDFORM-001: Integration credentials CrudForm persists 
 
       const afterUpdate = await readCredentials(request, token, integrationId);
       expect(afterUpdate.status, 'read-back after update should be 200').toBe(200);
-      assertScalarFieldsPersisted(afterUpdate.credentials, updatedCredentials, 'after-update');
-      expect(afterUpdate.credentials.nullableToken, 'a nullable value persists as null').toBeNull();
+      for (const [key, value] of Object.entries(updatedCredentials)) {
+        if (value === null) {
+          expect(afterUpdate.credentials[key], 'a cleared nullable secret should be omitted').toBeUndefined();
+          expect(afterUpdate.secretFieldsConfigured[key], 'a cleared nullable secret should report not configured').toBe(false);
+        } else {
+          expect(afterUpdate.credentials[key], `after-update.${key} should be masked write-only`).toBe('__om_secret_unchanged__');
+          expect(afterUpdate.secretFieldsConfigured[key], `after-update.${key} should report configured`).toBe(true);
+        }
+      }
     } finally {
       await apiRequest(request, 'PUT', credentialsPath, {
         token,

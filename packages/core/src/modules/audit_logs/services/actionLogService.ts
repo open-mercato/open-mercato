@@ -20,7 +20,7 @@ import {
   type ActionLogFilterType,
   deriveActionLogProjection,
 } from '@open-mercato/core/modules/audit_logs/lib/projections'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { buildEncryptionAad, decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import { canResolveServiceReadDeks, resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -392,20 +392,24 @@ export class ActionLogService {
       const tenantId = readString(entry, 'tenantId', 'tenant_id')
       const organizationId = readString(entry, 'organizationId', 'organization_id')
       const deks = await resolveServiceReadDeks(this.tenantEncryptionService, tenantId)
-      const deepDecrypt = (value: unknown): unknown => {
+      const deepDecrypt = (value: unknown, fieldHint?: string): unknown => {
         if (!deks.length) return value
-        if (typeof value === 'string' && value.split(':').length === 4 && value.endsWith(':v1')) {
+        if (typeof value === 'string' && isEncryptedPayloadShape(value)) {
+          const aad = fieldHint && tenantId
+            ? buildEncryptionAad({ keyId: tenantId, entityId: 'audit_logs:action_log', field: fieldHint })
+            : undefined
           for (const dek of deks) {
-            const decrypted = decryptWithAesGcm(value, dek.key)
+            const decrypted = decryptWithAesGcm(value, dek.key, aad ? { aad } : undefined)
+              ?? (aad ? decryptWithAesGcm(value, dek.key) : null)
             if (decrypted !== null) return parseDecryptedFieldValue(decrypted)
           }
           return value
         }
-        if (Array.isArray(value)) return value.map((item) => deepDecrypt(item))
+        if (Array.isArray(value)) return value.map((item) => deepDecrypt(item, fieldHint))
         if (value && typeof value === 'object') {
           const copy: Record<string, unknown> = {}
           for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-            copy[key] = deepDecrypt(item)
+            copy[key] = deepDecrypt(item, key)
           }
           return copy
         }
@@ -1873,8 +1877,13 @@ export class ActionLogService {
       }
 
       const deks = await loadReadDeks()
+      const fieldAad = buildEncryptionAad({
+        keyId: row.tenant_id ?? scope.tenantId,
+        entityId: 'audit_logs:action_log',
+        field,
+      })
       for (const dek of deks) {
-        const decrypted = decryptWithAesGcm(rawValue, dek.key, { requireValidUtf8: true })
+        const decrypted = decryptWithAesGcm(rawValue, dek.key, { requireValidUtf8: true, aad: fieldAad })
         if (decrypted !== null) return decrypted
       }
 

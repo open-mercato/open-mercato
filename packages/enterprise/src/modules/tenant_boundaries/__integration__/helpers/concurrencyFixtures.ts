@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { decryptFixtureField } from './decryptFixtureField'
 import type { RlsLiveRuntime, RlsPrincipal } from './liveRuntime'
 
 export type ConcurrencyActor = RlsPrincipal & { foreignCustomerId: string }
@@ -51,8 +52,10 @@ export async function createConcurrencyFixtures(runtime: RlsLiveRuntime) {
         return result.rows.length === 0 && profiles.rows.length === 0
       }
       const row = result.rows[0]
-      return result.rows.length === 1 && row.tenant_id === actor.tenantId && row.organization_id === actor.orgId
-        && row.display_name === displayName && row.deleted_at === null
+      if (result.rows.length !== 1 || !row) return false
+      const storedDisplayName = await decryptFixtureField(row.display_name, actor.tenantId, 'customers:customer_entity', 'display_name')
+      return row.tenant_id === actor.tenantId && row.organization_id === actor.orgId
+        && storedDisplayName === displayName && row.deleted_at === null
     }
     return { actors, cleanup, retainedRows, ownRowMatches }
   } catch (error) {

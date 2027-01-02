@@ -9,6 +9,13 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'error_message' },
     ],
   },
+  {
+    entityId: 'business_rules:business_rule',
+    fields: [
+      { field: 'success_actions' },
+      { field: 'failure_actions' },
+    ],
+  },
 ]
 
 export default defaultEncryptionMaps

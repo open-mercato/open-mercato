@@ -228,12 +228,37 @@ function registerCredentialEnhancer(
     if (!tenantConfig) {
       throw new StorageDriverError('invalid_config', '[internal] Tenant S3 storage requires explicit access keys')
     }
+    const normalizeEndpoint = (value: unknown): string | undefined => {
+      if (typeof value !== 'string') return undefined
+      const trimmed = value.trim().replace(/\/+$/, '')
+      return trimmed.length > 0 ? trimmed.toLowerCase() : undefined
+    }
+    const partitionEndpoint = normalizeEndpoint(sanitizedConfig.endpoint)
+    const tenantEndpoint = normalizeEndpoint(tenantConfig.endpoint)
+    if (partitionEndpoint && partitionEndpoint !== tenantEndpoint) {
+      throw new StorageDriverError(
+        'invalid_config',
+        '[internal] Partition cannot override S3 endpoint when using tenant integration credentials',
+      )
+    }
+    const partitionRegion = typeof sanitizedConfig.region === 'string' && sanitizedConfig.region.trim().length > 0
+      ? sanitizedConfig.region.trim()
+      : undefined
+    const tenantRegion = typeof tenantConfig.region === 'string' && tenantConfig.region.trim().length > 0
+      ? tenantConfig.region.trim()
+      : undefined
+    if (partitionRegion && tenantRegion && partitionRegion !== tenantRegion) {
+      throw new StorageDriverError(
+        'invalid_config',
+        '[internal] Partition cannot override S3 region when using tenant integration credentials',
+      )
+    }
     logger.debug('Injecting marketplace credentials into S3 driver config')
     return {
       ...tenantConfig,
       bucket: sanitizedConfig.bucket ?? tenantConfig.bucket,
-      region: sanitizedConfig.region ?? tenantConfig.region,
-      endpoint: sanitizedConfig.endpoint ?? tenantConfig.endpoint,
+      region: tenantRegion ?? partitionRegion ?? tenantConfig.region,
+      endpoint: tenantConfig.endpoint,
       forcePathStyle: sanitizedConfig.forcePathStyle ?? tenantConfig.forcePathStyle,
       ...(sanitizedConfig.pathPrefix !== undefined ? { pathPrefix: sanitizedConfig.pathPrefix } : {}),
     }

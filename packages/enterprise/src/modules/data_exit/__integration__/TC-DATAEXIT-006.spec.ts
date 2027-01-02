@@ -36,14 +36,23 @@ for (const mode of ['encrypted', 'plain'] as const) {
       const field = await apiRequest(request, 'POST', '/api/entities/definitions.batch', {
         token: ownerToken,
         data: { entityId, definitions: [
-          { key: 'secret_label', kind: 'text', configJson: { label: 'Sensitive label', encrypted: true } },
+          { key: 'private_label', kind: 'text', configJson: { label: 'Sensitive label', encrypted: true } },
           { key: 'public_label', kind: 'text', configJson: { label: 'Public label' } },
         ] },
       })
       expect(field.status()).toBe(200)
+      const classify = await apiRequest(request, 'POST', '/api/entities/entities', {
+        token: ownerToken,
+        data: {
+          entityId,
+          label: 'Data Exit QA Entity',
+          privacyPolicy: { classification: 'no_personal_data', gdprReturnFieldKeys: ['private_label', 'public_label'] },
+        },
+      })
+      expect(classify.status()).toBe(200)
       const record = await apiRequest(request, 'POST', '/api/entities/records', {
         token: ownerToken,
-        data: { entityId, recordId, values: { secret_label: plaintext, public_label: publicLabel } },
+        data: { entityId, recordId, values: { private_label: plaintext, public_label: publicLabel } },
       })
       expect(record.status()).toBe(200)
       cleanup.unshift(async () => {
@@ -61,12 +70,12 @@ for (const mode of ['encrypted', 'plain'] as const) {
         'select doc from custom_entities_storage where entity_type = $1 and entity_id = $2 and organization_id = $3',
         [entityId, recordId, organization.id],
       ))
-      const storedValue = stored.rows[0]?.doc.secret_label
+      const storedValue = stored.rows[0]?.doc.private_label
       expect(typeof storedValue === 'string' && isCustomEntityDocumentCiphertext(storedValue)).toBe(true)
       const valueId = randomUUID()
       await withClient((client) => client.query(
         `insert into custom_field_values (id, entity_id, record_id, organization_id, tenant_id, field_key, value_text, created_at)
-         values ($1, $2, $3, $4, $5, 'secret_label', $6, now())`,
+         values ($1, $2, $3, $4, $5, 'private_label', $6, now())`,
         [valueId, entityId, recordId, organization.id, organization.tenantId, storedValue],
       ))
       cleanup.unshift(() => withClient((client) => client.query('delete from custom_field_values where id = $1', [valueId])))
@@ -80,7 +89,7 @@ for (const mode of ['encrypted', 'plain'] as const) {
       const rows = readArchiveRows(entries, 'entities')
       const expected = mode === 'encrypted' ? storedValue : plaintext
       expect(rows.find((row) => row.entity_id === recordId)).toMatchObject({
-        doc: { secret_label: expected, public_label: publicLabel },
+        doc: { private_label: expected, public_label: publicLabel },
       })
       expect(rows.find((row) => row.id === valueId)).toMatchObject({ value_text: expected })
     } finally {

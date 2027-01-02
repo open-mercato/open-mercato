@@ -28,7 +28,7 @@ import {
 } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { recurringQuoteConversionErrorSchema } from '../../openapi'
 import { validateSameOriginMutationRequest } from './originGuard'
-import { hashAuthToken } from '../../../../auth/lib/tokenHash'
+import { authTokenLookupFilter, hashAuthToken } from '../../../../auth/lib/tokenHash'
 import { SalesOrder, SalesQuote } from '../../../data/entities'
 import { quoteAcceptSchema } from '../../../data/validators'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
@@ -139,7 +139,8 @@ export async function POST(req: Request) {
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager).fork()
 
-    const hashedToken = hashAuthToken(token)
+    const primaryHash = hashAuthToken(token)
+    const tokenFilter = authTokenLookupFilter(token)
     const effectiveTenantId = resolveEffectiveTenantId(auth)
     // A session whose tenant cannot be resolved must not fall through to an unscoped lookup.
     // Anonymous callers (no auth) and tenant-less API keys stay unscoped by design.
@@ -157,7 +158,7 @@ export async function POST(req: Request) {
     // back, leaving the quote in its prior 'sent' state with no partial order and
     // no need for an out-of-band compensating write.
     const acceptance = await em.transactional(async (trx) => {
-      const findQuoteByToken = (acceptanceToken: string) =>
+      const findQuoteByToken = (acceptanceToken: string | { $in: string[] }) =>
         findOneWithDecryption(
           trx,
           SalesQuote,
@@ -169,7 +170,7 @@ export async function POST(req: Request) {
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           tenantScope,
         )
-      const quote = await findQuoteByToken(hashedToken)
+      const quote = await findQuoteByToken(tokenFilter)
       if (rateLimiterService && !checkedClientIp) {
         const key = quote
           ? `quote:${quote.tenantId}:${quote.organizationId}:${quote.id}`
@@ -240,6 +241,9 @@ export async function POST(req: Request) {
       }
 
       quote.status = 'confirmed'
+      if (typeof quote.acceptanceToken === 'string' && quote.acceptanceToken !== primaryHash) {
+        quote.acceptanceToken = primaryHash
+      }
       quote.statusEntryId = await resolveStatusEntryIdByValue(trx, {
         tenantId: quote.tenantId,
         organizationId: quote.organizationId,

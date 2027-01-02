@@ -1,5 +1,6 @@
 import type { Kysely } from 'kysely'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
+import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import type { EncryptionMapEntry } from './field-policy'
 
 type EncryptionMapRow = {
@@ -93,6 +94,28 @@ export type EncryptionMapsDatabase = {
   }
 }
 
+function readDeclaredEncryptionMapRow(entityId: EntityId): EncryptionMapRow[] {
+  const modules = tryGetModules()
+  if (!modules) return []
+  const rows: EncryptionMapRow[] = []
+  for (const mod of modules) {
+    for (const map of mod.defaultEncryptionMaps ?? []) {
+      if (map.entityId !== entityId) continue
+      rows.push({
+        id: `declared:${mod.id}:${map.entityId}`,
+        tenant_id: null,
+        organization_id: null,
+        fields_json: map.fields.map((rule) => ({
+          field: rule.field,
+          hashField: rule.hashField ?? null,
+        })),
+        created_at: '1970-01-01T00:00:00.000Z',
+      })
+    }
+  }
+  return rows
+}
+
 export function createEncryptionMapResolver(
   db: Kysely<EncryptionMapsDatabase>,
   legacyPolicyVersionCache?: LegacyEncryptionMapPolicyVersionCache,
@@ -118,6 +141,8 @@ export function createEncryptionMapResolver(
       .orderBy('id', 'asc')
       .execute()
 
-    return mergeEncryptionMapEntries(Array.isArray(rows) ? rows : [])
+    const declaredRows = readDeclaredEncryptionMapRow(entityId)
+    const dbRows = Array.isArray(rows) ? rows : []
+    return mergeEncryptionMapEntries([...declaredRows, ...dbRows])
   }
 }

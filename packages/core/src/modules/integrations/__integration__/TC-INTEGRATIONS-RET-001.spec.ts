@@ -395,12 +395,37 @@ test.describe('TC-INTEGRATIONS-RET-001: operational integration_logs retention p
         expect(remainingIds).toContain(ids.oldOtherOrgSameTenant)
         expect(remainingIds).toContain(ids.oldOtherTenant)
 
-        const summaryRows = afterFirstRun.filter(
-          (row) =>
-            row.tenant_id === tenantA
-            && row.organization_id === orgA1
-            && row.integration_id === 'integrations'
-            && row.message === 'Pruned 2 log entries older than 7 days',
+        const encryptionService = container.hasRegistration?.('tenantEncryptionService')
+          ? (container.resolve('tenantEncryptionService') as {
+              decryptEntityPayload?: (
+                entityId: string,
+                payload: Record<string, unknown>,
+                tenantId: string | null,
+                organizationId: string | null,
+              ) => Promise<Record<string, unknown>>
+            })
+          : null
+        const decryptedSummaryRows = await Promise.all(
+          afterFirstRun
+            .filter(
+              (row) =>
+                row.tenant_id === tenantA
+                && row.organization_id === orgA1
+                && row.integration_id === 'integrations',
+            )
+            .map(async (row) => {
+              if (!encryptionService?.decryptEntityPayload) return row.message
+              const decrypted = await encryptionService.decryptEntityPayload(
+                'integrations:integration_log',
+                { message: row.message },
+                row.tenant_id,
+                row.organization_id,
+              )
+              return String(decrypted.message ?? row.message)
+            }),
+        )
+        const summaryRows = decryptedSummaryRows.filter(
+          (message) => message === 'Pruned 2 log entries older than 7 days',
         )
         expect(summaryRows).toHaveLength(1)
 

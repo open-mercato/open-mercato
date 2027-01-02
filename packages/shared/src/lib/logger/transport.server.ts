@@ -1,5 +1,6 @@
 import type { LogBindings, Logger } from './index'
 import { getLogLevel } from './level'
+import { LOG_REDACT_CENSOR, redactLogFields, redactLogString } from './redact'
 import { createConsoleLogger } from './transport.console'
 
 const REDACT_PATHS = [
@@ -15,7 +16,7 @@ const REDACT_PATHS = [
   'req.headers.authorization',
 ]
 
-const REDACT_CENSOR = '[Redacted]'
+const REDACT_CENSOR = LOG_REDACT_CENSOR
 
 export const OM_LOG_DESTINATION_ENV = 'OM_LOG_DESTINATION'
 
@@ -89,11 +90,11 @@ function loadPinoRoot(): PinoBaseLogger | null {
 
 function wrapPinoLogger(pinoLogger: PinoBaseLogger): Logger {
   return {
-    debug: (msg, fields) => pinoLogger.debug(fields ?? {}, msg),
-    info: (msg, fields) => pinoLogger.info(fields ?? {}, msg),
-    warn: (msg, fields) => pinoLogger.warn(fields ?? {}, msg),
-    error: (msg, fields) => pinoLogger.error(fields ?? {}, msg),
-    child: (childBindings) => wrapPinoLogger(pinoLogger.child(childBindings)),
+    debug: (msg, fields) => pinoLogger.debug(redactLogFields(fields), redactLogString(msg)),
+    info: (msg, fields) => pinoLogger.info(redactLogFields(fields), redactLogString(msg)),
+    warn: (msg, fields) => pinoLogger.warn(redactLogFields(fields), redactLogString(msg)),
+    error: (msg, fields) => pinoLogger.error(redactLogFields(fields), redactLogString(msg)),
+    child: (childBindings) => wrapPinoLogger(pinoLogger.child(redactLogFields(childBindings))),
   }
 }
 
@@ -105,7 +106,7 @@ export function createServerLogger(namespace: string, bindings: LogBindings = {}
     delegateGeneration = rootGeneration
     const root = loadPinoRoot()
     delegate = root
-      ? wrapPinoLogger(root.child({ name: namespace, ...bindings }))
+      ? wrapPinoLogger(root.child({ name: namespace, ...redactLogFields(bindings) }))
       : createConsoleLogger(namespace, bindings)
     return delegate
   }

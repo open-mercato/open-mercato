@@ -14,6 +14,8 @@
 
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportErrorSafely } from './report-error-safely'
@@ -210,12 +212,18 @@ export async function runBulkReplay(params: {
       // Re-read under the caller's tenant + organization on every iteration:
       // an id that belongs to another tenant resolves to nothing and is
       // skipped, never acted on.
-      const instance = await iterEm.findOne(WorkflowInstance, {
-        id: instanceId,
-        deletedAt: null,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-      })
+      const instance = await findOneWithDecryption(
+        iterEm as PostgreSqlEntityManager,
+        WorkflowInstance,
+        {
+          id: instanceId,
+          deletedAt: null,
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+        },
+        undefined,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      )
 
       const awaitingAgentReview = action === 'retry' &&
         instance?.status === 'PAUSED' &&

@@ -12,6 +12,7 @@ import {
 } from '../../lib/security-config'
 import { MFA_NO_METHODS_CONFIGURED_CODE } from '../../lib/mfa-error-codes'
 import { MfaChallengeFlow, MfaChallengeStep } from '../../data/entities'
+import { deriveStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 import { MfaVerificationService } from '../MfaVerificationService'
 import type { MfaEnforcementService } from '../MfaEnforcementService'
 
@@ -658,8 +659,8 @@ describe('MfaVerificationService', () => {
     const { service, em, challenges } = createServiceContext()
     const first = await service.createChallenge('user-1')
     await service.createChallenge('user-1')
-    challenges[0].signInAttemptId = 'session-1'
-    challenges[1].signInAttemptId = 'session-2'
+    challenges[0].signInAttemptId = deriveStaffSignInAttemptId('session-1')
+    challenges[1].signInAttemptId = deriveStaffSignInAttemptId('session-2')
     em.execute
       .mockResolvedValueOnce([])
       .mockRejectedValueOnce(new Error('receipt temporarily unavailable'))
@@ -690,7 +691,7 @@ describe('MfaVerificationService', () => {
       expect.objectContaining({
         userId: 'user-1',
         principalType: 'user',
-        signInAttemptId: 'session-1',
+        signInAttemptId: deriveStaffSignInAttemptId('session-1'),
         methodType: 'recovery',
         verifiedAt: expect.any(String),
       }),

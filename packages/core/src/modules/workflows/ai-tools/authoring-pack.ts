@@ -640,11 +640,17 @@ const updateDefinitionTool: WorkflowsAiToolDefinition<
     }
 
     // Matches the draft route's upsert key: (definitionId, userId, tenantId).
-    const existingDraft = await em.findOne(WorkflowDefinitionDraft, {
-      definitionId: input.definitionId,
-      userId: ctx.userId,
-      tenantId: scope.tenantId,
-    })
+    const existingDraft = await findOneWithDecryption(
+      em,
+      WorkflowDefinitionDraft,
+      {
+        definitionId: input.definitionId,
+        userId: ctx.userId,
+        tenantId: scope.tenantId,
+      },
+      undefined,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )
 
     let draft: WorkflowDefinitionDraft
     if (existingDraft) {
@@ -866,10 +872,16 @@ const startTestRunTool: WorkflowsAiToolDefinition<z.infer<typeof startTestRunInp
     }))
     const report = buildWouldDoReport(sourceEvents)
 
-    const refreshed = await em.findOne(WorkflowInstance, {
-      id: instance.id,
-      tenantId: scope.tenantId,
-    })
+    const refreshed = await findOneWithDecryption(
+      em,
+      WorkflowInstance,
+      {
+        id: instance.id,
+        tenantId: scope.tenantId,
+      },
+      undefined,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )
 
     return {
       ok: executionError === null,

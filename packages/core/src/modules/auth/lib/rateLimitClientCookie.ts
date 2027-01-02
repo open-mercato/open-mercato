@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
-import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
+import { hashAuthToken, hashAuthTokenLegacyCandidates } from '@open-mercato/core/modules/auth/lib/tokenHash'
 
 export const AUTH_RATE_LIMIT_CLIENT_COOKIE = 'om_rl_client'
 export const AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30 // 30 days
@@ -11,6 +11,13 @@ const MAC_PATTERN = /^[a-f0-9]{64}$/
 
 function computeClientTokenMac(clientId: string, emailHash: string): string {
   return hashAuthToken(`om_rl_client:${TOKEN_VERSION}:${clientId}:${emailHash}`)
+}
+
+function computeClientTokenMacCandidates(clientId: string, emailHash: string): string[] {
+  const payload = `om_rl_client:${TOKEN_VERSION}:${clientId}:${emailHash}`
+  const primary = hashAuthToken(payload)
+  const legacy = hashAuthTokenLegacyCandidates(payload)
+  return legacy.length === 0 ? [primary] : [primary, ...legacy]
 }
 
 function readCookieHeaderValues(req: Request, cookieName: string): string[] {
@@ -70,12 +77,13 @@ export function resolveVerifiedRateLimitClientId(req: Request, emailHash: string
       continue
     }
     try {
-      const expectedMac = computeClientTokenMac(clientId, emailHash)
-      if (!MAC_PATTERN.test(expectedMac)) continue
       const providedBuf = Buffer.from(providedMac, 'hex')
-      const expectedBuf = Buffer.from(expectedMac, 'hex')
-      if (providedBuf.length === expectedBuf.length && timingSafeEqual(providedBuf, expectedBuf)) {
-        return clientId
+      for (const expectedMac of computeClientTokenMacCandidates(clientId, emailHash)) {
+        if (!MAC_PATTERN.test(expectedMac)) continue
+        const expectedBuf = Buffer.from(expectedMac, 'hex')
+        if (providedBuf.length === expectedBuf.length && timingSafeEqual(providedBuf, expectedBuf)) {
+          return clientId
+        }
       }
     } catch {
       return null

@@ -1,4 +1,5 @@
 import { decryptWithAesGcmStrict, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { readSecretEnv } from '@open-mercato/shared/lib/env/secretEnv'
 import type { QueuedJob } from './types'
 
 type StoredScope = {
@@ -31,11 +32,12 @@ function readScope(payload: unknown): StoredScope {
 }
 
 export function createQueuePayloadCodec<T>() {
-  const mode = process.env.QUEUE_PAYLOAD_ENCRYPTION_MODE ?? 'read-only'
+  const key = readSecretEnv('QUEUE_PAYLOAD_ENCRYPTION_KEY')?.trim() || undefined
+  const explicitMode = process.env.QUEUE_PAYLOAD_ENCRYPTION_MODE?.trim()
+  const mode = explicitMode || (key ? 'write' : 'read-only')
   if (mode !== 'read-only' && mode !== 'write') {
     throw new Error('[internal] QUEUE_PAYLOAD_ENCRYPTION_MODE must be read-only or write')
   }
-  const key = process.env.QUEUE_PAYLOAD_ENCRYPTION_KEY?.trim() || undefined
   if (key) {
     const bytes = Buffer.from(key, 'base64')
     if (bytes.length !== 32 || bytes.toString('base64') !== key) {

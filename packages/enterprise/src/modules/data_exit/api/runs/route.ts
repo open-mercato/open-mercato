@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -149,6 +150,19 @@ export async function POST(req: Request) {
     }
   }
   const archivePassword = parsed.data.archivePassword ?? null
+  if (!isSubjectRun && initialMode === 'plain' && (!archivePassword || archivePassword.trim().length === 0)) {
+    const { t } = await resolveTranslations()
+    return apiError('validation_failed', 400, {
+      fieldErrors: {
+        archivePassword: [
+          t(
+            'data_exit.errors.archive_password_required',
+            'Archive password is required for plain (decrypted) exports.',
+          ),
+        ],
+      },
+    })
+  }
   const archiveEncrypted = Boolean(archivePassword)
   const { archivePassword: _omittedArchivePassword, ...parsedWithoutPassword } = parsed.data
   void _omittedArchivePassword
@@ -198,6 +212,19 @@ export async function POST(req: Request) {
     !(await hasScopeFeatures(ctx, authorized.scope, ['data_exit.export_plain']))
   ) {
     return apiError('plain_forbidden', 403)
+  }
+  if (!isSubjectRun && effectiveMode === 'plain' && (!archivePassword || archivePassword.trim().length === 0)) {
+    const { t } = await resolveTranslations()
+    return apiError('validation_failed', 400, {
+      fieldErrors: {
+        archivePassword: [
+          t(
+            'data_exit.errors.archive_password_required',
+            'Archive password is required for plain (decrypted) exports.',
+          ),
+        ],
+      },
+    })
   }
   let run: DataExitRun
   try {

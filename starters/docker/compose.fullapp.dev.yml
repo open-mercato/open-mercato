@@ -291,6 +291,7 @@ services:
       # published-port forwarding cannot reach, so the browser gets connection
       # refused even though the port is mapped.
       HOSTNAME: 0.0.0.0
+      OM_DEV_HOSTNAME: ${OM_DEV_HOSTNAME:-0.0.0.0}
       OM_DEV_SPLASH_BIND: ${OM_DEV_SPLASH_BIND:-0.0.0.0}
       REDIS_URL: redis://mercato-redis-${DEPLOY_ENV:-local}:6379
       QUEUE_REDIS_URL: redis://mercato-redis-${DEPLOY_ENV:-local}:6379

@@ -9,6 +9,7 @@ import { generateWebhookSecret } from '@open-mercato/shared/lib/webhooks'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { decryptEntitiesWithFallbackScope } from '@open-mercato/shared/lib/encryption/subscriber'
 import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { WebhookCreateInput, WebhookUpdateInput } from '../../data/validators'
@@ -190,22 +191,8 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       const canRevealSecrets = cacheWebhookSecretAccess(ctx.container, auth)
 
       if (search) {
-        const searchableOrganizations = scopedOrganizationIds ?? (
-          await qb.clone().select('organizationId', true).execute<Pick<WebhookEntity, 'organizationId'>[]>('all')
-        ).map((item) => item.organizationId)
-        const access = await Promise.all(searchableOrganizations.map((organizationId) =>
-          canRevealSecrets({ tenantId, organizationId }),
-        ))
-        const urlSearchOrganizations = searchableOrganizations.filter((_, index) => access[index])
         const pattern = { $ilike: `%${escapeLikePattern(search)}%` }
-        qb.andWhere(urlSearchOrganizations.length > 0
-          ? {
-            $or: [
-              { name: pattern },
-              { organizationId: { $in: urlSearchOrganizations }, url: pattern },
-            ],
-          }
-          : { name: pattern })
+        qb.andWhere({ name: pattern })
       }
 
       qb.select([
@@ -215,6 +202,13 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       qb.orderBy({ createdAt: 'desc', id: 'desc' })
       qb.limit(pageSize).offset((page - 1) * pageSize)
       const [items, total] = await qb.getResultAndCount()
+      if (items.length > 0) {
+        await decryptEntitiesWithFallbackScope(items, {
+          em,
+          tenantId,
+          organizationId: selectedId ?? null,
+        })
+      }
 
       const payload = {
         items: await Promise.all(items.map(async (item) =>

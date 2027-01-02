@@ -288,6 +288,8 @@ services:
       REDIS_URL: ${REDIS_URL:-}
       QUEUE_REDIS_URL: ${QUEUE_REDIS_URL:-}
       QUEUE_STRATEGY: ${QUEUE_STRATEGY:-local}
+      QUEUE_PAYLOAD_ENCRYPTION_KEY: ${QUEUE_PAYLOAD_ENCRYPTION_KEY:-}
+      QUEUE_PAYLOAD_ENCRYPTION_MODE: ${QUEUE_PAYLOAD_ENCRYPTION_MODE:-}
       # External queue driver (Enterprise). Install and register it in src/providers/queue.ts,
       # regenerate, then rebuild the app image with OM_ENABLE_ENTERPRISE_MODULES=true.
       # Use the same selection, routes, and credential references in app and worker containers.

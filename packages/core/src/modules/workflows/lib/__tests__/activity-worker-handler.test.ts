@@ -27,7 +27,7 @@ import type { AwilixContainer } from 'awilix'
 import type { JobContext, QueuedJob } from '@open-mercato/queue'
 import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 import '../../events'
-import { WorkflowEvent, WorkflowInstance } from '../../data/entities'
+import { WorkflowDefinition, WorkflowEvent, WorkflowInstance } from '../../data/entities'
 import { createActivityWorkerHandler } from '../activity-worker-handler'
 import { registerActivityType } from '../activity-registry'
 import { logWorkflowEvent } from '../event-logger'
@@ -250,6 +250,93 @@ describe('Activity Worker Handler (registry dispatch)', () => {
       mockEm,
       expect.objectContaining({ eventType: 'ACTIVITY_FAILED' })
     )
+  })
+
+  test.each([
+    {
+      name: 'new deferred legacy template',
+      queuedHeader: 'Bearer {{context.legacyToken}}',
+      authoredHeader: 'Bearer {{context.legacyToken}}',
+      succeeds: true,
+    },
+    {
+      name: 'existing frozen legacy header',
+      queuedHeader: 'Bearer queued-context-token',
+      authoredHeader: 'Bearer {{context.legacyToken}}',
+      succeeds: true,
+    },
+    {
+      name: 'genuinely literal source definition',
+      queuedHeader: 'Bearer queued-context-token',
+      authoredHeader: 'Bearer queued-context-token',
+      succeeds: false,
+    },
+    {
+      name: 'frozen header that differs from queued context',
+      queuedHeader: 'Bearer substituted-token',
+      authoredHeader: 'Bearer {{context.legacyToken}}',
+      succeeds: false,
+    },
+  ])('handles $name through the queued activity boundary', async ({ queuedHeader, authoredHeader, succeeds }) => {
+    const originalFetch = global.fetch
+    const originalAllowPrivate = process.env.OM_WORKFLOWS_ALLOW_PRIVATE_URLS
+    const fetchWebhook = jest.fn(async () => new Response('complete'))
+    global.fetch = fetchWebhook
+    process.env.OM_WORKFLOWS_ALLOW_PRIVATE_URLS = '1'
+    const definition = {
+      id: 'definition-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      definition: {
+        steps: [],
+        transitions: [{
+          transitionId: 'transition-1',
+          activities: [{
+            activityId: 'activity-1',
+            activityType: 'CALL_WEBHOOK',
+            config: { url: 'https://example.com/webhook', headers: { Authorization: authoredHeader } },
+          }],
+        }],
+      },
+    } as unknown as WorkflowDefinition
+    mockEm.findOne.mockImplementation((async (entity: unknown) => {
+      if (entity === WorkflowEvent) return null
+      if (entity === WorkflowDefinition) return definition
+      return mockInstance
+    }) as EntityManager['findOne'])
+    try {
+      const handler = createActivityWorkerHandler(mockEm, mockContainer)
+      const pending = handler(makeJob(makePayload({
+        activityType: 'CALL_WEBHOOK',
+        transitionId: 'transition-1',
+        activityConfig: {
+          url: 'https://example.com/webhook',
+          headers: { Authorization: queuedHeader },
+          body: { opaque: '{{context.mustRemainFrozen}}' },
+          legacyHeaderTrusted: true,
+        },
+        workflowContext: { legacyToken: 'queued-context-token' },
+      })), jobCtx)
+      if (succeeds) {
+        await expect(pending).resolves.toBeUndefined()
+        expect(fetchWebhook).toHaveBeenCalledWith('https://example.com/webhook', expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: 'Bearer queued-context-token' }),
+          body: JSON.stringify({ opaque: '{{context.mustRemainFrozen}}' }),
+        }))
+      } else {
+        await expect(pending).rejects.toThrow('cannot store a literal secret')
+        expect(fetchWebhook).not.toHaveBeenCalled()
+      }
+      if (queuedHeader !== 'Bearer {{context.legacyToken}}') {
+        expect(mockEm.findOne).toHaveBeenCalledWith(WorkflowDefinition, {
+          id: 'definition-1', tenantId: 'tenant-1', organizationId: 'org-1',
+        })
+      }
+    } finally {
+      global.fetch = originalFetch
+      if (originalAllowPrivate === undefined) delete process.env.OM_WORKFLOWS_ALLOW_PRIVATE_URLS
+      else process.env.OM_WORKFLOWS_ALLOW_PRIVATE_URLS = originalAllowPrivate
+    }
   })
 
   test('honors a webhook timeout longer than the 30-second default in the worker', async () => {

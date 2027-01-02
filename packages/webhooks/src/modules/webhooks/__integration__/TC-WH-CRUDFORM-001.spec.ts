@@ -55,6 +55,8 @@ test.describe('TC-WH-CRUDFORM-001: Webhook CrudForm persists scalars, events mul
     const updateEvents = ['sales.quote.created', 'catalog.product.deleted', 'sales.order.placed'];
     const createHeaders = { 'X-Source': 'om-qa', 'X-Trace': `crudform-${stamp}` };
     const updateHeaders = { 'X-Env': 'integration', 'X-Rotated': 'true' };
+    const redactedCreateHeaders = { 'X-Source': '••••••••', 'X-Trace': '••••••••' };
+    const redactedUpdateHeaders = { 'X-Env': '••••••••', 'X-Rotated': '••••••••' };
 
     await runCrudFormRoundTrip({
       request,
@@ -88,7 +90,7 @@ test.describe('TC-WH-CRUDFORM-001: Webhook CrudForm persists scalars, events mul
           timeoutMs: 5000,
           rateLimitPerMinute: 0,
           autoDisableThreshold: 5,
-          customHeaders: createHeaders,
+          customHeaders: redactedCreateHeaders,
         },
       },
       update: {
@@ -118,7 +120,7 @@ test.describe('TC-WH-CRUDFORM-001: Webhook CrudForm persists scalars, events mul
           timeoutMs: 20000,
           rateLimitPerMinute: 120,
           autoDisableThreshold: 25,
-          customHeaders: updateHeaders,
+          customHeaders: redactedUpdateHeaders,
         },
       },
     });

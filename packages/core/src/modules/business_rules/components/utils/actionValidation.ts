@@ -1,3 +1,5 @@
+import { findHandTypedSecretHeaders } from '@open-mercato/shared/lib/webhooks/secret-headers'
+
 export type TranslatorFn = (key: string, params?: Record<string, any>) => string
 
 export type Action = {
@@ -250,6 +252,11 @@ export function validateAction(action: Action, t?: TranslatorFn): ValidationResu
   if (action.type === 'CALL_WEBHOOK' && action.config?.url && !isSafeWebhookUrl(action.config.url)) {
     errors.push(translate('business_rules.validation.action.invalidWebhookUrl'))
   }
+  if (action.type === 'CALL_WEBHOOK' && action.config?.headers && typeof action.config.headers === 'object') {
+    for (const headerName of findHandTypedSecretHeaders(action.config.headers as Record<string, string>)) {
+      errors.push(translate('business_rules.validation.action.secretHeaderNotAllowed', { header: headerName }))
+    }
+  }
 
   return {
     valid: errors.length === 0,
@@ -278,6 +285,11 @@ export function validateActionConfig(actionType: string, config: Record<string, 
     })
     if (actionType === 'CALL_WEBHOOK' && config.url && !isSafeWebhookUrl(config.url)) {
       errors.push(translate('business_rules.validation.action.invalidWebhookUrl'))
+    }
+    if (actionType === 'CALL_WEBHOOK' && config.headers && typeof config.headers === 'object') {
+      for (const headerName of findHandTypedSecretHeaders(config.headers as Record<string, string>)) {
+        errors.push(translate('business_rules.validation.action.secretHeaderNotAllowed', { header: headerName }))
+      }
     }
   }
 

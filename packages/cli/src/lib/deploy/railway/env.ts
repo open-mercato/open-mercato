@@ -6,11 +6,61 @@ import { assertSafeVariables, formatVariableValue } from './redaction'
 
 export type RailwayServiceRole = 'app' | 'worker'
 
+const SENSITIVE_LOCAL_ONLY_KEYS = new Set([
+  'RAILWAY_API_TOKEN',
+  'RAILWAY_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_TOKEN',
+  'NPM_TOKEN',
+  'VERCEL_TOKEN',
+  'AWS_PROFILE',
+])
+
+const APP_ONLY_SECRET_KEYS = new Set([
+  'JWT_SECRET',
+  'JWT_SECRET_FILE',
+  'AUTH_SECRET',
+  'AUTH_SECRET_FILE',
+  'NEXTAUTH_SECRET',
+  'NEXTAUTH_SECRET_FILE',
+])
+
+export function assertEnvFileSafeInGit(envFile: string): void {
+  const resolved = resolve(envFile)
+  const dir = dirname(resolved)
+  const inGitRepo = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], {
+    cwd: dir,
+    stdio: 'ignore',
+  })
+  if (inGitRepo.status !== 0) return
+  const tracked = spawnSync('git', ['ls-files', '--error-unmatch', '--', resolved], {
+    cwd: dir,
+    stdio: 'ignore',
+  })
+  if (tracked.status === 0) {
+    throw new Error(
+      `Refusing to use ${envFile} because it is tracked by Git. Remove it from Git (\`git rm --cached ${envFile}\`), rotate any leaked secrets, and ensure .gitignore ignores .env*.`,
+    )
+  }
+  const ignoreCheck = spawnSync('git', ['check-ignore', '--quiet', '--', resolved], {
+    cwd: dir,
+    stdio: 'ignore',
+  })
+  if (ignoreCheck.status !== 0) {
+    throw new Error(
+      `Refusing to use ${envFile} because it is not ignored by Git. Add \`.env.*\` (with \`!.env.example\`) to .gitignore first.`,
+    )
+  }
+}
+
 export function resolveEnvFile(cwd: string, requested?: string): string {
   const candidates = requested ? [requested] : ['.env.production', '.env']
   for (const candidate of candidates) {
     const path = resolve(cwd, candidate)
-    if (existsSync(path)) return path
+    if (existsSync(path)) {
+      assertEnvFileSafeInGit(path)
+      return path
+    }
   }
   throw new Error(`Environment file not found. Checked: ${candidates.join(', ')}.`)
 }
@@ -36,13 +86,33 @@ export function parseEnvFile(contents: string): Record<string, string> {
   return result
 }
 
-export function generateProtectedSecrets(existing: Record<string, string>): Record<string, string> {
-  return {
+const LEGACY_TOKEN_TRANSITION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+
+export function generateProtectedSecrets(
+  existing: Record<string, string>,
+  options?: { now?: Date },
+): Record<string, string> {
+  const hasLegacyAuthSecret = Boolean(existing.AUTH_SECRET || existing.NEXTAUTH_SECRET)
+  const needsLegacyTokenTransition =
+    !existing.AUTH_TOKEN_SECRET &&
+    hasLegacyAuthSecret &&
+    !existing.AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT
+  const secrets: Record<string, string> = {
     AUTH_SECRET: existing.AUTH_SECRET || randomBytes(64).toString('hex'),
     JWT_SECRET: existing.JWT_SECRET || randomBytes(64).toString('hex'),
+    AUTH_TOKEN_SECRET: existing.AUTH_TOKEN_SECRET || randomBytes(64).toString('hex'),
     TENANT_DATA_ENCRYPTION_FALLBACK_KEY:
       existing.TENANT_DATA_ENCRYPTION_FALLBACK_KEY || randomBytes(32).toString('base64url'),
+    QUEUE_PAYLOAD_ENCRYPTION_KEY:
+      existing.QUEUE_PAYLOAD_ENCRYPTION_KEY || randomBytes(32).toString('base64'),
   }
+  if (needsLegacyTokenTransition) {
+    const now = options?.now ?? new Date()
+    secrets.AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT = new Date(
+      now.getTime() + LEGACY_TOKEN_TRANSITION_WINDOW_MS,
+    ).toISOString()
+  }
+  return secrets
 }
 
 export function computeRailwayVariables(input: {
@@ -68,17 +138,31 @@ export function computeRailwayVariables(input: {
     OM_MCP_MUTATION_MODE: input.env.OM_MCP_MUTATION_MODE || 'approval',
     QUEUE_STRATEGY: 'async',
     NEXT_PUBLIC_QUEUE_STRATEGY: 'async',
+    QUEUE_PAYLOAD_ENCRYPTION_MODE: input.env.QUEUE_PAYLOAD_ENCRYPTION_MODE || 'write',
     AUTO_SPAWN_WORKERS: input.role === 'app' && !input.workerEnabled ? 'true' : 'false',
     OM_AUTO_SPAWN_WORKERS: input.role === 'app' && !input.workerEnabled ? 'true' : 'false',
   }
 
   if (input.appUrl) {
     variables.APP_URL = input.appUrl
-    variables.NEXT_PUBLIC_APP_URL = input.appUrl
+    if (input.role === 'app') {
+      variables.NEXT_PUBLIC_APP_URL = input.appUrl
+    }
   }
 
-  delete variables.RAILWAY_API_TOKEN
-  delete variables.RAILWAY_TOKEN
+  for (const key of SENSITIVE_LOCAL_ONLY_KEYS) {
+    delete variables[key]
+  }
+  if (input.role === 'worker') {
+    for (const key of APP_ONLY_SECRET_KEYS) {
+      delete variables[key]
+    }
+    for (const key of Object.keys(variables)) {
+      if (key.startsWith('NEXT_PUBLIC_') && key !== 'NEXT_PUBLIC_QUEUE_STRATEGY') {
+        delete variables[key]
+      }
+    }
+  }
   assertSafeVariables(variables, {
     railwayToken: input.railwayToken,
     allowedKeys: input.allowedSecretKeys,
@@ -96,8 +180,9 @@ export function formatVariablePlan(
 }
 
 export function writeGeneratedSecrets(envFile: string, secrets: Record<string, string>): void {
-  const ignoreCheck = spawnSync('git', ['check-ignore', '--quiet', envFile], {
-    cwd: dirname(envFile),
+  const resolved = resolve(envFile)
+  const ignoreCheck = spawnSync('git', ['check-ignore', '--quiet', '--', resolved], {
+    cwd: dirname(resolved),
     stdio: 'ignore',
   })
   if (ignoreCheck.status !== 0) {

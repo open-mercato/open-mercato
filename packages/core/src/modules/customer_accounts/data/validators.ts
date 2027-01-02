@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { buildPasswordSchema, getPasswordPolicy } from '@open-mercato/shared/lib/auth/passwordPolicy'
+import { containsEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/inputGuard'
 import { normalizeHostname } from '@open-mercato/core/modules/customer_accounts/lib/hostname'
 import { MAX_VERIFIABLE_HOSTNAME_LENGTH } from '../lib/domainMappingLifecycle'
 
@@ -9,7 +10,13 @@ const passwordField = buildPasswordSchema({
   policy: { ...passwordPolicy, minLength: Math.max(8, passwordPolicy.minLength) },
   maxLength: 128,
 })
-const displayNameField = z.string().min(1).max(255)
+const displayNameField = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine((value) => !containsEncryptedPayloadShape(value), {
+    message: 'customer_accounts.errors.invalidDisplayName',
+  })
 
 export const signupSchema = z.object({
   email: emailField,

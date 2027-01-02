@@ -1,4 +1,4 @@
-import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
+import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, isRotationCiphertextShape, TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
 import { decryptCustomFieldValue, decryptWithOtherReadKeys, encryptCustomFieldValue, seedWriteKeyCache } from './customFieldValues'
 import type { TenantDataEncryptionService } from './tenantDataEncryptionService'
 import { requireServiceWriteDek } from './serviceKeys'
@@ -15,7 +15,7 @@ function fieldKey(key: string): string {
 
 /** @internal */
 export function isCustomEntityDocumentCiphertext(value: unknown): value is string {
-  return isEncryptedPayloadShape(value) || (typeof value === 'string' && /^[A-Za-z0-9+/]{16}::[A-Za-z0-9+/]{22}==:v1$/.test(value))
+  return isEncryptedPayloadShape(value) || isRotationCiphertextShape(value)
 }
 
 /** @internal */

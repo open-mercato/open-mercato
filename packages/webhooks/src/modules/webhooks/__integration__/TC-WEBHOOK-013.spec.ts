@@ -90,7 +90,7 @@ test.describe('TC-WEBHOOK-013: all custom headers are hidden without webhooks.se
       expect(managerDetail.customHeaders?.Authorization).toBe(REDACTED);
 
       const adminDetail = await readDetail(request, adminToken, created.id);
-      expect(adminDetail.customHeaders).toEqual({ Authorization: DESTINATION_TOKEN, 'x-api-key': 'tc-013-api-key', 'x-source': 'qa' });
+      expect(adminDetail.customHeaders).toEqual({ Authorization: REDACTED, 'x-api-key': REDACTED, 'x-source': REDACTED });
 
       const renamed = `Webhook credential headers renamed ${Date.now()}`;
       const echoUpdate = await apiRequest(request, 'PUT', `/api/webhooks/${created.id}`, {
@@ -102,7 +102,7 @@ test.describe('TC-WEBHOOK-013: all custom headers are hidden without webhooks.se
 
       const afterEcho = await readDetail(request, adminToken, created.id);
       expect(afterEcho.name).toBe(renamed);
-      expect(afterEcho.customHeaders).toEqual({ Authorization: DESTINATION_TOKEN, 'x-api-key': 'tc-013-api-key', 'x-source': 'erp' });
+      expect(afterEcho.customHeaders).toEqual({ Authorization: REDACTED, 'x-api-key': REDACTED, 'x-source': REDACTED });
 
       const orphanMarker = await apiRequest(request, 'PUT', `/api/webhooks/${created.id}`, {
         token: manager.token,
@@ -142,12 +142,18 @@ test.describe('TC-WEBHOOK-013: all custom headers are hidden without webhooks.se
       });
       expect(moveReentered.status()).toBe(200);
 
-      const adminMove = await apiRequest(request, 'PUT', `/api/webhooks/${created.id}`, {
+      const adminMoveEchoingMasked = await apiRequest(request, 'PUT', `/api/webhooks/${created.id}`, {
         token: adminToken,
         data: { url: 'https://example.com/tc-webhook-013', customHeaders: { Authorization: REDACTED, 'x-source': 'erp' } },
       });
+      expect(adminMoveEchoingMasked.status()).toBe(400);
+
+      const adminMove = await apiRequest(request, 'PUT', `/api/webhooks/${created.id}`, {
+        token: adminToken,
+        data: { url: 'https://example.com/tc-webhook-013', customHeaders: { Authorization: 'Bearer re-entered-admin', 'x-source': 'erp' } },
+      });
       expect(adminMove.status()).toBe(200);
-      expect(((await adminMove.json()) as WebhookDetail).customHeaders).toEqual({ Authorization: 'Bearer re-entered', 'x-source': 'erp' });
+      expect(((await adminMove.json()) as WebhookDetail).customHeaders).toEqual({ Authorization: REDACTED, 'x-source': REDACTED });
 
       const moveRemovingHeaders = await apiRequest(request, 'PUT', `/api/webhooks/${created.id}`, {
         token: manager.token,
@@ -229,7 +235,7 @@ test.describe('TC-WEBHOOK-013: all custom headers are hidden without webhooks.se
 
       const adminDetail = await readDetail(request, adminToken, created.id);
       expect(adminDetail.name).toBe(renamed);
-      expect(adminDetail.customHeaders).toEqual({ Authorization: DESTINATION_TOKEN, 'x-source': 'qa' });
+      expect(adminDetail.customHeaders).toEqual({ Authorization: REDACTED, 'x-source': REDACTED });
     } finally {
       await deleteWebhookIfExists(request, adminToken, webhookId);
       await cleanupWebhooksUser(request, adminToken, viewer);

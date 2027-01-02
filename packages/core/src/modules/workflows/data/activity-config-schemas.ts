@@ -72,13 +72,42 @@ export const callApiConfigSchema = z.object({
   timeout: z.union([z.number().int().positive(), templateStringSchema]).optional(),
 })
 
-export const callWebhookConfigSchema = z.object({
+import { findHandTypedSecretHeaders } from '../lib/webhook-secret-refs'
+
+const callWebhookBaseSchema = z.object({
   url: z.string().min(1, 'Webhook URL is required'),
   method: z
     .union([z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']), templateStringSchema])
     .default('POST'),
   headers: z.record(z.string(), z.string()).optional(),
   body: z.any().optional(),
+})
+
+export const callWebhookConfigSchema = callWebhookBaseSchema.superRefine((data, ctx) => {
+  const violations = findHandTypedSecretHeaders(data.headers)
+  for (const headerName of violations) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['headers', headerName],
+      message: `Header "${headerName}" cannot store a literal secret. Use a {{secret.<integrationId>.<field>}} reference instead.`,
+    })
+  }
+})
+
+/**
+ * Runtime execution schema for already-stored `CALL_WEBHOOK` definitions.
+ * Still rejects every literal non-template secret value, while tolerating
+ * legacy `{{env.*}}` / `{{context.*}}` templates during migration to `{{secret.*}}`.
+ */
+export const callWebhookRuntimeConfigSchema = callWebhookBaseSchema.superRefine((data, ctx) => {
+  const violations = findHandTypedSecretHeaders(data.headers, { allowLegacyTemplates: true })
+  for (const headerName of violations) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['headers', headerName],
+      message: `Header "${headerName}" cannot store a literal secret. Use a {{secret.<integrationId>.<field>}} reference instead.`,
+    })
+  }
 })
 export type CallWebhookConfig = z.infer<typeof callWebhookConfigSchema>
 

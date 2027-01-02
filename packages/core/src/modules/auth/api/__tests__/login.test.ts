@@ -9,6 +9,7 @@ import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/
 import { RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
+import { deriveStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 import { POST } from '@open-mercato/core/modules/auth/api/login'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
@@ -436,7 +437,7 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(response.status).toBe(200)
     expect(emitAuthEvent).toHaveBeenCalledWith(
       'auth.login.success',
-      expect.objectContaining({ attemptId: 'session-1', occurredAt: expect.any(String) }),
+      expect.objectContaining({ attemptId: deriveStaffSignInAttemptId('session-1'), occurredAt: expect.any(String) }),
       { persistent: true, skipPersistentSubscribersInline: true, tenantId, organizationId: orgId },
     )
     expect(mockReportError).toHaveBeenCalledWith(

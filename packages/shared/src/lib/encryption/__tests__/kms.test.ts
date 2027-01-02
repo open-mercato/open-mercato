@@ -125,7 +125,7 @@ describe('kms timeout handling', () => {
   })
 
   it('logs fallback activation without the secret or a deterministic verifier', () => {
-    const secret = 'structured-log-fallback-secret'
+    const secret = 'structured-log-fallback-secret-0123456789'
     const fingerprint = crypto.createHash('sha256').update(secret, 'utf8').digest('hex').slice(0, 16)
     process.env.NODE_ENV = 'production'
     process.env.TENANT_DATA_ENCRYPTION = 'yes'

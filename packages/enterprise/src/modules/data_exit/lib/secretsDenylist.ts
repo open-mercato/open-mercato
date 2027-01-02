@@ -154,6 +154,18 @@ export const DENIED_COLUMNS: ReadonlySet<string> = new Set([
   'review_token_hash',
   'intake_payload_hash',
   'plan_reference',
+  // Secret-bearing configuration / webhook / workflow / operational columns
+  'custom_headers',
+  'strategy_config',
+  'target_url',
+  'response_headers',
+  'response_body',
+  'evidence_json',
+  'success_actions',
+  'failure_actions',
+  'webhook_log',
+  'gateway_metadata',
+  'provider_metadata',
 ])
 
 export const ALLOWED_SECRET_LIKE_COLUMNS: Readonly<Record<string, string>> = {

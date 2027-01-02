@@ -43,14 +43,15 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files
+# env files (ignore all .env* variants including .env.production and .env.recovery)
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-.env.preview
+.env.*
 !.env.example
+!.env.*.example
+.env.bak*
+.env.*.bak
+.env.*.backup
+.env.*.orig
 
 # vercel
 .vercel

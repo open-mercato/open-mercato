@@ -193,6 +193,16 @@ const FROZEN_CATALOG = [
     scope: 'organization',
     requiredModules: ['customers'],
   },
+  {
+    id: 'entities.encrypt-legacy-secrets-and-reindex',
+    version: '0.12.0',
+    messageKey: 'entities.upgradeActions.legacySecretEncryption.message',
+    ctaKey: 'entities.upgradeActions.legacySecretEncryption.cta',
+    successKey: 'entities.upgradeActions.legacySecretEncryption.success',
+    loadingKey: 'entities.upgradeActions.legacySecretEncryption.loading',
+    scope: 'tenant',
+    requiredModules: ['entities'],
+  },
 ]
 
 function identityOf(action: (typeof upgradeActions)[number]) {

@@ -53,6 +53,7 @@ import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
+import { deriveStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 
 const logger = createLogger('auth.api')
 
@@ -458,7 +459,7 @@ async function handleLoginRequest(req: Request) {
         ...(eventDeviceId ? { deviceId: eventDeviceId } : {}),
         ...(authTokenReplacedByInterceptor ? { mfaPending: true } : {}),
       },
-      String(loginSession.id),
+      deriveStaffSignInAttemptId(String(loginSession.id)),
     )
   } else {
     void emitAuthEvent('auth.login.success', { ...successPayload, ...loginScope }, loginScope).catch(() => undefined)

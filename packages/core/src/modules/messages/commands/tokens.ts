@@ -4,7 +4,7 @@ import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/c
 import { Message, MessageAccessToken, MessageRecipient } from '../data/entities'
 import { User } from '../../auth/data/entities'
 import { emitMessagesEvent } from '../events'
-import { hashAuthToken } from '../../auth/lib/tokenHash'
+import { authTokenLookupFilter, hashAuthToken } from '../../auth/lib/tokenHash'
 import { MAX_TOKEN_USE_COUNT, consumeMessageAccessToken } from '../lib/tokenConsumption'
 
 export { MAX_TOKEN_USE_COUNT }
@@ -19,8 +19,9 @@ const consumeTokenCommand: CommandHandler<unknown, { messageId: string; recipien
     const input = consumeTokenSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
-    const hashedToken = hashAuthToken(input.token)
-    const accessToken = await em.findOne(MessageAccessToken, { token: hashedToken })
+    const primaryHash = hashAuthToken(input.token)
+    const tokenFilter = authTokenLookupFilter(input.token)
+    const accessToken = await em.findOne(MessageAccessToken, { token: tokenFilter })
     if (!accessToken) {
       throw new Error('Invalid or expired link')
     }
@@ -80,6 +81,17 @@ const consumeTokenCommand: CommandHandler<unknown, { messageId: string; recipien
       becameRead = true
     }
     await em.flush()
+    if (
+      typeof accessToken.token === 'string' &&
+      accessToken.token !== primaryHash &&
+      typeof em.nativeUpdate === 'function'
+    ) {
+      await em.nativeUpdate(
+        MessageAccessToken,
+        { id: accessToken.id, token: accessToken.token },
+        { token: primaryHash },
+      )
+    }
     if (becameRead) {
       await emitMessagesEvent(
         'messages.message.read',

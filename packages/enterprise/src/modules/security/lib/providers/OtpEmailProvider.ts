@@ -132,7 +132,7 @@ export class OtpEmailProvider implements MfaProviderInterface {
         clientData: {
           channel: 'email',
           emailHint: this.maskEmail(email),
-          ...(parseBooleanWithDefault(process.env.OM_TEST_MODE, false) ? { code } : {}),
+          ...((process.env.NODE_ENV !== 'production' || parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)) && parseBooleanWithDefault(process.env.OM_TEST_MODE, false) ? { code } : {}),
         },
       }
     }
@@ -222,7 +222,7 @@ export class OtpEmailProvider implements MfaProviderInterface {
       }),
     })
 
-    const exposeCode = parseBooleanWithDefault(process.env.OM_TEST_MODE, false)
+    const exposeCode = (process.env.NODE_ENV !== 'production' || parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)) && parseBooleanWithDefault(process.env.OM_TEST_MODE, false)
     return {
       clientData: {
         channel: 'email',

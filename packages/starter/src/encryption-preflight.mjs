@@ -140,7 +140,7 @@ function byteBuffer(value) {
   return Buffer.from(value.slice(2), 'hex')
 }
 
-export async function inspectEncryptionCompatibility({ client, kms, decrypt, resolveKeyId, loadForms, encryptionEnabled = true, searchEnabled = true, assertSearchTokenKeyConfigured, maxRows = MAX_ROWS, maxBytes = MAX_BYTES, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function inspectEncryptionCompatibility({ client, kms, decrypt, buildAad, resolveKeyId, loadForms, encryptionEnabled = true, searchEnabled = true, assertSearchTokenKeyConfigured, maxRows = MAX_ROWS, maxBytes = MAX_BYTES, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   let rowsRead = 0
   let bytesRead = 0
   let ciphertexts = 0
@@ -148,8 +148,56 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
   const scopes = new Set()
   const keys = new Map()
   let forms
+  let knownMapEntityIds
   const getForms = async () => forms ??= await loadForms()
-  const inspectValue = async (value, keyId, depth = 0) => {
+  const getKnownMapEntityIds = async () => {
+    if (knownMapEntityIds) return knownMapEntityIds
+    try {
+      const { rows } = await client.query('SELECT DISTINCT entity_id FROM encryption_maps WHERE entity_id IS NOT NULL')
+      knownMapEntityIds = rows.map(row => row.entity_id).filter(Boolean)
+    } catch {
+      knownMapEntityIds = []
+    }
+    return knownMapEntityIds
+  }
+  const formatAad = (keyId, entityId, field) => (
+    typeof buildAad === 'function'
+      ? buildAad({ keyId, entityId, field })
+      : `om:enc:v2:${keyId}:${entityId}:${field}`
+  )
+  const decryptCandidate = async (value, deks, keyId, fieldHint, entityTypeHint) => {
+    if (!value.endsWith(':v2')) {
+      for (const dek of deks) {
+        const plaintext = decrypt(value, dek.key)
+        if (plaintext !== null) return plaintext
+      }
+      return null
+    }
+    const candidateEntityIds = []
+    if (typeof entityTypeHint === 'string' && entityTypeHint.trim()) {
+      candidateEntityIds.push(entityTypeHint.trim())
+    }
+    for (const id of await getKnownMapEntityIds()) {
+      if (!candidateEntityIds.includes(id)) candidateEntityIds.push(id)
+    }
+    const normalizedField = typeof fieldHint === 'string'
+      ? fieldHint.replace(/([A-Z])/g, '_$1').toLowerCase()
+      : ''
+    const fieldCandidates = normalizedField && normalizedField !== fieldHint
+      ? [fieldHint, normalizedField]
+      : (fieldHint ? [fieldHint] : [])
+    for (const entityId of candidateEntityIds) {
+      for (const field of fieldCandidates) {
+        const aad = formatAad(keyId, entityId, field)
+        for (const dek of deks) {
+          const plaintext = decrypt(value, dek.key, { aad })
+          if (plaintext !== null) return plaintext
+        }
+      }
+    }
+    return null
+  }
+  const inspectValue = async (value, keyId, depth = 0, fieldHint = '', entityTypeHint = null) => {
     if (depth > 32) throw new Error(FAILURE)
     if (typeof value === 'string') {
       if (ENVELOPE_CANDIDATE.test(value)) {
@@ -163,23 +211,21 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
           if (!deks.length) throw new Error(FAILURE)
           keys.set(keyId, deks)
         }
-        let plaintext = null
-        for (const dek of deks) {
-          plaintext = decrypt(value, dek.key)
-          if (plaintext !== null) break
-        }
+        const plaintext = await decryptCandidate(value, deks, keyId, fieldHint, entityTypeHint)
         if (plaintext === null) throw new Error(FAILURE)
         ciphertexts += 1
-        await inspectValue(plaintext, keyId, depth + 1)
+        await inspectValue(plaintext, keyId, depth + 1, fieldHint, entityTypeHint)
       } else if (/^\s*[\[{]/.test(value)) {
         let parsed
         try { parsed = JSON.parse(value) } catch { return }
-        await inspectValue(parsed, keyId, depth + 1)
+        await inspectValue(parsed, keyId, depth + 1, fieldHint, entityTypeHint)
       }
     } else if (Array.isArray(value)) {
-      for (const item of value) await inspectValue(item, keyId, depth + 1)
+      for (const item of value) await inspectValue(item, keyId, depth + 1, fieldHint, entityTypeHint)
     } else if (value && typeof value === 'object') {
-      for (const item of Object.values(value)) await inspectValue(item, keyId, depth + 1)
+      for (const [entryKey, item] of Object.entries(value)) {
+        await inspectValue(item, keyId, depth + 1, entryKey || fieldHint, entityTypeHint)
+      }
     }
   }
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -265,7 +311,10 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
             ciphertexts += 1
             delete record[column]
           }
-          await inspectValue(record, keyId)
+          const entityTypeHint = metadata.name === 'onboarding_requests'
+            ? 'onboarding:onboarding_request'
+            : (typeof record.entity_type === 'string' ? record.entity_type : null)
+          await inspectValue(record, keyId, 0, '', entityTypeHint)
         }
       }
       await client.query('CLOSE encryption_preflight')
@@ -304,7 +353,7 @@ async function probe(projectDir) {
     try { await client.connect() }
     catch (error) { if (error.code === '3D000') return 'empty'; throw error }
     const { createKmsService } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/kms')
-    const { decryptWithAesGcm } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/aes')
+    const { buildEncryptionAad, decryptWithAesGcm } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/aes')
     const { resolveEncryptionKeyId } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/tenantDataEncryptionService')
     const { isTenantDataEncryptionEnabled } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/toggles')
     const { parseBooleanWithDefault } = await importFrom(projectDir, '@open-mercato/shared/lib/boolean')
@@ -314,7 +363,7 @@ async function probe(projectDir) {
       searchEnabled: parseBooleanWithDefault(process.env.OM_SEARCH_ENABLED, true),
       assertSearchTokenKeyConfigured,
       timeoutMs,
-      client, kms: createKmsService(), decrypt: decryptWithAesGcm, resolveKeyId: resolveEncryptionKeyId,
+      client, kms: createKmsService(), decrypt: decryptWithAesGcm, buildAad: buildEncryptionAad, resolveKeyId: resolveEncryptionKeyId,
       loadForms: async () => {
         const { resolveKmsAdapter, FormsEncryptionService } = await importFrom(projectDir, '@open-mercato/core/modules/forms/services/encryption-service')
         const adapter = resolveKmsAdapter(process.env)

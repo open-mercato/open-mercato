@@ -1160,5 +1160,45 @@ describe('Step Handler (Unit Tests)', () => {
       expect(result.status).toBe('COMPLETED')
       expect(result.outputData.stepType).toBe('PARALLEL_JOIN')
     })
+
+    test('exitStep loads WorkflowInstance through findOneWithDecryption so encrypted context is never overwritten with raw ciphertext in the identity map', async () => {
+      const encryptionFind = await import('@open-mercato/shared/lib/encryption/find')
+      const decryptSpy = jest.spyOn(encryptionFind, 'findOneWithDecryption')
+      try {
+        const stepInst = {
+          id: 'step-inst-1',
+          workflowInstanceId: testInstanceId,
+          stepId: 'user-task-step',
+          stepName: 'User Task Step',
+          stepType: 'USER_TASK',
+          status: 'ACTIVE',
+          enteredAt: new Date(),
+          tenantId: testTenantId,
+          organizationId: testOrgId,
+        } as unknown as StepInstance
+        mockEm.findOne
+          .mockResolvedValueOnce(mockInstance as WorkflowInstance)
+          .mockResolvedValueOnce(mockDefinition as WorkflowDefinition)
+
+        await stepHandler.exitStep(mockEm, stepInst, { ok: true })
+
+        expect(decryptSpy).toHaveBeenCalledWith(
+          mockEm,
+          expect.anything(),
+          {
+            id: testInstanceId,
+            tenantId: testTenantId,
+            organizationId: testOrgId,
+          },
+          undefined,
+          {
+            tenantId: testTenantId,
+            organizationId: testOrgId,
+          },
+        )
+      } finally {
+        decryptSpy.mockRestore()
+      }
+    })
   })
 })

@@ -1,6 +1,7 @@
 import type { LogBindings, Logger } from './index'
 import { parseBooleanToken } from '../boolean'
 import { isLevelEnabled, type LogLevel } from './level'
+import { redactLogFields, redactLogString } from './redact'
 import { formatBindings } from './transport.console'
 import { OM_LOG_DESTINATION_ENV, isStderrDestinationToken } from './transport.server'
 
@@ -86,7 +87,8 @@ export function createPrettyLogger(namespace: string, bindings: LogBindings = {}
     if (!isLevelEnabled(level)) return
     const stream = resolveStream()
     if (!stream) return
-    const { err, ...rest } = { ...bindings, ...fields }
+    const safeMerged = redactLogFields({ ...bindings, ...fields })
+    const { err, ...rest } = safeMerged
     let scope = namespace
     if (typeof rest.component === 'string' && rest.component) {
       scope = `${namespace}:${rest.component}`
@@ -98,7 +100,7 @@ export function createPrettyLogger(namespace: string, bindings: LogBindings = {}
     const timestampPart = colored ? `${ANSI_DIM}${timestamp}${ANSI_RESET}` : timestamp
     const label = LEVEL_LABELS[level]
     const levelPart = colored ? `${LEVEL_COLORS[level]}${label}${ANSI_RESET}` : label
-    let line = `${timestampPart} ${levelPart} [${scope}] ${msg}`
+    let line = `${timestampPart} ${levelPart} [${scope}] ${redactLogString(msg)}`
     if (tail) line += ` ${tail}`
     // Indented so log readers (e.g. the dev runtime filter) can tell the
     // entry's own stack from unrelated `Error:` output that follows it.

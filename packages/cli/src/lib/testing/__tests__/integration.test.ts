@@ -18,6 +18,7 @@ import {
   resolveEphemeralPostgresImage,
   isPreviewDeploymentEnvironment,
   resolveEphemeralDerivedPassword,
+  resolveEphemeralAuthSecretOverrides,
   resolveEphemeralJwtSecret,
   buildEphemeralInitializationEnvironment,
   resolveEphemeralSecretValue,
@@ -587,29 +588,54 @@ describe('integration cache and options', () => {
     ).toBe('pgvector/pgvector:pg17')
   })
 
-  it('falls back to the ephemeral JWT secret when the inherited one is missing, a placeholder, or too short', () => {
+  it('falls back to a generated ephemeral JWT secret when the inherited one is missing, a placeholder, or too short', () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
     try {
-      expect(resolveEphemeralJwtSecret({})).toBe('om-ephemeral-integration-jwt-secret')
+      const fallback = resolveEphemeralJwtSecret({})
+      expect(fallback).toMatch(/^[0-9a-f]{64}$/)
+      expect(fallback).not.toBe('om-ephemeral-integration-jwt-secret')
+      expect(resolveEphemeralJwtSecret({})).toBe(fallback)
       expect(warnSpy).not.toHaveBeenCalled()
-      expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'change-me-dev-secret' })).toBe(
-        'om-ephemeral-integration-jwt-secret',
-      )
-      expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'short-secret' })).toBe(
-        'om-ephemeral-integration-jwt-secret',
-      )
-      expect(warnSpy).toHaveBeenCalledTimes(2)
+      expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'change-me-dev-secret' })).toBe(fallback)
+      expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'om-ephemeral-integration-jwt-secret' })).toBe(fallback)
+      expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'short-secret' })).toBe(fallback)
+      expect(warnSpy).toHaveBeenCalledTimes(3)
+      expect(warnSpy.mock.calls.flat().join(' ')).not.toContain(fallback)
     } finally {
       warnSpy.mockRestore()
     }
   })
 
-  it('keeps a safe operator-provided JWT secret for the ephemeral environment', () => {
+  it('keeps a safe operator-provided JWT secret for the ephemeral environment and rejects published CI placeholders', () => {
+    const fallback = resolveEphemeralJwtSecret({})
     const strongSecret = 'f'.repeat(64)
     expect(resolveEphemeralJwtSecret({ JWT_SECRET: strongSecret })).toBe(strongSecret)
-    expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min' })).toBe(
-      'ci-ephemeral-test-jwt-secret-32-chars-min',
+    expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'operator-custom-jwt-secret-value-not-published' })).toBe(
+      'operator-custom-jwt-secret-value-not-published',
     )
+    expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min' })).toBe(fallback)
+  })
+
+  it('clears unset or unsafe inherited AUTH_SECRET variants in disposable mode while keeping safe values and leaving preview mode untouched', () => {
+    expect(resolveEphemeralAuthSecretOverrides({
+      AUTH_SECRET: 'change-me-dev-auth-secret',
+      AUTH_TOKEN_SECRET: 'short',
+    })).toEqual({
+      AUTH_TOKEN_SECRET: '',
+      AUTH_SECRET: '',
+      NEXTAUTH_SECRET: '',
+    })
+    const safeSecret = 'a'.repeat(40)
+    expect(resolveEphemeralAuthSecretOverrides({
+      AUTH_SECRET: safeSecret,
+    })).toEqual({
+      AUTH_TOKEN_SECRET: '',
+      NEXTAUTH_SECRET: '',
+    })
+    expect(resolveEphemeralAuthSecretOverrides({
+      OM_PREVIEW_DEPLOYMENT: '1',
+      AUTH_SECRET: 'change-me-dev-auth-secret',
+    })).toEqual({})
   })
 
   it('supplies a production-valid superadmin password when the inherited one is missing or a placeholder', () => {
@@ -2266,12 +2292,14 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
         tenantEncryptionKey: createdKeys.tenantEncryptionKey,
         formsEncryptionMasterKey: createdKeys.formsEncryptionMasterKey,
         jwtSecret: 'ephemeral-jwt-secret-persisted',
+        authTokenSecret: 'ephemeral-auth-token-secret-persisted',
       })
 
       const stored = await readEphemeralEnvironmentState()
       expect(stored?.tenantEncryptionKey).toBe(createdKeys.tenantEncryptionKey)
       expect(stored?.formsEncryptionMasterKey).toBe(createdKeys.formsEncryptionMasterKey)
       expect(stored?.jwtSecret).toBe('ephemeral-jwt-secret-persisted')
+      expect(stored?.authTokenSecret).toBe('ephemeral-auth-token-secret-persisted')
 
       // Simulate reusing/attaching from a shell with unrelated/published host env vars
       process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = PUBLISHED_INTEGRATION_TENANT_PROBE
@@ -2292,6 +2320,7 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
       expect(reused?.commandEnvironment.FORMS_ENCRYPTION_MASTER_KEY).toBe(createdKeys.formsEncryptionMasterKey)
       expect(reused?.commandEnvironment.TENANT_DATA_ENCRYPTION_KEY).toBeUndefined()
       expect(reused?.commandEnvironment.JWT_SECRET).toBe('ephemeral-jwt-secret-persisted')
+      expect(reused?.commandEnvironment.AUTH_TOKEN_SECRET).toBe('ephemeral-auth-token-secret-persisted')
 
       let attachedEnv: NodeJS.ProcessEnv | null = null
       await runIntegrationTestsInEphemeralEnvironment([], {
@@ -2313,6 +2342,7 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
       expect(attachedEnv?.FORMS_ENCRYPTION_MASTER_KEY).toBe(createdKeys.formsEncryptionMasterKey)
       expect(attachedEnv?.TENANT_DATA_ENCRYPTION_KEY).toBeUndefined()
       expect(attachedEnv?.JWT_SECRET).toBe('ephemeral-jwt-secret-persisted')
+      expect(attachedEnv?.AUTH_TOKEN_SECRET).toBe('ephemeral-auth-token-secret-persisted')
       expect(consoleLogSpy).toHaveBeenCalledWith(
         '[integration] Attached to an already running ephemeral environment from .ai/qa/ephemeral-env.json.',
       )
@@ -2340,9 +2370,11 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
         formsEncryptionMasterKey: createdKeys.formsEncryptionMasterKey,
         superadminPassword: 'Unique-Preview-Password-2026!',
         jwtSecret: 'preview-jwt-secret-must-not-be-written',
+        authTokenSecret: 'preview-auth-token-secret-must-not-be-written',
       })
       const stored = await readEphemeralEnvironmentState()
       expect(stored?.jwtSecret).toBeUndefined()
+      expect(stored?.authTokenSecret).toBeUndefined()
 
       // Defense-in-depth: even if a state file on disk carries jwtSecret, preview mode ignores it.
       await writeFile(
@@ -2361,10 +2393,12 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
           formsEncryptionMasterKey: createdKeys.formsEncryptionMasterKey,
           superadminPassword: 'Unique-Preview-Password-2026!',
           jwtSecret: 'preview-on-disk-jwt-secret-must-be-ignored',
+          authTokenSecret: 'preview-on-disk-auth-token-secret-must-be-ignored',
         }),
         'utf8',
       )
       expect((await readEphemeralEnvironmentState())?.jwtSecret).toBeUndefined()
+      expect((await readEphemeralEnvironmentState())?.authTokenSecret).toBeUndefined()
     } finally {
       if (previousPreview === undefined) delete process.env.OM_PREVIEW_DEPLOYMENT
       else process.env.OM_PREVIEW_DEPLOYMENT = previousPreview

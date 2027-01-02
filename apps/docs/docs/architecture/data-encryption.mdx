@@ -348,7 +348,9 @@ machinery off entirely.
 
 ## Operational notes
 
-- Keep `TENANT_DATA_ENCRYPTION=yes` by default. Set `TENANT_DATA_ENCRYPTION=no` only for local dev or when KMS is down during incident response.
+- Keep `TENANT_DATA_ENCRYPTION=yes` in production. Never disable `TENANT_DATA_ENCRYPTION` during a KMS outage — restore KMS connectivity instead so new writes fail closed rather than storing secrets in plaintext.
+- For production key custody, prefer a non-exporting KMS backend (OpenBao Transit, AWS KMS, GCP Cloud KMS, or Azure Key Vault) with short-lived workload identity rather than static environment keys stored alongside `DATABASE_URL`.
+- Secret environment variables (`TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `JWT_SECRET`, `AUTH_SECRET`, `QUEUE_PAYLOAD_ENCRYPTION_KEY`) also support file-based injection via the corresponding `*_FILE` variable (for example `TENANT_DATA_ENCRYPTION_FALLBACK_KEY_FILE=/run/secrets/tenant_enc_key`).
 - Run `yarn db:generate` after updating entities to align migrations with schema changes (email hash, map storage).
 - For multi-node setups, back the cache with Redis to avoid per-node misses when definitions change.
 - Avoid encrypting fields used for joins or range queries; prefer hashing for equality lookups (e.g., email) and keep unencrypted derived columns only when strictly necessary.

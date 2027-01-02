@@ -125,7 +125,7 @@ export function planWebhookCustomHeadersUpdate(input: {
   }
 
   const urlChanged = next.url !== undefined && next.url !== current.url
-  if (!canRevealCredentials && urlChanged && keptCredentialHeaders.length > 0) {
+  if (urlChanged && keptCredentialHeaders.length > 0) {
     return { ok: false, reason: 'credentialHeadersRequireReentry', header: keptCredentialHeaders[0] }
   }
 

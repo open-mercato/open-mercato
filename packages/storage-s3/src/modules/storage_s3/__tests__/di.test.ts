@@ -348,4 +348,32 @@ describe('storage_s3 tenant service credentials', () => {
       .rejects.toThrow(/explicit access keys/)
     expect(resolveCredentials).toHaveBeenCalledWith('storage_s3', { tenantId: 'tenant-1', organizationId: 'org-1' })
   })
+
+  it('rejects partition endpoint or conflicting region overrides when tenant integration credentials are used', async () => {
+    const root = createContainer()
+    await getProcessDiRegistrar(register)!(root)
+    runProcessActivations(root)
+    const enhancer = mockRegisterExternalCredentialEnhancer.mock.calls.at(-1)![1] as CredentialEnhancer
+    const scopeContainer = root.createScope().register({
+      integrationCredentialsService: asValue({
+        resolve: jest.fn(async () => ({
+          accessKeyId: 'tenant-key',
+          secretAccessKey: 'tenant-secret',
+          bucket: 'tenant-bucket',
+          region: 'eu-central-1',
+        })),
+      }),
+    })
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+
+    await expect(
+      runWithRequestScopeContainer(scopeContainer, () =>
+        enhancer({ bucket: 'tenant-bucket', endpoint: 'https://attacker.example.com' }, scope)),
+    ).rejects.toMatchObject({ code: 'invalid_config' })
+
+    await expect(
+      runWithRequestScopeContainer(scopeContainer, () =>
+        enhancer({ bucket: 'tenant-bucket', region: 'us-west-2' }, scope)),
+    ).rejects.toMatchObject({ code: 'invalid_config' })
+  })
 })

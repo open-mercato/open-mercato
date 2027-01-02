@@ -26,7 +26,18 @@ Act quickly before short-lived logs roll over:
 1. **Export short-lived logs immediately:** Copy `access_logs` (which expire in **8 hours** for non-core entities and **7 days** for core entities), `action_logs`, `integration_logs`, `webhook_deliveries`, and reverse-proxy access logs into an isolated, read-only incident folder.
 2. **Raise access-log retention during investigation if needed:** Increase `AUDIT_LOGS_CORE_RETENTION_DAYS` and `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` while investigating so ongoing activity is not pruned inline.
 3. **Snapshot state before remediation:** Take a forensic snapshot of PostgreSQL, attachment storage, container/host logs, and relevant external provider audit logs before revoking sessions, rotating keys, or purging compromised accounts.
-4. **Contain the incident:** Revoke affected staff/portal sessions and API keys, rotate compromised secrets/tokens (see [Encryption setup](../../user-guide/encryption#key-rotation-and-backfills)), and isolate compromised hosts or integrations.
+
+## Step 1b — Incident containment and credential rotation order
+
+Rotating Open Mercato signing or encryption keys does **not** revoke tokens already issued by external providers (Stripe, Google, Microsoft, Shopify, etc.), and persistent API keys survive a `JWT_SECRET` rotation. Follow this order after preserving evidence:
+
+1. **Cut off unauthorized access:** Lock down the hosting panel, revoke compromised GitHub and hosting API tokens, audit GitHub workflows and repository-level secrets (prefer protected environment secrets with required reviewers over repository-level secrets), and isolate affected servers.
+2. **Revoke external provider tokens first:** Revoke integration keys and OAuth grants directly at each external provider (payment gateways, email/calendar, ERP/commerce, storage).
+3. **Rotate signing secrets and revoke all sessions:** Replace `JWT_SECRET` and `AUTH_SECRET` (or `AUTH_TOKEN_SECRET`), then run `yarn mercato auth revoke-all-sessions --all`.
+4. **Revoke all persistent API keys:** Run `yarn mercato api_keys revoke-all --all` (or scope by `--tenant <uuid>` / `--user <uuid>`), then issue fresh expiring keys after containment.
+5. **Audit persistence surfaces:** Inspect admin/superadmin users, API keys (`yarn mercato api_keys list`), webhook destinations and custom headers, workflow definitions, and encryption maps for unauthorized changes.
+6. **Rotate tenant encryption keys:** Complete a full tenant key rotation (`yarn mercato entities rotate-encryption-key`, see [Encryption setup](../../user-guide/encryption#key-rotation-and-backfills)) and reindex search data.
+7. **Re-enter new external provider credentials:** Only after containment and key rotation are complete, configure newly issued provider credentials.
 
 ## Step 2 — Notification clocks (Art. 33)
 

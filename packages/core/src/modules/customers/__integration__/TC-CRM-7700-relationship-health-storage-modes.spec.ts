@@ -101,28 +101,30 @@ for (const resource of ['people', 'companies'] as const) {
     await checkFilters()
 
     try {
-      await setMap(tenant, tenantMap, false)
-      await setMap(api, organizationMap, false)
+      // Module-declared encryption maps on customers:customer_entity are mandatory and cannot be disabled.
+      const disableTenant = await tenant.send('POST', encryption, { entityId, fields: tenantMap.fields, isActive: false })
+      await expectStatus(disableTenant, 400)
+      const disableOrg = await api.send('POST', encryption, { entityId, fields: organizationMap.fields, isActive: false })
+      await expectStatus(disableOrg, 400)
+
       await checkFilters()
-      await api.update(first, { relationshipHealth: 'Plain' })
-      current.set(first, 'Plain')
-      expect(await stored(first)).toEqual({ value: 'Plain', indexed: true })
-      await checkFilters()
-      const plaintext = await api.create({ relationshipHealth: 'pLaIn' })
-      current.set(plaintext, 'pLaIn')
-      expect(await stored(plaintext)).toEqual({ value: 'pLaIn', indexed: true })
+      await api.update(first, { relationshipHealth: 'Updated' })
+      current.set(first, 'Updated')
+      const updatedFirst = await stored(first)
+      expectActiveStorage(updatedFirst.value, 'Updated')
+      expect(updatedFirst.indexed).toBe(true)
       await checkFilters()
 
-      await setMap(tenant, tenantMap, true)
-      await setMap(api, organizationMap, true)
+      const second = await api.create({ relationshipHealth: 'uPdAtEd' })
+      current.set(second, 'uPdAtEd')
+      const storedSecond = await stored(second)
+      expectActiveStorage(storedSecond.value, 'uPdAtEd')
+      expect(storedSecond.indexed).toBe(true)
       await checkFilters()
-      await api.update(first, { relationshipHealth: 'ReActivated' })
-      current.set(first, 'ReActivated')
-      expectActiveStorage((await stored(first)).value, 'ReActivated')
-      await checkFilters()
-      await api.update(plaintext, { relationshipHealth: null })
-      current.set(plaintext, null)
-      expect(await stored(plaintext)).toEqual({ value: null, indexed: false })
+
+      await api.update(second, { relationshipHealth: null })
+      current.set(second, null)
+      expect(await stored(second)).toEqual({ value: null, indexed: false })
       await checkFilters()
     } finally {
       try {

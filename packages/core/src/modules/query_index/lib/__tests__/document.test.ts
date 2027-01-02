@@ -1,4 +1,4 @@
-import { buildIndexDocument, omitCustomerLookupHashes } from '../document'
+import { buildIndexDocument, filterIndexDocumentForStorage, omitCustomerLookupHashes } from '../document'
 
 describe('omitCustomerLookupHashes', () => {
   const row = {
@@ -24,5 +24,32 @@ describe('omitCustomerLookupHashes', () => {
 
   it('leaves other entity types untouched', () => {
     expect(omitCustomerLookupHashes(row, 'example:record')).toBe(row)
+  })
+})
+
+describe('nested secret stripping in query_index documents', () => {
+  it('strips nested providerSettings and secretKey from stored documents and search_text', () => {
+    const raw = {
+      id: 'method-1',
+      name: 'Stripe Card',
+      metadata: {
+        providerSettings: {
+          secretKey: 'sk_live_nested_secret',
+          publishableKey: 'pk_live_123',
+        },
+        gatewaySettings: {
+          webhookSecret: 'whsec_nested_secret',
+        },
+        safeNote: 'visible-note',
+      },
+    }
+    const stored = filterIndexDocumentForStorage(raw)
+    expect(JSON.stringify(stored)).not.toContain('sk_live_nested_secret')
+    expect(JSON.stringify(stored)).not.toContain('whsec_nested_secret')
+    expect((stored.metadata as Record<string, unknown>).safeNote).toBe('visible-note')
+
+    const built = buildIndexDocument(raw, [], {}, { entityType: 'sales:sales_payment_method' })
+    expect(JSON.stringify(built)).not.toContain('sk_live_nested_secret')
+    expect(JSON.stringify(built)).not.toContain('whsec_nested_secret')
   })
 })

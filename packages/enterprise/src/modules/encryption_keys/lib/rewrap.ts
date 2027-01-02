@@ -41,7 +41,7 @@ export type RewrapOperationOptions = {
   resumeCheckpointId?: string
   recoveryArtifactRef?: string | null
   /** Optional sample ciphertexts keyed by logicalKeyId to verify authenticated decrypt pre-activation. */
-  sampleCiphertexts?: ReadonlyMap<string, ReadonlyArray<string>>
+  sampleCiphertexts?: ReadonlyMap<string, ReadonlyArray<string | { ciphertext: string; aad?: string }>>
   operationDeadlineMs?: number
   env?: Record<string, string | undefined>
 }
@@ -275,8 +275,10 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
         const samples = options.sampleCiphertexts.get(plan.logicalKeyId)
         if (!samples?.length) continue
         const dekBase64 = plan.dekBytes.toString('base64')
-        for (const ciphertext of samples) {
-          if (decryptWithAesGcm(ciphertext, dekBase64) === null) {
+        for (const sample of samples) {
+          const ciphertext = typeof sample === 'string' ? sample : sample.ciphertext
+          const aad = typeof sample === 'string' ? undefined : sample.aad
+          if (decryptWithAesGcm(ciphertext, dekBase64, aad ? { aad } : undefined) === null) {
             throw new EnterpriseKmsError(
               'custody_unverified',
               '[internal] Source DEK failed authenticated decryption of sample application ciphertext.',
@@ -460,8 +462,10 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
         const samples = options.sampleCiphertexts.get(plan.logicalKeyId)
         if (samples?.length) {
           const verifiedBase64 = verifiedBytes.toString('base64')
-          for (const ciphertext of samples) {
-            if (decryptWithAesGcm(ciphertext, verifiedBase64) === null) {
+          for (const sample of samples) {
+            const ciphertext = typeof sample === 'string' ? sample : sample.ciphertext
+            const aad = typeof sample === 'string' ? undefined : sample.aad
+            if (decryptWithAesGcm(ciphertext, verifiedBase64, aad ? { aad } : undefined) === null) {
               throw new EnterpriseKmsError(
                 'custody_unverified',
                 '[internal] Target-unwrapped DEK failed authenticated decryption of sample ciphertext.',

@@ -17,6 +17,8 @@ import {
   buildCredentialsFilter,
   bundleFallthroughId,
   createCredentialsService,
+  createScopedCredentialsService,
+  CredentialsAccessDeniedError,
   CredentialsEncryptionUnavailableError,
   ensureCredentialsEncryptionMap,
   eraseIntegrationCredentials,
@@ -867,6 +869,7 @@ describe('integration credentials instance rows', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockFindWithDecryption.mockResolvedValue([])
     mockKms(generateDek())
   })
 
@@ -922,5 +925,44 @@ describe('integration credentials instance rows', () => {
     ).resolves.toBe(false)
 
     expect(persisted).toEqual([])
+  })
+})
+
+describe('createScopedCredentialsService', () => {
+  const scope: IntegrationScope = { organizationId: 'org-1', tenantId: 'tenant-1' }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockFindWithDecryption.mockResolvedValue([])
+    mockKms(generateDek())
+  })
+
+  it('enforces allowedIntegrations on resolveForList and withLockedEdit', async () => {
+    const { em } = createMockEntityManager()
+    const txEm = {
+      ...em,
+      execute: jest.fn().mockResolvedValue([]),
+      transactional: jest.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb(txEm)),
+    }
+    const base = createCredentialsService(txEm as never)
+    const scoped = createScopedCredentialsService(base, {
+      caller: 'test-caller',
+      allowedIntegrations: ['allowed_int'],
+    })
+
+    await expect(scoped.resolveForList!(['allowed_int', 'forbidden_int'], scope)).rejects.toThrow(
+      CredentialsAccessDeniedError,
+    )
+
+    const allowedMap = await scoped.resolveForList!(['allowed_int'], scope)
+    await expect(allowedMap.get('allowed_int')).resolves.toBeNull()
+
+    await expect(
+      scoped.withLockedEdit!('forbidden_int', scope, async () => 'nope'),
+    ).rejects.toThrow(CredentialsAccessDeniedError)
+
+    await expect(
+      scoped.withLockedEdit!('allowed_int', scope, async (locked) => locked.resolve('forbidden_int', scope)),
+    ).rejects.toThrow(CredentialsAccessDeniedError)
   })
 })

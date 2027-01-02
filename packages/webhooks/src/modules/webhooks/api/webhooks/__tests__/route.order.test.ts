@@ -87,10 +87,7 @@ describe('webhook list ordering', () => {
       items: [{ id: 'org-1', url: 'about:blank' }, { id: 'org-2', url }],
     })
     expect(qb.andWhere).toHaveBeenCalledWith({
-      $or: [
-        { name: { $ilike: '%receiver%' } },
-        { organizationId: { $in: ['org-2'] }, url: { $ilike: '%receiver%' } },
-      ],
+      name: { $ilike: '%receiver%' },
     })
     expect(userHasAllFeatures.mock.calls).toEqual([
       ['user-1', ['webhooks.secrets'], { tenantId: 'tenant-1', organizationId: 'org-1' }],

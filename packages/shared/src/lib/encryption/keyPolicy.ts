@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { parseBooleanToken } from '../boolean'
 import { createLogger } from '../logger'
+import { readSecretEnv } from '../env/secretEnv'
 
 const logger = createLogger('shared').child({ component: 'encryption-key-policy' })
 
@@ -40,6 +41,7 @@ export type TenantEncryptionSecretStatus = 'published' | 'weak' | 'unset' | 'ok'
 export type PublishedEncryptionKeyErrorCode =
   | 'published_tenant_key'
   | 'published_forms_master_key'
+  | 'weak_tenant_key'
 
 export type PublishedEncryptionKeyEnvName =
   | 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY'
@@ -79,8 +81,8 @@ function resolveEffectiveTenantSecret(
   env: NodeJS.ProcessEnv,
 ): { secret: string; envName: TenantSecretEnvName } | null {
   const candidates: ReadonlyArray<{ value: string | undefined; envName: TenantSecretEnvName }> = [
-    { value: env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, envName: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY' },
-    { value: env.TENANT_DATA_ENCRYPTION_KEY, envName: 'TENANT_DATA_ENCRYPTION_KEY' },
+    { value: readSecretEnv('TENANT_DATA_ENCRYPTION_FALLBACK_KEY', env), envName: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY' },
+    { value: readSecretEnv('TENANT_DATA_ENCRYPTION_KEY', env), envName: 'TENANT_DATA_ENCRYPTION_KEY' },
   ]
   for (const candidate of candidates) {
     const normalized = normalizeEnv(candidate.value)
@@ -159,7 +161,10 @@ export class PublishedEncryptionKeyError extends Error {
     envName: PublishedEncryptionKeyEnvName,
     message?: string,
   ) {
-    super(message ?? formatPublishedKeyMessage(envName))
+    const defaultMessage = code === 'weak_tenant_key' && (envName === 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY' || envName === 'TENANT_DATA_ENCRYPTION_KEY')
+      ? formatWeakTenantKeyMessage(envName)
+      : formatPublishedKeyMessage(envName)
+    super(message ?? defaultMessage)
     this.name = 'PublishedEncryptionKeyError'
     this.code = code
     this.envName = envName
@@ -225,7 +230,7 @@ export function assertEncryptionKeyPolicy(env: NodeJS.ProcessEnv = process.env):
       throw new PublishedEncryptionKeyError('published_forms_master_key', 'FORMS_ENCRYPTION_MASTER_KEY')
     }
     if (tenantStatus === 'weak' && effectiveTenant) {
-      logOnce('warn', 'prod-weak-tenant-key', formatWeakTenantKeyMessage(effectiveTenant.envName))
+      throw new PublishedEncryptionKeyError('weak_tenant_key', effectiveTenant.envName)
     } else if (tenantStatus === 'unset') {
       logOnce(
         'warn',

@@ -19,6 +19,7 @@ import {
   TotpProviderSetupComponent,
 } from '../components/mfa-provider-components'
 import MfaChallengePanel, { type MfaChallengeMethod } from '../components/MfaChallengePanel'
+import SudoChallengeModal from '../components/SudoChallengeModal'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 
 type LoginResponseDetail = {
@@ -162,6 +163,10 @@ function createMfaLoginFormWrapper(
 }
 
 export const componentOverrides: ComponentOverride[] = [
+  createSecurityReplacementOverride(
+    'section:ai_assistant.mcp-key.sudo-challenge',
+    SudoChallengeModal,
+  ),
   {
     target: { componentId: 'section:auth.login.form' },
     priority: 50,

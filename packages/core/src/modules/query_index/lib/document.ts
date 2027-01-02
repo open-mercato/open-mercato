@@ -128,15 +128,44 @@ export function omitCustomerLookupHashes(
   return filtered
 }
 
+const NESTED_INDEX_SECRET_KEY_RE = /^(?:provider[_-]?settings|gateway[_-]?settings|gateway[_-]?metadata|webhook[_-]?log|custom[_-]?headers|strategy[_-]?config|provider[_-]?metadata)$/i
+
+function stripNestedSecretsForIndex(
+  value: unknown,
+  entityType: string | null,
+  config: SearchConfig,
+  depth = 0,
+): unknown {
+  if (value === null || value === undefined || typeof value !== 'object' || depth >= 12) return value
+  if (value instanceof Date) return value
+  if (Array.isArray(value)) {
+    return value.map((item) => stripNestedSecretsForIndex(item, entityType, config, depth + 1))
+  }
+  const out: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (NESTED_INDEX_SECRET_KEY_RE.test(key) || isSearchFieldBlocklisted(key, entityType, config)) {
+      continue
+    }
+    out[key] = stripNestedSecretsForIndex(entry, entityType, config, depth + 1)
+  }
+  return out
+}
+
 export function filterIndexDocumentForStorage(
   doc: Record<string, unknown>,
   config: SearchConfig = resolveSearchConfig(),
+  entityType: string | null = null,
 ): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(doc).filter(([field]) => (
-    field.startsWith('cf:')
-    || field.startsWith('l10n:')
-    || !isSearchFieldBlocklisted(field, null, config)
-  )))
+  const out: Record<string, unknown> = {}
+  for (const [field, value] of Object.entries(doc)) {
+    if (NESTED_INDEX_SECRET_KEY_RE.test(field)) continue
+    const keepTopLevel = field.startsWith('cf:')
+      || field.startsWith('l10n:')
+      || !isSearchFieldBlocklisted(field, entityType, config)
+    if (!keepTopLevel) continue
+    out[field] = stripNestedSecretsForIndex(value, entityType, config)
+  }
+  return out
 }
 
 /**
@@ -202,9 +231,10 @@ function collectAggregateSearchValues(
   const isIndexable = (entry: string) =>
     entry.length > 0 && !(guardCiphertext && looksLikeEncryptedPayload(entry))
 
+  const safeValue = stripNestedSecretsForIndex(value, entityType, config)
   const jsonPaths = resolveJsonTokenPathsForField(policy, field)
   const suppressDecimalStrings = isKnownNumericSearchField(field, policy)
-  const extracted = extractSearchTokenTexts(value, jsonPaths, { suppressDecimalStrings })
+  const extracted = extractSearchTokenTexts(safeValue, jsonPaths, { suppressDecimalStrings })
   if (!extracted.length) return []
   return extracted.map((entry) => entry.trim()).filter(isIndexable)
 }
@@ -284,9 +314,12 @@ export function buildIndexDocument(
   scope: IndexDocumentScope = {},
   options: AggregateSearchOptions = {},
 ): Record<string, unknown> {
+  const config = options.config ?? resolveSearchConfig()
+  const entityType = options.entityType ?? null
   const doc: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(omitCustomerLookupHashes(baseRow, options.entityType))) {
-    doc[key] = value
+    if (NESTED_INDEX_SECRET_KEY_RE.test(key)) continue
+    doc[key] = stripNestedSecretsForIndex(value, entityType, config)
   }
 
   const scopeOrg = normalizeScopeValue(scope.organizationId ?? null)

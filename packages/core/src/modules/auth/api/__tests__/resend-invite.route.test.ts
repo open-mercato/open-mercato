@@ -329,7 +329,8 @@ describe('POST /api/auth/users/resend-invite', () => {
       ...process.env,
       APP_URL: 'http://127.0.0.1:3000',
       NODE_ENV: 'production',
-      JWT_SECRET: 'test-jwt-secret',
+      JWT_SECRET: 'test-production-jwt-secret-0123456789abcdef',
+      AUTH_TOKEN_SECRET: 'test-production-token-secret-0123456789abcdef',
     }
 
     const res = await POST(makeRequest(
@@ -353,7 +354,8 @@ describe('POST /api/auth/users/resend-invite', () => {
       ...process.env,
       APP_URL: 'https://app.example.com',
       NODE_ENV: 'production',
-      JWT_SECRET: 'test-jwt-secret',
+      JWT_SECRET: 'test-production-jwt-secret-0123456789abcdef',
+      AUTH_TOKEN_SECRET: 'test-production-token-secret-0123456789abcdef',
     }
 
     const res = await POST(makeRequest(

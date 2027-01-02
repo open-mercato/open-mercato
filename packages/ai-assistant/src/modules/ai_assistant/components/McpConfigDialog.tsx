@@ -13,7 +13,10 @@ import {
   DialogTitle,
 } from '@open-mercato/ui/primitives/dialog'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Input } from '@open-mercato/ui/primitives/input'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { SUDO_CHALLENGE_ENDPOINT } from '@open-mercato/shared/lib/auth/sudo'
+import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { useDialogKeyHandler } from '@open-mercato/ui/hooks/useDialogKeyHandler'
@@ -25,36 +28,187 @@ type Props = {
 }
 
 type ApiKeyResponse = {
-  id: string
-  name: string
-  keyPrefix: string
+  id?: string
+  name?: string
+  keyPrefix?: string
   secret?: string
+  error?: string
+  targetIdentifier?: string
+  challengeUrl?: string
+  message?: string
+}
+
+type SudoInitiateResponse = {
+  required: boolean
+  sessionId?: string
+  method?: 'password' | 'mfa'
+  availableMfaMethods?: PendingMcpSudoChallenge['availableMfaMethods']
+}
+
+type SudoVerificationResult = {
+  sudoToken: string
+  expiresAt: string
+}
+
+export type PendingMcpSudoChallenge = {
+  sessionId: string
+  targetIdentifier: string
+  method: 'password' | 'mfa'
+  availableMfaMethods: Array<{
+    type: string
+    label: string
+    icon: string
+    components?: { list?: string; details?: string; challenge?: string }
+  }>
+}
+
+export type McpSudoChallengeProps = {
+  open: boolean
+  challenge: PendingMcpSudoChallenge | null
+  onResolve: (result: SudoVerificationResult | null) => void
+}
+
+export const MCP_SUDO_CHALLENGE_COMPONENT_ID = 'section:ai_assistant.mcp-key.sudo-challenge'
+
+function SudoChallengeUnavailable({ open, onResolve }: McpSudoChallengeProps) {
+  const t = useT()
+  const cancel = () => onResolve(null)
+  const handleKeyDown = useDialogKeyHandler({ onCancel: cancel })
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!next) cancel() }}>
+      <DialogContent onKeyDown={handleKeyDown}>
+        <DialogHeader>
+          <DialogTitle>{t('ai_assistant.mcp.sudoTitle')}</DialogTitle>
+          <DialogDescription>{t('ai_assistant.mcp.error.sudoFailed')}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={cancel}>{t('ai_assistant.mcp.sudoCancel')}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
   const t = useT()
   const locale = useLocale()
   const [apiKey, setApiKey] = useState<string | null>(null)
+  const [password, setPassword] = useState('')
+  const [sudoChallenge, setSudoChallenge] = useState<PendingMcpSudoChallenge | null>(null)
+  const sudoChallengeRef = React.useRef<PendingMcpSudoChallenge | null>(null)
+  const SudoChallenge = useRegisteredComponent<McpSudoChallengeProps>(MCP_SUDO_CHALLENGE_COMPONENT_ID, SudoChallengeUnavailable)
+  const [sudoError, setSudoError] = useState<string | null>(null)
+  const [isVerifyingSudo, setIsVerifyingSudo] = useState(false)
   const [copiedConfig, setCopiedConfig] = useState(false)
   const [copiedKey, setCopiedKey] = useState(false)
+  const sudoAbortRef = React.useRef<AbortController | null>(null)
   const clear = React.useCallback(() => {
+    sudoAbortRef.current?.abort()
+    sudoAbortRef.current = null
     setApiKey(null)
+    setPassword('')
+    sudoChallengeRef.current = null
+    setSudoChallenge(null)
+    setSudoError(null)
+    setIsVerifyingSudo(false)
     setCopiedConfig(false)
     setCopiedKey(false)
   }, [])
+  React.useEffect(() => () => {
+    sudoChallengeRef.current = null
+    sudoAbortRef.current?.abort()
+    sudoAbortRef.current = null
+  }, [])
   const { generate, reset, copy, error, isGenerating } = useCredentialDialog(open, clear)
-  const generateApiKey = () => generate(async signal => {
-    const { ok, result } = await apiCall<ApiKeyResponse>('/api/ai_assistant/mcp-key', {
+  const isBusy = isGenerating || isVerifyingSudo
+
+  const requestKeyWithOptionalSudo = async (signal: AbortSignal, sudoToken?: string) => {
+    const headers: Record<string, string> = { 'x-om-forbidden-redirect': '0' }
+    if (sudoToken) headers['x-sudo-token'] = sudoToken
+    return apiCall<ApiKeyResponse>('/api/ai_assistant/mcp-key', {
       method: 'POST',
       signal,
+      headers,
       body: JSON.stringify({
         name: 'MCP Config - ' + (formatDisplayDate(new Date(), locale) ?? new Date().toISOString().slice(0, 10)),
         description: 'Generated from AI Assistant settings for MCP client',
+        ...(password ? { password } : {}),
       }),
     })
-    const secret = result?.secret
-    return ok && secret ? () => setApiKey(secret) : null
+  }
+
+  const generateApiKey = () => generate(async signal => {
+    setSudoError(null)
+    const { ok, status, result } = await requestKeyWithOptionalSudo(signal)
+    if (ok && result?.secret) {
+      const secret = result.secret
+      return () => {
+        setApiKey(secret)
+        setPassword('')
+        sudoChallengeRef.current = null
+        setSudoChallenge(null)
+        setSudoError(null)
+      }
+    }
+    if (status === 403 && result?.error === 'sudo_required') {
+      const targetIdentifier = result.targetIdentifier || 'api_keys.create'
+      const initRes = await apiCall<SudoInitiateResponse>(result.challengeUrl || SUDO_CHALLENGE_ENDPOINT, {
+        method: 'POST',
+        signal,
+        headers: { 'x-om-forbidden-redirect': '0' },
+        body: JSON.stringify({ targetIdentifier }),
+      })
+      if (initRes.ok && initRes.result?.required && initRes.result.sessionId && initRes.result.method) {
+        const methods = initRes.result.availableMfaMethods ?? []
+        return () => {
+          const challenge: PendingMcpSudoChallenge = {
+            sessionId: initRes.result!.sessionId!,
+            targetIdentifier,
+            method: initRes.result!.method!,
+            availableMfaMethods: methods,
+          }
+          sudoChallengeRef.current = challenge
+          setSudoChallenge(challenge)
+          setSudoError(null)
+        }
+      }
+    }
+    return null
   }, t('ai_assistant.mcp.error.failed'))
+
+  const completeSudoChallenge = async (sessionId: string | null, result: SudoVerificationResult | null) => {
+    if (!sessionId || sudoChallengeRef.current?.sessionId !== sessionId || isBusy) return
+    sudoChallengeRef.current = null
+    setSudoChallenge(null)
+    if (!result?.sudoToken) {
+      setSudoError(t('ai_assistant.mcp.error.sudoCancelled'))
+      return
+    }
+    setIsVerifyingSudo(true)
+    setSudoError(null)
+    sudoAbortRef.current?.abort()
+    const controller = new AbortController()
+    sudoAbortRef.current = controller
+    try {
+      const { ok, result: keyResult } = await requestKeyWithOptionalSudo(controller.signal, result.sudoToken)
+      if (controller.signal.aborted) return
+      if (ok && keyResult?.secret) {
+        setApiKey(keyResult.secret)
+        setPassword('')
+        setSudoError(null)
+        return
+      }
+      setSudoError(t('ai_assistant.mcp.error.sudoFailed'))
+    } catch {
+      if (controller.signal.aborted) return
+      setSudoError(t('ai_assistant.mcp.error.sudoFailed'))
+    } finally {
+      if (sudoAbortRef.current === controller) {
+        sudoAbortRef.current = null
+        setIsVerifyingSudo(false)
+      }
+    }
+  }
 
   const mcpConfig = {
     mcpServers: {
@@ -78,10 +232,15 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
     onOpenChange(false)
   }
 
-  const handleKeyDown = useDialogKeyHandler({ onCancel: handleClose })
+  const handleKeyDown = useDialogKeyHandler({
+    onConfirm: () => { void generateApiKey() },
+    onCancel: handleClose,
+    disabled: isBusy || sudoChallenge !== null,
+  })
 
   return (
-    <Dialog open={open} onOpenChange={handleClose}>
+    <>
+    <Dialog open={open && sudoChallenge === null} onOpenChange={handleClose}>
       <DialogContent onKeyDown={handleKeyDown} className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -100,6 +259,24 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
               {configJson}
             </pre>
           </div>
+
+          {/* Password confirmation for key generation */}
+          {!sudoChallenge && (
+            <div className="space-y-1.5">
+              <label htmlFor="mcp-key-password" className="text-sm font-medium">
+                {t('ai_assistant.mcp.passwordLabel', 'Confirm password')}
+              </label>
+              <Input
+                id="mcp-key-password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder={t('ai_assistant.mcp.passwordPlaceholder', 'Enter your account password')}
+                disabled={isBusy}
+              />
+            </div>
+          )}
 
           {/* API Key Section */}
           <div className="flex items-center gap-3 flex-wrap">
@@ -121,18 +298,18 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
               variant="outline"
               size="sm"
               onClick={generateApiKey}
-              disabled={isGenerating}
+              disabled={isBusy || sudoChallenge !== null}
               className="gap-1.5"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${isGenerating ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${isBusy ? 'animate-spin' : ''}`} />
               {apiKey ? t('ai_assistant.mcp.generateNew') : t('ai_assistant.mcp.generateApiKey')}
             </Button>
           </div>
 
-          {error && (
+          {(error || sudoError) && (
             <div className="flex items-center gap-2 text-sm text-destructive">
               <AlertTriangle className="h-4 w-4" />
-              {error}
+              {error ?? sudoError}
             </div>
           )}
 
@@ -157,5 +334,11 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <SudoChallenge
+      open={open && sudoChallenge !== null}
+      challenge={sudoChallenge}
+      onResolve={(result) => { void completeSudoChallenge(sudoChallenge?.sessionId ?? null, result) }}
+    />
+    </>
   )
 }

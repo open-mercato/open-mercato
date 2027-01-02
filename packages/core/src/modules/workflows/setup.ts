@@ -141,7 +141,6 @@ export const setup: ModuleSetupConfig = {
       'workflows.tasks.view',
       'workflows.tasks.claim',
       'workflows.tasks.complete',
-      'workflows.instances.view',
     ],
   },
 }

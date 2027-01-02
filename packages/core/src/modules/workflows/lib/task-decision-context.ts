@@ -7,6 +7,8 @@
  */
 
 import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { StepInstance, WorkflowInstance } from '../data/entities'
 import type { UserTask } from '../data/entities'
 import { findDefinitionForInstance } from './find-definition'
@@ -56,7 +58,13 @@ export async function loadTaskDecisionContext(
   scope?: TaskDecisionContextScope,
 ): Promise<TaskDecisionContext> {
   const scopeWhere = scope ? { tenantId: scope.tenantId, organizationId: scope.organizationId } : {}
-  const instance = await em.findOne(WorkflowInstance, { id: task.workflowInstanceId, ...scopeWhere })
+  const instance = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
+    WorkflowInstance,
+    { id: task.workflowInstanceId, ...scopeWhere },
+    undefined,
+    scope,
+  )
   if (!instance) return EMPTY_TASK_DECISION_CONTEXT
 
   const stepInstance = await em.findOne(StepInstance, { id: task.stepInstanceId, ...scopeWhere })

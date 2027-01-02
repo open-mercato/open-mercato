@@ -57,10 +57,13 @@ identifiers and keep personal data out of handler errors.
 
 1. Deploy the updated queue package to every process that uses the queue, including separate workers
    and embedded workers. Give each process the same `QUEUE_PAYLOAD_ENCRYPTION_KEY`, a base64-encoded
-   32-byte secret reserved for the queue. Leave `QUEUE_PAYLOAD_ENCRYPTION_MODE` at its default
-   `read-only`. Upgraded workers can read both legacy and sealed jobs in this mode.
-2. After every reader has been upgraded and configured, set `QUEUE_PAYLOAD_ENCRYPTION_MODE=write`
-   on all producers. Write mode requires a valid key and seals newly stored payloads.
+   32-byte secret reserved for the queue. For a zero-downtime rolling rollout across older workers,
+   explicitly set `QUEUE_PAYLOAD_ENCRYPTION_MODE=read-only` first (because leaving the mode unset
+   defaults to `write` whenever a key is configured). Upgraded workers can read both legacy and
+   sealed jobs in `read-only` mode.
+2. After every reader has been upgraded and configured, remove the `read-only` override or set
+   `QUEUE_PAYLOAD_ENCRYPTION_MODE=write` on all producers. Write mode requires a valid key and seals
+   newly stored payloads.
 
 For the Docker Compose starter, pass both variables into the app and any separate worker service
 through their service environment, for example with a Compose override.

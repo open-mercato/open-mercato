@@ -258,7 +258,10 @@ describe('POST /api/data_exit/runs', () => {
 
     acl = { isSuperAdmin: false, features: ['data_exit.view', 'data_exit.export_organization', 'data_exit.export_plain'], organizations: [ORG_A] }
     mockCreateRunRecord.mockResolvedValue(makeRun({ mode: 'plain', checkpoint: { failedFiles: [], profile: 'gdpr_return' } }))
-    const allowedCreate = await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A, profile: 'gdpr_return' }))
+    const missingPasswordCreate = await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A, profile: 'gdpr_return' }))
+    expect(missingPasswordCreate.status).toBe(400)
+
+    const allowedCreate = await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A, profile: 'gdpr_return', archivePassword: 'StrongPassword123!' }))
     expect(allowedCreate.status).toBe(202)
     expect(mockCreateRunRecord).toHaveBeenCalledWith(
       em,

@@ -20,7 +20,9 @@
  */
 
 import { LockMode, type EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WorkflowInstance } from '../data/entities'
 import { isDryRunInstance } from './dry-run'
 import { logWorkflowEvent } from './event-logger'
@@ -170,7 +172,8 @@ export async function runWorkflowErrorHandler(
   const { startWorkflow, executeWorkflow } = await import('./workflow-executor')
 
   const startResult = await runInTx(async (trx) => {
-    const failedInstance = await trx.findOne(
+    const failedInstance = await findOneWithDecryption(
+      trx as PostgreSqlEntityManager,
       WorkflowInstance,
       {
         id: payload.workflowInstanceId,
@@ -178,6 +181,7 @@ export async function runWorkflowErrorHandler(
         organizationId: payload.organizationId,
       },
       { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      { tenantId: payload.tenantId, organizationId: payload.organizationId },
     )
     if (!failedInstance) {
       logger.warn('Error handler job references an unknown instance', {
