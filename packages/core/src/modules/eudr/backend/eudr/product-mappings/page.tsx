@@ -23,7 +23,7 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { EudrCommodity } from '../../../data/validators'
-import { commodityOptions, type ProductSnapshot } from '../../../components/formConfig'
+import { commodityOptions, translateEudrErrorMessage, type ProductSnapshot } from '../../../components/formConfig'
 import { MappingSuggestionsDialog } from '../../../components/MappingSuggestionsDialog'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
@@ -185,7 +185,11 @@ export default function EudrProductMappingsPage() {
       refreshRows()
     } catch (error) {
       if (surfaceRecordConflict(error, translate, { onRefresh: refreshRows })) return
-      flash(translate('eudr.productMappings.list.deleteError'), 'error')
+      flash(
+        translateEudrErrorMessage(error, translate, translate('eudr.productMappings.list.deleteError')),
+        'error',
+      )
+      refreshRows()
     }
   }, [confirm, mutationContextId, refreshRows, retryLastMutation, runMutation, translate])
 
