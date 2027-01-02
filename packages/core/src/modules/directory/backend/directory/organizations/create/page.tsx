@@ -1,6 +1,7 @@
 "use client"
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { E } from '#generated/entities.ids.generated'
 import { OrganizationSelect } from '@open-mercato/core/modules/directory/components/OrganizationSelect'
 import { TenantSelect } from '@open-mercato/core/modules/directory/components/TenantSelect'
@@ -74,39 +75,68 @@ export default function CreateOrganizationPage() {
   const [tree, setTree] = React.useState<OrganizationTreeNode[]>([])
   const [actorIsSuperAdmin, setActorIsSuperAdmin] = React.useState(false)
   const [selectedTenantId, setSelectedTenantId] = React.useState<string | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
+  const treeRequestIdRef = React.useRef(0)
   const t = useT()
 
-  const loadTree = React.useCallback(async (tenantId: string | null) => {
-    const params = new URLSearchParams({ view: 'tree', includeInactive: 'true' })
-    if (tenantId) params.set('tenantId', tenantId)
-    try {
-      const call = await apiCall<TreeResponse>(`/api/directory/organizations?${params.toString()}`)
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
-      setTree(items)
-    } catch {
-      setTree([])
-    }
-  }, [])
-
   React.useEffect(() => {
-    let cancelled = false
-    async function bootstrap() {
+    const controller = new AbortController()
+    let active = true
+    async function loadActorRole() {
       try {
-        const call = await apiCall<{ isSuperAdmin?: boolean }>('/api/auth/roles?page=1&pageSize=1')
-        if (!cancelled) setActorIsSuperAdmin(Boolean(call.result?.isSuperAdmin))
+        const call = await apiCall<{ isSuperAdmin?: boolean }>(
+          '/api/auth/roles?page=1&pageSize=1',
+          { signal: controller.signal },
+        )
+        if (!active || controller.signal.aborted) return
+        setActorIsSuperAdmin(Boolean(call.ok && call.result?.isSuperAdmin))
       } catch {
-        if (!cancelled) setActorIsSuperAdmin(false)
+        if (!active || controller.signal.aborted) return
+        setActorIsSuperAdmin(false)
       }
-      if (!cancelled) await loadTree(null)
     }
-    bootstrap()
-    return () => { cancelled = true }
-  }, [loadTree])
+    void loadActorRole()
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [scopeVersion])
+
+  const activeTreeTenantId = actorIsSuperAdmin ? selectedTenantId : null
 
   React.useEffect(() => {
-    if (!actorIsSuperAdmin) return
-    void loadTree(selectedTenantId)
-  }, [actorIsSuperAdmin, loadTree, selectedTenantId])
+    const requestId = ++treeRequestIdRef.current
+    const controller = new AbortController()
+    let active = true
+    setTree((prev) => (prev.length > 0 ? [] : prev))
+
+    async function loadTree() {
+      const params = new URLSearchParams({ view: 'tree', includeInactive: 'true' })
+      if (activeTreeTenantId) params.set('tenantId', activeTreeTenantId)
+      try {
+        const call = await apiCall<TreeResponse>(
+          `/api/directory/organizations?${params.toString()}`,
+          { signal: controller.signal },
+        )
+        if (!active || controller.signal.aborted || treeRequestIdRef.current !== requestId) {
+          return
+        }
+        const items = call.ok && Array.isArray(call.result?.items) ? call.result.items : []
+        setTree(items)
+      } catch {
+        if (!active || controller.signal.aborted || treeRequestIdRef.current !== requestId) {
+          return
+        }
+        setTree([])
+      }
+    }
+
+    void loadTree()
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [activeTreeTenantId, scopeVersion])
 
   const fields = React.useMemo<CrudField[]>(() => [
     ...(actorIsSuperAdmin ? [
@@ -120,7 +150,7 @@ export default function CreateOrganizationPage() {
             id="tenantId"
             value={typeof value === 'string' ? value : selectedTenantId}
             onChange={(next) => {
-              const normalized = next ?? null
+              const normalized = typeof next === 'string' && next.trim().length > 0 ? next.trim() : null
               setSelectedTenantId(normalized)
               setValue(normalized)
             }}
@@ -147,8 +177,8 @@ export default function CreateOrganizationPage() {
           id={id}
           value={value ? String(value) : null}
           onChange={(next) => setValue(next ?? '')}
-          tenantId={selectedTenantId}
-          fetchOnMount={true}
+          nodes={tree}
+          fetchOnMount={false}
           includeEmptyOption
           emptyOptionLabel={t('directory.organizations.form.rootOption', '— Root level —')}
           className="w-full h-9 rounded border px-2 text-sm"
