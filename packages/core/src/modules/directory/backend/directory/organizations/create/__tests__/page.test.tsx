@@ -6,6 +6,7 @@ import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall, readApiResultOrThrow, type ApiCallResult } from '@open-mercato/ui/backend/utils/apiCall'
 import type { CrudField } from '@open-mercato/ui/backend/CrudForm'
 import type { OrganizationTreeNode } from '@open-mercato/core/modules/directory/lib/tree'
@@ -39,9 +40,15 @@ function makeCallResult<T>(result: T | null, ok = true, status = ok ? 200 : 500)
 
 const mockTranslate = (_key: string, fallback?: string) => fallback ?? _key
 
+let latestFormValues: Record<string, unknown> = {}
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/i18n/context'),
   useT: () => mockTranslate,
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: jest.fn(),
 }))
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
@@ -84,6 +91,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
     initialValues?: Record<string, unknown>
   }) => {
     const [values, setValues] = React.useState<Record<string, unknown>>(() => initialValues ?? {})
+    latestFormValues = values
     return (
       <form data-testid="crud-form-mock">
         {fields.map((field) => {
@@ -113,6 +121,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 const mockedApiCall = apiCall as jest.MockedFunction<typeof apiCall>
+const mockedReportTelemetryError = reportTelemetryError as jest.MockedFunction<typeof reportTelemetryError>
 
 type TreeRequestRecord = {
   url: string
@@ -144,9 +153,12 @@ function setupApiMock(options: { isSuperAdmin: boolean }) {
   }
 }
 
+let scopeCounter = 0
+
 describe('CreateOrganizationPage tree loading', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    latestFormValues = {}
   })
 
   it('issues only one initial tree read for a superadmin and ignores a late initial response after switching tenants', async () => {
@@ -158,6 +170,8 @@ describe('CreateOrganizationPage tree loading', () => {
     expect(readApiResultOrThrow).not.toHaveBeenCalled()
     expect(treeRequests[0].url).toBe('/api/directory/organizations?view=tree&includeInactive=true')
     expect(treeRequests[0].signal?.aborted).toBe(false)
+    expect(screen.getByLabelText('Parent')).toBeDisabled()
+    expect(screen.getByText('Loading organizations…')).toBeInTheDocument()
 
     fireEvent.change(tenantSelect, { target: { value: 'tenant-b' } })
 
@@ -172,6 +186,7 @@ describe('CreateOrganizationPage tree loading', () => {
     })
 
     expect(await screen.findByLabelText('Tenant B Child')).toBeInTheDocument()
+    expect(screen.getByLabelText('Parent')).toBeEnabled()
     expect(screen.getByRole('option', { name: 'Tenant B Child' })).toBeInTheDocument()
 
     await act(async () => {
@@ -184,6 +199,7 @@ describe('CreateOrganizationPage tree loading', () => {
     expect(screen.getByRole('option', { name: 'Tenant B Child' })).toBeInTheDocument()
     expect(screen.queryByLabelText('Stale Initial Child')).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'Stale Initial Child' })).not.toBeInTheDocument()
+    expect(mockedReportTelemetryError).not.toHaveBeenCalled()
   })
 
   it('keeps the selected tenant tree intact when a superseded request rejects or returns a non-OK response', async () => {
@@ -207,6 +223,7 @@ describe('CreateOrganizationPage tree loading', () => {
       treeRequests[0].deferred.reject(new Error('Network timeout'))
     })
     expect(screen.getByLabelText('Tenant B Org')).toBeInTheDocument()
+    expect(mockedReportTelemetryError).not.toHaveBeenCalled()
 
     fireEvent.change(tenantSelect, { target: { value: 'tenant-c' } })
     await waitFor(() => expect(treeRequests).toHaveLength(3))
@@ -228,9 +245,49 @@ describe('CreateOrganizationPage tree loading', () => {
     })
     expect(screen.getByLabelText('Tenant A Org')).toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'Tenant A Org' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Parent')).toBeEnabled()
   })
 
-  it('clears the displayed tree when switching to empty tenant selection or when the active request fails', async () => {
+  it('clears parentId and childIds in form state when switching to a different tenant', async () => {
+    const { treeRequests } = setupApiMock({ isSuperAdmin: true })
+    renderWithProviders(<CreateOrganizationPage />)
+
+    const tenantSelect = await screen.findByLabelText('Tenant')
+    fireEvent.change(tenantSelect, { target: { value: 'tenant-a' } })
+    await waitFor(() => expect(treeRequests).toHaveLength(2))
+
+    await act(async () => {
+      treeRequests[1].deferred.resolve(
+        makeCallResult({
+          items: [
+            { id: 'org-a1', name: 'Tenant A Parent', isActive: true },
+            { id: 'org-a2', name: 'Tenant A Child', isActive: true },
+          ],
+        }),
+      )
+    })
+
+    fireEvent.change(screen.getByLabelText('Parent'), { target: { value: 'org-a1' } })
+    fireEvent.click(await screen.findByLabelText('Tenant A Child'))
+    expect(latestFormValues.parentId).toBe('org-a1')
+    expect(latestFormValues.childIds).toEqual(['org-a2'])
+
+    fireEvent.change(tenantSelect, { target: { value: 'tenant-b' } })
+    await waitFor(() => expect(treeRequests).toHaveLength(3))
+    expect(latestFormValues.parentId).toBe('')
+    expect(latestFormValues.childIds).toEqual([])
+
+    await act(async () => {
+      treeRequests[2].deferred.resolve(
+        makeCallResult({ items: [{ id: 'org-b1', name: 'Tenant B Child', isActive: true }] }),
+      )
+    })
+
+    fireEvent.click(await screen.findByLabelText('Tenant B Child'))
+    expect(latestFormValues.childIds).toEqual(['org-b1'])
+  })
+
+  it('handles empty tenant selection, active network failures (with telemetry), and active non-OK responses', async () => {
     const { treeRequests } = setupApiMock({ isSuperAdmin: true })
     renderWithProviders(<CreateOrganizationPage />)
 
@@ -251,19 +308,34 @@ describe('CreateOrganizationPage tree loading', () => {
     expect(screen.queryByLabelText('Tenant B Org')).not.toBeInTheDocument()
 
     await act(async () => {
-      treeRequests[2].deferred.resolve(
-        makeCallResult({ items: [{ id: 'org-default', name: 'Default Scope Org', isActive: true }] }),
-      )
+      treeRequests[2].deferred.resolve(makeCallResult({ items: [] }))
     })
-    expect(await screen.findByLabelText('Default Scope Org')).toBeInTheDocument()
+    expect(await screen.findByText('No organizations available to assign.')).toBeInTheDocument()
 
     fireEvent.change(tenantSelect, { target: { value: 'tenant-c' } })
     await waitFor(() => expect(treeRequests).toHaveLength(4))
+    const networkError = new Error('Service unavailable')
     await act(async () => {
-      treeRequests[3].deferred.reject(new Error('Service unavailable'))
+      treeRequests[3].deferred.reject(networkError)
     })
-    expect(screen.getByText('No organizations available to assign.')).toBeInTheDocument()
-    expect(screen.queryByLabelText('Default Scope Org')).not.toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load organizations')
+    expect(screen.getByLabelText('Parent')).toBeDisabled()
+    expect(mockedReportTelemetryError).toHaveBeenCalledTimes(1)
+    expect(mockedReportTelemetryError).toHaveBeenCalledWith(networkError, {
+      module: 'directory',
+      code: 'directory.organizations_tree_load_failed',
+    })
+
+    fireEvent.change(tenantSelect, { target: { value: 'tenant-a' } })
+    await waitFor(() => expect(treeRequests).toHaveLength(5))
+    await act(async () => {
+      treeRequests[4].deferred.resolve(
+        makeCallResult({ items: [{ id: 'org-ignored', name: 'Should Not Render', isActive: true }] }, false, 500),
+      )
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load organizations')
+    expect(screen.getByLabelText('Parent')).toBeDisabled()
+    expect(screen.queryByLabelText('Should Not Render')).not.toBeInTheDocument()
   })
 
   it('loads the tree once for a regular administrator and cancels stale loads across scope changes', async () => {
@@ -274,8 +346,9 @@ describe('CreateOrganizationPage tree loading', () => {
     expect(screen.queryByLabelText('Tenant')).not.toBeInTheDocument()
     expect(treeRequests[0].url).toBe('/api/directory/organizations?view=tree&includeInactive=true')
 
+    scopeCounter += 1
     act(() => {
-      emitOrganizationScopeChanged({ organizationId: 'org-next', tenantId: 'tenant-a' })
+      emitOrganizationScopeChanged({ organizationId: `org-next-${scopeCounter}`, tenantId: 'tenant-a' })
     })
 
     await waitFor(() => expect(treeRequests).toHaveLength(2))
@@ -295,6 +368,30 @@ describe('CreateOrganizationPage tree loading', () => {
     })
     expect(screen.getByLabelText('Updated Scope Org')).toBeInTheDocument()
     expect(screen.queryByLabelText('Old Scope Org')).not.toBeInTheDocument()
+  })
+
+  it('aborts the first mount under React.StrictMode and renders only the active tree', async () => {
+    const { treeRequests } = setupApiMock({ isSuperAdmin: true })
+    renderWithProviders(<CreateOrganizationPage />, { reactStrictMode: true })
+
+    await waitFor(() => expect(treeRequests).toHaveLength(2))
+    expect(treeRequests[0].signal?.aborted).toBe(true)
+    expect(treeRequests[1].signal?.aborted).toBe(false)
+
+    await act(async () => {
+      treeRequests[1].deferred.resolve(
+        makeCallResult({ items: [{ id: 'org-live', name: 'Active StrictMode Org', isActive: true }] }),
+      )
+    })
+    expect(await screen.findByLabelText('Active StrictMode Org')).toBeInTheDocument()
+
+    await act(async () => {
+      treeRequests[0].deferred.resolve(
+        makeCallResult({ items: [{ id: 'org-strict-stale', name: 'Stale StrictMode Org', isActive: true }] }),
+      )
+    })
+    expect(screen.getByLabelText('Active StrictMode Org')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Stale StrictMode Org')).not.toBeInTheDocument()
   })
 
   it('aborts pending requests cleanly on unmount', async () => {
