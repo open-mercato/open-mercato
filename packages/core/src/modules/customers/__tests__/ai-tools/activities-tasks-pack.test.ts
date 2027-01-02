@@ -87,7 +87,7 @@ describe('customers.list_tasks', () => {
   })
 
   it('declares existing RBAC features', () => {
-    expect(tool.requiredFeatures).toContain('customers.activities.view')
+    expect(tool.requiredFeatures).toContain('customers.interactions.view')
     for (const feature of tool.requiredFeatures!) expect(knownFeatureIds.has(feature)).toBe(true)
   })
 
