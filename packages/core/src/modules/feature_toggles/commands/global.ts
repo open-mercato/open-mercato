@@ -1,8 +1,10 @@
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { LockMode, raw } from '@mikro-orm/core'
 import { FeatureToggle, FeatureToggleOverride } from '../data/entities'
-import { ToggleCreateInput, toggleCreateSchema, ToggleUpdateInput, toggleUpdateSchema } from '../data/validators'
+import { matchesToggleType, ToggleCreateInput, toggleCreateSchema, ToggleUpdateInput, toggleUpdateSchema } from '../data/validators'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -105,7 +107,7 @@ const createToggleCommand: CommandHandler<ToggleCreateInput, { toggleId: string 
     assertGlobalToggleSuperAdmin(ctx)
     const parsed = toggleCreateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const existing = await em.findOne(FeatureToggle, { identifier: parsed.identifier })
+    const existing = await findOneWithDecryption(em, FeatureToggle, { identifier: parsed.identifier })
     if (existing) {
       throw new CrudHttpError(400, { error: 'Feature toggle identifier already exists' })
     }
@@ -177,29 +179,7 @@ const createToggleCommand: CommandHandler<ToggleCreateInput, { toggleId: string 
     assertGlobalToggleSuperAdmin(ctx)
     const after = resolveRedoSnapshot<ToggleSnapshot>(logEntry)
     if (!after) throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for toggle create' })
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let toggle = await em.findOne(FeatureToggle, { id: after.id })
-    if (!toggle) {
-      toggle = em.create(FeatureToggle, {
-        id: after.id,
-        identifier: after.identifier,
-        name: after.name,
-        description: after.description,
-        category: after.category,
-        type: after.type,
-        defaultValue: after.defaultValue,
-      })
-      em.persist(toggle)
-    } else {
-      toggle.deletedAt = null
-      toggle.identifier = after.identifier
-      toggle.name = after.name
-      toggle.description = after.description
-      toggle.category = after.category
-      toggle.type = after.type
-      toggle.defaultValue = after.defaultValue
-    }
-    await em.flush()
+    const { toggle } = await restoreToggle(ctx, after)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,
@@ -212,6 +192,53 @@ const createToggleCommand: CommandHandler<ToggleCreateInput, { toggleId: string 
     await invalidateGlobalToggleCache(ctx, toggle.identifier)
     return { toggleId: toggle.id }
   },
+}
+
+async function validateToggleUpdate(em: EntityManager, toggle: FeatureToggle, parsed: ToggleUpdateInput) {
+  const type = parsed.type ?? toggle.type
+  if (!matchesToggleType(type, parsed.defaultValue ?? toggle.defaultValue)) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, { error: translate('feature_toggles.errors.invalidValue') })
+  }
+  if (type !== toggle.type && type !== 'json') {
+    const incompatible = await em.count(FeatureToggleOverride, {
+      toggle: toggle.id,
+      [raw('jsonb_typeof(value)')]: { $ne: type },
+    })
+    if (incompatible) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(400, { error: translate('feature_toggles.errors.incompatibleOverrides') })
+    }
+  }
+}
+
+async function restoreToggle(ctx: CommandRuntimeContext, snapshot: ToggleSnapshot, overrides: OverrideSnapshot[] = []) {
+  const manager = ctx.container.resolve('em') as EntityManager
+  const { toggle, previousIdentifier } = await manager.transactional(async (em) => {
+    const { id, identifier, name, description, category, type, defaultValue } = snapshot
+    const values = { identifier, name, description, category, type, defaultValue }
+    const existing = await findOneWithDecryption(em, FeatureToggle, { id }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    const previousIdentifier = existing?.identifier
+    if (!matchesToggleType(type, defaultValue) || (!existing && overrides.some((override) => !matchesToggleType(type, override.value)))) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(400, { error: translate('feature_toggles.errors.invalidValue') })
+    }
+    if (existing) {
+      await validateToggleUpdate(em, existing, snapshot)
+      Object.assign(existing, values, { deletedAt: null })
+      return { toggle: existing, previousIdentifier }
+    }
+    const toggle = em.create(FeatureToggle, { id, ...values })
+    em.persist(toggle)
+    for (const override of overrides) {
+      em.persist(em.create(FeatureToggleOverride, {
+        id: override.id, toggle, tenantId: override.tenantId, value: override.value,
+      }))
+    }
+    return { toggle, previousIdentifier }
+  })
+  if (previousIdentifier && previousIdentifier !== toggle.identifier) await invalidateGlobalToggleCache(ctx, previousIdentifier)
+  return { toggle }
 }
 
 const updateToggleCommand: CommandHandler<ToggleUpdateInput, { toggleId: string }> = {
@@ -231,29 +258,32 @@ const updateToggleCommand: CommandHandler<ToggleUpdateInput, { toggleId: string 
   async execute(rawInput, ctx) {
     assertGlobalToggleSuperAdmin(ctx)
     const parsed = toggleUpdateSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const toggle = await em.findOne(FeatureToggle, { id: parsed.id, deletedAt: null })
-    if (!toggle) throw new CrudHttpError(404, { error: 'Toggle not found' })
-    enforceCommandOptimisticLock({
-      resourceKind: FEATURE_TOGGLE_LOCK_RESOURCE_KIND,
-      resourceId: toggle.id,
-      current: toggle.updatedAt ?? null,
-      request: ctx.request ?? null,
-    })
-    const previousIdentifier = toggle.identifier
-    if (parsed.identifier && parsed.identifier !== toggle.identifier) {
-      const existing = await em.findOne(FeatureToggle, { identifier: parsed.identifier })
-      if (existing && existing.id !== toggle.id) {
-        throw new CrudHttpError(400, { error: 'Feature toggle identifier already exists' })
+    const manager = ctx.container.resolve('em') as EntityManager
+    const { toggle, previousIdentifier } = await manager.transactional(async (em) => {
+      const toggle = await findOneWithDecryption(em, FeatureToggle, { id: parsed.id, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+      if (!toggle) throw new CrudHttpError(404, { error: 'Toggle not found' })
+      enforceCommandOptimisticLock({
+        resourceKind: FEATURE_TOGGLE_LOCK_RESOURCE_KIND,
+        resourceId: toggle.id,
+        current: toggle.updatedAt ?? null,
+        request: ctx.request ?? null,
+      })
+      await validateToggleUpdate(em, toggle, parsed)
+      const previousIdentifier = toggle.identifier
+      if (parsed.identifier && parsed.identifier !== toggle.identifier) {
+        const existing = await findOneWithDecryption(em, FeatureToggle, { identifier: parsed.identifier })
+        if (existing && existing.id !== toggle.id) {
+          throw new CrudHttpError(400, { error: 'Feature toggle identifier already exists' })
+        }
       }
-    }
-    toggle.identifier = parsed.identifier ?? toggle.identifier
-    toggle.name = parsed.name ?? toggle.name
-    if (parsed.description !== undefined) toggle.description = parsed.description
-    if (parsed.category !== undefined) toggle.category = parsed.category
-    toggle.type = parsed.type ?? toggle.type
-    toggle.defaultValue = parsed.defaultValue ?? toggle.defaultValue
-    await em.flush()
+      toggle.identifier = parsed.identifier ?? toggle.identifier
+      toggle.name = parsed.name ?? toggle.name
+      if (parsed.description !== undefined) toggle.description = parsed.description
+      if (parsed.category !== undefined) toggle.category = parsed.category
+      toggle.type = parsed.type ?? toggle.type
+      toggle.defaultValue = parsed.defaultValue ?? toggle.defaultValue
+      return { toggle, previousIdentifier }
+    })
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,
@@ -312,31 +342,7 @@ const updateToggleCommand: CommandHandler<ToggleUpdateInput, { toggleId: string 
     const payload = extractUndoPayload<ToggleUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let toggle = await em.findOne(FeatureToggle, { id: before.id })
-    if (!toggle) {
-      toggle = em.create(FeatureToggle, {
-        id: before.id,
-        identifier: before.identifier,
-        name: before.name,
-        description: before.description,
-        category: before.category,
-        type: before.type,
-        defaultValue: before.defaultValue,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      })
-      em.persist(toggle)
-    } else {
-      toggle.identifier = before.identifier
-      toggle.name = before.name
-      toggle.description = before.description
-      toggle.category = before.category
-      toggle.type = before.type
-      toggle.defaultValue = before.defaultValue
-      toggle.deletedAt = null
-    }
-    await em.flush()
+    const { toggle } = await restoreToggle(ctx, before)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudUndoSideEffects({
       dataEngine,
@@ -378,10 +384,9 @@ const deleteToggleCommand: CommandHandler<{ body?: Record<string, unknown>; quer
       current: toggle.updatedAt ?? null,
       request: ctx.request ?? null,
     })
-    await invalidateGlobalToggleCache(ctx, toggle.identifier)
-
     toggle.deletedAt = new Date()
     await em.flush()
+    await invalidateGlobalToggleCache(ctx, toggle.identifier)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,
@@ -420,42 +425,8 @@ const deleteToggleCommand: CommandHandler<{ body?: Record<string, unknown>; quer
     const overrides = payload?.overrides || []
 
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let toggle = await em.findOne(FeatureToggle, { id: before.id })
-    if (!toggle) {
-      toggle = em.create(FeatureToggle, {
-        id: before.id,
-        identifier: before.identifier,
-        name: before.name,
-        description: before.description,
-        category: before.category,
-        type: before.type,
-        defaultValue: before.defaultValue,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      })
-      em.persist(toggle)
-
-      for (const ov of overrides) {
-        const override = em.create(FeatureToggleOverride, {
-          id: ov.id,
-          toggle: toggle,
-          tenantId: ov.tenantId,
-          value: ov.value ?? null,
-        })
-        em.persist(override)
-      }
-    } else {
-      toggle.identifier = before.identifier
-      toggle.name = before.name
-      toggle.description = before.description
-      toggle.category = before.category
-      toggle.type = before.type
-      toggle.defaultValue = before.defaultValue
-      toggle.deletedAt = null
-    }
+    const { toggle } = await restoreToggle(ctx, before, overrides)
     await invalidateGlobalToggleCache(ctx, toggle.identifier)
-    await em.flush()
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudUndoSideEffects({
       dataEngine,

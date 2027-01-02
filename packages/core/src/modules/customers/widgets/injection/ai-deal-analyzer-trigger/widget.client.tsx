@@ -8,7 +8,7 @@ import * as React from 'react'
 import { Handshake, PanelRightOpen, TrendingDown } from 'lucide-react'
 import { AiChat, type AiChatSuggestion, type AiChatContextItem } from '@open-mercato/ui/ai/AiChat'
 import { AiIcon } from '@open-mercato/ui/ai/AiIcon'
-import { useAiDock } from '@open-mercato/ui/ai/AiDock'
+import { useAiDock, type AiDockedAssistant } from '@open-mercato/ui/ai/AiDock'
 import { useAiChatSessions } from '@open-mercato/ui/ai/AiChatSessions'
 import { ChatPaneTabs } from '@open-mercato/ui/ai/ChatPaneTabs'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -24,9 +24,12 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 
 export const DEAL_ANALYZER_AGENT_ID = 'customers.deal_analyzer'
+const dockViewport = '(min-width: 64rem)'
 
 export interface DealAnalyzerPageContext {
   view: 'customers.deals.list'
+  entityType?: 'customers.deal'
+  transientSelection?: true
   recordType: null
   recordId: string | null
   extra: {
@@ -67,6 +70,8 @@ export function buildDealAnalyzerPageContext(context: HostInjectionContext | und
   const recordId = selectedIds.length > 0 ? selectedIds.join(',') : null
   return {
     view: 'customers.deals.list',
+    entityType: 'customers.deal',
+    transientSelection: true,
     recordType: null,
     recordId,
     extra: {
@@ -76,7 +81,7 @@ export function buildDealAnalyzerPageContext(context: HostInjectionContext | und
   }
 }
 
-function useDealAnalyzerSuggestions(
+export function useDealAnalyzerSuggestions(
   hasSelection: boolean,
   selectedCount: number,
 ): AiChatSuggestion[] {
@@ -89,7 +94,13 @@ function useDealAnalyzerSuggestions(
             'customers.deal_analyzer.suggestions.analyzeSelected',
             'Analyze selected deals',
           ),
-          prompt: `Analyze my ${selectedCount} selected deals and surface any that are stalled`,
+          prompt: selectedCount === 1
+            ? t('customers.deal_analyzer.suggestions.analyzeSingleSelectedPrompt', 'Analyze only the selected deal. Check whether it has stalled and report its value and currency.')
+            : t(
+                'customers.deal_analyzer.suggestions.analyzeSelectedPrompt',
+                'Analyze only the selected deals ({count}). Show which have stalled and group their values by currency.',
+                { count: selectedCount },
+              ),
           icon: <TrendingDown className="size-4" />,
         },
         {
@@ -97,7 +108,13 @@ function useDealAnalyzerSuggestions(
             'customers.deal_analyzer.suggestions.proposeStageMove',
             'Propose stage moves for selected deals',
           ),
-          prompt: `Analyze my ${selectedCount} selected deals and propose stage moves for stalled high-value ones`,
+          prompt: selectedCount === 1
+            ? t('customers.deal_analyzer.suggestions.proposeSingleStageMovePrompt', 'Analyze the selected deal. Ask me to choose a target stage before proposing a move for approval.')
+            : t(
+                'customers.deal_analyzer.suggestions.proposeStageMovePrompt',
+                'Analyze my {count} selected deals by currency. Ask me to choose a stalled deal and a target stage before proposing a move for approval.',
+                { count: selectedCount },
+              ),
           icon: <Handshake className="size-4" />,
         },
       ]
@@ -108,7 +125,10 @@ function useDealAnalyzerSuggestions(
           'customers.deal_analyzer.suggestions.analyzeStalledDeals',
           'Analyze stalled deals',
         ),
-        prompt: 'Analyze stalled deals from the last 30 days and propose a stage move for the highest value one',
+        prompt: t(
+          'customers.deal_analyzer.suggestions.analyzeStalledDealsPrompt',
+          'Analyze deals with no completed contact in the last 30 days and summarize the risks by currency.',
+        ),
         icon: <TrendingDown className="size-4" />,
       },
       {
@@ -116,7 +136,10 @@ function useDealAnalyzerSuggestions(
           'customers.deal_analyzer.suggestions.showAtRiskPipeline',
           'Show at-risk pipeline',
         ),
-        prompt: 'Show me deals with no activity in the last 14 days worth more than $5,000',
+        prompt: t(
+          'customers.deal_analyzer.suggestions.showAtRiskPipelinePrompt',
+          'Show open deals worth more than 5,000 USD with no completed contact in the last 14 days. Include only deals denominated in USD.',
+        ),
         icon: <Handshake className="size-4" />,
       },
       {
@@ -124,7 +147,10 @@ function useDealAnalyzerSuggestions(
           'customers.deal_analyzer.suggestions.overviewByStage',
           'Deal health overview',
         ),
-        prompt: 'Give me a health overview of all open deals ranked by activity recency',
+        prompt: t(
+          'customers.deal_analyzer.suggestions.overviewByStagePrompt',
+          'Rank open deals by the date of the last completed contact. Flag any deals with no contact history.',
+        ),
         icon: <AiIcon className="size-4" />,
       },
     ]
@@ -138,17 +164,15 @@ function useDealAnalyzerContextItems(pageContext: DealAnalyzerPageContext): AiCh
     const { selectedCount, totalMatching } = pageContext.extra
     if (selectedCount > 0) {
       items.push({
-        label: t(
-          'customers.deal_analyzer.context.selectedDeals',
-          '{count} deals selected',
-        ).replace('{count}', String(selectedCount)),
+        label: selectedCount === 1
+          ? t('customers.deal_analyzer.context.selectedDeal', '1 deal selected')
+          : t('customers.deal_analyzer.context.selectedDeals', '{count} deals selected', { count: selectedCount }),
       })
     } else if (totalMatching > 0) {
       items.push({
-        label: t(
-          'customers.deal_analyzer.context.dealsInView',
-          '{count} deals in view',
-        ).replace('{count}', String(totalMatching)),
+        label: totalMatching === 1
+          ? t('customers.deal_analyzer.context.dealInView', '1 deal in view')
+          : t('customers.deal_analyzer.context.dealsInView', '{count} deals in view', { count: totalMatching }),
       })
     }
     return items
@@ -162,6 +186,7 @@ interface DealAnalyzerTriggerProps {
 export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTriggerProps) {
   const t = useT()
   const dock = useAiDock()
+  const triggerRef = React.useRef<HTMLButtonElement>(null)
   const [open, setOpen] = React.useState(false)
   const pageContext = React.useMemo(() => buildDealAnalyzerPageContext(context), [context])
 
@@ -169,41 +194,52 @@ export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTrigg
   const hasSelection = selectedCount > 0
   const suggestions = useDealAnalyzerSuggestions(hasSelection, selectedCount)
   const contextItems = useDealAnalyzerContextItems(pageContext)
+  const description = selectedCount === 1
+    ? t('customers.deal_analyzer.sheet.descriptionWithSingleSelection', 'Analyzing 1 selected deal for pipeline health and stage move proposals.')
+    : hasSelection
+      ? t('customers.deal_analyzer.sheet.descriptionWithSelection', 'Analyzing {count} selected deals for pipeline health and stage move proposals.', { count: selectedCount })
+      : t('customers.deal_analyzer.sheet.description', 'Multi-step deal health analyzer. Surfaces stalled deals and proposes stage transitions for approval.')
+  const welcomeDescription = selectedCount === 1
+    ? t('customers.deal_analyzer.sheet.welcomeDescriptionSingle', 'Ready to analyze the selected deal.')
+    : hasSelection
+      ? t('customers.deal_analyzer.sheet.welcomeDescriptionSelection', 'Ready to analyze your {count} selected deals:', { count: selectedCount })
+      : t('customers.deal_analyzer.sheet.welcomeDescriptionAll', 'Analyze deal pipeline health and propose stage moves:')
+
+  const assistant = React.useMemo<AiDockedAssistant>(() => ({
+    agent: DEAL_ANALYZER_AGENT_ID,
+    label: t('customers.deal_analyzer.sheet.title', 'Deal Analyzer'),
+    description: t('customers.deal_analyzer.dock.subtitle', 'Deals'),
+    pageContext: pageContext as unknown as Record<string, unknown>,
+    placeholder: t(
+      'customers.deal_analyzer.sheet.composerPlaceholder',
+      'Analyze stalled deals, propose stage moves...',
+    ),
+    suggestions,
+    contextItems,
+    welcomeTitle: t('customers.deal_analyzer.sheet.welcomeTitle', 'Deal Analyzer'),
+    welcomeDescription,
+  }), [contextItems, pageContext, suggestions, t, welcomeDescription])
+
+  const docked = dock.state.assistant?.agent === DEAL_ANALYZER_AGENT_ID
+
+  React.useLayoutEffect(() => {
+    if (!docked || dock.state.collapsed) return
+    if (JSON.stringify(dock.state.assistant?.pageContext) === JSON.stringify(pageContext)) return
+    dock.dock(assistant)
+  }, [assistant, dock, docked, pageContext])
+
+  const handleDock = React.useCallback(() => {
+    dock.dock(assistant)
+    setOpen(false)
+  }, [assistant, dock])
 
   const handleTriggerClick = React.useCallback(() => {
-    if (dock.state.assistant?.agent === DEAL_ANALYZER_AGENT_ID) {
-      dock.dock(dock.state.assistant)
-      setOpen(false)
+    if (docked && window.matchMedia?.(dockViewport).matches) {
+      handleDock()
       return
     }
     setOpen(true)
-  }, [dock])
-
-  const handleDock = React.useCallback(() => {
-    dock.dock({
-      agent: DEAL_ANALYZER_AGENT_ID,
-      label: t('customers.deal_analyzer.sheet.title', 'Deal Analyzer'),
-      description: t('customers.deal_analyzer.dock.subtitle', 'Deals'),
-      pageContext: pageContext as unknown as Record<string, unknown>,
-      placeholder: t(
-        'customers.deal_analyzer.sheet.composerPlaceholder',
-        'Analyze stalled deals, propose stage moves...',
-      ),
-      suggestions,
-      contextItems,
-      welcomeTitle: t('customers.deal_analyzer.sheet.welcomeTitle', 'Deal Analyzer'),
-      welcomeDescription: hasSelection
-        ? t(
-            'customers.deal_analyzer.sheet.welcomeDescriptionSelection',
-            'Ready to analyze your {count} selected deals:',
-          ).replace('{count}', String(selectedCount))
-        : t(
-            'customers.deal_analyzer.sheet.welcomeDescriptionAll',
-            'Analyze deal pipeline health and propose stage moves:',
-          ),
-    })
-    setOpen(false)
-  }, [contextItems, dock, hasSelection, pageContext, selectedCount, suggestions, t])
+  }, [docked, handleDock])
 
   const triggerLabel = t(
     'customers.deal_analyzer.trigger.ariaLabel',
@@ -214,6 +250,7 @@ export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTrigg
   return (
     <>
       <Button
+        ref={triggerRef}
         type="button"
         variant="outline"
         onClick={handleTriggerClick}
@@ -242,6 +279,11 @@ export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTrigg
             'flex flex-col gap-3 p-4',
           )}
           data-ai-deal-analyzer-sheet=""
+          onCloseAutoFocus={(event) => {
+            if (!triggerRef.current) return
+            event.preventDefault()
+            triggerRef.current.focus()
+          }}
         >
           <DialogHeader>
             <div className="flex items-center gap-3 pr-8">
@@ -266,31 +308,19 @@ export default function DealAnalyzerTriggerWidget({ context }: DealAnalyzerTrigg
                   data-ai-deal-analyzer-selection-pill=""
                   data-ai-deal-analyzer-selected-count={selectedCount}
                 >
-                  {t(
-                    'customers.deal_analyzer.sheet.selectionPill',
-                    'Acting on {count} deals',
-                  ).replace('{count}', String(selectedCount))}
+                  {selectedCount === 1
+                    ? t('customers.deal_analyzer.sheet.singleSelectionPill', 'Acting on 1 deal')
+                    : t('customers.deal_analyzer.sheet.selectionPill', 'Acting on {count} deals', { count: selectedCount })}
                 </span>
               ) : null}
             </div>
-            <DialogDescription>
-              {hasSelection
-                ? t(
-                    'customers.deal_analyzer.sheet.descriptionWithSelection',
-                    'Analyzing {count} selected deals for pipeline health and stage move proposals.',
-                  ).replace('{count}', String(selectedCount))
-                : t(
-                    'customers.deal_analyzer.sheet.description',
-                    'Multi-step deal health analyzer. Surfaces stalled deals and proposes stage transitions for approval.',
-                  )}
-            </DialogDescription>
+            <DialogDescription>{description}</DialogDescription>
           </DialogHeader>
           <DealAnalyzerChatBody
             pageContext={pageContext}
             suggestions={suggestions}
             contextItems={contextItems}
-            hasSelection={hasSelection}
-            selectedCount={selectedCount}
+            welcomeDescription={welcomeDescription}
           />
         </DialogContent>
       </Dialog>
@@ -302,16 +332,14 @@ interface DealAnalyzerChatBodyProps {
   pageContext: DealAnalyzerPageContext
   suggestions: AiChatSuggestion[]
   contextItems: AiChatContextItem[]
-  hasSelection: boolean
-  selectedCount: number
+  welcomeDescription: string
 }
 
 function DealAnalyzerChatBody({
   pageContext,
   suggestions,
   contextItems,
-  hasSelection,
-  selectedCount,
+  welcomeDescription,
 }: DealAnalyzerChatBodyProps) {
   const t = useT()
   const sessions = useAiChatSessions()
@@ -339,17 +367,7 @@ function DealAnalyzerChatBody({
             suggestions={suggestions}
             contextItems={contextItems}
             welcomeTitle={t('customers.deal_analyzer.sheet.welcomeTitle', 'Deal Analyzer')}
-            welcomeDescription={
-              hasSelection
-                ? t(
-                    'customers.deal_analyzer.sheet.welcomeDescriptionSelection',
-                    'Ready to analyze your {count} selected deals:',
-                  ).replace('{count}', String(selectedCount))
-                : t(
-                    'customers.deal_analyzer.sheet.welcomeDescriptionAll',
-                    'Analyze deal pipeline health and propose stage moves:',
-                  )
-            }
+            welcomeDescription={welcomeDescription}
           />
         ) : null}
       </div>

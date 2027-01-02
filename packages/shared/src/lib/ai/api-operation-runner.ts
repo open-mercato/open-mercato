@@ -35,11 +35,19 @@ import { runRequestScopeAfterInterceptors } from '../crud/request-after-intercep
 import { runWithDatabaseExecutionContext } from '../db/runtime'
 import { resolveApiInterceptorRoutePath } from '../modules/api-route-identity'
 import { reportTelemetryError } from '../telemetry/runtime'
+import { bindVerifiedReadUser } from './session-user'
 import type { AiToolDefinition, McpToolContext } from './tool-types'
 
 export type AiApiHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 const MUTATION_METHODS: ReadonlySet<AiApiHttpMethod> = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+const approvedAiMutation = Symbol.for('open-mercato.ai.approvedMutation')
+
+/** In-process only. Routes can require guard rewrites to match the reviewed input. */
+export function isApprovedAiMutation(request: Request): boolean {
+  return (request as Request & { [approvedAiMutation]?: boolean })[approvedAiMutation] === true
+}
 
 const SYNTHETIC_ORIGIN = 'http://internal.local'
 
@@ -195,6 +203,7 @@ function buildAuthEnvelope(ctx: AiToolExecutionContext, principalApiKeyId?: stri
       ? { isApiKey: true, keyId: apiKeyId, ...(apiKeyUserId ? { userId: apiKeyUserId } : {}) }
       : { userId: userId as string }),
   }
+  if (principalApiKeyId && apiKeyUserId) bindVerifiedReadUser(auth, ctx)
   return { auth, status: 'authenticated' }
 }
 
@@ -400,6 +409,9 @@ export function createAiApiOperationRunner(
       const methodMetadata = extractMethodMetadata(mod.metadata, method)
       const routeFeatures = methodMetadata?.requireFeatures ?? []
       const isMutation = MUTATION_METHODS.has(method)
+      if (isMutation && ctx.approvedPendingActionId) {
+        Object.defineProperty(syntheticRequest, approvedAiMutation, { value: true })
+      }
 
       if (isMutation && routeFeatures.length === 0 && !request.allowFeaturelessMutation) {
         return failure(

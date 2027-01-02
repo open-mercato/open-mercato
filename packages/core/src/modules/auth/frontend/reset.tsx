@@ -47,6 +47,8 @@ export default function ResetPage() {
         return
       }
       setSent(true)
+    } catch {
+      setError(t('auth.reset.errors.transport'))
     } finally {
       setSubmitting(false)
     }
@@ -71,7 +73,7 @@ export default function ResetPage() {
             </div>
           ) : (
             <form className="grid gap-3" method="post" onSubmit={onSubmit} noValidate data-auth-ready={clientReady ? '1' : '0'}>
-              {error && <div className="text-sm text-status-error-text">{error}</div>}
+              {error && <div role="alert" className="text-sm text-status-error-text">{error}</div>}
               <div className="grid gap-1">
                 <Label htmlFor="email">{t('auth.email')}</Label>
                 <EmailInput id="email" name="email" required aria-invalid={!!fieldError} aria-describedby={fieldError ? 'email-error' : undefined} />

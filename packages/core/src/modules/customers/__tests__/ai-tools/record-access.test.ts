@@ -1,4 +1,8 @@
 const findWithDecryptionMock = jest.fn()
+const runCustomerApiMock = jest.fn()
+jest.mock('../../ai-tools/api-operation', () => ({
+  runCustomerApi: (...args: unknown[]) => runCustomerApiMock(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
@@ -10,7 +14,6 @@ import './scope-fixture'
 import addressesTagsAiTools from '../../ai-tools/addresses-tags-pack'
 import activitiesTasksAiTools from '../../ai-tools/activities-tasks-pack'
 import dealAnalyzerAiTools from '../../ai-tools/deal-analyzer-pack'
-import { CustomerDeal } from '../../data/entities'
 import { makeCtx } from './shared'
 import type { CustomersAiToolDefinition } from '../../ai-tools/types'
 
@@ -31,6 +34,7 @@ function makeGovernedCtx(config: RecordAccessFixtureConfig) {
   const em = { find: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) }
   ctx.container.resolve.mockImplementation((name: string) => {
     if (name === 'em') return em
+    if (name === 'moduleConfigService') return undefined
     if (name === 'accessScopeQueryHook') return fixture.queryHook
     if (name === 'accessScopeFieldHook') return fixture.fieldHook
     throw new Error(`unexpected resolve: ${name}`)
@@ -40,23 +44,23 @@ function makeGovernedCtx(config: RecordAccessFixtureConfig) {
 
 describe('customers AI tools — record access', () => {
   beforeEach(() => {
+    runCustomerApiMock.mockReset()
     findWithDecryptionMock.mockReset()
     findWithDecryptionMock.mockResolvedValue([])
   })
 
   it('customers.analyze_deals drops deals the provider denies', async () => {
     const { ctx, fixture } = makeGovernedCtx({ decisions: { [DEAL_ENTITY]: { kind: 'deny', reason: 'not-shared' } } })
-    findWithDecryptionMock.mockResolvedValueOnce([
+    runCustomerApiMock.mockResolvedValueOnce({ items: [
       { id: DEAL_ID, title: 'Hidden', status: 'open', valueAmount: '10', valueCurrency: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' },
-    ])
+    ] })
     const tool = findTool(dealAnalyzerAiTools, 'customers.analyze_deals')
 
     const result = (await tool.handler({ daysOfActivityWindow: 30 }, ctx as never)) as { deals: unknown[]; totalAnalyzed: number }
 
     expect(result.deals).toEqual([])
     expect(result.totalAnalyzed).toBe(0)
-    expect(findWithDecryptionMock).toHaveBeenCalledTimes(1)
-    expect(findWithDecryptionMock.mock.calls[0][1]).toBe(CustomerDeal)
+    expect(runCustomerApiMock).toHaveBeenCalledTimes(1)
     expect(fixture.decideCalls[0]?.subject).toMatchObject({
       kind: 'principal',
       userId: 'user-1',
@@ -101,13 +105,23 @@ describe('customers AI tools — record access', () => {
     expect(result.items).toEqual([])
   })
 
+  it.each(['hidden', 'masked'] as const)('customers.analyze_deals omits a %s primary contact name', async (level) => {
+    const { ctx } = makeGovernedCtx({ fieldLevels: { [CUSTOMER_ENTITY]: { displayName: level } } })
+    runCustomerApiMock.mockResolvedValueOnce({ items: [{
+      id: DEAL_ID, status: 'open', tenantId: 'tenant-1', organizationId: 'org-1', last_contacted_at: null,
+      people: [{ id: ENTITY_ID, label: 'Private contact', isPrimary: true }],
+    }] })
+    const tool = findTool(dealAnalyzerAiTools, 'customers.analyze_deals')
+    await expect(tool.handler({}, ctx as never)).resolves.toMatchObject({ deals: [{ id: DEAL_ID, primaryContact: null }] })
+  })
+
   it('customers.analyze_deals projects valueAmount before ranking so masked values cannot order results', async () => {
     const { ctx, fixture } = makeGovernedCtx({ fieldLevels: { [DEAL_ENTITY]: { valueAmount: 'masked' } } })
     const deals = [
       { id: 'deal-small', title: 'Small', status: 'open', valueAmount: '10', valueCurrency: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' },
       { id: 'deal-large', title: 'Large', status: 'open', valueAmount: '1000', valueCurrency: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' },
     ]
-    findWithDecryptionMock.mockResolvedValueOnce(deals).mockResolvedValueOnce([])
+    runCustomerApiMock.mockResolvedValueOnce({ items: deals.map((row) => ({ ...row, last_contacted_at: null })) })
     const tool = findTool(dealAnalyzerAiTools, 'customers.analyze_deals')
 
     const result = (await tool.handler({ daysOfActivityWindow: 30 }, ctx as never)) as { deals: Array<{ id: string; value: number | null }> }
@@ -119,12 +133,10 @@ describe('customers AI tools — record access', () => {
 
   it('customers.analyze_deals ranks by value when the field is readable', async () => {
     const { ctx } = makeGovernedCtx({ fieldLevels: { [DEAL_ENTITY]: { title: 'editable' } } })
-    findWithDecryptionMock
-      .mockResolvedValueOnce([
-        { id: 'deal-small', title: 'Small', status: 'open', valueAmount: '10', valueCurrency: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' },
-        { id: 'deal-large', title: 'Large', status: 'open', valueAmount: '1000', valueCurrency: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' },
-      ])
-      .mockResolvedValueOnce([])
+    runCustomerApiMock.mockResolvedValueOnce({ items: [
+        { id: 'deal-small', last_contacted_at: null, title: 'Small', status: 'open', valueAmount: '10', valueCurrency: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' },
+        { id: 'deal-large', last_contacted_at: null, title: 'Large', status: 'open', valueAmount: '1000', valueCurrency: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' },
+    ] })
     const tool = findTool(dealAnalyzerAiTools, 'customers.analyze_deals')
 
     const result = (await tool.handler({ daysOfActivityWindow: 30 }, ctx as never)) as { deals: Array<{ id: string; value: number | null }> }

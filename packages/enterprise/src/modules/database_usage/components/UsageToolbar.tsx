@@ -45,7 +45,7 @@ export function UsageToolbar({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <div
             role="group"
             aria-label={t('database_usage.controls.metricGroup', 'Ranking metric')}
@@ -75,7 +75,7 @@ export function UsageToolbar({
             aria-label={t('database_usage.controls.moduleFilter', 'Filter by module')}
             value={moduleFilter}
             onChange={(event) => onModuleChange(event.target.value)}
-            className="h-9 rounded-md border border-input bg-background px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="h-9 min-w-0 max-w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <option value="">{t('database_usage.controls.allModules', 'All enabled modules')}</option>
             {modules.map((mod) => (

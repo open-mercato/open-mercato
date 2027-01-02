@@ -89,6 +89,15 @@ const excludedPolicies: Array<[string, SearchModuleConfig[]]> = [
 ]
 
 describe.each(excludedPolicies)('%s', (_name, moduleConfigs) => {
+  it('clears the tenant index if no entity remains eligible for fulltext', async () => {
+    const state = fixture(moduleConfigs)
+    const result = await state.indexer.reindexAllToFulltext({ tenantId, recreateIndex: true })
+    expect(result).toMatchObject({ success: true, entitiesProcessed: 0, recordsIndexed: 0 })
+    expect(state.query).not.toHaveBeenCalled()
+    expect(state.fulltext.recreateIndex).toHaveBeenCalledTimes(1)
+    expect(state.fulltext.recreateIndex).toHaveBeenCalledWith(tenantId)
+  })
+
   it.each([true, false])('blocks fulltext reindex before reading or queueing data (queue=%s)', async (useQueue) => {
     const state = fixture(moduleConfigs)
     const result = await state.indexer.reindexEntityToFulltext({ entityId, tenantId, organizationId, useQueue })

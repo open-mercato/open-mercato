@@ -1,7 +1,6 @@
 /** @jest-environment node */
 const sendEmailMock = jest.fn().mockResolvedValue(undefined)
 const findByIdMock = jest.fn()
-const markReadyEmailSentMock = jest.fn().mockResolvedValue(undefined)
 const workspaceReadyEmailMock = jest.fn().mockReturnValue(null)
 
 jest.mock('../tenant-continuation', () => ({
@@ -27,7 +26,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service', () => ({
   OnboardingService: jest.fn().mockImplementation(() => ({
     findById: (...args: unknown[]) => findByIdMock(...args),
-    markReadyEmailSent: (...args: unknown[]) => markReadyEmailSentMock(...args),
+    deliverReadyEmailOnce: async (request: OnboardingRequest, deliver: (request: OnboardingRequest) => Promise<void>) => {
+      await deliver(request)
+      return true
+    },
   })),
 }))
 

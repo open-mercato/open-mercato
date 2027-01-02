@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { register as registerDirectory } from '@open-mercato/core/modules/directory/di'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { resolveSessionReadUserId } from '@open-mercato/shared/lib/ai/session-user'
 import { createAiApiOperationRunner, normalizePath, type AiToolExecutionContext } from '../ai-api-operation-runner'
 import type { ApiRouteManifestEntry } from '@open-mercato/shared/modules/registry'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
@@ -457,7 +458,7 @@ describe('createAiApiOperationRunner', () => {
         body: {},
         query: {},
         headers: {},
-      }
+      } as const
       const context = {
         userId: 'user-1',
         tenantId: 'tenant-1',
@@ -670,6 +671,7 @@ describe('feature scope for in-process reads', () => {
       principalApiKeyId: 'plain-key',
     })
     await expect(plainKey.runner.run(read)).resolves.toMatchObject({ success: true })
+    expect(resolveSessionReadUserId(plainKey.getCapturedAuth()!)).toBeNull()
     expect(plainKey.getCapturedAuth()).toEqual({
       sub: 'api_key:plain-key',
       tenantId: 'tenant-1',
@@ -686,6 +688,9 @@ describe('feature scope for in-process reads', () => {
       apiKeyUserId: 'verified-session-user',
     })
     await expect(sessionKey.runner.run(read)).resolves.toMatchObject({ success: true })
+    expect(resolveSessionReadUserId(sessionKey.getCapturedAuth()!)).toBe('verified-session-user')
+    // The marker is in-process only and cannot be reproduced by copying metadata.
+    expect(resolveSessionReadUserId({ ...sessionKey.getCapturedAuth()! })).toBeNull()
     expect(sessionKey.getCapturedAuth()).toEqual({
       sub: 'api_key:session-key',
       tenantId: 'tenant-1',

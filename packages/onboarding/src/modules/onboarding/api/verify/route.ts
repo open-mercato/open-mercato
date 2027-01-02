@@ -68,8 +68,17 @@ function jsonNoStore(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: NO_STORE_HEADERS })
 }
 
-function buildPreparingPath(tenantId: string | null): string {
-  return tenantId ? `/onboarding/preparing?tenant=${encodeURIComponent(tenantId)}` : '/onboarding/preparing'
+function preparingResponse(tenantId: string | null, requestId: string, translate: ReturnType<typeof createFallbackTranslator>, inspecting = false) {
+  if (!tenantId) {
+    return jsonNoStore({ ok: false, code: 'processing', error: translate('onboarding.verifyStatus.error') }, 503)
+  }
+  const response = jsonNoStore({
+    ok: true,
+    ...(inspecting ? { status: 'processing' } : {}),
+    tenantId,
+    redirectUrl: `/onboarding/preparing?tenant=${encodeURIComponent(tenantId)}`,
+  })
+  return applyPreparingCookies(response, tenantId, requestId)
 }
 
 function buildLoginPath(tenantId: string): string {
@@ -130,13 +139,7 @@ async function handleGet(req: Request) {
       }, 400)
     }
     if (resolution.kind === 'preparing') {
-      const response = jsonNoStore({
-        ok: true,
-        status: 'processing',
-        tenantId: resolution.tenantId,
-        redirectUrl: buildPreparingPath(resolution.tenantId),
-      })
-      return applyPreparingCookies(response, resolution.tenantId, resolution.requestId)
+      return preparingResponse(resolution.tenantId, resolution.requestId, translate, true)
     }
     if (resolution.kind === 'login') {
       const response = jsonNoStore({
@@ -313,12 +316,7 @@ async function handlePost(req: Request) {
       }, 400)
     }
     if (resolution.kind === 'preparing') {
-      const response = jsonNoStore({
-        ok: true,
-        tenantId: resolution.tenantId,
-        redirectUrl: buildPreparingPath(resolution.tenantId),
-      })
-      return applyPreparingCookies(response, resolution.tenantId, resolution.requestId)
+      return preparingResponse(resolution.tenantId, resolution.requestId, translate)
     }
     if (resolution.kind === 'login') {
       const response = jsonNoStore({
@@ -389,14 +387,8 @@ async function handlePost(req: Request) {
         })
         return applyLoginCookies(response, outcome.tenantId)
       }
-      case 'preparing': {
-        const response = jsonNoStore({
-          ok: true,
-          tenantId: outcome.tenantId,
-          redirectUrl: buildPreparingPath(outcome.tenantId),
-        })
-        return applyPreparingCookies(response, outcome.tenantId, outcome.requestId)
-      }
+      case 'preparing':
+        return preparingResponse(outcome.tenantId, outcome.requestId, translate)
     }
   } catch (error) {
     logger.error('Onboarding verification failed', { err: error })
@@ -464,7 +456,7 @@ const verifyGetDoc: OpenApiMethodDoc = {
     { status: 404, description: 'Self-service onboarding disabled.', schema: verifyErrorSchema },
     { status: 429, description: 'Too many verification lookup attempts from this IP.', schema: rateLimitErrorSchema },
     { status: 500, description: 'Verification origin configuration missing.', schema: verifyErrorSchema },
-    { status: 503, description: 'Jurisdiction screening policy is misconfigured or unavailable.', schema: verifyErrorSchema },
+    { status: 503, description: 'Jurisdiction screening is unavailable or the workspace is still being created.', schema: verifyErrorSchema },
   ],
 }
 
@@ -488,7 +480,7 @@ const verifyPostDoc: OpenApiMethodDoc = {
     { status: 413, description: 'Request body exceeds 1 MiB.', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 429, description: 'Too many verification attempts from this IP.', schema: rateLimitErrorSchema },
     { status: 500, description: 'Provisioning failed.', schema: verifyErrorSchema },
-    { status: 503, description: 'Jurisdiction screening policy is misconfigured or unavailable.', schema: verifyErrorSchema },
+    { status: 503, description: 'Jurisdiction screening is unavailable or the workspace is still being created.', schema: verifyErrorSchema },
   ],
 }
 

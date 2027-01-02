@@ -46,7 +46,8 @@ export default function DatabaseUsageClient() {
   const [searchInput, setSearchInput] = React.useState('')
   const [debouncedQuery, setDebouncedQuery] = React.useState('')
   const [page, setPage] = React.useState(1)
-  const [overview, setOverview] = React.useState<DatabaseUsageOverviewDto | null>(null)
+  const [snapshot, setSnapshot] = React.useState<DatabaseUsageOverviewDto | null>(null)
+  const overview = snapshot?.metric === metric ? snapshot : null
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [overviewRevision, setOverviewRevision] = React.useState(0)
@@ -81,9 +82,9 @@ export default function DatabaseUsageClient() {
           `/api/database_usage/overview?${params.toString()}`,
         )
         if (seq !== requestSeqRef.current) return
-        if (!res.ok || !res.result) {
+        if (!res.ok || !res.result || res.result.metric !== metric) {
           if (res.status === 401 || res.status === 403) {
-            setOverview(null)
+            setSnapshot(null)
             setSelectedEntityId(null)
             setError(t('database_usage.errors.forbidden', 'Installation superadmin privileges are required to view database usage.'))
           } else {
@@ -91,7 +92,7 @@ export default function DatabaseUsageClient() {
           }
           return
         }
-        setOverview(res.result)
+        setSnapshot(res.result)
       } catch {
         if (seq !== requestSeqRef.current) return
         setError(t('database_usage.errors.unavailable', 'Database usage snapshot is currently unavailable. Try refreshing shortly.'))
@@ -158,7 +159,7 @@ export default function DatabaseUsageClient() {
             },
           )
           if (res.status === 401 || res.status === 403) {
-            setOverview(null)
+            setSnapshot(null)
             setSelectedEntityId(null)
             setError(t('database_usage.errors.forbidden', 'Installation superadmin privileges are required to view database usage.'))
             return
@@ -210,7 +211,7 @@ export default function DatabaseUsageClient() {
   return (
     <div className="flex flex-col gap-5">
       <div className="sr-only" role="status" aria-live="polite">
-        {liveAnnouncement}
+        {overview ? liveAnnouncement : null}
       </div>
 
       <UsagePageHeader

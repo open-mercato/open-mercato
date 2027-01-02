@@ -156,7 +156,7 @@ export function attachCorrelationMeta<T extends object>(
 export function mapToolResultToAuditOutcome(
   result: ToolExecutionResult & { pendingApproval?: unknown },
 ): McpAuditOutcome {
-  if (result.pendingApproval) return 'pending_approval'
+  if (result.pendingApproval) return result.pendingApproval.recovered ? 'ok' : 'pending_approval'
   if (result.success) return 'ok'
   const errorCode: string | undefined = result.errorCode
   if (!errorCode) return 'error'

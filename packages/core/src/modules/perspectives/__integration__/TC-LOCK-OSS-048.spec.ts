@@ -213,6 +213,18 @@ test.describe('TC-LOCK-OSS-048: perspectives delete and role-default optimistic 
           .map((item) => [item.id!, item.updatedAt!]),
       );
       expect(Object.keys(clearVersions).length, 'role clear should send every row version').toBeGreaterThanOrEqual(2);
+      const incompleteClear = await request.fetch(
+        `/api/perspectives/${encodeURIComponent(tableId)}/roles/${encodeURIComponent(roleId)}`,
+        {
+          method: 'DELETE',
+          headers: authHeaders(token),
+          data: { roleExpectedUpdatedAtByPerspectiveId: { [defaultRolePerspective!.id!]: defaultT1 } },
+        },
+      );
+      await expectConflict(incompleteClear);
+      const preserved = await loadPerspectiveState(request, token, tableId);
+      expect((preserved.manageableRolePerspectives ?? []).filter((item) => item.roleId === roleId).map((item) => item.id).sort())
+        .toEqual(Object.keys(clearVersions).sort());
       const currentRoleClear = await request.fetch(
         `/api/perspectives/${encodeURIComponent(tableId)}/roles/${encodeURIComponent(roleId)}`,
         {

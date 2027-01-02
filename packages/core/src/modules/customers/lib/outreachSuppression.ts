@@ -1,17 +1,22 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { CHANNEL_EMAIL_READER, type ChannelEmailReader } from '@open-mercato/core/helpers/email/deliveryReaders'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   defaultOutboundDenialMessage,
   type OutboundPolicyDecision,
   type OutboundPolicyDecisionRef,
   type OutboundPolicyDefinition,
   type OutboundPolicyEvaluateInput,
+  type OutboundPolicyObjectRef,
   type OutboundPolicyRecipientDecision,
 } from '@open-mercato/shared/lib/communication/outbound-policy-contract'
-import { CustomerEntity, CustomerPersonProfile } from '../data/entities'
+import { CustomerDealPersonLink, CustomerEntity, CustomerInteraction, CustomerPersonProfile } from '../data/entities'
+import { listGrantsForViewerOnPerson, listSharedChannelIds } from './conversationShares'
 import { normalizedPlaintextFilter } from './findBlindIndexMatches'
 import { normalizeAddresses } from './findPeopleByAddresses'
+import { buildEmailVisibilityMikroFilter } from './visibilityFilter'
 
 export const CRM_OUTREACH_POLICY_ID = 'customers.crm_outreach'
 
@@ -26,6 +31,56 @@ type SuppressionHit = {
 
 function isValidUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value.trim())
+}
+
+export function outreachDealId(objects: readonly OutboundPolicyObjectRef[] | undefined): string | null | undefined {
+  const deals = objects?.filter((item) => item?.entityModule === 'customers' && item.entityType === 'deal')
+  if (!deals?.length) return undefined
+  return deals.length === 1 && isValidUuid(deals[0].entityId) ? deals[0].entityId : null
+}
+
+export async function findOpenOutreachParticipant(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  dealId: string,
+  personId: string,
+) {
+  return findOneWithDecryption(em, CustomerDealPersonLink, {
+    deal: { ...scope, id: dealId, deletedAt: null, status: { $in: ['open', 'in_progress'] }, closedAt: null, closureOutcome: null },
+    person: { ...scope, id: personId, kind: 'person', deletedAt: null },
+  }, { fields: ['id'], disableIdentityMap: true }, scope)
+}
+
+async function hasNewInboundEmail(
+  em: EntityManager,
+  channels: Pick<ChannelEmailReader, 'hasInboundEmail'>,
+  scope: { tenantId: string; organizationId: string },
+  personId: string,
+  senderUserId: string,
+  cutoff: Date,
+) {
+  const [sharedConversations, sharedChannelIds] = await Promise.all([
+    listGrantsForViewerOnPerson(em, scope, senderUserId, personId),
+    listSharedChannelIds(em, scope, senderUserId),
+  ])
+  const visibility = buildEmailVisibilityMikroFilter({
+    currentUserId: senderUserId, userFeatures: undefined, sharedConversations, sharedChannelIds,
+  })
+  const batchSize = 100
+  let cursor: string | undefined
+  while (true) {
+    // A reply imported late can have an older provider timestamp. Use the CRM link's creation time.
+    const anchors = await findWithDecryption(em, CustomerInteraction, {
+      ...scope, ...visibility, entity: personId, interactionType: 'email', deletedAt: null,
+      externalMessageId: { $ne: null }, createdAt: { $gte: cutoff },
+      ...(cursor ? { id: { $gt: cursor } } : {}),
+    }, { fields: ['id', 'externalMessageId'], orderBy: { id: 'asc' }, limit: batchSize, disableIdentityMap: true }, scope)
+    if (!anchors.length) return false
+    const linkIds = anchors.flatMap((row) => row.externalMessageId ? [row.externalMessageId] : [])
+    if (await channels.hasInboundEmail(scope, linkIds)) return true
+    if (anchors.length < batchSize) return false
+    cursor = anchors[anchors.length - 1].id
+  }
 }
 
 function normalizeEmailAddress(value: string | null | undefined): string | null {
@@ -266,6 +321,28 @@ async function findSuppressedByEmails(
   return { hitsByEmail, unreadable }
 }
 
+function unavailablePolicy(evaluatedAt: string, decisionRefs: OutboundPolicyDecisionRef[] = []): OutboundPolicyDecision {
+  return {
+    allowed: false,
+    reasonCode: 'POLICY_UNAVAILABLE',
+    evaluatedAt,
+    decisionRefs,
+    deniedRecipients: [{ role: 'target', inputIndex: 0, reasonCode: 'POLICY_UNAVAILABLE' }],
+    errorMessage: defaultOutboundDenialMessage('POLICY_UNAVAILABLE'),
+  }
+}
+
+function unresolvedRecipient(evaluatedAt: string): OutboundPolicyDecision {
+  return {
+    allowed: false,
+    reasonCode: 'RECIPIENT_UNRESOLVED',
+    evaluatedAt,
+    decisionRefs: [],
+    deniedRecipients: [{ role: 'target', inputIndex: 0, reasonCode: 'RECIPIENT_UNRESOLVED' }],
+    errorMessage: defaultOutboundDenialMessage('RECIPIENT_UNRESOLVED'),
+  }
+}
+
 export async function evaluateCrmOutreachSuppression(
   input: OutboundPolicyEvaluateInput,
 ): Promise<OutboundPolicyDecision> {
@@ -273,28 +350,10 @@ export async function evaluateCrmOutreachSuppression(
   const channel = (input.channel ?? input.policyContext?.channel ?? 'email').trim().toLowerCase()
   const isExplicitlyRequired = Boolean(input.requiredPolicyIds?.includes(CRM_OUTREACH_POLICY_ID))
 
-  if (!input.tenantId) {
-    return {
-      allowed: false,
-      reasonCode: 'RECIPIENT_UNRESOLVED',
-      evaluatedAt,
-      decisionRefs: [],
-      deniedRecipients: [{ role: 'target', inputIndex: 0, reasonCode: 'RECIPIENT_UNRESOLVED' }],
-      errorMessage: defaultOutboundDenialMessage('RECIPIENT_UNRESOLVED'),
-    }
-  }
+  if (!input.tenantId) return unresolvedRecipient(evaluatedAt)
 
   if (!input.organizationId) {
-    if (isExplicitlyRequired) {
-      return {
-        allowed: false,
-        reasonCode: 'RECIPIENT_UNRESOLVED',
-        evaluatedAt,
-        decisionRefs: [],
-        deniedRecipients: [{ role: 'target', inputIndex: 0, reasonCode: 'RECIPIENT_UNRESOLVED' }],
-        errorMessage: defaultOutboundDenialMessage('RECIPIENT_UNRESOLVED'),
-      }
-    }
+    if (isExplicitlyRequired) return unresolvedRecipient(evaluatedAt)
     return {
       allowed: true,
       reasonCode: 'ALLOWED',
@@ -309,19 +368,16 @@ export async function evaluateCrmOutreachSuppression(
   } catch {
     rootEm = undefined
   }
-  if (!rootEm || typeof rootEm.fork !== 'function') {
-    return {
-      allowed: false,
-      reasonCode: 'POLICY_UNAVAILABLE',
-      evaluatedAt,
-      decisionRefs: [],
-      deniedRecipients: [{ role: 'target', inputIndex: 0, reasonCode: 'POLICY_UNAVAILABLE' }],
-      errorMessage: defaultOutboundDenialMessage('POLICY_UNAVAILABLE'),
-    }
-  }
+  if (!rootEm || typeof rootEm.fork !== 'function' || !input.container) return unavailablePolicy(evaluatedAt)
 
   const em = rootEm.fork()
   const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+
+  const dealId = isExplicitlyRequired ? outreachDealId(input.policyContext?.objects) : undefined
+  const personId = input.policyContext?.personId
+  if (dealId !== undefined && (!dealId || !isValidUuid(personId) || !await findOpenOutreachParticipant(em, scope, dealId, personId))) {
+    return unresolvedRecipient(evaluatedAt)
+  }
 
   const explicitPersonIds = collectExplicitPersonIds(input)
   const decisionRefsById = new Map<string, OutboundPolicyDecisionRef>()
@@ -405,14 +461,7 @@ export async function evaluateCrmOutreachSuppression(
     }
 
     if (unreadable && !globalSuppressed && !channelSuppressed) {
-      return {
-        allowed: false,
-        reasonCode: 'POLICY_UNAVAILABLE',
-        evaluatedAt,
-        decisionRefs: Array.from(decisionRefsById.values()),
-        deniedRecipients: [{ role: 'target', inputIndex: 0, reasonCode: 'POLICY_UNAVAILABLE' }],
-        errorMessage: defaultOutboundDenialMessage('POLICY_UNAVAILABLE'),
-      }
+      return unavailablePolicy(evaluatedAt, Array.from(decisionRefsById.values()))
     }
   }
 
@@ -426,6 +475,18 @@ export async function evaluateCrmOutreachSuppression(
       deniedRecipients,
       errorMessage: defaultOutboundDenialMessage(reasonCode),
     }
+  }
+
+  const since = isExplicitlyRequired ? input.policyContext?.stopOnReplySince : undefined
+  if (since !== undefined) {
+    if (!isValidUuid(personId) || !isValidUuid(input.senderUserId) || typeof since !== 'string') {
+      return unresolvedRecipient(evaluatedAt)
+    }
+    const cutoff = new Date(since)
+    if (!Number.isFinite(cutoff.getTime()) || cutoff.getTime() > Date.now()) return unresolvedRecipient(evaluatedAt)
+    const channels = tryResolve<Pick<ChannelEmailReader, 'hasInboundEmail'>>(input.container, CHANNEL_EMAIL_READER)
+    if (!channels) return unavailablePolicy(evaluatedAt)
+    if (await hasNewInboundEmail(em, channels, scope, personId, input.senderUserId, cutoff)) return unresolvedRecipient(evaluatedAt)
   }
 
   return {

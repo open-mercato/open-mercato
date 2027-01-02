@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AwilixContainer } from 'awilix'
 import {
   checkAgentAndFeatures,
@@ -281,6 +282,21 @@ describe('pending-action-recheck guards', () => {
   })
 
   describe('checkRecordVersion (single-record)', () => {
+    it.each([403, 404, 409, 410, 412, 422])('refuses a target that became unavailable (HTTP %i)', async status => {
+      const result = await checkRecordVersion(makeAction(), makeTool({
+        loadBeforeRecord: async () => { throw new CrudHttpError(status, 'private target diagnostic') },
+      }), makeCtx())
+      expect(result).toMatchObject({ ok: false, status: 412, code: 'stale_version' })
+      expect(JSON.stringify(result)).not.toContain('private target diagnostic')
+    })
+
+    it.each([408, 429, 503])('does not turn a transient HTTP %i failure into a stale preview', async status => {
+      const failure = new CrudHttpError(status, 'dependency offline')
+      await expect(checkRecordVersion(makeAction(), makeTool({
+        loadBeforeRecord: async () => { throw failure },
+      }), makeCtx())).rejects.toBe(failure)
+    })
+
     it('rejects a stored preview if its resolver disappeared', async () => {
       const result = await checkRecordVersion(makeAction(), makeTool({ loadBeforeRecord: undefined }), makeCtx())
       expect(result).toMatchObject({ ok: false, status: 412, code: 'schema_drift' })

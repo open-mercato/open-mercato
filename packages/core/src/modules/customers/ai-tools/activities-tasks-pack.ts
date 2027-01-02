@@ -8,6 +8,7 @@
  */
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import {
   createAiApiOperationRunner,
   type AiApiOperationRequest,
@@ -16,6 +17,7 @@ import {
 import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { isValidTimezone } from '@open-mercato/shared/lib/time/wall-time'
 import { TERMINAL_INTERACTION_STATUS_LIST } from '../lib/interactionStatus'
 import { resolveCustomerInteractionFeatureFlags } from '../lib/interactionFeatureFlags'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
@@ -23,6 +25,8 @@ import { E } from '#generated/entities.ids.generated'
 import { canReadCustomerParents, filterRowsByCustomerParents, loadDealForScope, projectRowsByEntity, resolveEm } from './_shared'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { listActivitiesForScope, loadActivityForScope, type ActivityRecord } from './activity-read-model'
+import { resolveFollowUpTarget } from './follow-up-target'
+import { translateCustomerToolMessage } from './translations'
 import {
   CustomerComment,
   CustomerDealCompanyLink,
@@ -123,12 +127,29 @@ async function loadCommentForScope(
   return row && isInAiToolScope(row, scope) ? row : null
 }
 
-async function runActivityOperation(ctx: CustomersToolContext, tenantId: string, request: AiApiOperationRequest) {
+const activitySchedule = {
+  scheduledAt: z.preprocess(blankToUndefined, z.string().datetime({ offset: true }).nullable().optional())
+    .describe('Planned instant with Z or an explicit UTC offset. Null clears the schedule on update.'),
+  timezone: z.preprocess(blankToUndefined, z.string().refine(isValidTimezone).nullable().optional())
+    .describe('IANA time zone for this activity, such as Europe/Warsaw.'),
+  ownerUserId: z.preprocess(blankToUndefined, z.string().uuid().nullable().optional())
+    .describe('Staff owner, distinct from the author. Null unassigns this activity.'),
+}
+
+function activityChanges(input: ManageDealActivityInput | ManageRecordActivityInput) {
+  const { activityType, subject, body, occurredAt, scheduledAt, timezone, ownerUserId } = input
+  return Object.fromEntries(Object.entries({ activityType, subject, body, occurredAt, scheduledAt, timezone, ownerUserId })
+    .filter(([, value]) => value !== undefined))
+}
+
+async function canonicalActivityGrant(
+  ctx: CustomersToolContext,
+  tenantId: string,
+  body: AiApiOperationRequest['body'],
+) {
   const flags = await resolveCustomerInteractionFeatureFlags(ctx.container, tenantId)
-  const executionContext = ctx as AiToolExecutionContext
-  if (flags.legacyAdapters) {
-    return createAiApiOperationRunner(executionContext).run(request)
-  }
+  const needsCanonicalFields = Object.keys(activitySchedule).some(field => body?.[field] !== undefined)
+  if (flags.legacyAdapters && !needsCanonicalFields) return null
   const requiredFeatures = ['customers.interactions.manage']
   if (!authorizeFeatures(requiredFeatures, {
     grantedFeatures: ctx.userFeatures,
@@ -136,6 +157,21 @@ async function runActivityOperation(ctx: CustomersToolContext, tenantId: string,
   })) {
     throw new Error('[internal] Canonical interaction management permission is required')
   }
+  const scope = await resolveAiToolScope({ ...ctx, tool: { requiredFeatures } })
+  if (scope.denyAll || (scope.organizationIds && !scope.organizationIds.includes(String(body?.organizationId ?? ctx.organizationId)))) {
+    throw forbidden(await translateCustomerToolMessage('customers.aiTools.errors.interactionOrganizationPermission', 'Canonical interaction management permission is required in this organization'))
+  }
+  return requiredFeatures
+}
+
+async function runActivityOperation(ctx: CustomersToolContext, tenantId: string, request: AiApiOperationRequest) {
+  const executionContext = ctx as AiToolExecutionContext
+  const id = request.body?.id
+  if (typeof id === 'string' && ctx.expectedRecordVersions?.[id]) {
+    request = { ...request, expectedUpdatedAt: ctx.expectedRecordVersions[id] }
+  }
+  const requiredFeatures = await canonicalActivityGrant(ctx, tenantId, request.body)
+  if (!requiredFeatures) return createAiApiOperationRunner(executionContext).run(request)
   const { activityType, subject, ...body } = request.body ?? {}
   const runner = createAiApiOperationRunner({
     ...executionContext,
@@ -146,7 +182,7 @@ async function runActivityOperation(ctx: CustomersToolContext, tenantId: string,
     path: '/customers/interactions',
     body: {
       ...body,
-      ...(activityType !== undefined ? { interactionType: activityType } : {}),
+      ...(activityType !== undefined ? { interactionType: activityType, enforceSelectableType: true } : {}),
       ...(subject !== undefined ? { title: subject } : {}),
       ...(request.method === 'POST' ? {
         source: CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
@@ -162,7 +198,10 @@ function activitySnapshot(activity: ActivityRecord | null) {
     activityType: activity.activityType,
     subject: activity.subject,
     body: activity.body,
-    occurredAt: activity.occurredAt?.toISOString() ?? null,
+    occurredAt: recordVersionFromUpdatedAt(activity.occurredAt),
+    scheduledAt: recordVersionFromUpdatedAt(activity.scheduledAt),
+    ownerUserId: activity.ownerUserId,
+    timezone: activity.timezone,
   } : null
 }
 
@@ -226,6 +265,10 @@ const listActivitiesTool: CustomersAiToolDefinition = {
         subject: row.subject ?? null,
         body: row.body ?? null,
         occurredAt: row.occurredAt ? new Date(row.occurredAt).toISOString() : null,
+        scheduledAt: row.scheduledAt?.toISOString() ?? null,
+        ownerUserId: row.ownerUserId,
+        timezone: row.timezone,
+        updatedAt: row.updatedAt?.toISOString() ?? null,
         authorUserId: row.authorUserId ?? null,
         entityId: row.entityId,
         dealId: row.dealId,
@@ -338,6 +381,8 @@ const listTasksTool: CustomersAiToolDefinition = {
         occurredAt: row.occurredAt ? new Date(row.occurredAt).toISOString() : null,
         dealId: row.dealId ?? null,
         ownerUserId: row.ownerUserId ?? null,
+        timezone: row.timezone ?? null,
+        updatedAt: recordVersionFromUpdatedAt(row.updatedAt),
         priority: row.priority ?? null,
         organizationId: row.organizationId ?? null,
         tenantId: row.tenantId ?? null,
@@ -624,8 +669,9 @@ const manageDealActivityInput = z
       .preprocess(blankToUndefined, z.string().max(8000).optional())
       .describe('Optional free-text body.'),
     occurredAt: z
-      .preprocess(blankToUndefined, z.string().datetime().optional())
-      .describe('ISO-8601 timestamp when the activity occurred. Omit for "now" (server-side default applies).'),
+      .preprocess(blankToUndefined, z.string().datetime({ offset: true }).optional())
+      .describe('Actual completion instant. Omit for a planned activity.'),
+    ...activitySchedule,
   })
   .superRefine((value, ctx) => {
     if (value.operation === 'create') {
@@ -653,6 +699,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
     const scope = await resolveAiToolScope(ctx)
     if (scope.denyAll) return null
     const input: ManageDealActivityInput = manageDealActivityInput.parse(rawInput)
+    await canonicalActivityGrant(ctx, scope.tenantId, input)
     const em = resolveEm(ctx)
     if (input.operation === 'create') {
       const deal = await loadDealForScope(em, scope, input.dealId!, resolveAiToolRecordReadGuard(ctx))
@@ -662,6 +709,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
         entityType: 'customers.deal',
         recordVersion: recordVersionFromUpdatedAt(deal.updatedAt),
         before: { activityId: null, dealId: deal.id },
+        after: { dealId: deal.id, ...activityChanges(input) },
       }
     }
     const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
@@ -671,11 +719,11 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
       entityType: existing.entityType,
       recordVersion: recordVersionFromUpdatedAt(existing.updatedAt),
       before: {
-        activityType: existing.activityType,
-        subject: existing.subject ?? null,
-        body: existing.body ?? null,
-        occurredAt: existing.occurredAt ? new Date(existing.occurredAt).toISOString() : null,
+        ...activitySnapshot(existing),
         dealId: existing.dealId,
+      },
+      after: input.operation === 'delete' ? { deleted: true } : {
+        ...activitySnapshot(existing), dealId: existing.dealId, ...activityChanges(input),
       },
     }
   },
@@ -702,11 +750,8 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
         organizationId,
         entityId,
         dealId: deal.id,
-        activityType: input.activityType,
+        ...activityChanges(input),
       }
-      if (input.subject) body.subject = input.subject
-      if (input.body) body.body = input.body
-      if (input.occurredAt) body.occurredAt = input.occurredAt
       const response = await runActivityOperation(ctx, tenantId, { method: 'POST', path: '/customers/activities', body })
       if (!response.success) {
         throw new Error(response.error ?? 'Failed to create activity')
@@ -728,11 +773,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
       if (!existing) throw new Error(`Activity "${input.activityId}" is not accessible to the caller.`)
       const organizationId = existing.organizationId
       if (!organizationId) throw new Error(`Activity "${existing.id}" has no organization scope.`)
-      const body: Record<string, unknown> = { id: existing.id, tenantId, organizationId }
-      if (input.activityType) body.activityType = input.activityType
-      if (input.subject !== undefined) body.subject = input.subject
-      if (input.body !== undefined) body.body = input.body
-      if (input.occurredAt !== undefined) body.occurredAt = input.occurredAt
+      const body = { id: existing.id, tenantId, organizationId, ...activityChanges(input) }
       const response = await runActivityOperation(ctx, tenantId, { method: 'PUT', path: '/customers/activities', body })
       if (!response.success) {
         throw new Error(response.error ?? `Failed to update activity "${existing.id}"`)
@@ -742,20 +783,8 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
         operation: 'update' as const,
         activityId: existing.id,
         commandName: 'customers.activities.update',
-        before: {
-          activityType: existing.activityType,
-          subject: existing.subject ?? null,
-          body: existing.body ?? null,
-          occurredAt: existing.occurredAt ? new Date(existing.occurredAt).toISOString() : null,
-        },
-        after: after
-          ? {
-              activityType: after.activityType,
-              subject: after.subject ?? null,
-              body: after.body ?? null,
-              occurredAt: after.occurredAt ? new Date(after.occurredAt).toISOString() : null,
-            }
-          : null,
+        before: activitySnapshot(existing),
+        after: activitySnapshot(after),
       }
     }
 
@@ -1092,8 +1121,9 @@ const manageRecordActivityInput = z
       .preprocess(blankToUndefined, z.string().max(8000).optional())
       .describe('Optional free-text body.'),
     occurredAt: z
-      .preprocess(blankToUndefined, z.string().datetime().optional())
-      .describe('ISO-8601 timestamp when the activity occurred. Omit for "now" (server-side default applies).'),
+      .preprocess(blankToUndefined, z.string().datetime({ offset: true }).optional())
+      .describe('Actual completion instant. Omit for a planned activity.'),
+    ...activitySchedule,
   })
   .superRefine((value, ctx) => {
     if (value.operation === 'create') {
@@ -1134,6 +1164,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
     const scope = await resolveAiToolScope(ctx)
     if (scope.denyAll) return null
     const input: ManageRecordActivityInput = manageRecordActivityInput.parse(rawInput)
+    await canonicalActivityGrant(ctx, scope.tenantId, input)
     const em = resolveEm(ctx)
     if (input.operation === 'create') {
       const entityId = input.personId ?? input.companyId
@@ -1145,6 +1176,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
           entityType: 'customers.deal',
           recordVersion: recordVersionFromUpdatedAt(deal.updatedAt),
           before: { activityId: null, dealId: deal.id, entityId },
+          after: { entityId, dealId: deal.id, ...activityChanges(input) },
         }
       }
       return {
@@ -1152,6 +1184,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
         entityType: input.personId ? 'customers.person' : 'customers.company',
         recordVersion: null,
         before: { activityId: null, entityId, dealId: null },
+        after: { entityId, ...activityChanges(input) },
       }
     }
     const existing = await loadActivityForScope(em, ctx, scope, input.activityId!)
@@ -1161,12 +1194,12 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
       entityType: existing.entityType,
       recordVersion: recordVersionFromUpdatedAt(existing.updatedAt),
       before: {
-        activityType: existing.activityType,
-        subject: existing.subject ?? null,
-        body: existing.body ?? null,
-        occurredAt: existing.occurredAt ? new Date(existing.occurredAt).toISOString() : null,
+        ...activitySnapshot(existing),
         entityId: existing.entityId,
         dealId: existing.dealId,
+      },
+      after: input.operation === 'delete' ? { deleted: true } : {
+        ...activitySnapshot(existing), entityId: existing.entityId, dealId: existing.dealId, ...activityChanges(input),
       },
     }
   },
@@ -1193,12 +1226,9 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
         tenantId,
         organizationId,
         entityId,
-        activityType: input.activityType,
+        ...activityChanges(input),
       }
       if (dealId) body.dealId = dealId
-      if (input.subject) body.subject = input.subject
-      if (input.body) body.body = input.body
-      if (input.occurredAt) body.occurredAt = input.occurredAt
       const response = await runActivityOperation(ctx, tenantId, { method: 'POST', path: '/customers/activities', body })
       if (!response.success) {
         throw new Error(response.error ?? 'Failed to create activity')
@@ -1221,11 +1251,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
       if (!existing) throw new Error(`Activity "${input.activityId}" is not accessible to the caller.`)
       const organizationId = existing.organizationId
       if (!organizationId) throw new Error(`Activity "${existing.id}" has no organization scope.`)
-      const body: Record<string, unknown> = { id: existing.id, tenantId, organizationId }
-      if (input.activityType) body.activityType = input.activityType
-      if (input.subject !== undefined) body.subject = input.subject
-      if (input.body !== undefined) body.body = input.body
-      if (input.occurredAt !== undefined) body.occurredAt = input.occurredAt
+      const body = { id: existing.id, tenantId, organizationId, ...activityChanges(input) }
       const response = await runActivityOperation(ctx, tenantId, { method: 'PUT', path: '/customers/activities', body })
       if (!response.success) {
         throw new Error(response.error ?? `Failed to update activity "${existing.id}"`)
@@ -1235,20 +1261,8 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
         operation: 'update' as const,
         activityId: existing.id,
         commandName: 'customers.activities.update',
-        before: {
-          activityType: existing.activityType,
-          subject: existing.subject ?? null,
-          body: existing.body ?? null,
-          occurredAt: existing.occurredAt ? new Date(existing.occurredAt).toISOString() : null,
-        },
-        after: after
-          ? {
-              activityType: after.activityType,
-              subject: after.subject ?? null,
-              body: after.body ?? null,
-              occurredAt: after.occurredAt ? new Date(after.occurredAt).toISOString() : null,
-            }
-          : null,
+        before: activitySnapshot(existing),
+        after: activitySnapshot(after),
       }
     }
 
@@ -1274,7 +1288,72 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
   },
 }
 
+const appendTarget = {
+  personId: z.string().uuid().optional(),
+  companyId: z.string().uuid().optional(),
+  dealId: z.string().uuid().optional(),
+}
+
+const exactlyOneParent = (input: { personId?: string; companyId?: string }) => Boolean(input.personId) !== Boolean(input.companyId)
+const appendCommentInput = z.object({
+  ...appendTarget,
+  body: z.string().trim().min(1).max(8000),
+}).strict().refine(exactlyOneParent)
+const logActivityInput = z.object({
+  ...appendTarget,
+  activityType: z.string().trim().min(1).max(100),
+  subject: z.string().trim().min(1).max(200).optional(),
+  body: z.string().trim().min(1).max(8000).optional(),
+  occurredAt: z.string().datetime({ offset: true }),
+  ownerUserId: z.string().uuid().optional(),
+}).strict().refine(exactlyOneParent)
+
+function appendOnlyTool(
+  definition: Pick<CustomersAiToolDefinition, 'name' | 'displayName' | 'description'>,
+  schema: typeof appendCommentInput | typeof logActivityInput,
+  delegate: CustomersAiToolDefinition,
+): CustomersAiToolDefinition {
+  const requiredFeatures = ['customers.activities.manage']
+  async function prepare(raw: unknown, ctx: CustomersToolContext) {
+    const input = schema.parse(raw)
+    const target = await resolveFollowUpTarget(ctx, input, requiredFeatures)
+    return { input, target }
+  }
+  return {
+    ...definition,
+    requiredFeatures,
+    inputSchema: schema,
+    isMutation: true,
+    isDestructive: false,
+    tags: ['write', 'customers'],
+    loadBeforeRecord: async (raw, ctx) => {
+      const { input, target } = await prepare(raw, ctx)
+      if ('activityType' in input) await canonicalActivityGrant(ctx, target.tenantId, input)
+      const { recordId, recordVersion, entityType } = target
+      return { recordId, recordVersion, entityType, before: {}, after: input }
+    },
+    handler: async (raw, ctx) => {
+      const { input } = await prepare(raw, ctx)
+      return delegate.handler({ ...input, operation: 'create' }, ctx)
+    },
+  }
+}
+
+const appendCommentTool = appendOnlyTool({
+  name: 'customers.append_record_comment',
+  displayName: 'Add a CRM note',
+  description: 'Append one comment to a person or company, optionally linked to a deal. Provide exactly one of personId or companyId.',
+}, appendCommentInput, manageRecordCommentTool)
+
+const logActivityTool = appendOnlyTool({
+  name: 'customers.log_activity',
+  displayName: 'Log a completed activity',
+  description: 'Log one completed activity for a person or company, optionally linked to a deal. Include the actual time with its UTC offset. An owner or disabled legacy adapters require customers.interactions.manage. This only records history and never sends email.',
+}, logActivityInput, manageRecordActivityTool)
+
 export const activitiesTasksAiTools: CustomersAiToolDefinition[] = [
+  appendCommentTool,
+  logActivityTool,
   listActivitiesTool,
   listTasksTool,
   listDealCommentsTool,
