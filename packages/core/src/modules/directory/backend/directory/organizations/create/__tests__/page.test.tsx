@@ -129,14 +129,22 @@ type TreeRequestRecord = {
   deferred: Deferred<ApiCallResult<{ items: OrganizationTreeNode[] }>>
 }
 
-function setupApiMock(options: { isSuperAdmin: boolean }) {
+function setupApiMock(options: { isSuperAdmin: boolean; rolesError?: Error; rolesStatus?: number }) {
   const treeRequests: TreeRequestRecord[] = []
   let rolesSignal: AbortSignal | undefined
+  let rolesInit: RequestInit | undefined
 
   mockedApiCall.mockImplementation((input, init) => {
     const url = String(input)
     if (url.startsWith('/api/auth/roles')) {
       rolesSignal = init?.signal ?? undefined
+      rolesInit = init
+      if (options.rolesError) {
+        return Promise.reject(options.rolesError)
+      }
+      if (options.rolesStatus && options.rolesStatus >= 400) {
+        return Promise.resolve(makeCallResult(null, false, options.rolesStatus)) as Promise<ApiCallResult<Record<string, unknown>>>
+      }
       return Promise.resolve(makeCallResult({ isSuperAdmin: options.isSuperAdmin })) as Promise<ApiCallResult<Record<string, unknown>>>
     }
     if (url.startsWith('/api/directory/organizations?')) {
@@ -150,6 +158,7 @@ function setupApiMock(options: { isSuperAdmin: boolean }) {
   return {
     treeRequests,
     getRolesSignal: () => rolesSignal,
+    getRolesInit: () => rolesInit,
   }
 }
 
@@ -272,6 +281,12 @@ describe('CreateOrganizationPage tree loading', () => {
     expect(latestFormValues.parentId).toBe('org-a1')
     expect(latestFormValues.childIds).toEqual(['org-a2'])
 
+    // Re-selecting the same tenant must preserve existing parent/child selections
+    fireEvent.change(tenantSelect, { target: { value: 'tenant-a' } })
+    expect(latestFormValues.parentId).toBe('org-a1')
+    expect(latestFormValues.childIds).toEqual(['org-a2'])
+    expect(treeRequests).toHaveLength(2)
+
     fireEvent.change(tenantSelect, { target: { value: 'tenant-b' } })
     await waitFor(() => expect(treeRequests).toHaveLength(3))
     expect(latestFormValues.parentId).toBe('')
@@ -279,12 +294,25 @@ describe('CreateOrganizationPage tree loading', () => {
 
     await act(async () => {
       treeRequests[2].deferred.resolve(
-        makeCallResult({ items: [{ id: 'org-b1', name: 'Tenant B Child', isActive: true }] }),
+        makeCallResult({
+          items: [
+            { id: 'org-b1', name: 'Tenant B Parent', isActive: true },
+            { id: 'org-b2', name: 'Tenant B Child', isActive: true },
+          ],
+        }),
       )
     })
 
+    fireEvent.change(screen.getByLabelText('Parent'), { target: { value: 'org-b1' } })
     fireEvent.click(await screen.findByLabelText('Tenant B Child'))
-    expect(latestFormValues.childIds).toEqual(['org-b1'])
+    expect(latestFormValues.parentId).toBe('org-b1')
+    expect(latestFormValues.childIds).toEqual(['org-b2'])
+
+    // Switching back to empty tenant selection also resets parentId and childIds
+    fireEvent.change(tenantSelect, { target: { value: '' } })
+    await waitFor(() => expect(treeRequests).toHaveLength(4))
+    expect(latestFormValues.parentId).toBe('')
+    expect(latestFormValues.childIds).toEqual([])
   })
 
   it('handles empty tenant selection, active network failures (with telemetry), and active non-OK responses', async () => {
@@ -318,7 +346,9 @@ describe('CreateOrganizationPage tree loading', () => {
     await act(async () => {
       treeRequests[3].deferred.reject(networkError)
     })
-    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load organizations')
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Failed to load organizations')
+    expect(alert).toHaveClass('text-status-error-text')
     expect(screen.getByLabelText('Parent')).toBeDisabled()
     expect(mockedReportTelemetryError).toHaveBeenCalledTimes(1)
     expect(mockedReportTelemetryError).toHaveBeenCalledWith(networkError, {
@@ -409,5 +439,26 @@ describe('CreateOrganizationPage tree loading', () => {
         makeCallResult({ items: [{ id: 'org-after-unmount', name: 'Late Unmount Org', isActive: true }] }),
       )
     })
+  })
+
+  it('suppresses forbidden redirects on the role probe and reports unexpected role check failures', async () => {
+    const forbiddenMock = setupApiMock({ isSuperAdmin: false, rolesStatus: 403 })
+    const { unmount } = renderWithProviders(<CreateOrganizationPage />)
+    await waitFor(() => expect(forbiddenMock.treeRequests).toHaveLength(1))
+    expect(forbiddenMock.getRolesInit()?.headers).toEqual({ 'x-om-forbidden-redirect': '0' })
+    expect(screen.queryByLabelText('Tenant')).not.toBeInTheDocument()
+    expect(mockedReportTelemetryError).not.toHaveBeenCalled()
+    unmount()
+
+    const roleError = new Error('Role probe failed')
+    setupApiMock({ isSuperAdmin: false, rolesError: roleError })
+    renderWithProviders(<CreateOrganizationPage />)
+    await waitFor(() => {
+      expect(mockedReportTelemetryError).toHaveBeenCalledWith(roleError, {
+        module: 'directory',
+        code: 'directory.actor_role_check_failed',
+      })
+    })
+    expect(screen.queryByLabelText('Tenant')).not.toBeInTheDocument()
   })
 })

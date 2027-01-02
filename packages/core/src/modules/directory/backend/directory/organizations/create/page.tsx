@@ -41,7 +41,7 @@ function ChildTreeSelect({ nodes, status, value, onChange }: ChildTreeSelectProp
   if (status === 'loading') {
     return (
       <div className="inline-flex items-center gap-2 text-sm text-muted-foreground">
-        <Spinner className="size-3.5" />
+        <Spinner size="sm" />
         <span>{t('organizationSelect.loading', 'Loading organizations…')}</span>
       </div>
     )
@@ -49,7 +49,7 @@ function ChildTreeSelect({ nodes, status, value, onChange }: ChildTreeSelectProp
 
   if (status === 'error') {
     return (
-      <div role="alert" className="text-sm text-destructive">
+      <div role="alert" className="text-sm text-status-error-text">
         {t('directory.organizations.list.error.load', 'Failed to load organizations')}
       </div>
     )
@@ -109,12 +109,19 @@ export default function CreateOrganizationPage() {
       try {
         const call = await apiCall<{ isSuperAdmin?: boolean }>(
           '/api/auth/roles?page=1&pageSize=1',
-          { signal: controller.signal },
+          {
+            signal: controller.signal,
+            headers: { 'x-om-forbidden-redirect': '0' },
+          },
         )
         if (!active || controller.signal.aborted) return
         setActorIsSuperAdmin(Boolean(call.ok && call.result?.isSuperAdmin))
-      } catch {
+      } catch (error) {
         if (!active || controller.signal.aborted) return
+        reportTelemetryError(error, {
+          module: 'directory',
+          code: 'directory.actor_role_check_failed',
+        })
         setActorIsSuperAdmin(false)
       }
     }
