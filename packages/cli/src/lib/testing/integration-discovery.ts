@@ -559,6 +559,23 @@ function isEnvironmentVariableConfigured(name: string): boolean {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+export const MONOREPO_INTEGRATION_IGNORED_DIRECTORIES = [
+  'apps/mercato/.mercato',
+  '.claude',
+  '.codex',
+  '.ai/tmp',
+  '.ai/cezar',
+  // The standalone template mirrors the app's specs in its own test suite.
+  'packages/create-app/template',
+]
+
+export function discoverMonorepoIntegrationSpecFiles(projectRoot: string): IntegrationSpecDiscoveryItem[] {
+  const legacyRoot = path.join(projectRoot, '.ai', 'qa', 'tests', '__legacy_disabled__')
+  return discoverIntegrationSpecFiles(projectRoot, legacyRoot)
+    .filter(({ path: specPath }) =>
+      !MONOREPO_INTEGRATION_IGNORED_DIRECTORIES.some((directory) => specPath.startsWith(`${directory}/`)))
+}
+
 export function discoverIntegrationSpecFiles(
   projectRoot: string,
   legacyIntegrationRoot: string,
