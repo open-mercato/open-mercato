@@ -308,3 +308,35 @@ describe('sales.orders.update — note columns', () => {
     expect(Object.keys(log?.changes ?? {}).sort()).toEqual(['comments', 'internalNotes'])
   })
 })
+
+describe('sales.orders.update date columns', () => {
+  it.each([
+    ['a UTC date-time', '2026-11-16T15:45:00Z', '2026-11-16T15:45:00.000Z'],
+    ['a date-time with an offset', '2026-11-16T15:45:00+01:00', '2026-11-16T14:45:00.000Z'],
+    ['a plain date', '2026-11-16', '2026-11-16T00:00:00.000Z'],
+  ])('stores %s on placedAt and expectedDeliveryAt', async (_label, value, stored) => {
+    const order = makeOrder()
+    Object.assign(order, { placedAt: null, expectedDeliveryAt: null })
+    await getHandler().execute(
+      { id: ORDER_ID, placedAt: value, expectedDeliveryAt: value } as never,
+      makeCtx(makeEm(order)),
+    )
+
+    expect(order).toMatchObject({
+      placedAt: new Date(stored),
+      expectedDeliveryAt: new Date(stored),
+    })
+  })
+
+  it.each(['2026-11-16T15:45:00', '16.11.2026', '2026-13-40', ''])(
+    'still rejects %j',
+    (value) => {
+      for (const field of ['placedAt', 'expectedDeliveryAt']) {
+        const result = documentUpdateSchema.safeParse({ id: ORDER_ID, [field]: value })
+
+        expect(result.success).toBe(false)
+        expect(JSON.stringify(result.error?.issues)).toContain('invalid_date')
+      }
+    },
+  )
+})
