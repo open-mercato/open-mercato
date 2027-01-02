@@ -268,6 +268,12 @@ export function createGenerateWatchChangeSignal(
       ? 'filesystem event did not identify a path'
       : undefined,
     hasSkippedTargets: () => skippedDirectories.size > 0,
+    hasRecoveredTargets: () => {
+      for (const directory of skippedDirectories) {
+        if (directoryExists(directory)) return true
+      }
+      return false
+    },
     usesPollingFallback: () => pollingFallback,
     refresh: async () => {
       if (closed || pollingFallback) return

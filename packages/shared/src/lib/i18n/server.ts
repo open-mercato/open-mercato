@@ -5,7 +5,7 @@ import { resolveForcedLocale, resolveLocaleFromAcceptLanguage } from './locale'
 import { createFallbackTranslator, createTranslator } from './translate'
 import { tryGetModules } from '../modules/registry'
 import { loadAppDictionary } from './app-dictionaries'
-import { getCachedDictionary, setCachedDictionary } from './dictionary-cache'
+import { getCachedDictionary, getPendingDictionaryLoads, setCachedDictionary } from './dictionary-cache'
 import { getSupportedLocales, resolveSupportedLocalesForRequest } from './locale-registry'
 
 // Re-export for backwards compatibility
@@ -99,37 +99,54 @@ export async function loadDictionary(locale: Locale): Promise<Dict> {
   // modules or the app dictionary loader are (re)registered.
   const cached = getCachedDictionary(locale)
   if (cached) return cached
-  // A locale the platform does not ship has no dictionaries of its own yet, and
-  // roughly a quarter of `t()` call sites pass no inline fallback — without a
-  // base layer those render as raw keys. Layering the default locale underneath
-  // makes an app- or operator-added locale degrade to English instead, which is
-  // what every comparable platform does. Shipped locales skip this entirely and
-  // keep their previous merge semantics byte for byte.
-  const needsDefaultLocaleBase =
-    locale !== defaultLocale && !(locales as readonly string[]).includes(locale)
-  const merged: Dict = needsDefaultLocaleBase ? { ...(await loadDictionary(defaultLocale)) } : {}
-  // Load from registry instead of @/ import (works in standalone packages).
-  // Awaited BEFORE tryGetModules() below: the host app's dictionary loader
-  // (see apps/mercato/src/lib/i18n/register-dictionary-loader.ts) lazily
-  // imports this locale's per-module translation bundle and registers it via
-  // `registerModules()` as a side effect of resolving — reading the module
-  // registry first would race a locale's first-ever load and permanently
-  // cache a dictionary missing every lazily-registered module's translations
-  // for it (the registration event that would normally invalidate the cache
-  // fires too early, before this call has anything cached to invalidate).
-  const baseRaw = await loadAppDictionary(locale)
+  const pending = getPendingDictionaryLoads()
+  const current = pending.get(locale)
+  if (current) return current
+
+  const load = Promise.withResolvers<Dict>()
+  pending.set(locale, load.promise)
+  try {
+    // A locale the platform does not ship has no dictionaries of its own yet, and
+    // roughly a quarter of `t()` call sites pass no inline fallback — without a
+    // base layer those render as raw keys. Layering the default locale underneath
+    // makes an app- or operator-added locale degrade to English instead, which is
+    // what every comparable platform does. Shipped locales skip this entirely and
+    // keep their previous merge semantics byte for byte.
+    const needsDefaultLocaleBase =
+      locale !== defaultLocale && !(locales as readonly string[]).includes(locale)
+    const merged: Dict = needsDefaultLocaleBase ? { ...(await loadDictionary(defaultLocale)) } : {}
+    // Load from registry instead of @/ import (works in standalone packages).
+    // Awaited BEFORE tryGetModules() below: the host app's dictionary loader
+    // (see apps/mercato/src/lib/i18n/register-dictionary-loader.ts) lazily
+    // imports this locale's per-module translation bundle and registers it via
+    // `registerModules()` as a side effect of resolving — reading the module
+    // registry first would race a locale's first-ever load and permanently
+    // cache a dictionary missing every lazily-registered module's translations
+    // for it (the registration event that would normally invalidate the cache
+    // fires too early, before this call has anything cached to invalidate).
+    const baseRaw = await loadAppDictionary(locale)
+    mergeDictionary(locale, merged, baseRaw)
+    if (pending.get(locale) === load.promise) setCachedDictionary(locale, merged)
+    load.resolve(merged)
+  } catch (error) {
+    load.reject(error)
+  } finally {
+    if (pending.get(locale) === load.promise) pending.delete(locale)
+  }
+  return load.promise
+}
+
+function mergeDictionary(locale: Locale, merged: Dict, baseRaw: Record<string, unknown>): void {
   // Route handlers translate their responses, so they resolve a dictionary even
   // when they are exercised in isolation without a bootstrapped registry. Module
   // dictionaries are layered first so the host app dictionary — merged last,
   // below — is always the final word and can override any module-defined key.
   const modules = tryGetModules() ?? []
-  for (const m of modules) {
-    const dict = m.translations?.[locale]
+  for (const entry of modules) {
+    const dict = entry.translations?.[locale]
     if (dict) Object.assign(merged, flattenDictionary(dict))
   }
   Object.assign(merged, flattenDictionary(baseRaw))
-  setCachedDictionary(locale, merged)
-  return merged
 }
 
 /**

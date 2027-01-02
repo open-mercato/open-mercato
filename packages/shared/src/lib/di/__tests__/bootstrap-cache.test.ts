@@ -111,9 +111,11 @@ jest.mock(
 )
 
 const ORIGINAL_FLAG = process.env.OM_BOOTSTRAP_CACHE
+const originalRootFlag = process.env.OM_PROCESS_CONTAINER_ROOT
 
-describe('bootstrap once-guard cache', () => {
+describe('legacy bootstrap once-guard cache', () => {
   beforeEach(() => {
+    process.env.OM_PROCESS_CONTAINER_ROOT = 'off'
     resetBootstrapCache()
     registerAppDiRegistrar(null)
     bootstrapMock.mockClear()
@@ -122,6 +124,8 @@ describe('bootstrap once-guard cache', () => {
   })
 
   afterAll(() => {
+    if (originalRootFlag === undefined) delete process.env.OM_PROCESS_CONTAINER_ROOT
+    else process.env.OM_PROCESS_CONTAINER_ROOT = originalRootFlag
     if (ORIGINAL_FLAG === undefined) delete process.env.OM_BOOTSTRAP_CACHE
     else process.env.OM_BOOTSTRAP_CACHE = ORIGINAL_FLAG
   })

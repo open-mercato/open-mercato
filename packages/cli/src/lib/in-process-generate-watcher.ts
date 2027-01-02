@@ -28,6 +28,7 @@ export type GenerateWatcherChangeSignal = {
   refresh(): Promise<void> | void
   /** Whether configured roots are missing and should be retried on idle polls. */
   hasSkippedTargets?(): boolean
+  hasRecoveredTargets?(): boolean
   /** When true, preserve the legacy full-checksum-on-every-poll behavior. */
   usesPollingFallback(): boolean
   /** Close filesystem subscriptions. Idempotent. */
@@ -211,6 +212,7 @@ export function startInProcessGenerateWatcher(
         && changeSignal.currentVersion() === attemptedChangeVersion
       if (eventGatedIdle) {
         if (!changeSignal.hasSkippedTargets?.()) return
+        if (changeSignal.hasRecoveredTargets?.() === false) return
         await changeSignal.refresh()
         if (stopping) return
         const stillAtAttemptedVersion = changeSignal.currentVersion() === attemptedChangeVersion

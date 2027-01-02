@@ -18,6 +18,7 @@ import {
   runWithFreshDatabaseExecutionContext,
 } from '@open-mercato/shared/lib/db/runtime'
 import { hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
+import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -612,7 +613,7 @@ export async function GET(req: Request): Promise<Response> {
       }, HEARTBEAT_INTERVAL_MS)
 
       authRevalidationTimer = setInterval(() => {
-        void revalidateAuthorization()
+        void runInOwnedRequestScope(revalidateAuthorization).catch(closeConnection)
       }, authRevalidationIntervalMs)
 
       maxAgeTimer = setTimeout(() => {
