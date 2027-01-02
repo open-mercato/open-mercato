@@ -256,7 +256,7 @@ function buildUploadForm(fieldKey: string, file: File): FormData {
 }
 
 function uploadError(status: number): RunnerLoadError {
-  if (status === 401) return makeError('UNAUTHORIZED', 'Your session for this form has expired.')
+  if (status === 401 || status === 410) return makeError('UNAUTHORIZED', 'Your session for this form has expired.')
   if (status === 413) return makeError('VALIDATION', 'The file is too large.')
   if (status === 422) return makeError('VALIDATION', 'The file type is not allowed.')
   return makeError('UNKNOWN', `Upload failed (status ${status}).`)

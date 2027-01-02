@@ -303,6 +303,7 @@
   "forms.runner.encrypted_label": "Zaszyfrowane",
   "forms.runner.encrypted_tooltip": "Zaszyfrowane — widoczne tylko dla Ciebie i upoważnionego personelu.",
   "forms.runner.ending.restart": "Zacznij od nowa",
+  "forms.runner.error.access_ended": "Twój dostęp do tego formularza wygasł. Ostatnie wpisy nie zostały wysłane. Otwórz formularz ponownie.",
   "forms.runner.error.closed": "Ten formularz nie przyjmuje już Twoich odpowiedzi. Ostatnie wpisy nie zostały wysłane.",
   "forms.runner.error.generic": "Coś poszło nie tak podczas wczytywania formularza.",
   "forms.runner.error.no_published_version": "Ten formularz nie ma jeszcze opublikowanej wersji.",

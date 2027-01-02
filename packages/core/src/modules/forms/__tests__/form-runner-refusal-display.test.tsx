@@ -1,0 +1,90 @@
+/** @jest-environment jsdom */
+
+import * as React from 'react'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { FormRunner } from '../ui/public/FormRunner'
+import type { RuntimeClient, RuntimeStartedState } from '../ui/public/state/runtime-client'
+import type { RunnerActiveFormResponse } from '../ui/public/types'
+
+jest.mock('@open-mercato/ui/portal/hooks/usePortalAppEvent', () => ({ usePortalAppEvent: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => {
+  const translate = (key: string) => key
+  return { useT: () => translate, useLocale: () => 'en' }
+})
+
+const started: RuntimeStartedState = {
+  submission: {
+    id: 'submission', organizationId: 'organization', tenantId: 'tenant', formVersionId: 'version',
+    subjectType: 'customer', subjectId: 'subject', status: 'draft', currentRevisionId: 'revision',
+    startedBy: 'guest', submittedBy: null, firstSavedAt: null, submittedAt: null,
+    submitMetadata: null, pdfSnapshotAttachmentId: null, anonymizedAt: null, createdAt: null, updatedAt: null,
+  },
+  revision: {
+    id: 'revision', submissionId: 'submission', revisionNumber: 1, encryptionKeyVersion: null,
+    savedAt: null, savedBy: 'guest', savedByRole: null, changeSource: 'user',
+    changedFieldKeys: [], changeSummary: null, anonymizedAt: null,
+  },
+  decodedData: {}, actors: [],
+}
+
+function buildClient(fieldType: string): jest.Mocked<RuntimeClient> {
+  const schema: RunnerActiveFormResponse = {
+    form: { id: 'form', key: 'intake', name: 'Intake', defaultLocale: 'en', supportedLocales: ['en'] },
+    formVersion: { id: 'version', versionNumber: 1, schemaHash: 'hash', registryVersion: '1', roles: [] },
+    schema: {
+      properties: { answer: { type: 'string', 'x-om-type': fieldType } },
+      'x-om-sections': [{ key: 'main', title: 'Main', fieldKeys: ['answer'] }],
+    } as RunnerActiveFormResponse['schema'],
+    uiSchema: {},
+    fieldIndex: {
+      answer: {
+        key: 'answer', type: fieldType, sectionKey: 'main', sensitive: false, editableBy: [], visibleTo: [], required: false,
+      },
+    },
+    callerRoles: [],
+  }
+  return {
+    loadActiveSchema: jest.fn().mockResolvedValue(schema),
+    loadResumeCandidates: jest.fn().mockResolvedValue([]),
+    loadSubmissionDetail: jest.fn().mockResolvedValue(started),
+    startSubmission: jest.fn().mockResolvedValue(started),
+    save: jest.fn(), submit: jest.fn(), uploadAttachment: jest.fn(),
+    attachmentDownloadUrl: jest.fn(), downloadPdf: jest.fn(),
+  }
+}
+
+function renderRunner(client: RuntimeClient) {
+  return render(<FormRunner formKey="intake" subjectType="customer" subjectId="subject" client={client} />)
+}
+
+describe('FormRunner — refused requests', () => {
+  it.each([
+    [401, 'forms.runner.error.access_ended'],
+    [410, 'forms.runner.error.closed'],
+    [500, 'forms.runner.submit.error'],
+  ])('shows in the review step why a submission was refused with %i', async (status, message) => {
+    const client = buildClient('text')
+    client.submit.mockResolvedValue({ status, result: null })
+    renderRunner(client)
+    fireEvent.click(await screen.findByText('forms.runner.section.actions.review'))
+    expect(screen.queryByText(message)).toBeNull()
+
+    fireEvent.click(await screen.findByText('forms.runner.review.actions.submit'))
+
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(screen.getByText('forms.runner.review.actions.submit')).toBeTruthy()
+  })
+
+  it('shows at the file field that access to the form has ended', async () => {
+    const client = buildClient('file')
+    client.uploadAttachment.mockRejectedValue({ code: 'UNAUTHORIZED', message: 'internal wording' })
+    const { container } = renderRunner(client)
+    await screen.findByText('forms.runner.section.actions.review')
+
+    fireEvent.change(container.querySelector('input[type="file"]')!, {
+      target: { files: [new File(['content'], 'scan.pdf', { type: 'application/pdf' })] },
+    })
+
+    expect(await screen.findByText('forms.runner.error.access_ended')).toBeTruthy()
+  })
+})

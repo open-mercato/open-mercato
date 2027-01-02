@@ -265,6 +265,7 @@ export function FormRunner(props: FormRunnerProps) {
           void submit()
         }}
         submitting={false}
+        error={saveState.status === 'error' || saveState.status === 'conflict' ? saveState.message : null}
       />
     )
   }

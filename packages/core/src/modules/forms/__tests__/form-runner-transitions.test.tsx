@@ -59,7 +59,7 @@ const scope = { formKey: 'intake', subjectType: 'customer', subjectId: 'subject'
 
 describe('form runner refusals', () => {
   it.each([
-    [401, 'forms.runner.error.closed'],
+    [401, 'forms.runner.error.access_ended'],
     [410, 'forms.runner.error.closed'],
     [500, 'forms.runner.submit.error'],
   ])('explains a submit refused with %i', async (status, message) => {

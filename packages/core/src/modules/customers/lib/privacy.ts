@@ -73,6 +73,26 @@ function timelineAttachmentRefs(
   ]
 }
 
+/**
+ * An activity that became an interaction shares its id and files with that interaction. The files follow the
+ * interaction, so they stay when it is logged on another contact.
+ */
+async function withoutActivitiesMovedElsewhere<TActivity extends { id: string }>(
+  em: EntityManager,
+  activities: TActivity[],
+  personId: string,
+  tenantId: string,
+): Promise<TActivity[]> {
+  if (activities.length === 0) return activities
+  const moved = await em.find(
+    CustomerInteraction,
+    { tenantId, id: { $in: activities.map(({ id }) => id) }, $or: [{ entity: null }, { entity: { $ne: personId } }] },
+    { fields: ['id'] },
+  )
+  const movedIds = new Set(moved.map(({ id }) => id))
+  return activities.filter(({ id }) => !movedIds.has(id))
+}
+
 function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
   if (!scope.organizationId) {
     return { tenantId: scope.tenantId }
@@ -461,7 +481,8 @@ export function createCustomersPrivacyHandler(
               attachmentRefs.push({ entityType: 'customers:customer_person_profile', recordId: profileRow.id })
             }
           }
-          attachmentRefs.push(...timelineAttachmentRefs(activityRows, interactionRows))
+          const ownActivityRows = await withoutActivitiesMovedElsewhere(em, activityRows, person.id, request.scope.tenantId)
+          attachmentRefs.push(...timelineAttachmentRefs(ownActivityRows, interactionRows))
         }
         const attachments = await attachmentService.listByRecordRefs(request.scope, attachmentRefs)
         files = attachments.length
@@ -783,7 +804,10 @@ export function createCustomersPrivacyHandler(
           ...profiles
             .filter((profile) => Boolean(profile.id))
             .map((profile) => ({ entityType: 'customers:customer_person_profile', recordId: profile.id })),
-          ...timelineAttachmentRefs(activities, interactions),
+          ...timelineAttachmentRefs(
+            await withoutActivitiesMovedElsewhere(em, activities, person.id, request.scope.tenantId),
+            interactions,
+          ),
         ]
         const attachments = await attachmentService.listByRecordRefs(request.scope, attachmentRefs)
         for (const item of attachments) {
@@ -887,11 +911,14 @@ export function createCustomersPrivacyHandler(
                 { fields: ['id'] },
               )
             : []
+          const erasedActivities = await withoutActivitiesMovedElsewhere(
+            ownerEm, [...activities, ...otherSoleDealActivities], person.id, request.scope.tenantId,
+          )
           const attachmentRefs = [
             { entityType: 'customers:customer_entity', recordId: person.id },
             ...profiles.map((profile) => ({ entityType: 'customers:customer_person_profile', recordId: profile.id })),
             ...soleDealIds.map((dealId) => ({ entityType: 'customers:customer_deal', recordId: dealId })),
-            ...timelineAttachmentRefs([...activities, ...otherSoleDealActivities], interactions),
+            ...timelineAttachmentRefs(erasedActivities, interactions),
           ]
           const attachments = await attachmentService.listByRecordRefs(request.scope, attachmentRefs)
           for (const item of attachments) {

@@ -30,6 +30,7 @@ function makeCustomersEm(options: {
   hasSoleDeal?: boolean
   hasDealLine?: boolean
   hasTimeline?: boolean
+  movedActivityIds?: string[]
 } = {}) {
   const person = {
     id: PERSON_ID,
@@ -72,6 +73,10 @@ function makeCustomersEm(options: {
     if (entity === CustomerPersonProfile) return [profile]
     if (entity === CustomerAddress) return [{ id: 'addr-1' }]
     if (entity === CustomerActivity && where.deal) return [{ id: DEAL_ACTIVITY_ID }]
+    if (entity === CustomerInteraction && where.id) {
+      const requestedIds = (where.id as { $in: string[] }).$in
+      return (options.movedActivityIds ?? []).filter((id) => requestedIds.includes(id)).map((id) => ({ id }))
+    }
     if (entity === CustomerActivity && options.hasTimeline) return [{ id: ACTIVITY_ID }]
     if (entity === CustomerInteraction && options.hasTimeline) return [{ id: INTERACTION_ID }]
     if (entity === CustomerDealCompanyLink && options.hasSharedDeal) return [{ deal: DEAL_SHARED_ID }]
@@ -221,6 +226,36 @@ describe('customersPrivacyHandler.eraseSubject', () => {
     )
 
     expect(erased.filesToDelete?.includes(DEAL_ACTIVITY_ID)).toBe(included)
+  })
+
+  it('leaves the files of an activity whose interaction is logged on another contact', async () => {
+    const { em, find } = makeCustomersEm({
+      hasTimeline: true, hasSoleDeal: true, movedActivityIds: [ACTIVITY_ID, DEAL_ACTIVITY_ID],
+    })
+    const listByRecordRefs = jest.fn(async (_scope: unknown, refs: ReadonlyArray<{ recordId: string }>) =>
+      refs.map(({ recordId }) => ({ attachmentId: recordId, fileName: 'call.mp3', fileSize: 1 })))
+    const handler = createCustomersPrivacyHandler(em, { listByRecordRefs } as unknown as AttachmentService)
+    const request = {
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'customers:person', id: PERSON_ID }, lookup: {},
+    }
+
+    await handler.countSubject!(request)
+    const exported = await handler.exportSubject(request)
+    const anonymized = await handler.eraseSubject!(request, { dryRun: true, mode: 'anonymize' })
+    const deleted = await handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })
+
+    const coveredByCount = listByRecordRefs.mock.calls[0][1].map(({ recordId }) => recordId)
+    const coveredByExport = exported.files!.map(({ attachmentId }) => attachmentId)
+    for (const covered of [coveredByCount, coveredByExport, anonymized.filesToDelete, deleted.filesToDelete]) {
+      expect(covered).toContain(INTERACTION_ID)
+      expect(covered).not.toContain(ACTIVITY_ID)
+      expect(covered).not.toContain(DEAL_ACTIVITY_ID)
+    }
+    expect(find).toHaveBeenCalledWith(CustomerInteraction, {
+      tenantId: TENANT_ID,
+      id: { $in: [ACTIVITY_ID, DEAL_ACTIVITY_ID] },
+      $or: [{ entity: null }, { entity: { $ne: PERSON_ID } }],
+    }, { fields: ['id'] })
   })
 
   it('hard-deletes a clean-slate person including sole deals and profile rows', async () => {

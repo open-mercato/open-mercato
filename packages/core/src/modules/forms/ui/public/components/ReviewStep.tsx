@@ -19,6 +19,8 @@ export type ReviewStepProps = {
   onBack: () => void
   onSubmit: () => void
   submitting: boolean
+  /** Why the last attempt to save or submit did not go through. */
+  error?: string | null
 }
 
 export function ReviewStep({
@@ -28,6 +30,7 @@ export function ReviewStep({
   onBack,
   onSubmit,
   submitting,
+  error,
 }: ReviewStepProps) {
   const t = useT()
   const defaultLocale = schemaResponse.form.defaultLocale
@@ -104,6 +107,12 @@ export function ReviewStep({
           </section>
         )}
       </div>
+
+      {error ? (
+        <Alert status="error" style="light">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
 
       <footer className="flex flex-col gap-2 sm:flex-row">
         <Button type="button" variant="outline" onClick={onBack} className="flex-1" disabled={submitting}>

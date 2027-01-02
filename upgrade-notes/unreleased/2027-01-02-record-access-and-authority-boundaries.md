@@ -102,7 +102,7 @@ One database migration adds an index to `attachments`. It is built concurrently,
    ```sql
    SELECT id, tenant_id, code FROM attachment_partitions WHERE lower(code) IN ('uploads', 'storage');
    ```
-7. Look for files whose activity or interaction no longer exists. They can belong to people who were erased before the upgrade, or to entries that were deleted one by one. Review them first. Nobody can open or delete them in the application any more, so delete them with `yarn mercato attachments delete --ids <id1>,<id2>`. That cannot be undone.
+7. Look for files whose activity or interaction no longer exists. They can belong to people who were erased before the upgrade, or to entries that were deleted one by one. Review them first. The application refuses to open or delete a file whose record is gone, so delete them with `yarn mercato attachments delete --ids <id1>,<id2>`. That cannot be undone.
 
    ```sql
    SELECT a.id, a.tenant_id, a.organization_id, a.entity_id, a.record_id, a.created_at

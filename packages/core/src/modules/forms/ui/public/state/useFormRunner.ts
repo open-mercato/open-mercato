@@ -412,7 +412,7 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
         return
       }
       if (response.status < 200 || response.status >= 300 || !response.result) {
-        throw new Error(t(isFormClosedStatus(response.status) ? 'forms.runner.error.closed' : 'forms.runner.save.error'))
+        throw new Error(t(refusalMessageKey(response.status) ?? 'forms.runner.save.error'))
       }
       const nextRevision = response.result.revision
       submissionRevisionRef.current = nextRevision
@@ -514,7 +514,7 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
         return
       }
       if (response.status < 200 || response.status >= 300 || !response.result) {
-        throw new Error(t(isFormClosedStatus(response.status) ? 'forms.runner.error.closed' : 'forms.runner.submit.error'))
+        throw new Error(t(refusalMessageKey(response.status) ?? 'forms.runner.submit.error'))
       }
       setSubmission(response.result.submission)
       setStage('completed')
@@ -577,8 +577,10 @@ function isRunnerError(value: unknown): value is RunnerLoadError {
   return !!value && typeof value === 'object' && 'code' in (value as Record<string, unknown>) && 'message' in (value as Record<string, unknown>)
 }
 
-function isFormClosedStatus(status: number): boolean {
-  return status === 401 || status === 410
+function refusalMessageKey(status: number): string | null {
+  if (status === 401) return 'forms.runner.error.access_ended'
+  if (status === 410) return 'forms.runner.error.closed'
+  return null
 }
 
 function extractErrorMessage(error: unknown): string {
