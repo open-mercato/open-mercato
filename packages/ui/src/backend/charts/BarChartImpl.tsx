@@ -13,8 +13,18 @@ import {
   Legend,
   ResponsiveContainer,
 } from 'recharts'
-import { ChartTooltipContent, resolveChartColor } from './ChartUtils'
+import {
+  ChartTooltipContent,
+  SERIES_DASH_ARRAY,
+  resolveLegendIconSize,
+  resolveSeriesColors,
+  resolveSeriesLegendType,
+} from './ChartUtils'
+import { renderReferenceLines } from './ChartReferenceLines'
 import type { BarChartDataItem, BarChartProps } from './BarChart'
+
+const DASHED_BAR_FILL_OPACITY = 0.2
+const DASHED_BAR_STROKE_WIDTH = 1.5
 
 type ImplProps = Pick<
   BarChartProps,
@@ -31,6 +41,8 @@ type ImplProps = Pick<
   | 'animate'
   | 'accessibilityLayer'
   | 'highlight'
+  | 'seriesStyles'
+  | 'referenceLines'
 > & {
   valueFormatter: (value: number) => string
   /** Fill the host element instead of the fixed default height (bare mode). */
@@ -53,12 +65,28 @@ export default function BarChartImpl({
   categoryLabels,
   animate = true,
   accessibilityLayer = true,
+  seriesStyles,
+  referenceLines,
   fillHeight = false,
   highlight,
 }: ImplProps) {
   const isHorizontal = layout === 'horizontal'
   const chartHeight = isHorizontal ? Math.max(200, data.length * 36) : 200
-  const getBarColor = (idx: number): string => resolveChartColor(colors?.[idx], idx)
+  const seriesColors = resolveSeriesColors(categories, colors, seriesStyles)
+  const getBarColor = (idx: number): string => seriesColors[idx]
+  const isDashed = (idx: number): boolean => Boolean(seriesStyles?.[categories[idx]]?.dashed)
+  // A dashed bar is drawn as a dashed outline over a light fill of the same colour;
+  // a solid fill would hide the dashes.
+  const getBarFillOpacity = (idx: number): number => (isDashed(idx) ? DASHED_BAR_FILL_OPACITY : 1)
+  const dashProps = (idx: number) =>
+    isDashed(idx)
+      ? {
+          stroke: getBarColor(idx),
+          strokeWidth: DASHED_BAR_STROKE_WIDTH,
+          strokeDasharray: SERIES_DASH_ARRAY,
+          fillOpacity: getBarFillOpacity(idx),
+        }
+      : {}
   // Recharts calls tickFormatter(value, index); shield formatters whose second
   // parameter means something else (e.g. a currency symbol) from the index.
   const formatTick = (value: number) => (axisValueFormatter ?? valueFormatter)(value)
@@ -147,6 +175,7 @@ export default function BarChartImpl({
             <ChartTooltipContent
               valueFormatter={valueFormatter}
               categoryLabels={categoryLabels}
+              seriesStyles={seriesStyles}
               labelFormatter={(label, payload) => {
                 const entry = payload?.[0] as { payload?: BarChartDataItem } | undefined
                 const item = entry?.payload
@@ -157,7 +186,7 @@ export default function BarChartImpl({
           cursor={{ fill: 'var(--muted)', opacity: 0.4 }}
         />
         {showLegend && categories.length > 1 && (
-          <Legend verticalAlign="top" height={36} iconType="circle" iconSize={8} />
+          <Legend verticalAlign="top" height={36} iconSize={resolveLegendIconSize(categories, seriesStyles)} />
         )}
         {categories.map((category, idx) => (
           <Bar
@@ -168,15 +197,18 @@ export default function BarChartImpl({
             maxBarSize={28}
             radius={isHorizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]}
             isAnimationActive={animate}
+            legendType={resolveSeriesLegendType(seriesStyles?.[category])}
+            {...dashProps(idx)}
           >
             {highlightIndex !== null
               ? data.map((entry, itemIndex) => (
-                  <Cell key={`cell-${itemIndex}`} fillOpacity={itemIndex === highlightIndex ? 1 : 0.3} />
+                  <Cell key={`cell-${itemIndex}`} fillOpacity={(itemIndex === highlightIndex ? 1 : 0.3) * getBarFillOpacity(idx)} />
                 ))
               : null}
             {highlightIndex !== null ? <LabelList dataKey={category} content={renderHighlightLabel} /> : null}
           </Bar>
         ))}
+        {renderReferenceLines(referenceLines)}
       </RechartsBarChart>
     </ResponsiveContainer>
   )

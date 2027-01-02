@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { EmptyState } from '../../primitives/empty-state'
 import { EmptyStateIllustration } from '../../primitives/empty-state-illustration'
+import type { ChartReferenceLine, ChartSeriesStyle } from './ChartUtils'
 
 export type BarChartDataItem = Record<string, string | number | null | undefined>
 
@@ -35,6 +36,10 @@ export type BarChartProps = {
   animate?: boolean
   /** Recharts keyboard/focus layer; pass false for decorative charts so the plot never takes focus. */
   accessibilityLayer?: boolean
+  /** Per-series style keyed by category: `dashed` draws outlined bars, `muted` a neutral baseline. */
+  seriesStyles?: Record<string, ChartSeriesStyle>
+  /** Reference marks; `axis` is the visual axis, so a target is `'y'` in the default layout and `'x'` in `layout="horizontal"`. */
+  referenceLines?: ChartReferenceLine[]
 }
 
 function defaultValueFormatter(value: number): string {
@@ -77,6 +82,8 @@ export function BarChart({
   animate = true,
   accessibilityLayer = true,
   highlight,
+  seriesStyles,
+  referenceLines,
 }: BarChartProps) {
   const hasWrapper = !!title && !bare
   const wrapperClass = hasWrapper ? `rounded-lg border bg-card p-4 ${className}` : className
@@ -133,6 +140,8 @@ export function BarChart({
           highlight={highlight}
           animate={animate}
           accessibilityLayer={accessibilityLayer}
+          seriesStyles={seriesStyles}
+          referenceLines={referenceLines}
           fillHeight={bare}
         />
       </div>

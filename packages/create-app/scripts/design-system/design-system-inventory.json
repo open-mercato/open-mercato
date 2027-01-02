@@ -41,7 +41,7 @@
       "library"
     ],
     "itemCount": 181,
-    "variantCount": 1129,
+    "variantCount": 1131,
     "installedImplementationCount": 165,
     "localTokenItemCount": 10,
     "externalImplementationCount": 6,
@@ -6537,7 +6537,8 @@
         "highlight",
         "basic",
         "horizontal",
-        "multi-series"
+        "multi-series",
+        "target-line"
       ],
       "route": "/backend/design-system?family=charts&entry=bar-chart",
       "availabilityByPreset": {
@@ -6591,7 +6592,8 @@
       "variantIds": [
         "basic",
         "area",
-        "multi-series"
+        "multi-series",
+        "plan-vs-actual"
       ],
       "route": "/backend/design-system?family=charts&entry=line-chart",
       "availabilityByPreset": {

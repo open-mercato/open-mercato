@@ -15,6 +15,14 @@ export {
 } from './ComposedSeriesChart'
 export { PieChart, type PieChartProps, type PieChartDataItem } from './PieChart'
 export { TopNTable, type TopNTableProps, type TopNTableColumn } from './TopNTable'
-export { ChartContainer, ChartTooltipContent, CHART_COLORS, getChartColor, type ChartConfig } from './ChartUtils'
+export {
+  ChartContainer,
+  ChartTooltipContent,
+  CHART_COLORS,
+  getChartColor,
+  type ChartConfig,
+  type ChartReferenceLine,
+  type ChartSeriesStyle,
+} from './ChartUtils'
 export { StackedFlowChart, type StackedFlowChartProps, type StackedFlowChartBucket } from './StackedFlowChart'
 export { VisualizationPicker, VisualizationIllustration, type VisualizationPickerProps, type VisualizationOption, type VisualizationKind, type WidgetIllustrationKind } from './VisualizationPicker'
