@@ -142,6 +142,7 @@
   "ledger.errors.organizationRequired": "Organization context is required",
   "ledger.errors.referenceTypeReserved": "referenceType 'journal_entry' is reserved for reversal entries and cannot be set directly.",
   "ledger.errors.reversalDateBeforeOriginal": "The reversal date cannot be earlier than the date of the entry it reverses ({{originalDate}}).",
+  "ledger.errors.tenantRequired": "Tenant context is required",
   "ledger.errors.unauthorized": "Unauthorized",
   "ledger.errors.unbalancedEntryRejectedAtCommit": "The journal entry was rejected at commit because it is not balanced. This should never happen when application validation ran — please report this.",
   "ledger.fiscal_periods.create.title": "Create",
