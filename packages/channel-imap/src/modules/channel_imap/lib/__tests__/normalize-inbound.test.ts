@@ -158,4 +158,24 @@ describe('normalizeInboundImapMessage', () => {
     expect(result.timestamp).toEqual(fallbackDate)
     expect(result.providerTimestamp).toEqual(fallbackDate)
   })
+
+  it('bounds an oversized From header parsed by mailparser without stalling (#14959)', async () => {
+    const hugeFrom = `${'<'.repeat(40_000)}@example.com`
+    const startedAt = performance.now()
+    const result = await normalizeInboundImapMessage({
+      rawMessage: buildMimeMessage({
+        messageId: '<oversized-from@example.com>',
+        from: hugeFrom,
+        to: 'bob@example.com',
+        subject: 'Re: Quote',
+        text: 'hello',
+      }),
+      uid: 102,
+      accountIdentifier: 'bob@example.com',
+    })
+    const elapsedMs = performance.now() - startedAt
+    expect(elapsedMs).toBeLessThan(500)
+    expect(result.senderIdentifier.length).toBeLessThanOrEqual(320)
+    expect(result.senderIdentifier).not.toBe('bob@example.com')
+  })
 })

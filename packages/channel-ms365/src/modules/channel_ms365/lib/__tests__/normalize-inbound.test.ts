@@ -59,4 +59,23 @@ describe('normalizeInboundMs365Message', () => {
     expect(normalized.externalMessageId).toBe('ms365:AAMk3@alice@contoso.com')
     expect(normalized.timestamp.getTime()).toBe(fallbackDate.getTime())
   })
+
+  it('bounds an oversized From header parsed by mailparser without stalling (#14959)', async () => {
+    const startedAt = performance.now()
+    const normalized = await normalizeInboundMs365Message({
+      rawMessage: buildRawMime({
+        messageId: '<oversized-ms365@example.com>',
+        from: `${'<'.repeat(40_000)}@example.com`,
+        to: 'alice@contoso.com',
+        subject: 'Re: Quote',
+        text: 'hello',
+      }),
+      graphMessageId: 'AAMk4',
+      accountIdentifier: 'alice@contoso.com',
+    })
+    const elapsedMs = performance.now() - startedAt
+    expect(elapsedMs).toBeLessThan(500)
+    expect(normalized.senderIdentifier.length).toBeLessThanOrEqual(320)
+    expect(normalized.senderIdentifier).not.toBe('alice@contoso.com')
+  })
 })

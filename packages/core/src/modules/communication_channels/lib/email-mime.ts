@@ -17,6 +17,13 @@ export const MAX_OUTBOUND_EMAIL_PLAIN_BODY_CHARS = 50_000
 export const MAX_OUTBOUND_EMAIL_HTML_BODY_CHARS = 100_000
 
 /**
+ * RFC 5321 maximum length of an email address (64 local-part + `@` + 255 domain).
+ * Bounds untrusted inbound sender/recipient addresses before normalization,
+ * validation, or database storage.
+ */
+export const MAX_INBOUND_EMAIL_ADDRESS_LENGTH = 320
+
+/**
  * Shared email MIME helpers for the email channel providers (Gmail, IMAP).
  * Outbound assembly, inbound parsing, header/address normalization,
  * and threading-id extraction all live here so every provider shares one
@@ -626,6 +633,39 @@ export function resolveInboundTimestamp(input: {
  * fallback, conversation grouping, extra metadata) and inherit the shared
  * threading / attachment / header logic.
  */
+function boundInboundSenderAddress(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return undefined
+  if (trimmed.length <= MAX_INBOUND_EMAIL_ADDRESS_LENGTH) return trimmed
+  const digest = crypto.createHash('sha256').update(trimmed).digest('hex').slice(0, 16)
+  logger.warn('replacing oversized inbound sender address', {
+    length: trimmed.length,
+    maxLength: MAX_INBOUND_EMAIL_ADDRESS_LENGTH,
+    digest,
+  })
+  return `invalid-oversized-sender:${digest}`
+}
+
+function boundInboundRecipientEntries(
+  entries: Array<{ address?: string; name?: string }> | undefined,
+): Array<{ address?: string; name?: string }> {
+  if (!entries || entries.length === 0) return []
+  return entries.map((entry) => {
+    if (typeof entry.address !== 'string') return entry
+    if (entry.address.length <= MAX_INBOUND_EMAIL_ADDRESS_LENGTH) return entry
+    const trimmed = entry.address.trim()
+    if (trimmed.length <= MAX_INBOUND_EMAIL_ADDRESS_LENGTH) {
+      return { ...entry, address: trimmed }
+    }
+    logger.warn('dropping oversized inbound recipient address', {
+      length: trimmed.length,
+      maxLength: MAX_INBOUND_EMAIL_ADDRESS_LENGTH,
+    })
+    return { ...entry, address: undefined }
+  })
+}
+
 export function normalizeMimeInbound(options: NormalizeMimeInboundOptions): NormalizedInboundMessage {
   const { parsed } = options
   const providerTimestamp = validDate(options.receivedAt) ?? validDate(options.fallbackDate)
@@ -636,6 +676,7 @@ export function normalizeMimeInbound(options: NormalizeMimeInboundOptions): Norm
   const conversationId = options.resolveConversationId({ messageId, references })
 
   const from = parsed.from?.value?.[0]
+  const boundedFromAddress = boundInboundSenderAddress(from?.address)
   const subject = parsed.subject?.trim() || undefined
   const bodyHtml = parsed.html && typeof parsed.html === 'string' ? parsed.html : undefined
   const bodyText = typeof parsed.text === 'string' ? parsed.text : undefined
@@ -654,10 +695,19 @@ export function normalizeMimeInbound(options: NormalizeMimeInboundOptions): Norm
 
   const channelPayload: Record<string, unknown> = {
     subject,
-    from: from ? { address: from.address, name: from.name } : null,
-    to: parsed.to?.value ?? [],
-    cc: parsed.cc?.value ?? [],
-    bcc: parsed.bcc?.value ?? [],
+    from: from
+      ? {
+          address:
+            boundedFromAddress ??
+            (typeof from.address === 'string' && from.address.length > MAX_INBOUND_EMAIL_ADDRESS_LENGTH
+              ? ''
+              : from.address),
+          name: from.name,
+        }
+      : null,
+    to: boundInboundRecipientEntries(parsed.to?.value),
+    cc: boundInboundRecipientEntries(parsed.cc?.value),
+    bcc: boundInboundRecipientEntries(parsed.bcc?.value),
     html: bodyHtml ?? null,
     text: bodyText ?? null,
     messageId,
@@ -667,7 +717,7 @@ export function normalizeMimeInbound(options: NormalizeMimeInboundOptions): Norm
   return {
     externalMessageId: messageId,
     externalConversationId: conversationId,
-    senderIdentifier: from?.address?.trim() || options.accountIdentifier,
+    senderIdentifier: boundedFromAddress || options.accountIdentifier,
     senderDisplayName: from?.name?.trim() || undefined,
     subject,
     body,
