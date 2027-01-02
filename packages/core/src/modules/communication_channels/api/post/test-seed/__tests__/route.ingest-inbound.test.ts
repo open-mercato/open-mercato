@@ -13,6 +13,7 @@ const mockEm = {
   create: jest.fn(),
   persist: jest.fn(),
   flush: jest.fn(),
+  find: jest.fn(),
   getConnection: jest.fn(() => ({ execute: mockRawSql })),
 }
 
@@ -66,11 +67,18 @@ import { POST } from '../route'
 const CALLER_USER = 'caller-user-id'
 const CALLER_TENANT = '11111111-1111-4111-8111-111111111111'
 const CALLER_ORG = '22222222-2222-4222-8222-222222222222'
+const OTHER_ORG = '22222222-2222-4222-8222-222222222223'
 const CHANNEL_ID = '33333333-3333-4333-8333-333333333333'
 
-function ingestRequest(overrides: Record<string, unknown> = {}): Request {
+const ORG_ROWS = [
+  { id: CALLER_ORG, descendantIds: [] },
+  { id: OTHER_ORG, descendantIds: [] },
+]
+
+function ingestRequest(overrides: Record<string, unknown> = {}, cookie?: string): Request {
   return new Request('http://localhost/api/communication_channels/test-seed', {
     method: 'POST',
+    headers: cookie ? { cookie } : undefined,
     body: JSON.stringify({
       action: 'ingest-inbound',
       channelId: CHANNEL_ID,
@@ -87,6 +95,11 @@ function ingestRequest(overrides: Record<string, unknown> = {}): Request {
 beforeEach(() => {
   jest.clearAllMocks()
   mockEm.fork.mockReturnValue(mockEm)
+  mockEm.find.mockImplementation(async (_entity: unknown, filter: Record<string, unknown>) => {
+    const requested = (filter?.id as { $in?: unknown } | undefined)?.$in
+    if (!Array.isArray(requested)) return ORG_ROWS
+    return ORG_ROWS.filter((org) => requested.includes(org.id))
+  })
   mockCreateRequestContainer.mockResolvedValue(mockContainer)
   mockGetAuthFromRequest.mockResolvedValue({
     sub: CALLER_USER,
@@ -224,6 +237,30 @@ describe('POST /api/communication_channels/test-seed — ingest-inbound (#4975)'
 
     expect(response.status).toBe(404)
     expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
+  it('scopes ingest-inbound to the authorized selected organization rather than home auth.orgId', async () => {
+    mockLoadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: ['communication_channels.connect_user_channel'],
+      organizations: [CALLER_ORG, OTHER_ORG],
+    })
+
+    const response = await POST(ingestRequest({}, `om_selected_org=${OTHER_ORG}`))
+
+    expect(response.status).toBe(201)
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      expect.anything(),
+      { id: CHANNEL_ID, tenantId: CALLER_TENANT, organizationId: OTHER_ORG, deletedAt: null },
+      undefined,
+      { tenantId: CALLER_TENANT, organizationId: OTHER_ORG },
+    )
+    const [, args] = mockCommandExecute.mock.calls[0]
+    expect(args.input.scope).toEqual({ tenantId: CALLER_TENANT, organizationId: OTHER_ORG })
+    expect(args.ctx.selectedOrganizationId).toBe(OTHER_ORG)
+    expect(args.ctx.organizationIds).toEqual([OTHER_ORG])
+    expect(args.ctx.auth).toMatchObject({ orgId: OTHER_ORG })
   })
 })
 

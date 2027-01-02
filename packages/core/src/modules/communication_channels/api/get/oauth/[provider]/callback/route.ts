@@ -12,11 +12,13 @@ import {
 } from '../../../../../lib/connect-channel'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
+import { resolveProviderRequiredConnectFeatures } from '../../../../../lib/provider-policy'
 import {
-  isCalendarOnlyChannelType,
-  resolveProviderRequiredConnectFeatures,
-} from '../../../../../lib/provider-policy'
-import { resolveValidatedOrganizationScopeForOAuth } from '../../../../../lib/oauth-org-scope'
+  hasUnrestrictedOAuthFeatureAccess,
+  resolveOAuthActiveOrganizationId,
+  resolveValidatedOrganizationScopeForOAuth,
+  type OAuthFeatureAccessRbacLike,
+} from '../../../../../lib/oauth-org-scope'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
   consumeOAuthStateOnce,
@@ -56,7 +58,7 @@ type CredentialsServiceLike = Pick<ChannelCredentialsService, 'saveInstance'> & 
   ) => Promise<void>
 }
 
-type RbacServiceLike = {
+type RbacServiceLike = OAuthFeatureAccessRbacLike & {
   userHasAllFeatures: (
     userId: string,
     features: string[],
@@ -209,18 +211,15 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       provider,
     })
   }
-  const currentOrgId =
-    !isCalendarOnlyChannelType(adapter.channelType) &&
-    validatedOrgScope.isAllOrganizations &&
-    validatedOrgScope.scope.allowedIds === null &&
-    !auth.orgId?.trim()
-      ? null
-      : validatedOrgScope.organizationId
+  const currentOrgId = resolveOAuthActiveOrganizationId(
+    validatedOrgScope,
+    adapter.channelType,
+  )
   const stateOrgId = statePayload.organizationId ?? null
   const isOrgLessReconnect = Boolean(statePayload.reconnectChannelId && stateOrgId === null)
   const orgMismatch = validatedOrgScope.isAllOrganizations
     ? (stateOrgId !== null && !validatedOrgScope.isOrganizationPermitted(stateOrgId)) ||
-      (!isOrgLessReconnect && stateOrgId === null && Array.isArray(validatedOrgScope.scope.allowedIds))
+      (!isOrgLessReconnect && stateOrgId === null && !validatedOrgScope.isUnrestrictedAllOrganizations)
     : (currentOrgId !== null && stateOrgId !== null && currentOrgId !== stateOrgId) ||
       (!isOrgLessReconnect && currentOrgId !== null && stateOrgId === null)
   if (orgMismatch) {
@@ -273,11 +272,27 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
         provider,
       })
     }
+    const featureOrgId = statePayload.organizationId ?? currentOrgId ?? null
     const allowed = await rbac.userHasAllFeatures(auth.sub as string, requiredFeatures, {
       tenantId: statePayload.tenantId,
-      organizationId: statePayload.organizationId ?? currentOrgId ?? null,
+      organizationId: featureOrgId,
     })
     if (!allowed) {
+      return redirectWithFlash(req, returnUrl, {
+        type: 'error',
+        code: 'forbidden',
+        provider,
+      })
+    }
+    if (
+      featureOrgId === null &&
+      !(await hasUnrestrictedOAuthFeatureAccess({
+        rbac,
+        userId: auth.sub as string,
+        features: requiredFeatures,
+        tenantId: statePayload.tenantId,
+      }))
+    ) {
       return redirectWithFlash(req, returnUrl, {
         type: 'error',
         code: 'forbidden',

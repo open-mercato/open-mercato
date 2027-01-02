@@ -9,6 +9,7 @@ const mockResolveOAuthClientCredentials = jest.fn()
 const mockGetChannelAdapter = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
+const mockResolveFeatureOrganizationAccess = jest.fn()
 const mockIsEnabled = jest.fn()
 const mockBuildOAuthAuthorizeUrl = jest.fn()
 
@@ -23,7 +24,12 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (token: string) => {
-      if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
+      if (token === 'rbacService') {
+        return {
+          userHasAllFeatures: mockUserHasAllFeatures,
+          resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
+        }
+      }
       if (token === 'integrationStateService') return { isEnabled: mockIsEnabled }
       if (token === 'integrationCredentialsService') return { resolve: jest.fn() }
       if (token === 'em') return { fork: () => ({}) }
@@ -530,6 +536,119 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
     expect(res.status).toBe(403)
     expect((await res.json()).code).toBe('organization_mismatch')
     expect(mockResolveOAuthClientCredentials).not.toHaveBeenCalled()
+    expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
+  })
+
+  it('keeps unrestricted non-superadmin All organizations messaging OAuth in null scope even when auth.orgId is set', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_ID,
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'gmail',
+      channelType: 'email',
+      buildOAuthAuthorizeUrl: mockBuildOAuthAuthorizeUrl,
+    })
+
+    const response = await POST(
+      new Request('https://app.example.test/api/communication_channels/oauth/gmail/initiate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: 'om_selected_org=__all__' },
+        body: '{}',
+      }),
+      { params: { provider: 'gmail' } },
+    )
+
+    expect(response.status).toBe(200)
+    expect(decryptOAuthState(parseStateCookie(response.headers.get('set-cookie'))).organizationId).toBeNull()
+  })
+
+  it('fails closed with 403 for restricted multi-org callers with null selectedId and on empty organization scope', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_ID,
+    })
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'gmail',
+      channelType: 'email',
+      buildOAuthAuthorizeUrl: mockBuildOAuthAuthorizeUrl,
+    })
+
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [ORG_ID, OTHER_ORG_ID],
+      allowedIds: [ORG_ID, OTHER_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    const multiOrgRes = await POST(
+      new Request('https://app.example.test/api/communication_channels/oauth/gmail/initiate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      }),
+      { params: { provider: 'gmail' } },
+    )
+    expect(multiOrgRes.status).toBe(403)
+    expect((await multiOrgRes.json()).code).toBe('organization_mismatch')
+
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: TENANT_ID,
+    })
+    const emptyRes = await POST(
+      new Request('https://app.example.test/api/communication_channels/oauth/gmail/initiate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      }),
+      { params: { provider: 'gmail' } },
+    )
+    expect(emptyRes.status).toBe(403)
+    expect((await emptyRes.json()).code).toBe('organization_mismatch')
+    expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
+  })
+
+  it('denies org-less calendar initiate when extra required features are not unrestricted tenant-wide', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({ unrestricted: false })
+
+    const res = await POST(
+      new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: 'om_selected_org=__all__' },
+        body: JSON.stringify({ returnUrl: '/backend/profile/calendar-sync' }),
+      }),
+      { params: { provider: 'google_calendar' } },
+    )
+
+    expect(res.status).toBe(403)
+    expect((await res.json()).code).toBe('missing_required_feature')
+    expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+      USER_ID,
+      ['communication_channels.connect_user_channel', 'calendar_sync.connect'],
+      { tenantId: TENANT_ID },
+    )
     expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
   })
 })

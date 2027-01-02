@@ -19,7 +19,12 @@ import {
   isCalendarOnlyChannelType,
   resolveProviderRequiredConnectFeatures,
 } from '../../../../../lib/provider-policy'
-import { resolveValidatedOrganizationScopeForOAuth } from '../../../../../lib/oauth-org-scope'
+import {
+  hasUnrestrictedOAuthFeatureAccess,
+  resolveOAuthActiveOrganizationId,
+  resolveValidatedOrganizationScopeForOAuth,
+  type OAuthFeatureAccessRbacLike,
+} from '../../../../../lib/oauth-org-scope'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
   COMMUNICATION_CHANNELS_OAUTH_STATE_TTL_MS,
@@ -52,7 +57,7 @@ const initiateBodySchema = z.object({
   reconnectChannelId: z.string().uuid().optional(),
 })
 
-type RbacServiceLike = {
+type RbacServiceLike = OAuthFeatureAccessRbacLike & {
   userHasAllFeatures: (
     userId: string,
     features: string[],
@@ -153,13 +158,10 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       { status: 403 },
     )
   }
-  const activeOrganizationId =
-    !isCalendarOnlyChannelType(adapter.channelType) &&
-    validatedOrgScope.isAllOrganizations &&
-    validatedOrgScope.scope.allowedIds === null &&
-    !auth.orgId?.trim()
-      ? null
-      : validatedOrgScope.organizationId
+  const activeOrganizationId = resolveOAuthActiveOrganizationId(
+    validatedOrgScope,
+    adapter.channelType,
+  )
 
   // Server-side reconnect binding: validate owner, tenant, organization, and
   // provider BEFORE evaluating org-scoped RBAC and integration enabled state so
@@ -243,7 +245,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   if (
     !boundReconnectChannelId &&
     activeOrganizationId === null &&
-    Array.isArray(validatedOrgScope.scope.allowedIds)
+    !validatedOrgScope.isUnrestrictedAllOrganizations
   ) {
     return NextResponse.json(
       { error: t('communication_channels.profile.connect.organizationMismatch'), code: 'organization_mismatch' },
@@ -273,6 +275,23 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       organizationId: policyOrganizationId,
     })
     if (!allowed) {
+      return NextResponse.json(
+        { error: t('communication_channels.profile.connect.permissionDenied'), code: 'missing_required_feature' },
+        { status: 403 },
+      )
+    }
+    const requiredFeatures = Array.from(
+      new Set([...metadata.POST.requireFeatures, ...extraRequiredFeatures]),
+    )
+    if (
+      policyOrganizationId === null &&
+      !(await hasUnrestrictedOAuthFeatureAccess({
+        rbac,
+        userId: auth.sub as string,
+        features: requiredFeatures,
+        tenantId: auth.tenantId as string,
+      }))
+    ) {
       return NextResponse.json(
         { error: t('communication_channels.profile.connect.permissionDenied'), code: 'missing_required_feature' },
         { status: 403 },
