@@ -8,7 +8,7 @@ import { deleteTranslationIfExists, getLocales, setLocales } from './helpers/tra
 
 export const integrationMeta = { dependsOnModules: ['translations', 'entities'] }
 
-test('TC-TRANS-021: injected field action saves labels, descriptions and option translations', async ({ page, request, baseURL }, testInfo) => {
+test('TC-TRANS-021: injected field action saves labels, descriptions and option translations and forms show them', async ({ page, request, baseURL }, testInfo) => {
   const token = await getAuthToken(request, 'superadmin')
   const originalLocales = await getLocales(request, token)
   const entityId = uniqueEntityId('translated_fields')
@@ -23,6 +23,15 @@ test('TC-TRANS-021: injected field action saves labels, descriptions and option 
       kind: 'select',
       configJson: { label: 'Status label', description: 'Status help', options: [{ value: 'new', label: 'New status' }] },
     }])).status()).toBe(200)
+
+    const readDefinition = async (locale: string) => {
+      const response = await apiRequest(request, 'GET', `/api/entities/definitions?entityId=${encodeURIComponent(entityId)}&locale=${locale}`, { token })
+      expect(response.ok()).toBe(true)
+      const payload = await readJsonSafe<{ items?: Array<{ key: string; label: string; description?: string; options?: Array<{ value: string; label: string }> }> }>(response)
+      return payload?.items?.find((item) => item.key === fieldKey)
+    }
+    const original = { label: 'Status label', description: 'Status help', options: [{ value: 'new', label: 'New status' }] }
+    expect(await readDefinition('de')).toMatchObject(original)
 
     await login(page, 'superadmin')
     expect(baseURL).toBeTruthy()
@@ -93,6 +102,18 @@ test('TC-TRANS-021: injected field action saves labels, descriptions and option 
     })
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
+
+    expect(await readDefinition('de')).toMatchObject({
+      label: 'Statusbezeichnung',
+      description: 'Statushilfe',
+      options: [{ value: 'new', label: 'Neuer Status' }],
+    })
+    expect(await readDefinition('en')).toMatchObject(original)
+
+    await page.context().addCookies([{ name: 'locale', value: 'de', url: baseURL! }])
+    await page.goto(`/backend/entities/user/${encodeURIComponent(entityId)}/records/create`)
+    await expect(page.getByText('Statusbezeichnung', { exact: true })).toBeVisible()
+    await expect(page.getByText('Status label', { exact: true })).toHaveCount(0)
   } finally {
     await deleteTranslationIfExists(request, token, 'entities:custom_field_def', recordId)
     await apiRequest(request, 'DELETE', '/api/entities/definitions', { token, data: { entityId, key: fieldKey } }).catch(() => undefined)

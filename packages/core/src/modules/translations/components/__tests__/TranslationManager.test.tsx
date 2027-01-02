@@ -65,8 +65,11 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: (...args: unknown[]) => flashMock(...args),
 }))
 
+const mockInvalidateCustomFieldDefs = jest.fn(async () => undefined)
+
 jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({
   useCustomFieldDefs: () => ({ data: [], isLoading: false }),
+  invalidateCustomFieldDefs: (...args: unknown[]) => mockInvalidateCustomFieldDefs(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
@@ -653,6 +656,19 @@ describe('TranslationManager guarded mutations (#3316)', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'DE' }))
     expect(await screen.findByRole('textbox', { name: 'Label translation (DE)', exact: true })).toBeVisible()
     expect(screen.queryByRole('textbox', { name: 'Label translation (EN)', exact: true })).toBeNull()
+  })
+
+  it('refreshes loaded field definitions after a field translation is saved', async () => {
+    renderWithProviders(
+      <TranslationManager mode="embedded" entityType="entities:custom_field_def" recordId="customers:customer_person_profile:nickname" baseValues={{ label: 'Nickname' }} translatableFields={['label']} />,
+    )
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Pseudonim' } })
+    await waitFor(() => expect(screen.getByTestId('translations-save')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('translations-save'))
+
+    await waitFor(() => expect(mockInvalidateCustomFieldDefs).toHaveBeenCalledWith(
+      expect.anything(), 'customers:customer_person_profile',
+    ))
   })
 
   it('localizes the translation input names in Polish', async () => {

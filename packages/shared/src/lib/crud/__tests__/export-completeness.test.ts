@@ -40,6 +40,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/localization/translatable-fields', () => ({
   getTranslatableFields: () => ['title'],
+  getTranslatableFieldExpander: () => undefined,
   isSafeTranslationField: (key: string) => key === 'title',
 }))
 

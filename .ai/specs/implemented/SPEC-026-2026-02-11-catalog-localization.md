@@ -542,6 +542,8 @@ For select-type custom fields, option labels are stored in a nested structure:
 }
 ```
 
+`GET /api/entities/definitions` applies these translations for the request locale, so forms, list columns, filters and address custom fields show the translated label, description and option labels. The "Translate field" dialog stores them under `entity_id: '<entityId>:<key>'`, with options as `options.<value>.label`. Tenant-wide translations apply first and the organization's own translations override them per text. Responses are cached per locale, and saving, deleting or undoing a field translation clears the cached definitions of that entity.
+
 **CustomFieldValue translations (text/multiline only):**
 ```json
 // entity_type: 'entities:custom_field_value', entity_id: '<value_id>'
@@ -721,6 +723,9 @@ Client and operator guidance is in the [translation retention upgrade note](../.
 ---
 
 ## Changelog
+
+### 2026-12-23
+- Apply saved custom field definition translations in `GET /api/entities/definitions` (#14200). Covered by unit tests and `TC-TRANS-021-field-definition-action.spec.ts`.
 
 ### 2026-12-16
 - Retain and restore translations with soft-deleted owners, retry orphan cleanup, and refresh the translated search projection after undo.

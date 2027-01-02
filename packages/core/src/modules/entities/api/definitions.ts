@@ -46,7 +46,10 @@ import {
 import { resolveEntityDefinitionsVersion } from '../lib/definitions-version'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isAddressCustomFieldHost, isSupportedAddressCustomField } from '../lib/addressCustomFieldPolicy'
+import { localizeFieldDefinitions } from '../lib/localize-definitions'
 
 const logger = createLogger('entities').child({ component: 'definitions' })
 
@@ -331,6 +334,8 @@ export async function GET(req: Request) {
   }
 
   const addressTranslations = entityIds.some(isAddressCustomFieldHost) ? await resolveTranslations() : null
+  const { overlay, resolveLocale } = getTranslationOverlayPlugin()
+  const translationLocale = overlay && resolveLocale ? resolveLocale(req) : null
   let cacheKey: string | null = null
   if (cache && !fieldsetFilter) {
     cacheKey = createDefinitionsCacheKey({
@@ -339,6 +344,7 @@ export async function GET(req: Request) {
       entityIds,
     })
     if (addressTranslations) cacheKey += `:locale=${addressTranslations.locale}`
+    if (translationLocale) cacheKey += `:translations=${translationLocale}`
     try {
       const cached = await cache.get(cacheKey)
       if (cached) {
@@ -527,6 +533,24 @@ export async function GET(req: Request) {
   })
   sanitized.sort((a: any, b: any) => ((a.priority ?? 0) - (b.priority ?? 0)))
 
+  let localizedItems = sanitized
+  let localizationFailed = false
+  if (overlay && translationLocale) {
+    try {
+      localizedItems = await localizeFieldDefinitions(sanitized, {
+        overlay,
+        locale: translationLocale,
+        tenantId,
+        organizationId,
+        container,
+      })
+    } catch (err) {
+      localizationFailed = true
+      getTelemetryRuntime()?.reportError(err, { module: 'entities', code: 'entities.definition_translation_failed' })
+      logger.warn('Failed to apply field definition translations', { err })
+    }
+  }
+
   const fieldsetsByEntity: Record<string, CustomFieldsetDefinition[]> = {}
   const entitySettings: Record<string, { singleFieldsetPerRecord: boolean }> = {}
   for (const entityId of entityIds) {
@@ -535,9 +559,9 @@ export async function GET(req: Request) {
     entitySettings[entityId] = { singleFieldsetPerRecord: cfg.singleFieldsetPerRecord }
   }
 
-  const responseBody = { items: sanitized, fieldsetsByEntity, entitySettings }
+  const responseBody = { items: localizedItems, fieldsetsByEntity, entitySettings }
 
-  if (cache && cacheKey && !fieldsetFilter) {
+  if (cache && cacheKey && !fieldsetFilter && !localizationFailed) {
     const tags = createDefinitionsCacheTags({
       tenantId,
       organizationId,
