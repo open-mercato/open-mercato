@@ -318,7 +318,9 @@ export async function findApiKeyBySecret(em: EntityManager, secret: string): Pro
   // Verify each candidate with bcrypt until we find a match
   for (const candidate of candidates) {
     if (candidate.expiresAt && candidate.expiresAt.getTime() < Date.now()) continue
-    const isValid = await verifyApiKey(secret, candidate.keyHash)
+    const isValid = await verifyApiKey(secret, candidate.keyHash, {
+      tenantId: candidate.tenantId ?? null,
+    })
     if (isValid) return candidate
   }
   return null

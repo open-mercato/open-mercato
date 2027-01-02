@@ -85,24 +85,282 @@ it('isolates concurrent distinct clients so one attacked key does not starve unr
   let finishVictim: (valid: boolean) => void = () => undefined
   mockCompare.mockImplementation((secret: string) => {
     if (secret.startsWith(prefix)) {
-      return new Promise<boolean>((resolve) => { finishVictim = resolve })
+      return new Promise<boolean>((resolve) => {
+        finishVictim = (valid) => {
+          mockNow += 350
+          resolve(valid)
+        }
+      })
     }
+    mockNow += 350
     return Promise.resolve(true)
   })
 
-  const activeAttack = deterministicVerify(`${prefix}.attack-0`, storedHash)
+  const activeAttack = deterministicVerify(`${prefix}.attack-0`, storedHash, { tenantId: 'tenant-a' })
   const attackBurst = await Promise.all(Array.from({ length: 50 }, (_, index) => (
-    deterministicVerify(`${prefix}.attack-${index + 1}`, storedHash).catch((error: Error) => error.name)
+    deterministicVerify(`${prefix}.attack-${index + 1}`, storedHash, { tenantId: 'tenant-a' }).catch((error: Error) => error.name)
   )))
   expect(attackBurst.every((name) => name === 'ApiKeyVerificationRateLimitError')).toBe(true)
 
   // Unrelated tenant API key and MCP key both succeed concurrently while the attacked key is still in flight.
-  await expect(deterministicVerify(`${otherPrefix}.valid`, otherTenantHash)).resolves.toBe(true)
+  await expect(deterministicVerify(`${otherPrefix}.valid`, otherTenantHash, { tenantId: 'tenant-b' })).resolves.toBe(true)
   await expect(deterministicVerify(`${mcpPrefix}.valid`, mcpServerHash)).resolves.toBe(true)
 
   finishVictim(false)
   await expect(activeAttack).resolves.toBe(false)
   expect(mockCompare).toHaveBeenCalledTimes(3)
+})
+
+it('does not let a 350ms wrong guess on tenant A throttle an immediate valid key of tenant B (#14671)', async () => {
+  const deterministicVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 11) })
+  mockCompare.mockImplementation(async (secret: string) => {
+    mockNow += 350
+    return secret.endsWith('.valid')
+  })
+
+  await expect(
+    deterministicVerify(`${prefix}.wrong`, storedHash, { tenantId: 'tenant-a' }),
+  ).resolves.toBe(false)
+
+  // Immediately after tenant A's slow wrong guess finishes, tenant B's valid key must not get 429.
+  await expect(
+    deterministicVerify(`${otherPrefix}.valid`, otherTenantHash, { tenantId: 'tenant-b' }),
+  ).resolves.toBe(true)
+  expect(mockCompare).toHaveBeenCalledTimes(2)
+})
+
+it('prevents sustained multi-prefix wrong guesses in tenant A from starving valid keys of tenant B (#14671)', async () => {
+  const deterministicVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 13) })
+  const attackerHashes = [
+    '$2b$12$' + '1'.repeat(53),
+    '$2b$12$' + '2'.repeat(53),
+    '$2b$12$' + '3'.repeat(53),
+  ]
+  const victimHashes = Array.from({ length: 30 }, (_, index) => (
+    '$2b$12$' + `v${String(index).padStart(52, '0')}`
+  ))
+  let attackerAdmitted = 0
+  let victimThrottled = 0
+
+  mockCompare.mockImplementation(async (secret: string) => {
+    mockNow += 350
+    return secret.startsWith('omk_victim_')
+  })
+
+  for (let tick = 0; tick < 300; tick++) {
+    const tickStart = tick * 200
+    if (mockNow < tickStart) mockNow = tickStart
+
+    const hashIndex = tick % attackerHashes.length
+    try {
+      await deterministicVerify(`omk_atk_${hashIndex}.wrong-${tick}`, attackerHashes[hashIndex], { tenantId: 'tenant-a' })
+      attackerAdmitted += 1
+    } catch (error) {
+      expect((error as Error).name).toBe('ApiKeyVerificationRateLimitError')
+    }
+
+    if (tick % 10 === 5) {
+      const victimIndex = Math.floor(tick / 10)
+      try {
+        const ok = await deterministicVerify(`omk_victim_${victimIndex}.valid`, victimHashes[victimIndex], {
+          tenantId: 'tenant-b',
+        })
+        expect(ok).toBe(true)
+      } catch (error) {
+        expect((error as Error).name).toBe('ApiKeyVerificationRateLimitError')
+        victimThrottled += 1
+      }
+    }
+  }
+
+  // Tenant A stays bounded to its ~25% per-tenant duty cycle across 60s (~43 checks of 350ms).
+  expect(attackerAdmitted).toBeLessThanOrEqual(45)
+  expect(attackerAdmitted).toBeGreaterThan(0)
+  // Tenant B is never starved by Tenant A's sustained attack.
+  expect(victimThrottled).toBe(0)
+})
+
+it('caps single-tenant concurrency so other tenants retain available lane slots', async () => {
+  const deterministicVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 17) })
+  const pendingResolvers: Array<(valid: boolean) => void> = []
+  mockCompare.mockImplementation((secret: string) => {
+    if (secret.startsWith('omk_atk_')) {
+      return new Promise<boolean>((resolve) => { pendingResolvers.push(resolve) })
+    }
+    return Promise.resolve(true)
+  })
+
+  const tenantAFlood = Array.from({ length: 10 }, (_, index) => {
+    const keyHash = '$2b$12$' + `a${String(index).padStart(52, '0')}`
+    return deterministicVerify(`omk_atk_${index}.wrong`, keyHash, { tenantId: 'tenant-a' })
+      .then(() => 'admitted')
+      .catch((error: Error) => error.name)
+  })
+  await Promise.resolve()
+  expect(pendingResolvers).toHaveLength(2)
+
+  // Distinct tenants still authenticate concurrently in the remaining lane slots.
+  await expect(
+    deterministicVerify(`${otherPrefix}.valid`, otherTenantHash, { tenantId: 'tenant-b' }),
+  ).resolves.toBe(true)
+  await expect(
+    deterministicVerify(`${mcpPrefix}.valid`, mcpServerHash, { tenantId: 'tenant-c' }),
+  ).resolves.toBe(true)
+
+  for (const resolve of pendingResolvers) resolve(false)
+  const outcomes = await Promise.all(tenantAFlood)
+  expect(outcomes.filter((o) => o === 'admitted')).toHaveLength(2)
+  expect(outcomes.filter((o) => o === 'ApiKeyVerificationRateLimitError')).toHaveLength(8)
+})
+
+it('enforces the lane-wide upper limit across many distinct tenants', async () => {
+  const deterministicVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 19) })
+
+  // 1) Instant burst across 1000 distinct tenants is bounded by the lane burst cap.
+  let burstAdmitted = 0
+  let burstThrottled = 0
+  for (let attempt = 0; attempt < 1000; attempt++) {
+    const keyHash = '$2b$12$' + `b${String(attempt).padStart(52, '0')}`
+    try {
+      await deterministicVerify(`omk_m_${attempt}.wrong`, keyHash, { tenantId: `tenant-${attempt}` })
+      burstAdmitted += 1
+    } catch (error) {
+      expect((error as Error).name).toBe('ApiKeyVerificationRateLimitError')
+      burstThrottled += 1
+    }
+  }
+  expect(burstAdmitted).toBe(10)
+  expect(burstThrottled).toBe(990)
+
+  // 2) Sustained multi-tenant flood with 350ms comparisons stays below the lane duty-cycle ceiling (~50%).
+  const sustainedVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 23) })
+  mockNow = 0
+  mockCompare.mockReset().mockImplementation(async () => {
+    mockNow += 350
+    return false
+  })
+  let attempt = 0
+  while (mockNow < 60_000) {
+    const keyHash = '$2b$12$' + `s${String(attempt).padStart(52, '0')}`
+    await sustainedVerify(`omk_s_${attempt}.wrong`, keyHash, { tenantId: `tenant-${attempt}` }).catch((error: Error) => {
+      expect(error.name).toBe('ApiKeyVerificationRateLimitError')
+    })
+    attempt += 1
+    mockNow += 1
+  }
+  // At 50% duty cycle over 60s with 350ms checks (700ms per check) + 2250ms burst: <= 90 checks.
+  expect(mockCompare.mock.calls.length).toBeLessThanOrEqual(90)
+  expect(mockCompare.mock.calls.length * 350).toBeLessThanOrEqual(32_000)
+
+  // 3) Concurrent flood across 20 distinct tenants is still capped at lane.maxConcurrent (4).
+  const concurrentVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 31) })
+  const resolvers: Array<(valid: boolean) => void> = []
+  mockNow = 0
+  mockCompare.mockReset().mockImplementation(() => new Promise<boolean>((resolve) => { resolvers.push(resolve) }))
+  const flood = Array.from({ length: 20 }, (_, index) => {
+    const keyHash = '$2b$12$' + `c${String(index).padStart(52, '0')}`
+    return concurrentVerify(`omk_c_${index}.wrong`, keyHash, { tenantId: `tenant-c-${index}` })
+      .then(() => 'admitted')
+      .catch((error: Error) => error.name)
+  })
+  await Promise.resolve()
+  expect(resolvers).toHaveLength(4)
+  for (const resolve of resolvers) resolve(false)
+  const concurrentOutcomes = await Promise.all(flood)
+  expect(concurrentOutcomes.filter((o) => o === 'admitted')).toHaveLength(4)
+  expect(concurrentOutcomes.filter((o) => o === 'ApiKeyVerificationRateLimitError')).toHaveLength(16)
+})
+
+it('keeps the oauth lane limits unchanged even when tenantId is provided', async () => {
+  const deterministicVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 37) })
+  let admitted = 0
+  let throttled = 0
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      await deterministicVerify(`omk_oauth_${attempt}.wrong`, oauthDummyHash, {
+        lane: 'oauth',
+        partitionKey: `99999999-9999-4999-8999-${String(attempt).padStart(12, '0')}`,
+        tenantId: `tenant-${attempt}`,
+      })
+      admitted += 1
+    } catch (error) {
+      expect((error as Error).name).toBe('ApiKeyVerificationRateLimitError')
+      throttled += 1
+    }
+  }
+  expect(admitted).toBe(2)
+  expect(throttled).toBe(18)
+})
+
+it('normalizes tenantId case/whitespace and shares one bucket for tenantless keys without starving named tenants', async () => {
+  const deterministicVerify = createVerifier({ partitionSeed: Buffer.alloc(16, 29) })
+  mockCompare.mockImplementation(async () => {
+    mockNow += 350
+    return false
+  })
+
+  // Case/whitespace variations of the same tenant share one tenant budget.
+  await expect(deterministicVerify('omk_case_1.wrong', '$2b$12$' + 'e'.repeat(53), { tenantId: 'Tenant-X' })).resolves.toBe(false)
+  await expect(
+    deterministicVerify('omk_case_2.wrong', '$2b$12$' + 'f'.repeat(53), { tenantId: '  tenant-x  ' }),
+  ).rejects.toMatchObject({ name: 'ApiKeyVerificationRateLimitError' })
+
+  // Tenantless keys (null, undefined, blank) share one bucket.
+  mockNow += 5_000
+  await expect(deterministicVerify('omk_none_1.wrong', '$2b$12$' + 'g'.repeat(53), { tenantId: null })).resolves.toBe(false)
+  await expect(
+    deterministicVerify('omk_none_2.wrong', '$2b$12$' + 'h'.repeat(53), { tenantId: '   ' }),
+  ).rejects.toMatchObject({ name: 'ApiKeyVerificationRateLimitError' })
+
+  // Named tenant is unaffected by the exhausted tenantless bucket.
+  mockCompare.mockResolvedValueOnce(true)
+  await expect(
+    deterministicVerify(`${otherPrefix}.valid`, otherTenantHash, { tenantId: 'tenant-named' }),
+  ).resolves.toBe(true)
+})
+
+it('forwards candidate.tenantId from findApiKeyBySecret so wrong guesses on tenant A do not throttle tenant B through auth', async () => {
+  const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
+  const { resetSharedApiKeyAuthCacheForTests } = await import('@open-mercato/shared/lib/auth/apiKeyAuthCache')
+
+  const tenantARecord = {
+    id: 'key-tenant-a', name: 'tenant-a', keyHash: storedHash, expiresAt: null,
+    rolesJson: [], tenantId: 'tenant-a', organizationId: null, createdBy: null,
+  }
+  const tenantBRecord = {
+    id: 'key-tenant-b', name: 'tenant-b', keyHash: otherTenantHash, expiresAt: null,
+    rolesJson: [], tenantId: 'tenant-b', organizationId: null, createdBy: null,
+  }
+  const entityManager = {
+    find: jest.fn(async (_entity: unknown, where: { keyPrefix?: string }) => {
+      if (where.keyPrefix === prefix) return [tenantARecord]
+      if (where.keyPrefix === otherPrefix) return [tenantBRecord]
+      return []
+    }),
+    findOne: jest.fn(async (_entity: unknown, where: { id?: string }) => {
+      if (where.id === 'tenant-a' || where.id === 'tenant-b') {
+        return { id: where.id, isActive: true, deletedAt: null }
+      }
+      return null
+    }),
+  }
+  mockCreateRequestContainer.mockResolvedValue({ resolve: () => entityManager })
+  mockCompare.mockImplementation(async (secret: string) => {
+    mockNow += 350
+    return secret === `${otherPrefix}.valid`
+  })
+
+  resetSharedApiKeyAuthCacheForTests()
+  const wrongA = await resolveAuthFromRequestDetailed(new Request('https://example.test/api/test', {
+    headers: { 'x-api-key': `${prefix}.wrong` },
+  }))
+  expect(wrongA).toEqual({ auth: null, status: 'missing' })
+
+  // Immediately after Tenant A's 350ms failed check, Tenant B's valid key authenticates cleanly.
+  const validB = await resolveAuthFromRequestDetailed(new Request('https://example.test/api/test', {
+    headers: { 'x-api-key': `${otherPrefix}.valid` },
+  }))
+  expect(validB).toMatchObject({ status: 'authenticated', auth: { keyId: 'key-tenant-b', tenantId: 'tenant-b' } })
 })
 
 it('isolates public OAuth dummy verification floods from unrelated API-key and MCP authentication', async () => {

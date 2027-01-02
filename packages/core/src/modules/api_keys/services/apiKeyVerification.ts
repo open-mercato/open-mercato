@@ -8,18 +8,33 @@ export type ApiKeyVerificationLane = 'api_key' | 'oauth'
 export type VerifyApiKeyOptions = {
   lane?: ApiKeyVerificationLane
   partitionKey?: string
+  tenantId?: string | null
 }
 
 export type CreateApiKeyVerifierOptions = {
   bucketCount?: number
+  tenantBucketCount?: number
   partitionSeed?: Buffer
 }
 
-type LaneConfig = {
+type DebtBudgetConfig = {
   maxConcurrent: number
   burstAllowanceMs: number
   minRecoveryMs: number
   recoveryMultiplier: number
+}
+
+type LaneConfig = {
+  bucketMinRecoveryMs: number
+  bucketRecoveryMultiplier: number
+  tenant: DebtBudgetConfig | null
+  lane: DebtBudgetConfig
+}
+
+type TenantBudgetTable = {
+  config: DebtBudgetConfig
+  active: Uint8Array
+  debtUntil: Float64Array
 }
 
 type LaneState = {
@@ -28,54 +43,90 @@ type LaneState = {
   debtUntil: number
   bucketActive: Uint8Array
   bucketNextAllowedAt: Float64Array
+  tenant: TenantBudgetTable | null
 }
 
 const BCRYPT_HASH_PATTERN = /^\$2[aby]\$(0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}$/
 const MIN_RECOVERY_MS = 250
 const RECOVERY_MULTIPLIER = 3
+const LANE_RECOVERY_MULTIPLIER = 1
 const ACTIVE_RETRY_AFTER_MS = 1000
 const DEFAULT_BUCKET_COUNT = 1024
+const SHARED_NO_TENANT_KEY = 'global'
 
 const LANE_CONFIGS: Record<ApiKeyVerificationLane, LaneConfig> = {
   api_key: {
-    maxConcurrent: 4,
-    burstAllowanceMs: MIN_RECOVERY_MS * 3,
-    minRecoveryMs: MIN_RECOVERY_MS,
-    recoveryMultiplier: RECOVERY_MULTIPLIER,
+    bucketMinRecoveryMs: MIN_RECOVERY_MS,
+    bucketRecoveryMultiplier: RECOVERY_MULTIPLIER,
+    tenant: {
+      maxConcurrent: 2,
+      burstAllowanceMs: MIN_RECOVERY_MS * 3,
+      minRecoveryMs: MIN_RECOVERY_MS,
+      recoveryMultiplier: RECOVERY_MULTIPLIER,
+    },
+    lane: {
+      maxConcurrent: 4,
+      burstAllowanceMs: MIN_RECOVERY_MS * 9,
+      minRecoveryMs: MIN_RECOVERY_MS,
+      recoveryMultiplier: LANE_RECOVERY_MULTIPLIER,
+    },
   },
   oauth: {
-    maxConcurrent: 2,
-    burstAllowanceMs: MIN_RECOVERY_MS,
-    minRecoveryMs: MIN_RECOVERY_MS,
-    recoveryMultiplier: RECOVERY_MULTIPLIER,
+    bucketMinRecoveryMs: MIN_RECOVERY_MS,
+    bucketRecoveryMultiplier: RECOVERY_MULTIPLIER,
+    tenant: null,
+    lane: {
+      maxConcurrent: 2,
+      burstAllowanceMs: MIN_RECOVERY_MS,
+      minRecoveryMs: MIN_RECOVERY_MS,
+      recoveryMultiplier: RECOVERY_MULTIPLIER,
+    },
   },
 }
 
-function createLaneState(config: LaneConfig, bucketCount: number): LaneState {
+function normalizeBucketCount(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.max(1, Math.floor(value))
+}
+
+function createLaneState(config: LaneConfig, bucketCount: number, tenantBucketCount: number): LaneState {
   return {
     config,
     activeCount: 0,
     debtUntil: 0,
     bucketActive: new Uint8Array(bucketCount),
     bucketNextAllowedAt: new Float64Array(bucketCount),
+    tenant: config.tenant
+      ? {
+          config: config.tenant,
+          active: new Uint8Array(tenantBucketCount),
+          debtUntil: new Float64Array(tenantBucketCount),
+        }
+      : null,
   }
 }
 
-function resolveBucketIndex(seed: Buffer, laneName: ApiKeyVerificationLane, partitionKey: string, bucketCount: number): number {
+function resolveBucketIndex(seed: Buffer, scope: string, key: string, bucketCount: number): number {
   const digest = createHmac('sha256', seed)
-    .update(laneName)
+    .update(scope)
     .update('\0')
-    .update(partitionKey)
+    .update(key)
     .digest()
   return digest.readUInt32BE(0) % bucketCount
 }
 
+function resolveTenantPartitionKey(tenantId?: string | null): string {
+  const normalized = typeof tenantId === 'string' ? tenantId.trim().toLowerCase() : ''
+  return normalized.length > 0 ? `tenant:${normalized}` : SHARED_NO_TENANT_KEY
+}
+
 export function createApiKeyVerifier(options: CreateApiKeyVerifierOptions = {}) {
-  const bucketCount = Math.max(1, Math.floor(options.bucketCount ?? DEFAULT_BUCKET_COUNT))
+  const bucketCount = normalizeBucketCount(options.bucketCount, DEFAULT_BUCKET_COUNT)
+  const tenantBucketCount = normalizeBucketCount(options.tenantBucketCount, bucketCount)
   const partitionSeed = options.partitionSeed ?? randomBytes(16)
   const lanes: Record<ApiKeyVerificationLane, LaneState> = {
-    api_key: createLaneState(LANE_CONFIGS.api_key, bucketCount),
-    oauth: createLaneState(LANE_CONFIGS.oauth, bucketCount),
+    api_key: createLaneState(LANE_CONFIGS.api_key, bucketCount, tenantBucketCount),
+    oauth: createLaneState(LANE_CONFIGS.oauth, bucketCount, tenantBucketCount),
   }
 
   return async function verifyApiKeyHashWithLimiter(
@@ -91,6 +142,15 @@ export function createApiKeyVerifier(options: CreateApiKeyVerifierOptions = {}) 
       ? verifyOptions.partitionKey
       : keyHash
     const bucket = resolveBucketIndex(partitionSeed, laneName, partitionKey, bucketCount)
+    const tenant = lane.tenant
+    const tenantBucket = tenant
+      ? resolveBucketIndex(
+          partitionSeed,
+          `${laneName}:tenant`,
+          resolveTenantPartitionKey(verifyOptions?.tenantId),
+          tenantBucketCount,
+        )
+      : -1
 
     const startedAt = performance.now()
     if (lane.bucketActive[bucket] === 1 || startedAt < lane.bucketNextAllowedAt[bucket]) {
@@ -100,25 +160,59 @@ export function createApiKeyVerifier(options: CreateApiKeyVerifierOptions = {}) 
       throw new ApiKeyVerificationRateLimitError(retryAfterMs)
     }
 
-    if (lane.activeCount >= lane.config.maxConcurrent) {
+    if (tenant) {
+      const tenantActiveCount = tenant.active[tenantBucket]
+      if (tenantActiveCount >= tenant.config.maxConcurrent) {
+        throw new ApiKeyVerificationRateLimitError(ACTIVE_RETRY_AFTER_MS)
+      }
+      const projectedTenantDebtMs =
+        Math.max(0, tenant.debtUntil[tenantBucket] - startedAt)
+        + tenantActiveCount * tenant.config.minRecoveryMs
+      if (projectedTenantDebtMs > tenant.config.burstAllowanceMs) {
+        throw new ApiKeyVerificationRateLimitError(projectedTenantDebtMs - tenant.config.burstAllowanceMs)
+      }
+    }
+
+    if (lane.activeCount >= lane.config.lane.maxConcurrent) {
       throw new ApiKeyVerificationRateLimitError(ACTIVE_RETRY_AFTER_MS)
     }
 
-    const projectedDebtMs = Math.max(0, lane.debtUntil - startedAt) + lane.activeCount * lane.config.minRecoveryMs
-    if (projectedDebtMs > lane.config.burstAllowanceMs) {
-      throw new ApiKeyVerificationRateLimitError(projectedDebtMs - lane.config.burstAllowanceMs)
+    const projectedLaneDebtMs =
+      Math.max(0, lane.debtUntil - startedAt)
+      + lane.activeCount * lane.config.lane.minRecoveryMs
+    if (projectedLaneDebtMs > lane.config.lane.burstAllowanceMs) {
+      throw new ApiKeyVerificationRateLimitError(projectedLaneDebtMs - lane.config.lane.burstAllowanceMs)
     }
 
     lane.bucketActive[bucket] = 1
+    if (tenant) {
+      tenant.active[tenantBucket] += 1
+    }
     lane.activeCount += 1
     try {
       return await compare(secret, keyHash)
     } finally {
       const finishedAt = performance.now()
       const durationMs = Math.max(0, finishedAt - startedAt)
-      const recoveryMs = Math.max(lane.config.minRecoveryMs, durationMs * lane.config.recoveryMultiplier)
-      lane.bucketNextAllowedAt[bucket] = finishedAt + recoveryMs
-      lane.debtUntil = Math.max(startedAt, lane.debtUntil) + durationMs + recoveryMs
+      const bucketRecoveryMs = Math.max(
+        lane.config.bucketMinRecoveryMs,
+        durationMs * lane.config.bucketRecoveryMultiplier,
+      )
+      lane.bucketNextAllowedAt[bucket] = finishedAt + bucketRecoveryMs
+      if (tenant) {
+        const tenantRecoveryMs = Math.max(
+          tenant.config.minRecoveryMs,
+          durationMs * tenant.config.recoveryMultiplier,
+        )
+        tenant.debtUntil[tenantBucket] =
+          Math.max(startedAt, tenant.debtUntil[tenantBucket]) + durationMs + tenantRecoveryMs
+        tenant.active[tenantBucket] = Math.max(0, tenant.active[tenantBucket] - 1)
+      }
+      const laneRecoveryMs = Math.max(
+        lane.config.lane.minRecoveryMs,
+        durationMs * lane.config.lane.recoveryMultiplier,
+      )
+      lane.debtUntil = Math.max(startedAt, lane.debtUntil) + durationMs + laneRecoveryMs
       lane.bucketActive[bucket] = 0
       lane.activeCount = Math.max(0, lane.activeCount - 1)
     }
