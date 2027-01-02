@@ -10,6 +10,7 @@ import { isEncryptionPolicyServiceCommand, isHelpRequest, requiresDatabaseRuntim
 import { discoverServerStartServices, sendServerStartDiscovery, takeServerStartDiscoveryRequest, type ServerStartServices } from './lib/server-start-discovery.js'
 import { flushBeforeExit } from './lib/flush-before-exit.js'
 import { runWithRotationKmsWarningPresentation } from './lib/rotation-kms-warning-presentation.js'
+import { describeBootstrapError, isMissingGeneratedFilesError } from './lib/missing-generated-files.js'
 // `run` is imported dynamically inside `main()` so telemetry can initialize
 // before the mercato entry (and its Postgres driver) loads — see main().
 
@@ -28,7 +29,9 @@ function assertNode24Runtime(): void {
   )
 }
 
-async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | 'server-start' | 'full'>): Promise<boolean> {
+type BootstrapResult = { ok: true } | { ok: false; cause: string }
+
+async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | 'server-start' | 'full'>): Promise<BootstrapResult> {
   try {
     // Use the CLI resolver to find the app directory (handles monorepo detection)
     const { createResolver } = await import('./lib/resolver.js')
@@ -43,7 +46,7 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
     const { bootstrapVectorStoreProviders } = await import('./lib/vector-provider-manifest.js')
     await bootstrapVectorStoreProviders(appDir)
 
-    if (mode === 'server-start') return true
+    if (mode === 'server-start') return { ok: true }
 
     if (mode === 'dev-supervisor') {
       const {
@@ -56,7 +59,7 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
       const manifest = loadDevSupervisorManifest(appDir)
       if (canUseLightweightDevSupervisor(manifest)) {
         registerDevSupervisorManifest(manifest)
-        return true
+        return { ok: true }
       }
     }
 
@@ -65,20 +68,11 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
     const data = await bootstrapFromAppRoot(appDir)
     // Register CLI modules directly to avoid module resolution issues
     registerCliModules(data.modules)
-    return true
+    return { ok: true }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    // Check if the error is about missing generated files
-    if (
-      message.includes('dev-supervisor.generated.json') ||
-      (
-        message.includes('Cannot find module') &&
-        (message.includes('/generated/') || message.includes('.generated') || message.includes('.mercato'))
-      )
-    ) {
-      return false
+    if (isMissingGeneratedFilesError(err)) {
+      return { ok: false, cause: describeBootstrapError(err) }
     }
-    // Re-throw other errors
     throw err
   }
 }
@@ -149,8 +143,8 @@ async function main(): Promise<number> {
       await initTelemetry()
     }
 
-    const bootstrapSucceeded = await tryBootstrap(bootstrapMode)
-    if (!bootstrapSucceeded) {
+    const bootstrapResult = await tryBootstrap(bootstrapMode)
+    if (!bootstrapResult.ok) {
       console.error('╔═══════════════════════════════════════════════════════════════════╗')
       console.error('║  Generated files not found!                                       ║')
       console.error('║                                                                   ║')
@@ -160,6 +154,7 @@ async function main(): Promise<number> {
       console.error('║    yarn mercato generate                                         ║')
       console.error('║                                                                   ║')
       console.error('╚═══════════════════════════════════════════════════════════════════╝')
+      console.error(`Cause: ${bootstrapResult.cause}`)
       return 1
     }
   }
