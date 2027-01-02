@@ -6,6 +6,7 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isExplicitAllOrganizationsRequest } from '../../lib/requestOrganization'
 import { listStaticAgents, resolveAgentRegistry } from '../../lib/sdk/agentRegistry'
 import { resolveAgentDefinitionSource } from '../../lib/sdk/agentDefinitionSource'
 import { resolveAgentOutcomeJsonSchema } from '../../lib/sdk/agentOutcomeContract'
@@ -113,12 +114,14 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
   if (auth.tenantId) {
     container = await createRequestContainer()
     scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    selectedOrganizationId = scope?.selectedId ?? null
+    selectedOrganizationId = scope?.selectionRejected ? null : (scope?.selectedId ?? null)
     // Per-tenant presentation overrides. Best-effort: a missing scope or a
     // settings read failure must not break the registry listing — agents still
     // render with their initials fallback and no tags.
     try {
-      const presentationOrgId = scope ? (resolveSingleOrganizationIdOrDeny(scope, auth) ?? null) : null
+      const presentationOrgId = scope && !scope.selectionRejected && !(selectedOrganizationId === null && isExplicitAllOrganizationsRequest(req))
+        ? (resolveSingleOrganizationIdOrDeny(scope, auth) ?? null)
+        : null
       if (presentationOrgId) {
         const em = (container.resolve('em') as EntityManager).fork()
         const maps = await getAgentPresentationMaps(em, { tenantId: auth.tenantId, organizationId: presentationOrgId })
@@ -147,7 +150,7 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
     let organizationId = selectedOrganizationId
     if (!scope && !auth.tenantId) {
       const aclScope = await resolveOrganizationScopeForRequest({ container: aclContainer, auth, request: req })
-      organizationId = aclScope?.selectedId ?? null
+      organizationId = aclScope?.selectionRejected ? null : (aclScope?.selectedId ?? null)
     }
     acl = await loadInvokerAcl(aclContainer, invokerFromAuth(auth), {
       tenantId: auth.tenantId ?? null,

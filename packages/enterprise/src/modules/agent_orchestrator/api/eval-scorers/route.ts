@@ -47,7 +47,12 @@ async function canReadAgentSource(req: Request, auth: AuthContext | null | undef
     request: req,
     requiredFeatures: [AGENT_SOURCE_FEATURE],
   })
-  if (Array.isArray(featureContext.allowedOrganizationIds) && featureContext.allowedOrganizationIds.length === 0) return false
+  if (
+    featureContext.scope.selectionRejected === true
+    || (Array.isArray(featureContext.allowedOrganizationIds) && featureContext.allowedOrganizationIds.length === 0)
+  ) {
+    return false
+  }
   const rbac = container.resolve('rbacService') as FeatureChecker
   return rbac.userHasAllFeatures(auth.sub, [AGENT_SOURCE_FEATURE], {
     tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null,

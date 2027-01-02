@@ -105,7 +105,7 @@ export async function authorizeProcessWorkflowGrant(
 
   const userId = ctx.auth?.sub ?? null
   const tenantId = params.scope?.tenantId ?? ctx.auth?.tenantId ?? null
-  const organizationId = params.scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const organizationId = params.scope?.organizationId ?? ctx.selectedOrganizationId ?? null
   if (!userId || !tenantId || !organizationId) {
     return {
       status: 403,
@@ -192,7 +192,7 @@ export async function authorizeProcessWorkflowEdit(
 
   const userId = ctx.auth?.sub ?? null
   const tenantId = params.scope?.tenantId ?? ctx.auth?.tenantId ?? null
-  const organizationId = params.scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const organizationId = params.scope?.organizationId ?? ctx.selectedOrganizationId ?? null
   if (!userId || !tenantId || !organizationId) {
     return {
       status: 403,

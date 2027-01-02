@@ -44,6 +44,10 @@ import {
 } from '../../lib/processes/kpis/snapshotService'
 import { withScheduleSemanticChecks } from '../../lib/tasks/scheduleValidation'
 import {
+  resolveAuthorizedCrudListItemOrganizationId,
+  resolveAuthorizedCrudWriteScope,
+} from '../../lib/requestOrganization'
+import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
   defaultCreateResponseSchema,
@@ -69,12 +73,7 @@ const routeMetadata = {
 export const metadata = routeMetadata
 
 function requireScope(ctx: CrudCtx): { tenantId: string; organizationId: string } {
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  const tenantId = ctx.auth?.tenantId ?? null
-  if (!organizationId || !tenantId) {
-    throw new CrudHttpError(400, { error: '[internal] organization and tenant context required' })
-  }
-  return { tenantId, organizationId }
+  return resolveAuthorizedCrudWriteScope(ctx)
 }
 
 async function translatedProcessError(key: string, fallback: string): Promise<string> {
@@ -609,16 +608,26 @@ const crud = makeCrudRoute<
   del: { idFrom: 'query', softDelete: true },
   hooks: {
     afterList: async (payload, ctx) => {
-      const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
       const tenantId = ctx.auth?.tenantId ?? null
       const items = Array.isArray((payload as { items?: unknown }).items)
         ? ((payload as { items: Array<Record<string, unknown>> }).items)
         : []
-      if (!organizationId || !tenantId || items.length === 0) return
+      if (!tenantId || items.length === 0) return
+      const itemsByOrg = new Map<string, Array<Record<string, unknown>>>()
+      for (const item of items) {
+        const organizationId = resolveAuthorizedCrudListItemOrganizationId(ctx, item)
+        if (!organizationId) continue
+        const bucket = itemsByOrg.get(organizationId)
+        if (bucket) bucket.push(item)
+        else itemsByOrg.set(organizationId, [item])
+      }
+      if (itemsByOrg.size === 0) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      await attachLastExecutionProjection(em, { tenantId, organizationId }, items)
-      await attachWorkflowFacts(ctx.container, em, { tenantId, organizationId }, items)
-      await attachKpiSummaryProjection(em, { tenantId, organizationId }, items)
+      for (const [organizationId, orgItems] of itemsByOrg) {
+        await attachLastExecutionProjection(em, { tenantId, organizationId }, orgItems)
+        await attachWorkflowFacts(ctx.container, em, { tenantId, organizationId }, orgItems)
+        await attachKpiSummaryProjection(em, { tenantId, organizationId }, orgItems)
+      }
     },
     beforeCreate: async (input, ctx) => {
       const scope = requireScope(ctx)

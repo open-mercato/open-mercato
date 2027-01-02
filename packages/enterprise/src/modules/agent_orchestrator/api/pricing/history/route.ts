@@ -5,6 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { pricingHistoryQuerySchema } from '../../../data/validators'
 import { listModelHistory } from '../../../lib/pricing/catalogService'
 import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
@@ -31,7 +32,9 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
     try {
       organizationId = await resolveRequestOrganizationId({ req, auth, container })
     } catch (err) {
-      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      if (isCrudHttpError(err)) {
+        return crudHttpErrorResponse(err)
+      }
       throw err
     }
   }

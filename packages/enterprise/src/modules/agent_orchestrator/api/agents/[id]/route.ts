@@ -18,6 +18,7 @@ import { integrityRuleListItemSchema, listIntegrityRules } from '../../../lib/gu
 import { resolveIntegritySet } from '../../../lib/guardrails/integrity/integritySets'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isExplicitAllOrganizationsRequest } from '../../../lib/requestOrganization'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { loadInvokerAcl } from '../../../lib/access/agentInvokeAccess'
 import { invokerFromAuth } from '../../../lib/access/invokeDenial'
@@ -127,7 +128,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   const { id } = await ctx.params
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = scope?.selectedId ?? null
+  const organizationId = scope?.selectionRejected ? null : (scope?.selectedId ?? null)
   const acl = await loadInvokerAcl(container, invokerFromAuth(auth), {
     tenantId: auth.tenantId ?? null,
     organizationId,
@@ -159,7 +160,9 @@ export async function GET(req: Request, ctx: RouteContext) {
   let iconUpdatedAt: string | null = null
   if (auth.tenantId) {
     try {
-      const presentationOrgId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+      const presentationOrgId = scope && !scope.selectionRejected && !(organizationId === null && isExplicitAllOrganizationsRequest(req))
+        ? (resolveSingleOrganizationIdOrDeny(scope, auth) ?? null)
+        : null
       const em = (container.resolve('em') as EntityManager).fork()
       const row = presentationOrgId
         ? await getAgentSettingRow(em, { tenantId: auth.tenantId, organizationId: presentationOrgId }, entry.id)

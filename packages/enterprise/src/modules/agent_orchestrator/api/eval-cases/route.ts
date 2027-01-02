@@ -9,9 +9,9 @@ import {
   type EvalCaseCreateInput,
   type EvalCaseUpdateInput,
 } from '../../data/validators'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { canonicalInputKey, canonicalJson } from '../../lib/eval/canonicalInputKey'
 import { toStoredCaseMocks } from '../../lib/eval/caseMocks'
+import { resolveAuthorizedCrudWriteScope } from '../../lib/requestOrganization'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -152,11 +152,7 @@ const crud = makeCrudRoute<EvalCaseCreateInput, EvalCaseUpdateInput, z.infer<typ
   create: {
     schema: evalCaseCreateSchema,
     mapToEntity: (input, ctx) => {
-      const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-      const tenantId = ctx.auth?.tenantId ?? null
-      if (!organizationId || !tenantId) {
-        throw new CrudHttpError(400, { error: '[internal] organization and tenant context required' })
-      }
+      const { tenantId, organizationId } = resolveAuthorizedCrudWriteScope(ctx)
       return buildManualEvalCase(input, { tenantId, organizationId })
     },
     response: (entity) => ({ id: String((entity as { id: string }).id) }),

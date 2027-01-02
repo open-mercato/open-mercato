@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -144,7 +146,12 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   const container = await createRequestContainer()
   const organizationId = await resolveRequestOrganizationId({ req, auth, container })
-  const scope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
+  if (!organizationId && !isSuperAdminAuth(auth)) {
+    return organizationScopeRequiredResponse()
+  }
+  const scope = organizationId
+    ? { tenantId: auth.tenantId, organizationId }
+    : { tenantId: auth.tenantId }
 
   if (isContentKind(kind) && !(await hasTraceViewContentAccess(container, auth, auth.tenantId, organizationId))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

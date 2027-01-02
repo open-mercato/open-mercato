@@ -4,6 +4,8 @@ import type { AwilixContainer } from 'awilix'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
@@ -192,7 +194,7 @@ async function loadRun(
   return findOneWithDecryption(
     em,
     AgentRun,
-    { id: runId, tenantId: auth.tenantId, organizationId: organizationId ?? undefined, deletedAt: null },
+    { id: runId, tenantId: auth.tenantId, ...(organizationId ? { organizationId } : {}), deletedAt: null },
     undefined,
     { tenantId: auth.tenantId, organizationId },
   )
@@ -389,6 +391,9 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   const container = await createRequestContainer()
   const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId && !isSuperAdminAuth(auth)) {
+    return organizationScopeRequiredResponse()
+  }
   const em = (container.resolve('em') as EntityManager).fork()
 
   const [leftRun, rightRun] = await Promise.all([

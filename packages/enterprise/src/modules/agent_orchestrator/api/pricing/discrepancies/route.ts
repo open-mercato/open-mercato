@@ -5,6 +5,7 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { pricingDiscrepancyListQuerySchema } from '../../../data/validators'
 import { listPricingDiscrepancies, pricingDiscrepancySchema } from '../../../lib/pricing/discrepancies'
 import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
@@ -34,7 +35,9 @@ export async function GET(req: Request, ctx?: HandlerContext) {
   try {
     organizationId = await resolveRequestOrganizationId({ req, auth, container })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      return crudHttpErrorResponse(err)
+    }
     throw err
   }
   if (!organizationId) return NextResponse.json({ error: 'An organization scope is required' }, { status: 400 })
