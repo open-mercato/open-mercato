@@ -171,3 +171,91 @@ describe('ProgressTopBar cancellation', () => {
     expect(mockApiCall).toHaveBeenCalledWith('/api/progress/jobs/job-1', { method: 'DELETE' })
   })
 })
+
+describe('ProgressTopBar expanded preference storage', () => {
+  const grantProgress = () =>
+    mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: ['progress.view'] } })
+
+  let getItemSpy: jest.SpyInstance
+  let setItemSpy: jest.SpyInstance
+
+  beforeEach(() => {
+    localStorage.clear()
+    mockUseProgress.mockReset()
+    mockUseBackendChrome.mockReset()
+    mockUseProgress.mockReturnValue(progressResult())
+    getItemSpy = jest.spyOn(Storage.prototype, 'getItem')
+    setItemSpy = jest.spyOn(Storage.prototype, 'setItem')
+  })
+
+  afterEach(() => {
+    getItemSpy.mockRestore()
+    setItemSpy.mockRestore()
+    localStorage.clear()
+  })
+
+  const blockReads = () =>
+    getItemSpy.mockImplementation(() => {
+      throw new DOMException('[internal] storage blocked', 'SecurityError')
+    })
+  const blockWrites = () =>
+    setItemSpy.mockImplementation(() => {
+      throw new DOMException('[internal] quota exceeded', 'QuotaExceededError')
+    })
+
+  it('survives blocked storage reads and writes when there are no jobs', () => {
+    grantProgress()
+    mockUseProgress.mockReturnValue(progressResult({ activeJobs: [] }))
+    blockReads()
+    blockWrites()
+    const { container } = render(<ProgressTopBar t={translate} />)
+    expect(container.firstChild).toBeNull()
+    expect(getItemSpy).toHaveBeenCalledWith('om:progress:expanded')
+    expect(setItemSpy).not.toHaveBeenCalled()
+  })
+
+  it('survives blocked storage reads and writes with active jobs and still toggles', () => {
+    grantProgress()
+    blockReads()
+    blockWrites()
+    const { getByRole, getByTestId, queryByTestId } = render(<ProgressTopBar t={translate} />)
+    expect(setItemSpy).not.toHaveBeenCalled()
+    const trigger = getByRole('button', { name: /operations running/ })
+    fireEvent.click(trigger)
+    expect(getByTestId('progress-top-bar-panel')).toBeVisible()
+    expect(setItemSpy).toHaveBeenCalledWith('om:progress:expanded', 'true')
+    fireEvent.click(trigger)
+    expect(queryByTestId('progress-top-bar-panel')).toBeNull()
+  })
+
+  it('keeps toggling in memory when the storage quota is full', () => {
+    grantProgress()
+    blockWrites()
+    const { getByRole, getByTestId, queryByTestId } = render(<ProgressTopBar t={translate} />)
+    const trigger = getByRole('button', { name: /operations running/ })
+    fireEvent.click(trigger)
+    expect(getByTestId('progress-top-bar-panel')).toBeVisible()
+    fireEvent.click(trigger)
+    expect(queryByTestId('progress-top-bar-panel')).toBeNull()
+  })
+
+  it('restores a saved expanded flag without writing on mount', () => {
+    localStorage.setItem('om:progress:expanded', 'true')
+    setItemSpy.mockClear()
+    grantProgress()
+    const { getByRole, getByTestId, queryByTestId } = render(<ProgressTopBar t={translate} />)
+    expect(getByTestId('progress-top-bar-panel')).toBeVisible()
+    expect(setItemSpy).not.toHaveBeenCalled()
+    fireEvent.click(getByRole('button', { name: /operations running/ }))
+    expect(queryByTestId('progress-top-bar-panel')).toBeNull()
+    expect(setItemSpy).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem('om:progress:expanded')).toBe('false')
+  })
+
+  it('makes no storage calls without the progress.view grant', () => {
+    mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: ['configs.manage'] } })
+    render(<ProgressTopBar t={translate} />)
+    expect(getItemSpy).not.toHaveBeenCalled()
+    expect(setItemSpy).not.toHaveBeenCalled()
+  })
+})
