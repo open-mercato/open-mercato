@@ -16,6 +16,7 @@ import {
   apiFetch,
   notifyForbiddenAccess,
   redirectToSessionRefresh,
+  registerApiRequestHeaderProvider,
   registerAuthNoticeTranslator,
 } from '../../utils/api'
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
@@ -285,6 +286,44 @@ describe('apiFetch', () => {
     // answers 401 again — the second attempt must not re-trigger the redirect.
     await expect(apiFetch('/api/private')).rejects.toBeInstanceOf(UnauthorizedError)
     expect(flash).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    '//other-host.example/api/data',
+    '/\\other-host.example/api/data',
+    '\\\\other-host.example/api/data',
+    '///other-host.example/api/data',
+    ' //other-host.example/api/data',
+  ])('treats protocol-relative cross-origin URL %j as cross-origin (GH #14308)', async (url) => {
+    const mockFetch = jest.fn(async () => createMockResponse(200, {}))
+    ;(window as unknown as Record<string, unknown>).__omOriginalFetch = mockFetch
+    const unregister = registerApiRequestHeaderProvider('test:proto-relative', () => ({ 'x-test-provided': 'one' }))
+    try {
+      await apiFetch(url)
+      const init = mockFetch.mock.calls[0]?.[1] as RequestInit | undefined
+      expect(init?.credentials).toBeUndefined()
+      expect(new Headers(init?.headers).get('x-test-provided')).toBeNull()
+    } finally {
+      unregister()
+    }
+  })
+
+  it.each([
+    '/api/data',
+    'api/data',
+    `//${window.location.host}/api/data`,
+  ])('treats same-origin URL %j as same-origin (GH #14308)', async (url) => {
+    const mockFetch = jest.fn(async () => createMockResponse(200, {}))
+    ;(window as unknown as Record<string, unknown>).__omOriginalFetch = mockFetch
+    const unregister = registerApiRequestHeaderProvider('test:same-origin', () => ({ 'x-test-provided': 'one' }))
+    try {
+      await apiFetch(url)
+      const init = mockFetch.mock.calls[0]?.[1] as RequestInit | undefined
+      expect(init?.credentials).toBe('include')
+      expect(new Headers(init?.headers).get('x-test-provided')).toBe('one')
+    } finally {
+      unregister()
+    }
   })
 })
 
