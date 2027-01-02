@@ -5,9 +5,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -30,6 +29,10 @@ import {
   requireScopedClaim,
   type WarrantyClaimScope,
 } from '../../../commands/shared'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../lib/authorizedOrgScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('warranty_claims')
@@ -148,20 +151,23 @@ async function resolveAssessContext(
     throw new CrudHttpError(401, { error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') })
   }
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, { error: translate('warranty_claims.errors.organization_required', 'Organization context is required.') })
-  }
+  const { tenantId, organizationId, scopedAuth } = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
   return {
     ctx: {
       container,
-      auth,
+      auth: scopedAuth,
       organizationScope: scope,
       selectedOrganizationId: organizationId,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      organizationIds: [organizationId],
       request: req,
     },
-    tenantId: auth.tenantId,
+    tenantId,
     organizationId,
     container,
     em: container.resolve<EntityManager>('em').fork(),
@@ -347,7 +353,7 @@ export async function POST(req: Request) {
     }
     return NextResponse.json({ status: 'ok', extraction })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })

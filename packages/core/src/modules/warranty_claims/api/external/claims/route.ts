@@ -4,9 +4,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards, type RouteMutationGuardResult } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -38,6 +37,10 @@ import {
 } from '../../../lib/externalIntake'
 import { WARRANTY_CLAIM_RESOURCE_KIND } from '../../../commands/shared'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../lib/authorizedOrgScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('warranty_claims')
@@ -74,23 +77,26 @@ async function resolveActionContext(req: Request): Promise<ActionRouteContext> {
     throw new CrudHttpError(401, { error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') })
   }
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, { error: translate('warranty_claims.errors.organization_required', 'Organization context is required') })
-  }
-  const commandAuth = auth.isApiKey === true && typeof auth.keyId === 'string' && auth.keyId.length > 0
-    ? { ...auth, sub: auth.keyId }
-    : auth
+  const { tenantId, organizationId, scopedAuth } = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
+  const commandAuth = scopedAuth.isApiKey === true && typeof scopedAuth.keyId === 'string' && scopedAuth.keyId.length > 0
+    ? { ...scopedAuth, sub: scopedAuth.keyId }
+    : scopedAuth
   return {
     ctx: {
       container,
       auth: commandAuth,
       organizationScope: scope,
       selectedOrganizationId: organizationId,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      organizationIds: [organizationId],
       request: req,
     },
-    tenantId: auth.tenantId,
+    tenantId,
     organizationId,
     em: (container.resolve('em') as EntityManager).fork(),
     translate,
@@ -399,7 +405,7 @@ export async function POST(req: Request) {
     return await submitResponseForClaim(context, claim, 201)
   } catch (err) {
     const { translate } = await resolveTranslations()
-    if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
     }
@@ -427,7 +433,7 @@ export async function GET(req: Request) {
     return NextResponse.json(serializeLookupResponse(claim, lines, events))
   } catch (err) {
     const { translate } = await resolveTranslations()
-    if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
     }

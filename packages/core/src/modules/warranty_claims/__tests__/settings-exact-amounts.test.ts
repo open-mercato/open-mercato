@@ -38,11 +38,14 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => null,
-}))
-
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScopeFilter', () => ({
-  resolveSingleOrganizationIdOrDeny: () => ORG_ID,
+  resolveOrganizationScopeForRequest: async () => ({
+    tenantId: TENANT_ID,
+    selectedId: ORG_ID,
+    filterIds: [ORG_ID],
+    allowedIds: [ORG_ID],
+  }),
+  getSelectedOrganizationFromRequest: () => null,
+  isSelectionRejectedByFeatureScope: () => false,
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({

@@ -18,7 +18,14 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => null,
+  resolveOrganizationScopeForRequest: async () => ({
+    tenantId,
+    selectedId: organizationId,
+    filterIds: [organizationId],
+    allowedIds: [organizationId],
+  }),
+  getSelectedOrganizationFromRequest: () => null,
+  isSelectionRejectedByFeatureScope: () => false,
 }))
 jest.mock('../lib/portalAuthGuard', () => ({ resolveAuthorizedLinkedCustomerAuth: jest.fn() }))
 

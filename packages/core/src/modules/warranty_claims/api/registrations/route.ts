@@ -20,6 +20,7 @@ import {
   type RegistrationUpdateInput,
 } from '../../data/validators'
 import { addWarrantyMonths } from '../../lib/warrantyPreview'
+import { resolveCrudWriteOrganizationScope } from '../../lib/authorizedOrgScope'
 import {
   createPagedListResponseSchema,
   createWarrantyClaimsCrudOpenApi,
@@ -61,26 +62,21 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-function scopeFromContext(ctx: CrudCtx): { organizationId: string; tenantId: string } {
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  const tenantId = ctx.auth?.tenantId ?? null
-  if (!organizationId || !tenantId) {
-    throw new CrudHttpError(400, { error: '[internal] warranty registration scope is missing' })
-  }
-  return { organizationId, tenantId }
+function scopeFromContext(ctx: CrudCtx, input?: unknown): { organizationId: string; tenantId: string } {
+  return resolveCrudWriteOrganizationScope(ctx, input)
 }
 
 function parseCreateInput(input: RawRegistrationInput, ctx: CrudCtx): RegistrationCreateInput {
   return registrationCreateSchema.parse({
     ...input,
-    ...scopeFromContext(ctx),
+    ...scopeFromContext(ctx, input),
   })
 }
 
 function parseUpdateInput(input: RawRegistrationInput, ctx: CrudCtx): RegistrationUpdateInput {
   return registrationUpdateSchema.parse({
     ...input,
-    ...scopeFromContext(ctx),
+    ...scopeFromContext(ctx, input),
   })
 }
 
@@ -320,7 +316,7 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
   },
   hooks: {
     beforeCreate: async (input, ctx) => {
-      const scope = scopeFromContext(ctx)
+      const scope = scopeFromContext(ctx, input)
       const result = registrationCreateSchema.safeParse({ ...input, ...scope })
       if (!result.success) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -329,7 +325,7 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       await assertRegistrationSerialUnique(em, scope, result.data.serialNumber ?? null, null, translate)
     },
     beforeUpdate: async (input, ctx) => {
-      const scope = scopeFromContext(ctx)
+      const scope = scopeFromContext(ctx, input)
       const result = registrationUpdateSchema.safeParse({ ...input, ...scope })
       if (!result.success) return
       const parsed = result.data

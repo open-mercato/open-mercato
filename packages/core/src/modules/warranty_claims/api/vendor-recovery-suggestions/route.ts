@@ -4,14 +4,17 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { WarrantyClaimLine, WarrantyVendorPolicy } from '../../data/entities'
 import { requireScopedClaim, type WarrantyClaimScope } from '../../commands/shared'
 import { findVendorRecoveryMatches } from '../../lib/vendorPolicyRecovery'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../lib/authorizedOrgScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
 
@@ -74,15 +77,18 @@ async function resolveSuggestionsContext(req: Request): Promise<SuggestionsRoute
     throw new CrudHttpError(401, { error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') })
   }
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, { error: translate('warranty_claims.errors.organization_required', 'Organization context is required') })
-  }
+  const { tenantId, organizationId } = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope: organizationScope,
+    auth,
+    request: req,
+    translate,
+  })
   const em = container.resolve('em') as EntityManager
   return {
-    tenantId: auth.tenantId,
+    tenantId,
     organizationId,
-    scope: { tenantId: auth.tenantId, organizationId },
+    scope: { tenantId, organizationId },
     translate,
     em,
     container,
@@ -153,7 +159,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ ok: true, result: { claimId: claim.id, suggestions } })
   } catch (err) {
     const { translate } = await resolveTranslations()
-    if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
     }

@@ -7,7 +7,15 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  isExplicitlyEmptyOrganizationScope,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  isOrganizationAllowedByScope,
+  throwIfSelectionRejected,
+} from '../lib/authorizedOrgScope'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -183,11 +191,33 @@ function hasOwn(input: object, key: string): boolean {
 }
 
 function resolveScope(ctx: CommandRuntimeContext, input: ScopeInput): WarrantyClaimScope {
-  const tenantId = input.tenantId ?? ctx.auth?.tenantId ?? null
-  const organizationId = input.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  if (ctx.organizationScope) {
+    if (ctx.organizationScope.tenantId === null) {
+      throw new CrudHttpError(400, {
+        error: 'warranty_claims.errors.organization_required',
+        code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+      })
+    }
+    throwIfSelectionRejected(ctx.organizationScope, ctx.request)
+    if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
+      throw forbidden()
+    }
+  }
+  const tenantId = input.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
+  const organizationId = input.organizationId
+    ?? ctx.selectedOrganizationId
+    ?? (ctx.organizationScope ? null : ctx.auth?.orgId ?? null)
   if (!tenantId) throw new CrudHttpError(400, { error: '[internal] tenant scope required for warranty claim line command' })
-  if (!organizationId) throw new CrudHttpError(400, { error: '[internal] organization scope required for warranty claim line command' })
+  if (!organizationId) {
+    throw new CrudHttpError(400, {
+      error: '[internal] organization scope required for warranty claim line command',
+      code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+    })
+  }
   ensureTenantScope(ctx, tenantId)
+  if (ctx.organizationScope && !isOrganizationAllowedByScope(ctx.organizationScope, organizationId)) {
+    throw forbidden()
+  }
   ensureOrganizationScope(ctx, organizationId)
   return { tenantId, organizationId }
 }

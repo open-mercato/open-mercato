@@ -29,6 +29,7 @@ import {
 import { attachAssigneeOrganizationId, decorateItemsWithAssigneeNames } from '../lib/assigneeNames'
 import { decorateSlaRiskTimes, loadFilterSlaPolicies } from '../lib/slaPolicies'
 import { applyIdsFilter } from '../lib/apiIdsFilter'
+import { resolveCrudReadOrganizationScope } from '../lib/authorizedOrgScope'
 import {
   createPagedListResponseSchema,
   createWarrantyClaimsCrudOpenApi,
@@ -149,12 +150,10 @@ type ClaimLineSearchDb = {
 const LINE_SEARCH_MATCH_LIMIT = 500
 
 async function findClaimIdsMatchingLineSearch(ctx: CrudCtx, term: string): Promise<string[]> {
-  const tenantId = ctx.auth?.tenantId ?? null
-  if (!tenantId) return []
-  const selectedOrganizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  const visibleOrganizationIds = Array.isArray(ctx.organizationIds) && ctx.organizationIds.length
-    ? ctx.organizationIds
-    : null
+  const readScope = resolveCrudReadOrganizationScope(ctx)
+  if (!readScope) return []
+  const { tenantId, organizationIds } = readScope
+  if (organizationIds !== null && organizationIds.length === 0) return []
   try {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const db = em.getKysely<ClaimLineSearchDb>()
@@ -169,10 +168,10 @@ async function findClaimIdsMatchingLineSearch(ctx: CrudCtx, term: string): Promi
         eb('serial_number', 'ilike', pattern),
         eb('sku', 'ilike', pattern),
       ]))
-    if (selectedOrganizationId) {
-      query = query.where('organization_id', '=', selectedOrganizationId)
-    } else if (visibleOrganizationIds) {
-      query = query.where('organization_id', 'in', visibleOrganizationIds)
+    if (organizationIds !== null) {
+      query = organizationIds.length === 1
+        ? query.where('organization_id', '=', organizationIds[0])
+        : query.where('organization_id', 'in', organizationIds)
     }
     const rows = await query.limit(LINE_SEARCH_MATCH_LIMIT).execute()
     return rows.map((row) => row.claim_id)
@@ -383,10 +382,11 @@ const crud = makeCrudRoute<ClaimCreateInput, ClaimUpdateInput, ClaimListQuery>({
       }
       if (query.needsAttention === true) filters.awaiting_staff_reply = { $eq: true }
       if (query.attentionOnly === true || query.slaAtRiskOnly === true) {
-        const tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId
+        const readScope = resolveCrudReadOrganizationScope(ctx)
+        const tenantId = readScope?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId
         if (!tenantId) throw new CrudHttpError(401)
         const em = ctx.container.resolve<EntityManager>('em')
-        const organizationIds = ctx.selectedOrganizationId ? [ctx.selectedOrganizationId] : ctx.organizationIds
+        const organizationIds = readScope ? readScope.organizationIds : []
         const policies = await loadFilterSlaPolicies(em, ctx.request, tenantId, organizationIds)
         matchGroups.push(buildSlaRiskFilter(policies, new Date(), query.slaAtRiskOnly !== true))
       }
