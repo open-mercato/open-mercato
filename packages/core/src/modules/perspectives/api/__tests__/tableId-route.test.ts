@@ -44,6 +44,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async ({ auth }: { auth?: { orgId?: string | null } }) => auth?.orgId ?? null),
+}))
+
 jest.mock('@open-mercato/core/modules/perspectives/services/perspectiveService', () => ({
   loadPerspectivesState: jest.fn((...args: unknown[]) => mockLoadPerspectivesState(...args)),
   saveUserPerspective: jest.fn(),

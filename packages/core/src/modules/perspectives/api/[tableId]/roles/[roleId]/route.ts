@@ -3,8 +3,14 @@ import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { clearRolePerspectives } from '@open-mercato/core/modules/perspectives/services/perspectiveService'
+import {
+  canManageRolePerspectivesInScope,
+  resolveAuthorizedPerspectiveOrganizationId,
+  type PerspectivesRbacService,
+} from '@open-mercato/core/modules/perspectives/lib/authorizedScope'
 import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { perspectivesTag, perspectivesErrorSchema, perspectivesSuccessSchema } from '../../../openapi'
@@ -55,6 +61,36 @@ export async function DELETE(req: Request, ctx: { params: { tableId: string; rol
   }
 
   const container = await createRequestContainer()
+  const scopeResolution = await resolveAuthorizedPerspectiveOrganizationId({
+    container,
+    auth,
+    request: req,
+  })
+  if (!scopeResolution.ok) return scopeResolution.response
+  const organizationId = scopeResolution.organizationId
+
+  if (organizationId === null) {
+    const rbac = ((): PerspectivesRbacService | null => {
+      try {
+        return container.resolve('rbacService') as PerspectivesRbacService
+      } catch {
+        return null
+      }
+    })()
+    const canClearTenantWide = await canManageRolePerspectivesInScope({
+      rbac,
+      auth,
+      organizationId: null,
+    })
+    if (!canClearTenantWide) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translate('api.errors.forbidden', 'Forbidden'), requiredFeatures: ['perspectives.role_defaults'] },
+        { status: 403 },
+      )
+    }
+  }
+
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
   const cache = ((): import('@open-mercato/cache').CacheStrategy | null => {
     try {
@@ -74,7 +110,7 @@ export async function DELETE(req: Request, ctx: { params: { tableId: string; rol
   const guardResult = await runRouteMutationGuards({
     container,
     req,
-    auth: { tenantId: auth.tenantId ?? '', organizationId: auth.orgId ?? null, userId: auth.sub },
+    auth: { tenantId: auth.tenantId ?? '', organizationId, userId: auth.sub },
     input: {
       resourceKind: 'perspectives.role_perspective',
       resourceId: roleId,
@@ -89,7 +125,7 @@ export async function DELETE(req: Request, ctx: { params: { tableId: string; rol
     clearedCount = await clearRolePerspectives(em, cache, {
       tableId,
       tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
+      organizationId,
       roleIds: [roleId],
       expectedUpdatedAtByRoleId: parsedBody?.roleExpectedUpdatedAtByRoleId,
       expectedUpdatedAtByPerspectiveId: parsedBody?.roleExpectedUpdatedAtByPerspectiveId,
@@ -127,9 +163,10 @@ const rolePerspectiveDeleteDoc: OpenApiMethodDoc = {
   errors: [
     { status: 400, description: 'Invalid identifiers supplied', schema: perspectivesErrorSchema },
     { status: 401, description: 'Authentication required', schema: perspectivesErrorSchema },
-    { status: 403, description: 'Missing perspectives.role_defaults feature', schema: perspectivesErrorSchema },
+    { status: 403, description: 'Missing perspectives.role_defaults feature or empty organization scope', schema: perspectivesErrorSchema },
     { status: 409, description: 'Optimistic lock conflict', schema: perspectivesErrorSchema },
     { status: 404, description: 'Role not found in scope', schema: perspectivesErrorSchema },
+    { status: 422, description: 'Selected organization is unavailable or outside access scope', schema: perspectivesErrorSchema },
   ],
 }
 

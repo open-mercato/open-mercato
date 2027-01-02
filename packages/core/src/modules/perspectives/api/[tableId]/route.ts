@@ -14,6 +14,11 @@ import {
   clearRolePerspectives,
   type PerspectiveScope,
 } from '@open-mercato/core/modules/perspectives/services/perspectiveService'
+import {
+  canManageRolePerspectivesInScope,
+  resolveAuthorizedPerspectiveOrganizationId,
+  type PerspectivesRbacService,
+} from '@open-mercato/core/modules/perspectives/lib/authorizedScope'
 import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
@@ -38,11 +43,14 @@ const decodeParam = (value: string | string[] | undefined): string => {
   }
 }
 
-function buildScope(auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>): PerspectiveScope {
+function buildScope(
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
+  organizationId: string | null,
+): PerspectiveScope {
   return {
     userId: auth.sub,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
   }
 }
 
@@ -59,6 +67,14 @@ export async function GET(_req: Request, ctx: { params: { tableId: string } }) {
   if (!tableId) return NextResponse.json({ error: 'Invalid table id' }, { status: 400 })
 
   const container = await createRequestContainer()
+  const scopeResolution = await resolveAuthorizedPerspectiveOrganizationId({
+    container,
+    auth,
+    request: _req,
+  })
+  if (!scopeResolution.ok) return scopeResolution.response
+  const organizationId = scopeResolution.organizationId
+
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
   const cache = ((): import('@open-mercato/cache').CacheStrategy | null => {
     try {
@@ -67,13 +83,7 @@ export async function GET(_req: Request, ctx: { params: { tableId: string } }) {
       return null
     }
   })()
-  const rbac = container.resolve('rbacService') as {
-    userHasAllFeatures?: (
-      userId: string,
-      features: string[],
-      scope: { tenantId: string | null; organizationId: string | null },
-    ) => Promise<boolean>
-  }
+  const rbac = container.resolve('rbacService') as PerspectivesRbacService
 
   const assignedRoleNames = Array.isArray(auth.roles)
     ? Array.from(new Set(auth.roles.filter((role): role is string => typeof role === 'string' && role.trim().length > 0)))
@@ -87,11 +97,11 @@ export async function GET(_req: Request, ctx: { params: { tableId: string } }) {
     : []
   const assignedRoleIds = assignedRoles.map((role) => role.id)
 
-  const canApplyToRoles = await rbac.userHasAllFeatures?.(
-    auth.sub,
-    ['perspectives.role_defaults'],
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
-  ) ?? false
+  const canApplyToRoles = await canManageRolePerspectivesInScope({
+    rbac,
+    auth,
+    organizationId,
+  })
 
   const roleScope = auth.tenantId
     ? { $or: [{ tenantId: auth.tenantId }, { tenantId: null }] }
@@ -103,8 +113,9 @@ export async function GET(_req: Request, ctx: { params: { tableId: string } }) {
     ? availableRoles.map((role) => role.id)
     : assignedRoleIds
 
+  const scope = buildScope(auth, organizationId)
   const state = await loadPerspectivesState(em, cache, {
-    scope: buildScope(auth),
+    scope,
     tableId,
     roleIds: assignedRoleIds,
   })
@@ -112,7 +123,7 @@ export async function GET(_req: Request, ctx: { params: { tableId: string } }) {
     && manageableRoleIds.every((roleId) => assignedRoleIds.includes(roleId))
     ? state
     : await loadPerspectivesState(em, cache, {
-      scope: buildScope(auth),
+      scope,
       tableId,
       roleIds: manageableRoleIds,
     })
@@ -170,6 +181,14 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
   }
 
   const container = await createRequestContainer()
+  const scopeResolution = await resolveAuthorizedPerspectiveOrganizationId({
+    container,
+    auth,
+    request: req,
+  })
+  if (!scopeResolution.ok) return scopeResolution.response
+  const organizationId = scopeResolution.organizationId
+
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
   const cache = ((): import('@open-mercato/cache').CacheStrategy | null => {
     try {
@@ -178,15 +197,9 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
       return null
     }
   })()
-  const rbac = container.resolve('rbacService') as {
-    userHasAllFeatures?: (
-      userId: string,
-      features: string[],
-      scope: { tenantId: string | null; organizationId: string | null },
-    ) => Promise<boolean>
-  }
+  const rbac = container.resolve('rbacService') as PerspectivesRbacService
 
-  const scope = buildScope(auth)
+  const scope = buildScope(auth, organizationId)
 
   const applyToRoles = Array.from(new Set(parsed.data.applyToRoles ?? [])).filter((id) => id.trim().length > 0)
   const clearRoleIds = Array.from(new Set(parsed.data.clearRoleIds ?? [])).filter((id) => id.trim().length > 0)
@@ -194,14 +207,18 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
   const targetRoleIds = Array.from(new Set([...applyToRoles, ...clearRoleIds]))
 
   if (hasRoleOps) {
-    const canApplyToRoles = await rbac.userHasAllFeatures?.(
-      auth.sub,
-      ['perspectives.role_defaults'],
-      { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
-    ) ?? false
+    const canApplyToRoles = await canManageRolePerspectivesInScope({
+      rbac,
+      auth,
+      organizationId,
+    })
 
     if (!canApplyToRoles) {
-      return NextResponse.json({ error: 'Forbidden', requiredFeatures: ['perspectives.role_defaults'] }, { status: 403 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translate('api.errors.forbidden', 'Forbidden'), requiredFeatures: ['perspectives.role_defaults'] },
+        { status: 403 },
+      )
     }
 
     const roleScope = auth.tenantId
@@ -220,7 +237,7 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
     }
   }
 
-  const guardAuth = { tenantId: auth.tenantId ?? '', organizationId: auth.orgId ?? null, userId: auth.sub }
+  const guardAuth = { tenantId: auth.tenantId ?? '', organizationId, userId: auth.sub }
   const guardResourceId = parsed.data.perspectiveId ?? tableId
   const guardResult = await runRouteMutationGuards({
     container,
@@ -298,7 +315,7 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
           updatedRolePerspectives = await saveRolePerspectives(em, cache, {
             tableId,
             tenantId: auth.tenantId ?? null,
-            organizationId: auth.orgId ?? null,
+            organizationId,
             input: roleInput.data,
             expectedUpdatedAtByRoleId: parsed.data.roleExpectedUpdatedAtByRoleId,
             expectedUpdatedAtByPerspectiveId: parsed.data.roleExpectedUpdatedAtByPerspectiveId,
@@ -312,7 +329,7 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
           clearedRolePerspectiveCount = await clearRolePerspectives(em, cache, {
             tableId,
             tenantId: auth.tenantId ?? null,
-            organizationId: auth.orgId ?? null,
+            organizationId,
             roleIds: clearRoleIds,
             expectedUpdatedAtByRoleId: parsed.data.roleExpectedUpdatedAtByRoleId,
             expectedUpdatedAtByPerspectiveId: parsed.data.roleExpectedUpdatedAtByPerspectiveId,
@@ -368,6 +385,8 @@ const perspectivesGetDoc: OpenApiMethodDoc = {
   errors: [
     { status: 400, description: 'Invalid table identifier', schema: perspectivesErrorSchema },
     { status: 401, description: 'Authentication required', schema: perspectivesErrorSchema },
+    { status: 403, description: 'Organization access scope is empty', schema: perspectivesErrorSchema },
+    { status: 422, description: 'Selected organization is unavailable or outside access scope', schema: perspectivesErrorSchema },
   ],
 }
 
@@ -386,9 +405,10 @@ const perspectivesPostDoc: OpenApiMethodDoc = {
   errors: [
     { status: 400, description: 'Validation failed or invalid roles provided', schema: perspectivesErrorSchema },
     { status: 401, description: 'Authentication required', schema: perspectivesErrorSchema },
-    { status: 403, description: 'Missing perspectives.role_defaults feature for role updates', schema: perspectivesErrorSchema },
+    { status: 403, description: 'Missing perspectives.role_defaults feature or empty organization scope', schema: perspectivesErrorSchema },
     { status: 404, description: 'Personal perspective does not exist in the current user scope', schema: perspectivesErrorSchema },
     { status: 409, description: 'Optimistic lock conflict or perspective name already exists', schema: perspectivesErrorSchema },
+    { status: 422, description: 'Selected organization is unavailable or outside access scope', schema: perspectivesErrorSchema },
   ],
 }
 
