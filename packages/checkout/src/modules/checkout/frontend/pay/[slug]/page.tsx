@@ -5,10 +5,12 @@ import { resolveTrustedAppBaseUrl } from '../../../lib/trustedAppBaseUrl'
 function buildInternalRequestHeaders(requestHeaders: Headers): HeadersInit | undefined {
   const forwardedHeaders = new Headers()
   const cookie = requestHeaders.get('cookie')
+  const acceptLanguage = requestHeaders.get('accept-language')
   const forwardedFor = requestHeaders.get('x-forwarded-for')
   const realIp = requestHeaders.get('x-real-ip')
 
   if (cookie) forwardedHeaders.set('cookie', cookie)
+  if (acceptLanguage) forwardedHeaders.set('accept-language', acceptLanguage)
   if (forwardedFor) forwardedHeaders.set('x-forwarded-for', forwardedFor)
   if (realIp) forwardedHeaders.set('x-real-ip', realIp)
 

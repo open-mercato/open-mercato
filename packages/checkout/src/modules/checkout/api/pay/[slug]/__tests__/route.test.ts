@@ -159,6 +159,12 @@ describe('GET /api/checkout/pay/[slug] public response', () => {
     jest.mocked(resolveCheckoutPublicCustomFields).mockResolvedValue([
       { key: 'campaign', label: 'Campaign', value: 'Community', kind: 'text', multi: false },
     ])
+    jest.mocked(resolveTranslations).mockResolvedValue({
+      locale: 'en',
+      dict: {},
+      t: createTranslator({}),
+      translate: createFallbackTranslator({}),
+    })
     jest.mocked(readCheckoutAccessCookie).mockReturnValue(null)
     jest.mocked(requirePreviewContext).mockResolvedValue({
       auth: { sub: 'viewer', tenantId: link.tenantId, orgId: link.organizationId },
@@ -226,6 +232,29 @@ describe('GET /api/checkout/pay/[slug] public response', () => {
       expect(findOneWithDecryption).not.toHaveBeenCalled()
     },
   )
+
+  it.each([
+    { locale: 'pl', dict: polishCheckout, expected: 'Zbyt wiele żądań dotyczących strony płatności. Spróbuj ponownie później.' },
+    { locale: 'en', dict: {}, expected: 'Too many checkout page requests. Please try again later.' },
+  ] as const)('localizes 429 rate-limit responses in $locale', async ({ locale, dict, expected }) => {
+    const { enforceCheckoutRateLimit } = jest.requireMock('../../../../lib/rateLimiter') as {
+      enforceCheckoutRateLimit: jest.Mock
+    }
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({
+      locale,
+      dict,
+      t: createTranslator(dict),
+      translate: createFallbackTranslator(dict),
+    })
+    enforceCheckoutRateLimit.mockImplementationOnce(async ({ errorMessage }: { errorMessage: string }) =>
+      new Response(JSON.stringify({ error: errorMessage }), { status: 429 }),
+    )
+
+    const response = await readPayPage()
+
+    expect(response.status).toBe(429)
+    expect(await response.json()).toEqual({ error: expected })
+  })
 
   it('returns only the public allowlist for an unauthenticated payer', async () => {
     const response = await readPayPage()

@@ -44,6 +44,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
         ...previewScope,
       }, undefined, previewScope)
       : Promise.resolve(null)
+    const { t, translate } = await resolveTranslations()
     if (!previewRequested) {
       // Fail-open: this endpoint is read-only.
       const rateLimitResponse = await enforceCheckoutRateLimit({
@@ -51,7 +52,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
         container,
         config: checkoutPublicViewRateLimitConfig,
         namespace: 'checkout-public-view',
-        errorMessage: 'Too many checkout page requests. Please try again later.',
+        errorMessage: translate(
+          'checkout.payPage.errors.tooManyRequests',
+          'Too many checkout page requests. Please try again later.',
+        ),
         posture: 'fail-open',
         resolveResource: async () => {
           const link = await loadLink()
@@ -63,7 +67,6 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     const em = container.resolve('em')
     const link = await loadLink()
     if (!link || link.checkoutType === 'simple_checkout' || (!previewRequested && !isCheckoutLinkPublic(link.status))) {
-      const { t } = await resolveTranslations()
       return NextResponse.json({ error: t('checkout.errors.links.notFound', 'Payment link not found') }, { status: 404 })
     }
     const available = link.maxCompletions == null

@@ -348,6 +348,16 @@ function readErrorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
+function isLocalizedServerRateLimitError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const record = error as { status?: unknown; error?: unknown }
+  return (
+    (record.status === 429 || record.status === 503)
+    && typeof record.error === 'string'
+    && record.error.trim().length > 0
+  )
+}
+
 function readTranslatedErrorMessage(
   error: unknown,
   translate: (key: string, fallback: string) => string,
@@ -356,7 +366,11 @@ function readTranslatedErrorMessage(
   if (isPayloadTooLargeError(error)) {
     return translate(PAY_PAGE_PAYLOAD_TOO_LARGE_KEY, PAY_PAGE_PAYLOAD_TOO_LARGE_FALLBACK)
   }
-  return translate(readErrorMessage(error, fallback), fallback)
+  const message = readErrorMessage(error, '')
+  if (!message) return fallback
+  const translated = translate(message, message)
+  if (translated !== message) return translated
+  return isLocalizedServerRateLimitError(error) ? message : fallback
 }
 
 function setSubmitDataFieldValue(
@@ -1733,9 +1747,9 @@ function PayPageContent({
 
   React.useEffect(() => {
     if (!slug) return
-    if (initialPayload) return
+    if (initialPayload || initialLoadError) return
     void loadPayload()
-  }, [initialPayload, loadPayload, slug])
+  }, [initialLoadError, initialPayload, loadPayload, slug])
 
   React.useEffect(() => {
     if (!payload) return

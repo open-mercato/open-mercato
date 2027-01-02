@@ -1,7 +1,10 @@
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { checkRateLimit, getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+import polishCheckout from '../../../../../i18n/pl.json'
 import { POST } from '../route'
 
 const LINK_ID = '11111111-1111-4111-8111-111111111111'
@@ -23,10 +26,15 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(),
+}))
+
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   checkRateLimit: jest.fn(),
   getClientIp: jest.fn(),
   RATE_LIMIT_FALLBACK_KEY: 'global',
+  RATE_LIMIT_UNAVAILABLE_KEY: 'api.errors.rateLimitUnavailable',
   RATE_LIMIT_UNAVAILABLE_FALLBACK: 'Service temporarily unavailable. Please try again later.',
 }))
 
@@ -90,6 +98,12 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
 
     ;(checkRateLimit as jest.Mock).mockResolvedValue(null)
     ;(getClientIp as jest.Mock).mockReturnValue('127.0.0.1')
+    jest.mocked(resolveTranslations).mockResolvedValue({
+      locale: 'en',
+      dict: {},
+      t: createTranslator({}),
+      translate: createFallbackTranslator({}),
+    })
     ;(createRequestContainer as jest.Mock).mockResolvedValue({
       resolve: (name: string) => {
         if (name === 'rateLimiterService') return { trustProxyDepth: 0 }
@@ -869,6 +883,58 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
       expect(response.status).toBe(503)
       expect(checkRateLimit).not.toHaveBeenCalled()
       expect(mockCommandExecute).not.toHaveBeenCalled()
+    })
+
+    it('returns localized Polish 429 copy when throttled', async () => {
+      const polishDict = { ...polishCheckout }
+      jest.mocked(resolveTranslations).mockResolvedValueOnce({
+        locale: 'pl',
+        dict: polishDict,
+        t: createTranslator(polishDict),
+        translate: createFallbackTranslator(polishDict),
+      })
+      ;(checkRateLimit as jest.Mock).mockImplementationOnce(
+        async (_service: unknown, _config: unknown, _key: string, errorMessage: string) =>
+          new Response(JSON.stringify({ error: errorMessage }), { status: 429 }),
+      )
+
+      const response = await submitRequest()
+
+      expect(response.status).toBe(429)
+      expect(await response.json()).toEqual({
+        error: 'Zbyt wiele prób płatności. Spróbuj ponownie później.',
+      })
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+    })
+
+    it('returns localized Polish 503 copy via RATE_LIMIT_UNAVAILABLE_KEY when the limiter fails closed', async () => {
+      const polishUnavailable = 'Usługa jest chwilowo niedostępna. Spróbuj ponownie później.'
+      const polishDict = {
+        ...polishCheckout,
+        'api.errors.rateLimitUnavailable': polishUnavailable,
+      }
+      jest.mocked(resolveTranslations).mockResolvedValue({
+        locale: 'pl',
+        dict: polishDict,
+        t: createTranslator(polishDict),
+        translate: createFallbackTranslator(polishDict),
+      })
+
+      ;(checkRateLimit as jest.Mock).mockRejectedValueOnce(new Error('backing store unreachable'))
+      const thrownResponse = await submitRequest()
+      expect(thrownResponse.status).toBe(503)
+      expect(await thrownResponse.json()).toEqual({ error: polishUnavailable })
+
+      ;(checkRateLimit as jest.Mock).mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'unavailable' }), { status: 503 }),
+      )
+      const degradedResponse = await submitRequest()
+      expect(degradedResponse.status).toBe(503)
+      expect(await degradedResponse.json()).toEqual({ error: polishUnavailable })
+
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
     })
   })
 })

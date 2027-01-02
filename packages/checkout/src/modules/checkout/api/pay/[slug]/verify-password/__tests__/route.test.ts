@@ -1,7 +1,10 @@
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { checkRateLimit } from '@open-mercato/shared/lib/ratelimit/helpers'
+import polishCheckout from '../../../../../i18n/pl.json'
 import { verifyCheckoutPassword } from '../../../../../lib/utils'
 import { POST } from '../route'
 
@@ -20,10 +23,15 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(),
+}))
+
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   checkRateLimit: jest.fn(),
   getClientIp: jest.fn(() => '127.0.0.1'),
   RATE_LIMIT_FALLBACK_KEY: 'global',
+  RATE_LIMIT_UNAVAILABLE_KEY: 'api.errors.rateLimitUnavailable',
   RATE_LIMIT_UNAVAILABLE_FALLBACK: 'Service temporarily unavailable. Please try again later.',
 }))
 
@@ -49,6 +57,12 @@ describe('POST /api/checkout/pay/[slug]/verify-password', () => {
     jest.clearAllMocks()
     ;(checkRateLimit as jest.Mock).mockResolvedValue(null)
     ;(verifyCheckoutPassword as jest.Mock).mockResolvedValue(true)
+    jest.mocked(resolveTranslations).mockResolvedValue({
+      locale: 'en',
+      dict: {},
+      t: createTranslator({}),
+      translate: createFallbackTranslator({}),
+    })
     ;(createRequestContainer as jest.Mock).mockResolvedValue({
       resolve: (name: string) => {
         if (name === 'rateLimiterService') return { trustProxyDepth: 0 }
@@ -128,6 +142,56 @@ describe('POST /api/checkout/pay/[slug]/verify-password', () => {
     const response = await verifyRequest()
 
     expect(response.status).toBe(503)
+    expect(verifyCheckoutPassword).not.toHaveBeenCalled()
+  })
+
+  it('returns localized Polish 429 copy when password attempts are throttled', async () => {
+    const polishDict = { ...polishCheckout }
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({
+      locale: 'pl',
+      dict: polishDict,
+      t: createTranslator(polishDict),
+      translate: createFallbackTranslator(polishDict),
+    })
+    ;(checkRateLimit as jest.Mock).mockImplementationOnce(
+      async (_service: unknown, _config: unknown, _key: string, errorMessage: string) =>
+        new Response(JSON.stringify({ error: errorMessage }), { status: 429 }),
+    )
+
+    const response = await verifyRequest()
+
+    expect(response.status).toBe(429)
+    expect(await response.json()).toEqual({
+      error: 'Zbyt wiele prób wprowadzenia hasła. Spróbuj ponownie później.',
+    })
+    expect(verifyCheckoutPassword).not.toHaveBeenCalled()
+  })
+
+  it('returns localized Polish 503 copy via RATE_LIMIT_UNAVAILABLE_KEY when the limiter fails closed', async () => {
+    const polishUnavailable = 'Usługa jest chwilowo niedostępna. Spróbuj ponownie później.'
+    const polishDict = {
+      ...polishCheckout,
+      'api.errors.rateLimitUnavailable': polishUnavailable,
+    }
+    jest.mocked(resolveTranslations).mockResolvedValue({
+      locale: 'pl',
+      dict: polishDict,
+      t: createTranslator(polishDict),
+      translate: createFallbackTranslator(polishDict),
+    })
+
+    ;(checkRateLimit as jest.Mock).mockRejectedValueOnce(new Error('backing store unreachable'))
+    const thrownResponse = await verifyRequest()
+    expect(thrownResponse.status).toBe(503)
+    expect(await thrownResponse.json()).toEqual({ error: polishUnavailable })
+
+    ;(checkRateLimit as jest.Mock).mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'unavailable' }), { status: 503 }),
+    )
+    const degradedResponse = await verifyRequest()
+    expect(degradedResponse.status).toBe(503)
+    expect(await degradedResponse.json()).toEqual({ error: polishUnavailable })
+
     expect(verifyCheckoutPassword).not.toHaveBeenCalled()
   })
 })

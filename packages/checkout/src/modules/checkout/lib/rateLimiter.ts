@@ -70,12 +70,19 @@ function resolveOptionalRateLimiter(container: RateLimiterContainer): RateLimite
 
 async function resolveUnavailableMessage(): Promise<string> {
   const translations = await resolveTranslations().catch(() => null)
-  return translations?.translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) ?? RATE_LIMIT_UNAVAILABLE_FALLBACK
+  return (
+    translations?.translate?.(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
+    ?? translations?.t?.(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
+    ?? RATE_LIMIT_UNAVAILABLE_FALLBACK
+  )
 }
 
-async function localizeUnavailable(response: NextResponse | null): Promise<NextResponse | null> {
+async function localizeUnavailable(
+  response: NextResponse | null,
+  unavailableMessage?: string,
+): Promise<NextResponse | null> {
   if (response?.status !== 503) return response
-  return NextResponse.json({ error: await resolveUnavailableMessage() }, { status: 503 })
+  return NextResponse.json({ error: unavailableMessage ?? await resolveUnavailableMessage() }, { status: 503 })
 }
 
 /**
@@ -101,6 +108,8 @@ export async function enforceCheckoutRateLimit(options: {
   config: RateLimitConfig
   namespace: string
   errorMessage: string
+  /** Localized 503 body message when `posture === 'fail-closed'`; resolves `RATE_LIMIT_UNAVAILABLE_KEY` when omitted. */
+  unavailableMessage?: string
   posture: CheckoutRateLimitPosture
   checkoutSlug?: string
   resolveResource?: () => Promise<CheckoutQuotaResource | null>
@@ -109,7 +118,20 @@ export async function enforceCheckoutRateLimit(options: {
   /** The bucket key when no client IP is known and no resource resolves, instead of one shared fallback bucket. */
   noClientIpKey?: string
 }): Promise<NextResponse | null> {
-  const { req, container, config, namespace, errorMessage, posture, checkoutSlug, resolveResource, keyOverride, noClientIpKey } = options
+  const {
+    req,
+    container,
+    config,
+    namespace,
+    errorMessage,
+    unavailableMessage: rawUnavailableMessage,
+    posture,
+    checkoutSlug,
+    resolveResource,
+    keyOverride,
+    noClientIpKey,
+  } = options
+  const unavailableMessage = rawUnavailableMessage?.trim() || undefined
   if (keyOverride !== undefined && checkoutSlug !== undefined) {
     throw new Error('[internal] enforceCheckoutRateLimit: keyOverride cannot be combined with checkoutSlug')
   }
@@ -121,7 +143,7 @@ export async function enforceCheckoutRateLimit(options: {
           namespace,
           posture,
         })
-        return NextResponse.json({ error: await resolveUnavailableMessage() }, { status: 503 })
+        return NextResponse.json({ error: unavailableMessage ?? await resolveUnavailableMessage() }, { status: 503 })
       }
       logger.error('Rate limiter service is not registered — check RATE_LIMIT_* configuration; serving fail-open checkout request without rate limiting', {
         namespace,
@@ -129,20 +151,22 @@ export async function enforceCheckoutRateLimit(options: {
       })
       return null
     }
-    const checkOptions = { failClosed: posture === 'fail-closed' }
+    const checkOptions = posture === 'fail-closed'
+      ? { failClosed: true, ...(unavailableMessage ? { unavailableMessage } : {}) }
+      : { failClosed: false }
     if (keyOverride !== undefined) {
-      return localizeUnavailable(await checkRateLimit(rateLimiter, config, keyOverride, errorMessage, checkOptions))
+      return localizeUnavailable(await checkRateLimit(rateLimiter, config, keyOverride, errorMessage, checkOptions), unavailableMessage)
     }
     const clientIp = getClientIp(req, rateLimiter.trustProxyDepth)
     if (checkoutSlug !== undefined) {
       if (clientIp) {
         const ipLimit = await checkRateLimit(rateLimiter, config, `${namespace}:ip:${clientIp}`, errorMessage, checkOptions)
-        if (ipLimit) return localizeUnavailable(ipLimit)
+        if (ipLimit) return localizeUnavailable(ipLimit, unavailableMessage)
       }
       const linkKey = resolveResource
         ? buildResourceQuotaKey(namespace, await resolveResource())
         : `${namespace}:link:${createHash('sha256').update(checkoutSlug).digest('hex')}`
-      return localizeUnavailable(await checkRateLimit(rateLimiter, config, linkKey, errorMessage, checkOptions))
+      return localizeUnavailable(await checkRateLimit(rateLimiter, config, linkKey, errorMessage, checkOptions), unavailableMessage)
     }
     const resource = clientIp ? null : await resolveResource?.() ?? null
     const key = clientIp
@@ -150,12 +174,12 @@ export async function enforceCheckoutRateLimit(options: {
       : !resource && noClientIpKey !== undefined
         ? noClientIpKey
         : buildResourceQuotaKey(namespace, resource)
-    return localizeUnavailable(await checkRateLimit(rateLimiter, config, key, errorMessage, checkOptions))
+    return localizeUnavailable(await checkRateLimit(rateLimiter, config, key, errorMessage, checkOptions), unavailableMessage)
   } catch (error) {
     getTelemetryRuntime()?.reportError(error, { module: 'checkout', code: 'checkout.rate_limit_failed' })
     if (posture === 'fail-closed') {
       logger.error('Checkout rate limit check failed, rejecting request', { err: error, namespace })
-      return NextResponse.json({ error: await resolveUnavailableMessage() }, { status: 503 })
+      return NextResponse.json({ error: unavailableMessage ?? await resolveUnavailableMessage() }, { status: 503 })
     }
     logger.warn('Checkout rate limit check failed, allowing request', { err: error, namespace })
     return null

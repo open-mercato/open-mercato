@@ -34,6 +34,7 @@ beforeEach(() => {
     host: 'other.example',
     'x-forwarded-host': 'proxy.example',
     'x-forwarded-proto': 'http',
+    'accept-language': 'pl-PL,pl;q=0.9',
     cookie,
   }))
 })
@@ -53,6 +54,7 @@ describe.each(pages)('$name', ({ render, path }) => {
     const [url, options] = fetchMock.mock.calls[0]
     expect(url).toBe(`https://example.com/shop${path}`)
     expect(new Headers(options?.headers).get('cookie')).toBe(cookie)
+    expect(new Headers(options?.headers).get('accept-language')).toBe('pl-PL,pl;q=0.9')
     expect(options).toMatchObject({ redirect: 'error', cache: 'no-store' })
     expect(page.props.initialPayload).toEqual(payload)
   })
