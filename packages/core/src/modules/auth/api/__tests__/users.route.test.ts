@@ -2624,4 +2624,51 @@ describe('GET /api/auth/users', () => {
     expect(putFeatureRejected.status).toBe(403)
     expect(delFeatureRejected.status).toBe(403)
   })
+
+  test('GET CSV export stamps logDataExport with authorized organization and never falls back to raw home auth.orgId', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [secondaryOrganizationId],
+      tenantId,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([[], 0])
+
+    const allOrgsExport = await GET(makeRequest(`/api/auth/users?format=csv&exportScope=full&ids=${roleId}`))
+    expect(allOrgsExport.status).toBe(200)
+    expect(mockResolveOrganizationScopeForRequest).toHaveBeenCalledTimes(1)
+    expect(mockLogDataExport).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ orgId: null }),
+      organizationId: null,
+      format: 'csv',
+    }))
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ orgId: null }),
+      organizationId: null,
+    }))
+    expect(mockEm.findAndCount.mock.calls[0][1].$and).toEqual(expect.arrayContaining([
+      { tenantId },
+      { organizationId: { $in: [secondaryOrganizationId] } },
+      { id: { $in: [roleId] } },
+    ]))
+  })
+
+  test('GET combines isConfirmed filter with authorized activeOrganizationId rather than raw home auth.orgId', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [organizationId, secondaryOrganizationId],
+      tenantId,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([[], 0])
+
+    const response = await GET(makeRequest('/api/auth/users?page=1&pageSize=100&scopeToActiveOrganization=1&isConfirmed=true'))
+    expect(response.status).toBe(200)
+    const where = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string, unknown>> }
+    expect(where.$and).toEqual(expect.arrayContaining([
+      { organizationId: secondaryOrganizationId },
+      { isConfirmed: true },
+    ]))
+    expect(where.$and).not.toEqual(expect.arrayContaining([{ organizationId }]))
+  })
 })
