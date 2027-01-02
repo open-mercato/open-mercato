@@ -4,14 +4,18 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError, isCrudHttpError, notFound, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Code } from '../../../../data/entities'
+import {
+  buildCrudErrorResponse,
+  isOrganizationAllowedByScope,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../lib/authorizedOrgScope'
 import type { PromotionCodeGenerationService } from '../../../../services/code-generation'
 
 // Release 4 PLAN.md Step 6.4 / SPEC-055 §API Contracts `POST
@@ -40,24 +44,27 @@ async function resolveRouteContext(req: Request): Promise<RouteContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
-  if (!auth || !auth.tenantId) {
+  if (!auth || !auth.tenantId || !auth.sub) {
     throw new CrudHttpError(401, { error: translate('promotions.errors.unauthorized', 'Unauthorized') })
   }
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, { error: translate('promotions.errors.organization_required', 'Organization context is required') })
-  }
+  const rawScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const { tenantId, organizationId, organizationIds, scope, scopedAuth } = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope: rawScope,
+    auth,
+    request: req,
+    translate,
+  })
   return {
     ctx: {
       container,
-      auth,
+      auth: scopedAuth,
       organizationScope: scope,
       selectedOrganizationId: organizationId,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      organizationIds,
       request: req,
     },
-    tenantId: auth.tenantId,
+    tenantId,
     organizationId,
     translate,
   }
@@ -75,10 +82,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const code = await em.findOne(Code, {
       id: codeId,
       tenantId: context.tenantId,
-      organizationId: context.organizationId,
       deletedAt: null,
     })
-    if (!code) throw notFound(context.translate('promotions.errors.code_not_found', 'Promotion code not found'))
+    if (!code || !isOrganizationAllowedByScope(context.ctx.organizationScope, code.organizationId)) {
+      throw notFound(context.translate('promotions.errors.code_not_found', 'Promotion code not found'))
+    }
     if (code.type !== 'dynamic') {
       throw new CrudHttpError(422, {
         error: context.translate('promotions.errors.code_not_dynamic', 'Only dynamic codes can be generated'),
@@ -98,7 +106,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const guarded = await runRouteMutationGuards({
       container: context.ctx.container,
       req,
-      auth: { userId, tenantId: context.tenantId, organizationId: context.organizationId },
+      auth: { userId, tenantId: context.tenantId, organizationId: code.organizationId },
       input: {
         resourceKind: 'promotions.code',
         resourceId: code.id,
@@ -111,7 +119,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const generationService = context.ctx.container.resolve('promotionCodeGenerationService') as PromotionCodeGenerationService
     const { jobId } = await generationService.triggerGeneration(code.id, {
       tenantId: context.tenantId,
-      organizationId: context.organizationId,
+      organizationId: code.organizationId,
     })
 
     await guarded.runAfterSuccess()
@@ -119,7 +127,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ jobId })
   } catch (err) {
     const { translate } = await resolveTranslations()
-    if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate('promotions.errors.invalidInput', 'Invalid input'), issues: err.issues }, { status: 400 })
     }

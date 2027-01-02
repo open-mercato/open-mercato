@@ -8,6 +8,10 @@ import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/promotion'
 import { Promotion } from '../data/entities'
+import {
+  assertCrudRecordMutationScope,
+  resolveCrudWriteOrganizationScope,
+} from '../lib/authorizedOrgScope'
 import { normalizePromotionTimestamp } from '../lib/timestamps'
 import { promotionCreateSchema, promotionUpdateSchema, promotionDeleteSchema } from '../data/validators'
 import { createPromotionsCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from './openapi'
@@ -186,20 +190,29 @@ const crud = makeCrudRoute<unknown, unknown, PromotionListQuery>({
     create: {
       commandId: 'promotions.promotion.create',
       schema: rawBodySchema,
-      mapInput: ({ raw }) => promotionCreateSchema.parse(raw ?? {}),
+      mapInput: ({ raw, ctx }) => {
+        resolveCrudWriteOrganizationScope(ctx, raw)
+        return promotionCreateSchema.parse(raw ?? {})
+      },
       response: ({ result }) => ({ id: (result as { promotionId?: string } | null)?.promotionId ?? null }),
       status: 201,
     },
     update: {
       commandId: 'promotions.promotion.update',
       schema: rawBodySchema,
-      mapInput: ({ raw }) => promotionUpdateSchema.parse(raw ?? {}),
+      mapInput: ({ raw, ctx }) => {
+        assertCrudRecordMutationScope(ctx, raw)
+        return promotionUpdateSchema.parse(raw ?? {})
+      },
       response: () => ({ ok: true }),
     },
     delete: {
       commandId: 'promotions.promotion.delete',
       schema: rawBodySchema,
-      mapInput: async ({ parsed, ctx }) => {
+      mapInput: async ({ parsed, raw: rawInput, ctx }) => {
+        const envelope = rawInput as { body?: unknown; query?: unknown } | null | undefined
+        assertCrudRecordMutationScope(ctx, envelope?.body)
+        assertCrudRecordMutationScope(ctx, envelope?.query)
         const { translate } = await resolveTranslations()
         const raw = parsed as { body?: Record<string, unknown>; query?: Record<string, unknown>; id?: unknown } | null | undefined
         const id =

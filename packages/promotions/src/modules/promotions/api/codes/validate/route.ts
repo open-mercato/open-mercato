@@ -4,13 +4,13 @@ import { asValue } from 'awilix'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { codeValidateInputSchema } from '../../../data/validators'
+import { buildCrudErrorResponse, resolveAuthorizedSingleOrgScope } from '../../../lib/authorizedOrgScope'
 import type { PromotionsService, ReserveCodeInput } from '../../../lib/types'
 
 const logger = createLogger('promotions')
@@ -34,17 +34,18 @@ async function resolveRouteContext(req: Request): Promise<RouteContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
-  if (!auth || !auth.tenantId) {
+  if (!auth || !auth.tenantId || !auth.sub) {
     throw new CrudHttpError(401, { error: translate('promotions.errors.unauthorized', 'Unauthorized') })
   }
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, {
-      error: translate('promotions.errors.organization_required', 'Organization context is required'),
-    })
-  }
-  container.register({ auth: asValue({ ...auth, orgId: organizationId }) })
+  const { scopedAuth } = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
+  container.register({ auth: asValue(scopedAuth) })
   return { container, translate }
 }
 
@@ -68,7 +69,7 @@ export async function POST(req: Request) {
     return NextResponse.json(result)
   } catch (err) {
     const { translate } = await resolveTranslations()
-    if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate('promotions.errors.invalidInput', 'Invalid input'), issues: err.issues }, { status: 400 })
     }

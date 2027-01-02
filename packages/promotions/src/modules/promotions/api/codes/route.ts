@@ -8,6 +8,11 @@ import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/code'
 import { Code } from '../../data/entities'
+import {
+  assertCrudRecordMutationScope,
+  resolveCrudReadOrganizationScope,
+  resolveCrudWriteOrganizationScope,
+} from '../../lib/authorizedOrgScope'
 import { resolveGeneratedCodesForSearch, type MatchedGeneratedCodeInfo } from '../../lib/code-service'
 import {
   promotionCodeCreateSchema,
@@ -63,19 +68,25 @@ export async function buildCodeListFilters(query: CodeListQuery, ctx?: CrudCtx):
   if (trimmedSearch.length > 0) {
     const pattern = buildIlikeTerm(trimmedSearch)
     const orBranches: Record<string, unknown>[] = [{ name: { $ilike: pattern } }, { code: { $ilike: pattern } }]
-    if (ctx?.auth?.tenantId && ctx.container) {
-      const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const matches = await resolveGeneratedCodesForSearch(em, trimmedSearch, {
-        tenantId: ctx.auth.tenantId,
-        organizationId: ctx.selectedOrganizationId ?? null,
-        organizationIds: ctx.organizationIds,
-      })
-      if (matches.length > 0) {
-        matchedGeneratedCodesByRequest.set(
-          ctx.container,
-          new Map(matches.map((match) => [match.codeId, match])),
-        )
-        orBranches.push({ id: { $in: matches.map((match) => match.codeId) } })
+    if (ctx?.container) {
+      const readScope = resolveCrudReadOrganizationScope(ctx)
+      if (readScope) {
+        const em = (ctx.container.resolve('em') as EntityManager).fork()
+        const matches = await resolveGeneratedCodesForSearch(em, trimmedSearch, {
+          tenantId: readScope.tenantId,
+          organizationId:
+            readScope.organizationIds && readScope.organizationIds.length > 1
+              ? null
+              : readScope.selectedOrganizationId,
+          organizationIds: readScope.organizationIds,
+        })
+        if (matches.length > 0) {
+          matchedGeneratedCodesByRequest.set(
+            ctx.container,
+            new Map(matches.map((match) => [match.codeId, match])),
+          )
+          orBranches.push({ id: { $in: matches.map((match) => match.codeId) } })
+        }
       }
     }
     filters.$or = orBranches
@@ -224,20 +235,29 @@ const crud = makeCrudRoute<unknown, unknown, CodeListQuery>({
     create: {
       commandId: 'promotions.code.create',
       schema: rawBodySchema,
-      mapInput: ({ raw }) => promotionCodeCreateSchema.parse(raw ?? {}),
+      mapInput: ({ raw, ctx }) => {
+        resolveCrudWriteOrganizationScope(ctx, raw)
+        return promotionCodeCreateSchema.parse(raw ?? {})
+      },
       response: ({ result }) => ({ id: (result as { codeId?: string } | null)?.codeId ?? null }),
       status: 201,
     },
     update: {
       commandId: 'promotions.code.update',
       schema: rawBodySchema,
-      mapInput: ({ raw }) => promotionCodeUpdateSchema.parse(raw ?? {}),
+      mapInput: ({ raw, ctx }) => {
+        assertCrudRecordMutationScope(ctx, raw)
+        return promotionCodeUpdateSchema.parse(raw ?? {})
+      },
       response: () => ({ ok: true }),
     },
     delete: {
       commandId: 'promotions.code.delete',
       schema: rawBodySchema,
-      mapInput: async ({ parsed, ctx }) => {
+      mapInput: async ({ parsed, raw: rawInput, ctx }) => {
+        const envelope = rawInput as { body?: unknown; query?: unknown } | null | undefined
+        assertCrudRecordMutationScope(ctx, envelope?.body)
+        assertCrudRecordMutationScope(ctx, envelope?.query)
         const { translate } = await resolveTranslations()
         const raw = parsed as { body?: Record<string, unknown>; query?: Record<string, unknown>; id?: unknown } | null | undefined
         const id =

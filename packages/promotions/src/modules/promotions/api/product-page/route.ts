@@ -5,14 +5,14 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveProductBySkuOrExternalId } from '@open-mercato/core/modules/catalog/lib/productResolution'
 import { productPageRequestSchema } from '../../data/validators'
+import { buildCrudErrorResponse, resolveAuthorizedSingleOrgScope } from '../../lib/authorizedOrgScope'
 import type { BuyerContext, PromotionsService } from '../../lib/types'
 import { filterProductIdsByScope, resolveBuyerAssortmentScopeOrEmpty } from '../../lib/buyer-visibility'
 
@@ -47,18 +47,19 @@ async function resolveRouteContext(req: Request): Promise<RouteContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
-  if (!auth || !auth.tenantId) {
+  if (!auth || !auth.tenantId || !auth.sub) {
     throw new CrudHttpError(401, { error: translate('promotions.errors.unauthorized', 'Unauthorized') })
   }
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, {
-      error: translate('promotions.errors.organization_required', 'Organization context is required'),
-    })
-  }
-  container.register({ auth: asValue({ ...auth, orgId: organizationId }) })
-  return { container, tenantId: auth.tenantId, organizationId, translate }
+  const { tenantId, organizationId, scopedAuth } = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
+  container.register({ auth: asValue(scopedAuth) })
+  return { container, tenantId, organizationId, translate }
 }
 
 type Badge = { sku: string; promotionId: string; promotionName: string; label: Record<string, string> }
@@ -153,7 +154,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ badges })
   } catch (err) {
     const { translate } = await resolveTranslations()
-    if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate('promotions.errors.invalidInput', 'Invalid input'), issues: err.issues }, { status: 400 })
     }

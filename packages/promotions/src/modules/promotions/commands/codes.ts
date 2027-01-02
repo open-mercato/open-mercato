@@ -21,7 +21,7 @@ import {
   type PromotionCodeType,
   type PromotionCodeUsageMode,
 } from '../data/entities'
-import { assertPromotionScopeOrNotFound } from './shared'
+import { assertPromotionScopeOrNotFound, resolveCommandActorScope } from './shared'
 import {
   codeReservationReleaseSchema,
   codeReserveInputSchema,
@@ -56,19 +56,13 @@ const codesLogger = createLogger('promotions').child({ component: 'code-commands
 // as `commands/promotions.ts`'s thin command bodies around `data/validators.ts` schemas.
 
 // Mirrors `commands/promotions.ts`'s `resolveActorScope` — a code operation's
-// tenant/organization scope is always the caller's own actor scope (never a
-// client-supplied value), resolved from `ctx.auth`/`ctx.selectedOrganizationId`.
+// tenant/organization scope is always the caller's own authorized actor scope (never a
+// client-supplied value or raw `auth.orgId` fallback when `organizationScope` is set).
 function resolveActorScope(ctx: CommandRuntimeContext): PromotionsCodeScope {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) {
-    throw new CrudHttpError(400, {
-      error: '[internal] Tenant and organization scope are required for a promotion code operation',
-    })
-  }
-  ensureTenantScope(ctx, tenantId)
-  ensureOrganizationScope(ctx, organizationId)
-  return { tenantId, organizationId }
+  return resolveCommandActorScope(
+    ctx,
+    '[internal] Tenant and organization scope are required for a promotion code operation',
+  )
 }
 
 // `ctx.transactionalEm`, when set, is an already-open (possibly ambient — e.g.
@@ -270,16 +264,12 @@ async function throwCodeUndoError(key: 'undoHasUsage' | 'undoStale'): Promise<ne
 }
 
 // Mirrors `commands/promotions.ts`'s `resolveActorScope` — a new code's scope is always
-// the caller's own actor scope, never a client-supplied value.
+// the caller's own authorized actor scope, never a client-supplied value.
 function resolveCodeActorScope(ctx: CommandRuntimeContext): PromotionsCodeScope {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) {
-    throw new CrudHttpError(400, {
-      error: '[internal] Tenant and organization scope are required to create a promotion code',
-    })
-  }
-  return { tenantId, organizationId }
+  return resolveCommandActorScope(
+    ctx,
+    '[internal] Tenant and organization scope are required to create a promotion code',
+  )
 }
 
 const createCodeCommand: CommandHandler<PromotionCodeCreateInput, { codeId: string }> = {
@@ -289,8 +279,6 @@ const createCodeCommand: CommandHandler<PromotionCodeCreateInput, { codeId: stri
   async execute(rawInput, ctx) {
     const parsed = promotionCodeCreateSchema.parse(rawInput)
     const scope = resolveCodeActorScope(ctx)
-    ensureTenantScope(ctx, scope.tenantId)
-    ensureOrganizationScope(ctx, scope.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const code = em.create(Code, {
