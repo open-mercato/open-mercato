@@ -517,6 +517,28 @@ it('keeps active field errors and does not render a hidden composition error', a
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
+it('clears the highlighted-errors message when the user corrects the only invalid field', async () => {
+  const onSubmit = jest.fn()
+  publishWritePolicy([], [], [parentUpdate], true)
+  const { container } = render(configured('actual-id', {
+    onSubmit,
+    compositionValidator: ({ payload }) => (
+      (payload as Record<string, unknown>).replacement
+        ? { success: true, data: payload }
+        : { success: false, fieldErrors: { replacement: 'test.active' } }
+    ),
+  }), { wrapper: Providers })
+  const replacement = await screen.findByRole('textbox', { name: 'Replacement name' })
+  fireEvent.submit(container.querySelector('form')!)
+  await screen.findByText('test.active')
+  expect(screen.getByText('Please fix the highlighted errors.')).toBeInTheDocument()
+
+  fireEvent.change(replacement, { target: { value: 'Corrected' } })
+
+  await waitFor(() => expect(screen.queryByText('test.active')).not.toBeInTheDocument())
+  expect(screen.queryByText('Please fix the highlighted errors.')).not.toBeInTheDocument()
+})
+
 it.each([
   ['mutation_guard_rejected', { details: { fieldErrors: { replacement: 'test.active' } } }],
   ['validation_failed', { fieldErrors: { replacement: 'test.active' } }],
