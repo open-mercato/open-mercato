@@ -13,6 +13,7 @@ import {
   DRAFT_SCOPE_PARAM,
   parseAssortmentCountDraft,
 } from '../../../../lib/assortmentCount'
+import { buildCrudErrorResponse } from '../../../../lib/authorizedOrgScope'
 import { resolveBrandingRouteContext, storeIdParamSchema } from '../../../../lib/storeBrandingRoute'
 import { ecommerceInternalErrorBody } from '../../../../lib/crudSupport'
 
@@ -68,7 +69,7 @@ export async function GET(req: Request, ctx: RouteParams) {
     })
     return NextResponse.json(response, { headers: { 'Cache-Control': 'no-store' } })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('ecommerce.store-channel-bindings.assortment-count.GET failed', { err })
     return NextResponse.json(await ecommerceInternalErrorBody(), { status: 500 })
   }
@@ -131,10 +132,11 @@ export const openApi: OpenApiRouteDoc = {
       query: countQuerySchema,
       responses: [{ status: 200, description: 'Product count', schema: countResponseSchema }],
       errors: [
-        { status: 400, description: 'draftScope is not valid JSON or not a valid assortment scope, or draftRequireAuthentication is not a boolean', schema: fieldErrorsSchema },
+        { status: 400, description: 'draftScope is not valid JSON or not a valid assortment scope, or draftRequireAuthentication is not a boolean, or organization scope is required', schema: fieldErrorsSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing ecommerce.stores.view', schema: errorSchema },
+        { status: 403, description: 'Missing ecommerce.stores.view or organization scope denied', schema: errorSchema },
         { status: 404, description: 'The channel binding does not exist in the selected organization', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },

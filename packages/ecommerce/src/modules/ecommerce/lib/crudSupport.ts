@@ -2,36 +2,45 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EntityName, FilterQuery } from '@mikro-orm/core'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  resolveAuthorizedMultiOrgScope,
+  resolveAuthorizedSingleOrgScope,
+  resolveCrudAuthorizedSingleOrgScope,
+} from './authorizedOrgScope'
 
 export type Translate = (key: string, fallback?: string) => string
 
 export type EcommerceWriteScope = { tenantId: string; organizationId: string }
 
 export function resolveWriteScope(ctx: CrudCtx): EcommerceWriteScope {
-  const tenantId = ctx.auth?.tenantId ?? null
-  if (!tenantId) throw new CrudHttpError(400, { error: '[internal] ecommerce write scope is missing a tenant id' })
-  const organizationId = resolveScopeOrganizationId(ctx)
-  if (!organizationId) {
-    throw new CrudHttpError(400, { error: '[internal] ecommerce write scope is missing an organization id' })
-  }
-  return { tenantId, organizationId }
+  const resolved = resolveCrudAuthorizedSingleOrgScope({
+    scope: ctx.organizationScope,
+    auth: ctx.auth,
+    request: ctx.request,
+  })
+  return { tenantId: resolved.tenantId, organizationId: resolved.organizationId }
+}
+
+export async function resolveWriteScopeAsync(ctx: CrudCtx): Promise<EcommerceWriteScope> {
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container: ctx.container,
+    scope: ctx.organizationScope,
+    auth: ctx.auth,
+    request: ctx.request,
+  })
+  return { tenantId: resolved.tenantId, organizationId: resolved.organizationId }
 }
 
 export function resolveScopeOrganizationId(ctx: CrudCtx): string | null {
-  if (ctx.organizationScope) {
-    return resolveSingleOrganizationIdOrDeny(
-      {
-        ...ctx.organizationScope,
-        selectedId: ctx.organizationScope.selectedId ?? ctx.selectedOrganizationId ?? null,
-      },
-      ctx.auth,
-    )
-  }
-  return ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const resolved = resolveAuthorizedMultiOrgScope({
+    scope: ctx.organizationScope,
+    auth: ctx.auth,
+    request: ctx.request,
+  })
+  return resolved.selectedOrganizationId
 }
 
 const recordIdSchema = z.string().uuid()
@@ -50,9 +59,8 @@ export async function assertRecordInWriteScope<T extends ScopedRecord>(
   id: unknown,
   notFound: { key: string; fallback: string },
 ): Promise<void> {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = resolveScopeOrganizationId(ctx)
-  if (typeof id !== 'string' || !recordIdSchema.safeParse(id).success || !tenantId || !organizationId) return
+  const { tenantId, organizationId } = await resolveWriteScopeAsync(ctx)
+  if (typeof id !== 'string' || !recordIdSchema.safeParse(id).success) return
   const em = (ctx.container.resolve('em') as EntityManager).fork()
   const record = await findOneWithDecryption(
     em,

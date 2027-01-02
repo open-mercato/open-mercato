@@ -1,5 +1,5 @@
-import { NextResponse } from 'next/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { buildCrudErrorResponse } from './authorizedOrgScope'
 
 type ConflictRecheck = () => Promise<void>
 
@@ -24,7 +24,7 @@ export function withCreateConflictRecheck(
     try {
       await recheck()
     } catch (err) {
-      if (isCrudHttpError(err) && err.status === 409) return NextResponse.json(err.body, { status: 409 })
+      if (isCrudHttpError(err) && err.status === 409) return buildCrudErrorResponse(err)
     }
     return response
   }

@@ -26,6 +26,7 @@ import {
   STORE_BRANDING_RESOURCE_KIND,
   STORE_BRANDING_UPDATE_COMMAND_ID,
 } from '../../../../lib/storeBranding'
+import { buildCrudErrorResponse } from '../../../../lib/authorizedOrgScope'
 import { ecommerceInternalErrorBody } from '../../../../lib/crudSupport'
 
 export const metadata = {
@@ -150,7 +151,7 @@ export async function PUT(req: Request, ctx: RouteParams) {
     }
     return response
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })

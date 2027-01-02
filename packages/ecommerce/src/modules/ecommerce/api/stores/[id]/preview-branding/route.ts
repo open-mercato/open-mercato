@@ -11,6 +11,7 @@ import {
   renderBrandingStyleBlock,
 } from '../../../../lib/brandingStyles'
 import { parseBrandingInput } from '../../../../lib/storeBranding'
+import { buildCrudErrorResponse } from '../../../../lib/authorizedOrgScope'
 import { ecommerceInternalErrorBody } from '../../../../lib/crudSupport'
 import {
   BRANDING_MANAGE_FEATURE,
@@ -62,7 +63,7 @@ export async function GET(req: Request, ctx: RouteParams) {
       { headers: { 'Cache-Control': 'no-store' } },
     )
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('ecommerce.stores.preview-branding.GET failed', { err })
     return NextResponse.json(await ecommerceInternalErrorBody(), { status: 500 })
   }
@@ -89,10 +90,11 @@ export const openApi: OpenApiRouteDoc = {
       query: ecommerceStoreBrandingSchema,
       responses: [{ status: 200, description: 'Rendered branding stylesheet', schema: previewResponseSchema }],
       errors: [
-        { status: 400, description: 'A branding value is invalid', schema: errorSchema },
+        { status: 400, description: 'A branding value is invalid or organization scope is required', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing ecommerce.branding.manage', schema: errorSchema },
+        { status: 403, description: 'Missing ecommerce.branding.manage or organization scope denied', schema: errorSchema },
         { status: 404, description: 'The store does not exist in the selected organization', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },

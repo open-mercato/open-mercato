@@ -47,7 +47,7 @@ function createCtx(em: unknown): CrudCtx {
   return {
     container: { resolve: (name: string) => (name === 'em' ? em : undefined) },
     auth: { tenantId: TENANT_ID, sub: 'user-1', orgId: ORG_ID },
-    organizationScope: null,
+    organizationScope: { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: null, tenantId: TENANT_ID },
     selectedOrganizationId: ORG_ID,
     organizationIds: [ORG_ID],
   } as unknown as CrudCtx

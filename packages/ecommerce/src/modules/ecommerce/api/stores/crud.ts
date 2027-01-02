@@ -37,6 +37,7 @@ import {
   hasOwn,
   resolveScopeOrganizationId,
   resolveWriteScope,
+  resolveWriteScopeAsync,
   type Translate,
 } from '../../lib/crudSupport'
 import { clearCreateConflictRecheck, registerCreateConflictRecheck } from '../../lib/createConflictRecheck'
@@ -275,8 +276,12 @@ function parseCreateInput(input: RawStoreInput, ctx: CrudCtx): EcommerceStoreCre
   return ecommerceStoreCreateSchema.parse({ ...input, ...resolveWriteScope(ctx) })
 }
 
-function parseUpdateInput(input: RawStoreInput, ctx: CrudCtx): EcommerceStoreUpdateInput {
-  return ecommerceStoreUpdateSchema.parse({ ...input, ...resolveWriteScope(ctx) })
+async function parseCreateInputAsync(input: RawStoreInput, ctx: CrudCtx): Promise<EcommerceStoreCreateInput> {
+  return ecommerceStoreCreateSchema.parse({ ...input, ...(await resolveWriteScopeAsync(ctx)) })
+}
+
+async function parseUpdateInput(input: RawStoreInput, ctx: CrudCtx): Promise<EcommerceStoreUpdateInput> {
+  return ecommerceStoreUpdateSchema.parse({ ...input, ...(await resolveWriteScopeAsync(ctx)) })
 }
 
 const resolvedCreateShipping = new WeakMap<CrudCtx, EcommerceStoreShipping>()
@@ -426,7 +431,7 @@ export const storeCrud = makeCrudRoute<RawStoreInput, RawStoreInput, StoreListQu
     getId: (input) => (typeof input.id === 'string' ? input.id : ''),
     applyToEntity: async (entity, input, ctx) => {
       const store = entity as EcommerceStore
-      const parsed = parseUpdateInput(input, ctx)
+      const parsed = await parseUpdateInput(input, ctx)
       const em = ctx.container.resolve('em') as EntityManager
       const { translate } = await resolveTranslations()
       assertBrandingUnchanged(store.settings, parsed.settings, translate)
@@ -470,7 +475,7 @@ export const storeCrud = makeCrudRoute<RawStoreInput, RawStoreInput, StoreListQu
       await assertRecordInWriteScope(ctx, EcommerceStore, id, NOT_FOUND)
     },
     beforeCreate: async (input, ctx) => {
-      const result = ecommerceStoreCreateSchema.safeParse({ ...input, ...resolveWriteScope(ctx) })
+      const result = ecommerceStoreCreateSchema.safeParse({ ...input, ...(await resolveWriteScopeAsync(ctx)) })
       if (!result.success) return
       const { translate } = await resolveTranslations()
       await assertCreateBrandingAllowed(
@@ -502,7 +507,7 @@ export const storeCrud = makeCrudRoute<RawStoreInput, RawStoreInput, StoreListQu
     afterCreate: async (entity, ctx) => {
       clearCreateConflictRecheck(ctx.request)
       const store = entity as EcommerceStore
-      if (parseCreateInput(ctx.input, ctx).isPrimary !== true) return
+      if ((await parseCreateInputAsync(ctx.input, ctx)).isPrimary !== true) return
       const now = new Date()
       const em = ctx.container.resolve('em') as EntityManager
       const { promoted, cleared } = await promoteExclusiveFlag(em, storePrimaryFlag, primaryScope(store), store.id, now)

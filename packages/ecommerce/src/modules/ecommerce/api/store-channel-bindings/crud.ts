@@ -20,6 +20,7 @@ import {
   hasOwn,
   resolveScopeOrganizationId,
   resolveWriteScope,
+  resolveWriteScopeAsync,
   type EcommerceWriteScope,
   type Translate,
 } from '../../lib/crudSupport'
@@ -84,8 +85,12 @@ function parseCreateInput(input: RawChannelBindingInput, ctx: CrudCtx): Ecommerc
   return ecommerceStoreChannelBindingCreateSchema.parse({ ...input, ...resolveWriteScope(ctx) })
 }
 
-function parseUpdateInput(input: RawChannelBindingInput, ctx: CrudCtx): EcommerceStoreChannelBindingUpdateInput {
-  return ecommerceStoreChannelBindingUpdateSchema.parse({ ...input, ...resolveWriteScope(ctx) })
+async function parseCreateInputAsync(input: RawChannelBindingInput, ctx: CrudCtx): Promise<EcommerceStoreChannelBindingCreateInput> {
+  return ecommerceStoreChannelBindingCreateSchema.parse({ ...input, ...(await resolveWriteScopeAsync(ctx)) })
+}
+
+async function parseUpdateInput(input: RawChannelBindingInput, ctx: CrudCtx): Promise<EcommerceStoreChannelBindingUpdateInput> {
+  return ecommerceStoreChannelBindingUpdateSchema.parse({ ...input, ...(await resolveWriteScopeAsync(ctx)) })
 }
 
 function bindingScope(binding: Pick<EcommerceStoreChannelBinding, 'tenantId' | 'organizationId'>): EcommerceWriteScope {
@@ -195,7 +200,7 @@ export const channelBindingCrud = makeCrudRoute<RawChannelBindingInput, RawChann
     applyToEntity: async (entity, input, ctx) => {
       const binding = entity as EcommerceStoreChannelBinding
       rememberChannelBindingStore(binding)
-      const parsed = parseUpdateInput(input, ctx)
+      const parsed = await parseUpdateInput(input, ctx)
       const em = ctx.container.resolve('em') as EntityManager
       const { translate } = await resolveTranslations()
       const scope = bindingScope(binding)
@@ -246,7 +251,7 @@ export const channelBindingCrud = makeCrudRoute<RawChannelBindingInput, RawChann
       await assertRecordInWriteScope(ctx, EcommerceStoreChannelBinding, id, NOT_FOUND)
     },
     beforeCreate: async (input, ctx) => {
-      const result = ecommerceStoreChannelBindingCreateSchema.safeParse({ ...input, ...resolveWriteScope(ctx) })
+      const result = ecommerceStoreChannelBindingCreateSchema.safeParse({ ...input, ...(await resolveWriteScopeAsync(ctx)) })
       if (!result.success) return
       const { translate } = await resolveTranslations()
       const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -257,7 +262,7 @@ export const channelBindingCrud = makeCrudRoute<RawChannelBindingInput, RawChann
     },
     afterCreate: async (entity, ctx) => {
       const binding = entity as EcommerceStoreChannelBinding
-      if (parseCreateInput(ctx.input, ctx).isDefault !== true) return
+      if ((await parseCreateInputAsync(ctx.input, ctx)).isDefault !== true) return
       const now = new Date()
       const em = ctx.container.resolve('em') as EntityManager
       const { promoted, cleared } = await promoteExclusiveFlag(

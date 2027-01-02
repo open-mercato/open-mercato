@@ -147,7 +147,14 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => authValue),
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => null),
+  resolveOrganizationScopeForRequest: jest.fn(async () => ({
+    selectedId: ORG_ID,
+    filterIds: [ORG_ID],
+    allowedIds: null,
+    tenantId: TENANT_ID,
+  })),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => ORG_ID),
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -168,6 +175,7 @@ jest.mock('../../../../../events', () => ({
   emitEcommerceEvent: jest.fn(async () => undefined),
 }))
 
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { ecommerceStoreSettingsSchema } from '../../../../../data/validators'
 import { composeStoreContext, resolveBuyerContext } from '../../../../../lib/buyerContext'
@@ -472,6 +480,12 @@ describe('GET /store-channel-bindings/:id/assortment-count', () => {
 
     it('asks for an organization when none is selected', async () => {
       authValue = { sub: 'user-1', tenantId: TENANT_ID }
+      ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: TENANT_ID,
+      })
       const response = await GET(request(), params())
       expect(response.status).toBe(400)
       expect(queryCalls).toHaveLength(0)

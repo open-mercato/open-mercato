@@ -20,6 +20,7 @@ import {
   hasOwn,
   resolveScopeOrganizationId,
   resolveWriteScope,
+  resolveWriteScopeAsync,
   type EcommerceWriteScope,
   type Translate,
 } from '../../lib/crudSupport'
@@ -120,8 +121,12 @@ function parseCreateInput(input: RawDomainBindingInput, ctx: CrudCtx): Ecommerce
   return ecommerceStoreDomainBindingCreateSchema.parse({ ...input, ...resolveWriteScope(ctx) })
 }
 
-function parseUpdateInput(input: RawDomainBindingInput, ctx: CrudCtx): EcommerceStoreDomainBindingUpdateInput {
-  return ecommerceStoreDomainBindingUpdateSchema.parse({ ...input, ...resolveWriteScope(ctx) })
+async function parseCreateInputAsync(input: RawDomainBindingInput, ctx: CrudCtx): Promise<EcommerceStoreDomainBindingCreateInput> {
+  return ecommerceStoreDomainBindingCreateSchema.parse({ ...input, ...(await resolveWriteScopeAsync(ctx)) })
+}
+
+async function parseUpdateInput(input: RawDomainBindingInput, ctx: CrudCtx): Promise<EcommerceStoreDomainBindingUpdateInput> {
+  return ecommerceStoreDomainBindingUpdateSchema.parse({ ...input, ...(await resolveWriteScopeAsync(ctx)) })
 }
 
 function bindingScope(binding: Pick<EcommerceStoreDomainBinding, 'tenantId' | 'organizationId'>): EcommerceWriteScope {
@@ -224,7 +229,7 @@ export const domainBindingCrud = makeCrudRoute<RawDomainBindingInput, RawDomainB
     applyToEntity: async (entity, input, ctx) => {
       const binding = entity as EcommerceStoreDomainBinding
       rememberDomainBindingPlacement(binding)
-      const parsed = parseUpdateInput(input, ctx)
+      const parsed = await parseUpdateInput(input, ctx)
       const em = ctx.container.resolve('em') as EntityManager
       const { translate } = await resolveTranslations()
       const scope = bindingScope(binding)
@@ -277,7 +282,7 @@ export const domainBindingCrud = makeCrudRoute<RawDomainBindingInput, RawDomainB
       await assertRecordInWriteScope(ctx, EcommerceStoreDomainBinding, id, NOT_FOUND)
     },
     beforeCreate: async (input, ctx) => {
-      const result = ecommerceStoreDomainBindingCreateSchema.safeParse({ ...input, ...resolveWriteScope(ctx) })
+      const result = ecommerceStoreDomainBindingCreateSchema.safeParse({ ...input, ...(await resolveWriteScopeAsync(ctx)) })
       if (!result.success) return
       const { translate } = await resolveTranslations()
       const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -298,7 +303,7 @@ export const domainBindingCrud = makeCrudRoute<RawDomainBindingInput, RawDomainB
     afterCreate: async (entity, ctx) => {
       clearCreateConflictRecheck(ctx.request)
       const binding = entity as EcommerceStoreDomainBinding
-      if (parseCreateInput(ctx.input, ctx).isPrimary !== true) return
+      if ((await parseCreateInputAsync(ctx.input, ctx)).isPrimary !== true) return
       const now = new Date()
       const em = ctx.container.resolve('em') as EntityManager
       const { promoted, cleared } = await promoteExclusiveFlag(
