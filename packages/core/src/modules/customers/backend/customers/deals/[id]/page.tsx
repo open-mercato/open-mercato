@@ -716,6 +716,21 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
     </div>
   )
 
+  const dealTabsContent = (
+    <DealDetailTabs
+      isLoadingInjectedTabs={injectedTabsLoading}
+      isAccessReady={isChromeReady}
+      activeTab={activeTab}
+      hiddenTabIds={canViewLines ? hiddenTabIds : [...(hiddenTabIds ?? []), 'lines']}
+      onTabChange={handleTabChange}
+      injectedTabs={injectedTabs.map((tab) => ({ id: tab.id, label: tab.label, icon: tab.icon, priority: tab.priority }))}
+      peopleCount={data.counts.people}
+      companiesCount={data.counts.companies}
+    >
+      {zone2Content}
+    </DealDetailTabs>
+  )
+
   return (
     <Page>
       <PageBody>
@@ -789,16 +804,6 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
           ) : null}
 
           <CustomerDetailSidebar spotId={extensionPoints.hosts.dealSidebar.spotId} context={injectionContext} data={data} onDataChange={setData} disabled={isSaving}>
-          <DealDetailTabs
-            isLoadingInjectedTabs={injectedTabsLoading}
-            isAccessReady={isChromeReady}
-            activeTab={activeTab}
-            hiddenTabIds={canViewLines ? hiddenTabIds : [...(hiddenTabIds ?? []), 'lines']}
-            onTabChange={handleTabChange}
-            injectedTabs={injectedTabs.map((tab) => ({ id: tab.id, label: tab.label, icon: tab.icon, priority: tab.priority }))}
-            peopleCount={data.counts.people}
-            companiesCount={data.counts.companies}
-          >
             {canEditDeal ? (
               <CollapsibleZoneLayout
                 pageType="deal-detail-v3"
@@ -807,10 +812,9 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                 sections={zoneSections}
                 zone1DefaultWidth="540px"
                 zone1={zone1Content}
-                zone2={zone2Content}
+                zone2={dealTabsContent}
               />
-            ) : zone2Content}
-          </DealDetailTabs>
+            ) : dealTabsContent}
           </CustomerDetailSidebar>
 
           <InjectionSpot spotId={extensionPoints.hosts.dealFooter.spotId} context={injectionContext} data={data} />
