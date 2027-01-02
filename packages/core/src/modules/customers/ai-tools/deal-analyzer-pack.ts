@@ -1,317 +1,188 @@
-/**
- * `customers.analyze_deals` — analytical read-only tool for the deal_analyzer
- * agent (Step d1 of the deal-analyzer-demo).
- *
- * Reads deals scoped to the caller tenant/org, enriches each deal with the
- * most recent activity timestamp (days-since-last-activity), computes a simple
- * healthScore, and returns a ranked list. The handler issues two bounded DB
- * reads (deals + activities) — no N+1.
- *
- * `customers.update_deal_stage` already exists in deals-pack.ts and is
- * imported and re-exported here so the deal_analyzer agent's `allowedTools`
- * list can reference both under a single pack. The tool itself is NOT
- * redeclared here.
- */
-import type { FilterQuery } from '@mikro-orm/postgresql'
+import { translateCustomerToolMessage } from './translations'
 import { z } from 'zod'
+import type { MoneyInput } from '@open-mercato/shared/lib/money'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import {
-  CustomerDeal,
-  CustomerActivity,
-  CustomerDealPersonLink,
-  CustomerEntity,
-} from '../data/entities'
-import { readProjectedNumber, readProjectedString, resolveEm } from './_shared'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
+import { compareDecimals, decimalToNumber, decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { E } from '#generated/entities.ids.generated'
-import { registerCitations, toDealCitation } from './_citations'
+import { expandDealStatusAliases } from '../lib/dealStatus'
+import { isDealClosedForReopen } from '../lib/dealReopen'
+import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
 import { buildDealCitationLabel } from '../lib/recordLinks'
-import type { CustomersAiToolDefinition } from './types'
+import { registerCitations, toDealCitation } from './_citations'
+import { readProjectedString, toIso } from './_shared'
+import { runCustomerApi } from './api-operation'
+import { dealFilters, dealListQuery, readDealRow, type DealListPage } from './deal-read'
+import type { CustomersAiToolDefinition, CustomersToolContext } from './types'
 
-function refIdOf(ref: unknown): string | undefined {
-  if (!ref) return undefined
-  if (typeof ref === 'string') return ref
-  if (typeof ref === 'object' && typeof (ref as { id?: unknown }).id === 'string') {
-    return (ref as { id: string }).id
-  }
-  return undefined
+export function computeHealthScore(daysSinceLastActivity: number, windowDays = 30): number {
+  return Math.min(100, Math.max(0, ((windowDays - daysSinceLastActivity) / windowDays) * 100))
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max)
-}
-
-/**
- * Compute a health score for a deal:
- *   healthScore = clamp((30 - daysSinceLastActivity) / 30 * 100, 0, 100)
- * A deal with activity within the last 30 days scores > 0. Deals with no
- * activity default to daysSinceLastActivity = activityWindow so they score 0.
- * Exported for unit testing.
- */
-export function computeHealthScore(daysSinceLastActivity: number): number {
-  return clamp(((30 - daysSinceLastActivity) / 30) * 100, 0, 100)
+export function msTodays(ms: number): number {
+  return Math.floor(ms / 86_400_000)
 }
 
 const analyzeDealsInput = z.object({
-  dealStageFilter: z
-    .string()
-    .optional()
-    .describe(
-      'Optional pipeline stage name or status slug to restrict results (e.g. "open", "qualification", "negotiation").',
-    ),
-  daysOfActivityWindow: z
-    .number()
-    .int()
-    .min(1)
-    .max(365)
-    .default(30)
-    .describe(
-      'Number of days to look back for "last activity" calculation. Deals with no activity in this window are flagged as stalled. Default 30.',
-    ),
-  limit: z
-    .number()
-    .int()
-    .min(1)
-    .max(100)
-    .default(25)
-    .describe('Maximum number of deals to return, ranked by healthScore ascending (most at-risk first). Default 25.'),
+  ...dealFilters,
+  dealIds: z.array(z.string().uuid()).min(1).max(10_000).optional()
+    .describe('Exact selected deal IDs. Supply every selected ID, even when requesting a short result page.'),
+  dealStageFilter: z.string().trim().optional().describe('Status or legacy stage label. Prefer pipelineStageId for a specific stage.'),
+  daysOfActivityWindow: z.number().int().min(1).max(365).default(30)
+    .describe('Stalled after this many complete days with no visible completed call, email or meeting.'),
+  limit: z.number().int().min(1).max(100).default(25),
+  offset: z.number().int().min(0).default(0),
 })
-
-type AnalyzeDealsInput = z.infer<typeof analyzeDealsInput>
 
 type DealAnalysisItem = {
   id: string
   title: string
   value: number | null
+  money: MoneyInput | null
   valueCurrency: string | null
+  pipelineId: string | null
+  pipelineStageId: string | null
   stage: string | null
   status: string
+  lastContactedAt: string | null
   daysSinceLastActivity: number
   primaryContact: string | null
   healthScore: number
+  stalled: boolean
 }
 
-type AnalyzeDealsOutput = {
-  deals: DealAnalysisItem[]
-  totalAnalyzed: number
-  stalledCount: number
-  windowDays: number
+const pageSize = 100
+
+async function* dealPages(
+  ctx: CustomersToolContext,
+  query: Awaited<ReturnType<typeof dealListQuery>>,
+  selection: string[] | undefined,
+) {
+  for (let start = 0; start < (selection?.length ?? 1); start += pageSize) {
+    const ids = selection?.slice(start, start + pageSize)
+    let lastId: unknown
+    for (let page = 1; ; page++) {
+      ctx.abortSignal?.throwIfAborted()
+      const response = await runCustomerApi<DealListPage>(ctx, {
+        method: 'GET',
+        path: '/customers/deals',
+        query: { ...query, ...(ids ? { ids: ids.join(',') } : {}), page, pageSize, sortField: 'createdAt', sortDir: 'asc' },
+      }, analyzeDealsToolDefinition)
+      const rows = response.items
+      if (!rows.length) break
+      const endId = rows[rows.length - 1]?.id
+      if (endId === lastId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.listDidNotAdvance', 'The deal list did not advance. Retry the analysis.'))
+      lastId = endId
+      yield ids ? rows.filter((row) => typeof row.id === 'string' && ids.includes(row.id)) : rows
+      if (ids || rows.length < pageSize || (!response.totalIsCapped && response.total === page * pageSize)) break
+    }
+  }
 }
 
-export function msTodays(ms: number): number {
-  return Math.floor(ms / (1000 * 60 * 60 * 24))
+function rank(left: DealAnalysisItem, right: DealAnalysisItem) {
+  return Number(right.stalled) - Number(left.stalled)
+    || left.healthScore - right.healthScore
+    || (left.valueCurrency ?? '').localeCompare(right.valueCurrency ?? '')
+    || compareDecimals(right.money?.amount ?? 0, left.money?.amount ?? 0)
 }
 
-const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, AnalyzeDealsOutput> = {
+const analyzeDealsToolDefinition: CustomersAiToolDefinition = {
   name: 'customers.analyze_deals',
   displayName: 'Analyze deals',
   description:
-    'Fetch and analyze open deals for the caller tenant. Returns each deal with its days-since-last-activity and a health score (0–100, lower = more stalled). Results are ranked most-at-risk first.',
-  inputSchema: analyzeDealsInput as z.ZodType<AnalyzeDealsInput>,
+    'Rank open CRM opportunities by time since visible completed contact. Pass dealIds for selections. Default open pipeline includes open and in_progress without closure. Stalled includes no visible contact. totalAnalyzed and stalledCount cover all ranked deals, pageStalledCount only this page. Missing recency access is counted separately. Compare money.amount only within its currency.',
+  inputSchema: analyzeDealsInput,
   requiredFeatures: ['customers.deals.view'],
   tags: ['read', 'customers', 'analytics', 'citations'],
   isMutation: false,
-  handler: async (rawInput, ctx): Promise<AnalyzeDealsOutput> => {
-    const scope = await resolveAiToolScope(ctx)
+  handler: async (rawInput, ctx) => {
     const input = analyzeDealsInput.parse(rawInput)
-    const emptyResult = { deals: [], totalAnalyzed: 0, stalledCount: 0, windowDays: input.daysOfActivityWindow }
-    if (scope.denyAll) return emptyResult
-    const em = resolveEm(ctx)
-
-    // Build deal filter
-    const dealWhere: FilterQuery<CustomerDeal> = {
-      ...scope.where,
-      deletedAt: null,
-    }
-    // Apply stage/status filter when provided. `$or` is composed with the
-    // outer `deletedAt: null` filter — both must hold — so the caller-supplied
-    // value matches either the canonical status slug or the stage label.
-    if (input.dealStageFilter) {
-      const filterValue = input.dealStageFilter.trim()
-      if (filterValue.length) {
-        dealWhere.$or = [
-          { status: filterValue },
-          { pipelineStage: filterValue },
-        ]
-      }
-    }
-
-    const dealRows = await findWithDecryption<CustomerDeal>(
-      em,
-      CustomerDeal,
-      dealWhere,
-      {
-        orderBy: { updatedAt: 'desc' },
-        limit: Math.min(input.limit * 4, 400), // Fetch extra so we can rank properly
-      },
-      scope,
-    )
-
+    const { daysOfActivityWindow: windowDays, offset, limit } = input
+    const scope = await resolveAiToolScope({ ...ctx, tool: analyzeDealsToolDefinition })
+    const selection = input.dealIds && [...new Set(input.dealIds.map((id) => id.toLowerCase()))]
+    const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, scope.tenantId)
+    const legacy = input.dealStageFilter?.toLowerCase()
+    const legacyStatuses = legacy ? expandDealStatusAliases([legacy], vocabulary).map((value) => value.toLowerCase()) : []
+    const defaultOpen = !input.status && !legacy && !input.pipelineStageId
+    const openOnly = defaultOpen || input.status === 'open' || input.status === 'in_progress'
+    const query = await dealListQuery(defaultOpen ? { ...input, status: 'open,in_progress' } : input)
     const access = resolveAiToolRecordReadGuard(ctx, analyzeDealsToolDefinition.requiredFeatures)
-    const deals = await access.filterRows(
-      E.customers.customer_deal,
-      dealRows.filter((row) => isInAiToolScope(row, scope)),
-      (row) => row.id,
-    )
-    if (!deals.length) return emptyResult
-
-    const dealIds = deals.map((d) => d.id)
-
-    // Fetch most recent activity per deal within the window in one batch.
-    // CustomerActivity has encrypted columns (subject, body); use the
-    // tenant-aware helper even though this query only reads occurredAt/deal,
-    // so future readers cannot accidentally surface ciphertext.
-    const activityWhere: FilterQuery<CustomerActivity> = {
-      deal: { $in: dealIds },
-      ...scope.where,
-    }
-    const activities = await findWithDecryption<CustomerActivity>(
-      em,
-      CustomerActivity,
-      activityWhere,
-      {
-        orderBy: { occurredAt: 'desc' },
-        limit: 1000,
-      },
-      scope,
-    )
-
-    const lastActivityByDeal = new Map<string, Date>()
-    for (const activity of activities) {
-      if (!isInAiToolScope(activity, scope)) continue
-      const refId = refIdOf((activity as { deal?: unknown }).deal)
-      if (!refId) continue
-      const activityDate = activity.occurredAt ?? activity.createdAt
-      if (!activityDate) continue
-      const existing = lastActivityByDeal.get(refId)
-      if (!existing || activityDate > existing) {
-        lastActivityByDeal.set(refId, activityDate)
-      }
-    }
-
-    // Fetch primary contacts for deals in one batch. CustomerDealPersonLink
-    // has no encrypted columns, but the linked CustomerEntity.display_name is
-    // encrypted, so resolve names via findWithDecryption rather than
-    // populating the relation through raw em.find.
-    // Defense-in-depth: `customer_deal_people` carries no tenant/org columns,
-    // so DB-level scoping is via the tenant-filtered `dealIds` set. Filter the
-    // returned rows against the caller-scoped deals map so a future refactor
-    // that widens `dealIds` cannot surface cross-tenant links.
-    const scopedDealIds = new Set(dealIds)
-    const personLinks = await em.find(
-      CustomerDealPersonLink,
-      { deal: { $in: dealIds } },
-      { limit: 500 },
-    )
-
-    const linksByDeal = new Map<string, string>() // dealId → personId (first link wins)
-    for (const link of personLinks) {
-      const dealRefId = refIdOf((link as { deal?: unknown }).deal)
-      const personRefId = refIdOf((link as { person?: unknown }).person)
-      if (!dealRefId || !scopedDealIds.has(dealRefId) || !personRefId) continue
-      if (!linksByDeal.has(dealRefId)) linksByDeal.set(dealRefId, personRefId)
-    }
-
-    const primaryContactByDeal = new Map<string, string>()
-    const personIds = Array.from(new Set(linksByDeal.values()))
-    if (personIds.length) {
-      const personWhere: FilterQuery<CustomerEntity> = {
-        id: { $in: personIds },
-        ...scope.where,
-      }
-      const persons = await access.filterRows(
-        E.customers.customer_entity,
-        await findWithDecryption<CustomerEntity>(
-          em,
-          CustomerEntity,
-          personWhere,
-          undefined,
-          scope,
-        ),
-        (person) => person.id,
-      )
-      const projectedPersons = await access.projectRows(
-        E.customers.customer_entity,
-        persons
-          .filter((person) => isInAiToolScope(person, scope))
-          .map((person): Record<string, unknown> => ({ id: person.id, displayName: person.displayName })),
-      )
-      const nameByPersonId = new Map<string, string>()
-      for (const person of projectedPersons) {
-        const name = person.displayName
-        if (typeof person.id === 'string' && typeof name === 'string' && name.length) {
-          nameByPersonId.set(person.id, name)
-        }
-      }
-      for (const [dealId, personId] of linksByDeal) {
-        const name = nameByPersonId.get(personId)
-        if (name) primaryContactByDeal.set(dealId, name)
-      }
-    }
-
-    const projectedDeals = await access.projectRows(
-      E.customers.customer_deal,
-      deals.map((deal): Record<string, unknown> => ({
-        id: deal.id,
-        title: deal.title,
-        valueAmount: deal.valueAmount ?? null,
-        valueCurrency: deal.valueCurrency ?? null,
-        pipelineStage: deal.pipelineStage ?? null,
-        status: deal.status ?? null,
-      })),
-    )
-
     const now = Date.now()
-    const analyzed: DealAnalysisItem[] = projectedDeals.map((deal) => {
-      const dealId = String(deal.id)
-      const lastActivity = lastActivityByDeal.get(dealId)
-      const daysSinceLastActivity = lastActivity
-        ? msTodays(now - lastActivity.getTime())
-        : input.daysOfActivityWindow // Treat as fully stalled when no activity
-      const stage = readProjectedString(deal.pipelineStage) ?? readProjectedString(deal.status)
-      return {
-        id: dealId,
-        title: readProjectedString(deal.title) ?? '',
-        value: readProjectedNumber(deal.valueAmount),
-        valueCurrency: readProjectedString(deal.valueCurrency),
-        stage,
-        status: readProjectedString(deal.status) ?? 'open',
-        daysSinceLastActivity,
-        primaryContact: primaryContactByDeal.get(dealId) ?? null,
-        healthScore: Math.round(computeHealthScore(daysSinceLastActivity)),
+    const ranked: DealAnalysisItem[] = []
+    let totalAnalyzed = 0
+    let stalledCount = 0
+    let recencyUnavailableCount = 0
+    if (!scope.denyAll) {
+      for await (const rows of dealPages(ctx, query, selection)) {
+        const candidates = rows.map(readDealRow).filter((row) => row.id && isInAiToolScope(row, scope))
+        const visible = await access.readRows(E.customers.customer_deal, candidates)
+        const visibleIds = new Set(visible.map((row) => row.id))
+        const contacts = rows.flatMap((row) => {
+          if (typeof row.id !== 'string' || !visibleIds.has(row.id) || !Array.isArray(row.people)) return []
+          const people: Record<string, unknown>[] = row.people
+          const person = people.find((entry) => entry?.isPrimary === true)
+          const displayName = readProjectedString(person?.label)?.trim()
+          if (typeof person?.id !== 'string' || !person.id || !displayName || displayName === person.id) return []
+          return [{ id: person.id, dealId: row.id, displayName }]
+        })
+        const contactNames = new Map(contacts.map((row) => [row.id, row.displayName]))
+        const allowed = await access.readRows(E.customers.customer_entity, contacts)
+        const primaryContacts = new Map(allowed
+          .filter((row) => row.displayName === contactNames.get(row.id))
+          .map((row) => [row.dealId, row.displayName]))
+        for (const deal of visible) {
+          if (!deal.id || !deal.status) continue
+          if (openOnly && (!['open', 'in_progress'].includes(deal.status) || isDealClosedForReopen(deal, vocabulary))) continue
+          if (legacy && !legacyStatuses.includes(deal.status.toLowerCase()) && deal.pipelineStage?.toLowerCase() !== legacy) continue
+          const lastContactedAt = toIso(deal.lastContactedAt)
+          if (deal.lastContactedAt !== null && (!lastContactedAt || Date.parse(lastContactedAt) > now)) {
+            recencyUnavailableCount++
+            continue
+          }
+          const daysSinceLastActivity = lastContactedAt ? msTodays(now - Date.parse(lastContactedAt)) : windowDays
+          const stalled = daysSinceLastActivity >= windowDays
+          const value = parseDecimal(deal.valueAmount)
+          if (stalled) stalledCount++
+          totalAnalyzed++
+          ranked.push({
+            id: deal.id,
+            title: deal.title ?? '',
+            value: value ? decimalToNumber(value) : null,
+            money: value && deal.valueCurrency ? { amount: decimalToString(value), currencyCode: deal.valueCurrency } : null,
+            valueCurrency: deal.valueCurrency,
+            pipelineId: deal.pipelineId,
+            pipelineStageId: deal.pipelineStageId,
+            stage: deal.pipelineStage ?? deal.status,
+            status: deal.status,
+            lastContactedAt,
+            daysSinceLastActivity,
+            primaryContact: primaryContacts.get(deal.id) ?? null,
+            healthScore: Math.round(computeHealthScore(daysSinceLastActivity, windowDays)),
+            stalled,
+          })
+        }
+        ranked.sort(rank)
+        if (ranked.length > offset + limit) ranked.length = offset + limit
       }
-    })
-
-    // Sort most-at-risk first (lowest health score first, then by value desc)
-    analyzed.sort((a, b) => {
-      if (a.healthScore !== b.healthScore) return a.healthScore - b.healthScore
-      const aVal = a.value ?? 0
-      const bVal = b.value ?? 0
-      return bVal - aVal
-    })
-
-    const truncated = analyzed.slice(0, input.limit)
-    const stalledCount = truncated.filter(
-      (d) => d.daysSinceLastActivity >= input.daysOfActivityWindow,
-    ).length
-
-    registerCitations(
-      ctx,
-      truncated.map((deal) => toDealCitation({ dealId: deal.id, label: buildDealCitationLabel(deal) })),
-    )
-
+    }
+    const deals = ranked.slice(offset)
+    registerCitations(ctx, deals.map((deal) => toDealCitation({ dealId: deal.id, label: buildDealCitationLabel(deal) })))
     return {
-      deals: truncated,
-      totalAnalyzed: deals.length,
+      deals,
+      totalMatched: totalAnalyzed + recencyUnavailableCount,
+      totalAnalyzed,
+      recencyUnavailableCount,
       stalledCount,
-      windowDays: input.daysOfActivityWindow,
+      windowDays,
+      asOf: new Date(now).toISOString(),
+      limit,
+      offset,
+      returnedCount: deals.length,
+      pageStalledCount: deals.filter((deal) => deal.stalled).length,
+      hasMore: offset + deals.length < totalAnalyzed,
     }
   },
 }
 
-export const dealAnalyzerAiTools: CustomersAiToolDefinition[] = [
-  analyzeDealsToolDefinition as unknown as CustomersAiToolDefinition,
-]
-
+export const dealAnalyzerAiTools: CustomersAiToolDefinition[] = [analyzeDealsToolDefinition]
 export default dealAnalyzerAiTools

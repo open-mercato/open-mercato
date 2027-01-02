@@ -11,6 +11,7 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z, type ZodType } from 'zod'
 import { getToolRegistry } from './tool-registry'
+import { mcpEffectCapabilities, readMcpEffect } from './mcp-effect'
 import { buildPendingApprovalMcpResponse, executeTool } from './tool-executor'
 import { loadAllModuleTools, indexToolsForSearch } from './tool-loader'
 import { extractApiKeyFromHeaders, hasRequiredFeatures } from './auth'
@@ -564,7 +565,7 @@ async function createMcpServerForRequest(
 
   const server = new McpServer(
     { name: config.name, version: config.version },
-    { capabilities: { tools: {} } }
+    { capabilities: { tools: {}, ...mcpEffectCapabilities(exposureConfig.mutationMode) } }
   )
 
   const listPolicy = await loadEffectiveMcpPolicyContext(toolContext.container, {
@@ -811,6 +812,7 @@ async function createMcpServerForRequest(
               },
               () =>
                 executeTool(tool.name, toolArgs, executionContext, {
+                  ...readMcpEffect(extra),
                   channel: 'mcp',
                   mutationMode: livePolicy.effectiveModeForExecutor,
                   ...(livePolicy.explicitDirectMode ? { explicitDirectMode: true } : {}),

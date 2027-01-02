@@ -132,6 +132,27 @@ describe('customers.account_assistant agent definition', () => {
       'customers.manage_deal_activity',
       'customers.manage_record_comment',
       'customers.manage_record_activity',
+      'customers.create_person',
+      'customers.update_person',
+      'customers.create_company',
+      'customers.update_company',
+      'customers.manage_person_company_link',
+      'customers.manage_address',
+      'customers.manage_tag',
+      'customers.manage_entity_role',
+      'customers.create_deal',
+      'customers.update_deal',
+      'customers.manage_deal_line_item',
+      'customers.reopen_deal',
+      'customers.append_record_comment',
+      'customers.log_activity',
+      'customers.schedule_interaction',
+      'customers.assign_interaction',
+      'customers.reschedule_interaction',
+      'customers.complete_interaction',
+      'customers.cancel_interaction',
+      'customers.send_email',
+      'customers.retry_email',
     ])
     for (const tool of customersAiTools) {
       if (!tool.isMutation) continue
@@ -159,6 +180,13 @@ describe('customers.account_assistant agent definition', () => {
     const section = promptTemplate.sections.find((entry) => entry.name === 'mutationPolicy')
     expect(section).toBeDefined()
     expect(section!.content).toMatch(/customers\.update_deal_stage/)
+  })
+
+  it('keeps deal-specific outreach and retries tied to the reviewed inputs', () => {
+    expect(agent.systemPrompt).toContain('pass the same dealId to customers.check_outreach_eligibility and customers.preview_email')
+    expect(agent.systemPrompt).toContain('if the deal is lost, or if the person is no longer linked to the deal')
+    expect(agent.systemPrompt).toContain('exact sendInput from customers.preview_email to customers.send_email')
+    expect(agent.systemPrompt).toContain('customers.retry_email only when the check returns retryInput, and pass it unchanged')
   })
 
   it('every requiredFeatures entry exists in customers/acl.ts', () => {
@@ -285,7 +313,7 @@ describe('customers.account_assistant resolvePageContext hydration (Step 5.2)', 
   })
 
   it('hydrates person bundles for entityType=customers.person', async () => {
-    const handler = jest.fn(async () => ({
+    const handler = jest.fn(async (_input: unknown, _ctx: unknown) => ({
       found: true,
       person: { id: VALID_UUID_A, displayName: 'Taylor' },
     }))
@@ -444,6 +472,24 @@ describe('customers.deal_analyzer demo agents', () => {
     expect(dealAnalyzerToolLoop.executionEngine).toBe('tool-loop-agent')
   })
 
+  it.each([dealAnalyzer, dealAnalyzerToolLoop])('passes only bounded deal selections to the prompt for $id', async (entry) => {
+    const resolve = (recordId: string, entityType = 'customers.deal') => entry.resolvePageContext!({
+      entityType, recordId,
+      container: buildContainer() as unknown as Parameters<NonNullable<typeof entry.resolvePageContext>>[0]['container'],
+      tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1',
+    })
+    expect(await resolve(`${VALID_UUID_A},${VALID_UUID_B},${VALID_UUID_A}`)).toContain(JSON.stringify([VALID_UUID_A, VALID_UUID_B]))
+    expect(await resolve(VALID_UUID_A, 'customers.person')).toBeNull()
+    expect(await resolve(Array(100).fill(VALID_UUID_B).join(','))).toContain(VALID_UUID_B)
+    for (const invalid of [`${VALID_UUID_A},untrusted input`, Array(101).fill(VALID_UUID_B).join(',')]) {
+      const prompt = await resolve(invalid)
+      expect(prompt).toContain('Do not run an unfiltered analysis')
+      expect(prompt).not.toContain('untrusted input')
+      expect(prompt).not.toContain(VALID_UUID_A)
+      expect(prompt).not.toContain(VALID_UUID_B)
+    }
+  })
+
   it('inherits the runtime default provider and model from environment settings', () => {
     expect(dealAnalyzer.defaultModel).toBeUndefined()
     expect(dealAnalyzer.defaultProvider).toBeUndefined()
@@ -464,6 +510,9 @@ describe('customers.deal_analyzer demo agents', () => {
     expect(dealAnalyzer.allowedTools).toContain('customers.analyze_deals')
     expect(dealAnalyzer.allowedTools).toContain('customers.update_deal_stage')
     expect(dealAnalyzer.allowedTools).toContain('customers.list_pipeline_stages')
+    expect(dealAnalyzer.allowedTools).toContain('customers.aggregate_deals')
+    expect(dealAnalyzer.systemPrompt).toContain('pageContext.recordId')
+    expect(dealAnalyzer.systemPrompt).toContain('dealIds')
     expect(dealAnalyzer.allowedTools).not.toContain('meta.update_task_plan')
     expect(dealAnalyzer.allowedTools).not.toContain('customers.manage_record_activity')
   })
@@ -472,6 +521,15 @@ describe('customers.deal_analyzer demo agents', () => {
     expect(dealAnalyzer.systemPrompt).toContain('customers.list_pipeline_stages')
     expect(dealAnalyzer.systemPrompt).toContain('toPipelineStageId')
     expect(dealAnalyzer.systemPrompt).toContain('do not ask the operator to paste a stage id')
+  })
+
+  it.each([dealAnalyzer, dealAnalyzerToolLoop])('keeps analysis read-only until an operator requests a move in $id', (agent) => {
+    expect(agent.systemPrompt).toContain('when the operator explicitly requests a move')
+    expect(agent.systemPrompt).toContain('Do not propose a move or call customers.update_deal_stage')
+    expect(agent.systemPrompt).toContain('Never rank amounts across currencies')
+    expect(agent.systemPrompt).toContain('ask the operator to choose a currency or a deal')
+    expect(agent.systemPrompt).not.toMatch(/propose exactly one|highest-value stalled deal|call in this order on each turn/i)
+    expect(agent.suggestions?.[0]?.prompt).not.toMatch(/stage move/i)
   })
 
   it('enables visible task planning through taskPlan config', () => {

@@ -1,4 +1,4 @@
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import { AiPendingActionRepository } from '../AiPendingActionRepository'
 import { AiPendingAction } from '../../entities'
 import {
@@ -197,6 +197,48 @@ function baseInput(overrides: Partial<any> = {}) {
 }
 
 describe('AiPendingActionRepository', () => {
+  it('recovers the unique winner when two explicit effects both see an initially absent row', async () => {
+    const em = mockEm()
+    const repo = new AiPendingActionRepository(em)
+    const ctx = { tenantId: tenantAlpha, organizationId: 'org-1', userId: userOne }
+    const input = baseInput({ retainDecision: true, idempotencyKey: 'simultaneous' })
+    let release!: () => void
+    const bothWriting = new Promise<void>(resolve => { release = resolve })
+    let writers = 0
+    em.persist = (row: Row) => ({
+      flush: async () => {
+        if (++writers === 2) release()
+        await bothWriting
+        if (em.__store.length) throw new UniqueConstraintViolationException(new Error('duplicate key'))
+        em.__store.push(row)
+      },
+    })
+    const outcomes = await Promise.all([repo.createOrReuse(input, ctx), repo.createOrReuse(input, ctx)])
+    expect(writers).toBe(2)
+    expect(outcomes.filter(item => item.created)).toHaveLength(1)
+    expect(outcomes.map(item => item.row.id)).toEqual([em.__store[0].id, em.__store[0].id])
+    expect(em.__store).toHaveLength(1)
+  })
+
+  it('retains the first decision for an explicit effect across terminal states and isolates the receipt', async () => {
+    const em = mockEm()
+    const repo = new AiPendingActionRepository(em)
+    const ctx = { tenantId: tenantAlpha, organizationId: 'org-1', userId: userOne }
+    const input = baseInput({ retainDecision: true, idempotencyKey: 'receipt' })
+    const { row } = await repo.createOrReuse(input, ctx)
+    const differentPreview = { ...input, recordVersion: 'new-version' }
+    expect((await repo.createOrReuse(differentPreview, ctx)).row.id).toBe(row.id)
+    await repo.setStatus(row.id, 'cancelled', ctx, { resolvedByUserId: userOne })
+    const replay = await repo.createOrReuse(input, ctx)
+    expect(replay).toMatchObject({ created: false, row: { id: row.id, status: 'cancelled' } })
+    expect(em.__store).toHaveLength(1)
+    expect((await repo.findDecision('receipt', ctx))?.id).toBe(row.id)
+    expect(await repo.findDecision('receipt', { ...ctx, userId: userTwo })).toBeNull()
+    expect(await repo.findDecision('receipt', { ...ctx, organizationId: 'org-2' })).toBeNull()
+    expect(await repo.findDecision('receipt', { ...ctx, tenantId: tenantBeta })).toBeNull()
+    expect(await repo.findDecision('receipt', { ...ctx, userId: null })).toBeNull()
+  })
+
   it('rejects a second expected-pending claim rather than treating confirmed as a successful claim', async () => {
     const em = mockEm()
     const repo = new AiPendingActionRepository(em)
@@ -377,11 +419,11 @@ describe('AiPendingActionRepository', () => {
     // "Fix with AI" retry flow, AND the stale row's own card keeps resolving
     // to its terminal state via GET-by-id instead of 404ing (issue #7550).
     expect(em.__store).toHaveLength(2)
-    const stale = em.__store.find((candidate) => candidate.id === first.id)
+    const stale = em.__store.find((candidate: Row) => candidate.id === first.id)
     expect(stale).toBeDefined()
     expect(stale!.status).toBe('cancelled')
     expect(stale!.idempotencyKey).toBe(`idem-9:superseded:${first.id}`)
-    const fresh = em.__store.find((candidate) => candidate.id === second.id)
+    const fresh = em.__store.find((candidate: Row) => candidate.id === second.id)
     expect(fresh!.idempotencyKey).toBe('idem-9')
   })
 
@@ -471,7 +513,7 @@ describe('AiPendingActionRepository', () => {
     expect(second.status).toBe('pending')
     expect(second.idempotencyKey).toBe('idem-stale-confirmed')
     expect(em.__store).toHaveLength(2)
-    const stale = em.__store.find((candidate) => candidate.id === first.id)
+    const stale = em.__store.find((candidate: Row) => candidate.id === first.id)
     expect(stale!.status).toBe('confirmed')
     expect(stale!.idempotencyKey).toBe(`idem-stale-confirmed:superseded:${first.id}`)
   })
@@ -815,7 +857,7 @@ describe('AiPendingActionRepository', () => {
       expect(second.status).toBe('pending')
       expect(second.idempotencyKey).toBe('raw-repeat')
       expect(em.__store).toHaveLength(2)
-      const superseded = em.__store.find((candidate) => candidate.id === first.id)
+      const superseded = em.__store.find((candidate: Row) => candidate.id === first.id)
       expect(superseded!.idempotencyKey).toBe(`raw-repeat:superseded:${first.id}`)
       expect(superseded!.status).toBe(transitions[transitions.length - 1])
     },

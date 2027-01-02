@@ -12,8 +12,9 @@ import {
   tryRejectAction,
   tryRejectProposal,
 } from '../executionEngine'
-import type { InboxActionType, InboxProposalAction } from '../../data/entities'
+import type { InboxActionType, InboxProposal, InboxProposalAction } from '../../data/entities'
 import { REQUIRED_FEATURES_MAP } from '../constants'
+import { loadActionReview } from '../proposalReview'
 
 const mockRevalidateOrder = jest.fn()
 jest.mock('../revalidateOrder', () => ({
@@ -61,7 +62,6 @@ jest.mock('@/.mercato/generated/inbox-actions.generated', () => {
 function createMockEm() {
   const em: Record<string, jest.Mock> = {
     fork: jest.fn(),
-    transactional: jest.fn((run) => run(em)),
     findOne: jest.fn(),
     find: jest.fn(),
     nativeUpdate: jest.fn(),
@@ -87,7 +87,7 @@ const mockEventBus = {
 }
 
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
+  resolve: jest.fn((token: string): unknown => {
     if (token === 'rbacService') return mockRbacService
     if (token === 'commandBus') return mockCommandBus
     return null
@@ -204,6 +204,41 @@ describe('executionEngine', () => {
       expect(await executeAction(makeAction(), makeCtx(em))).toMatchObject({ statusCode: 409 })
       expect(em.nativeUpdate).not.toHaveBeenCalled()
       expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+
+    it.each(['changed', 'unchanged'])('checks %s evidence under both locks before claiming a reviewed write', async (state) => {
+      const em = createMockEm()
+      const ctx = makeCtx(em)
+      const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+      const updatedAt = new Date('2026-12-01T10:00:00Z')
+      const proposal = { id: 'proposal-1', status: 'pending', confidence: '0.95', updatedAt } as InboxProposal
+      const action = makeAction({ actionType: 'create_quote', confidence: '0.9', updatedAt })
+      mockFindOneWithDecryption.mockResolvedValueOnce(action)
+      const review = await loadActionReview(ctx.em, proposal, action.id, scope)
+      if (!review) throw new Error('Review must bind to evidence')
+      mockLockProposal.mockResolvedValueOnce(proposal).mockResolvedValueOnce({
+        ...action, payload: state === 'changed' ? { ...action.payload, customerName: 'Another buyer' } : action.payload,
+      })
+      em.nativeUpdate.mockResolvedValue(1)
+      mockFindOneWithDecryption.mockResolvedValueOnce({ ...action, status: 'processing' })
+      mockCommandBus.execute.mockResolvedValueOnce({ result: { quoteId: 'approved-quote' } })
+      const result = await executeAction(action, { ...ctx, expectedReviewVersion: review.version })
+      expect(mockLockProposal).toHaveBeenNthCalledWith(
+        2,
+        em, expect.anything(), { ...scope, id: action.id, proposalId: proposal.id, isActive: true, deletedAt: null },
+        expect.objectContaining({ lockMode: expect.anything(), refresh: true }), scope,
+      )
+      if (state === 'changed') {
+        expect(result).toMatchObject({ success: false, statusCode: 409 })
+        expect(em.nativeUpdate).not.toHaveBeenCalled()
+        expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      } else {
+        expect(result).toMatchObject({ success: true, createdEntityId: 'approved-quote' })
+        expect(mockCommandBus.execute).toHaveBeenCalledTimes(1)
+        expect(mockCommandBus.execute).toHaveBeenCalledWith(
+          'sales.quotes.create', expect.objectContaining({ input: expect.objectContaining({ creationKey: 'inbox-ops:action-1' }) }),
+        )
+      }
     })
 
     it('skips blocked actions in bulk and checks the next action against fresh errors', async () => {
@@ -484,7 +519,7 @@ describe('executionEngine', () => {
         { status: 'accepted' },
       ])
 
-      await recalculateProposalStatus(em as any, 'p-1')
+      await recalculateProposalStatus(em as any, 'p-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
 
       expect(proposal.status).toBe('accepted')
       expect(em.flush).toHaveBeenCalled()
@@ -499,7 +534,7 @@ describe('executionEngine', () => {
         { status: 'rejected' },
       ])
 
-      await recalculateProposalStatus(em as any, 'p-1')
+      await recalculateProposalStatus(em as any, 'p-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
 
       expect(proposal.status).toBe('rejected')
     })
@@ -513,7 +548,7 @@ describe('executionEngine', () => {
         { status: 'pending' },
       ])
 
-      await recalculateProposalStatus(em as any, 'p-1')
+      await recalculateProposalStatus(em as any, 'p-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
 
       expect(proposal.status).toBe('partial')
     })
@@ -527,7 +562,7 @@ describe('executionEngine', () => {
         { status: 'pending' },
       ])
 
-      await recalculateProposalStatus(em as any, 'p-1')
+      await recalculateProposalStatus(em as any, 'p-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
 
       expect(proposal.status).toBe('pending')
       expect(em.flush).toHaveBeenCalledTimes(0)
@@ -539,7 +574,7 @@ describe('executionEngine', () => {
       mockLockProposal.mockResolvedValueOnce(proposal)
       mockFindWithDecryption.mockResolvedValueOnce([])
 
-      await recalculateProposalStatus(em as any, 'p-1')
+      await recalculateProposalStatus(em as any, 'p-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
 
       expect(proposal.status).toBe('pending')
       expect(em.flush).toHaveBeenCalled()

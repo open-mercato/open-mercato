@@ -1329,7 +1329,16 @@ export function createApiRequestFn(
     // Build request body with context-enforced scope
     let requestBody: Record<string, unknown> | undefined
     if (['POST', 'PUT', 'PATCH'].includes(normalizedMethod)) {
-      requestBody = applyContextScopeToBody(body, ctx)
+      // Some routes accept a strict command payload and derive scope from
+      // authentication. Keep the trusted headers and query, strip any scope
+      // supplied in the body and never change their validation contract.
+      const endpointPath = normalizeApiRequestPath(authorization.endpoint.path)
+      const scopeFromRequest = normalizedMethod === 'POST' && (
+        endpointPath === '/api/customers/company-identifiers/duplicates' ||
+        endpointPath === '/api/customers/deals/reopen' ||
+        matchApiEndpointPath('/api/customers/people/{id}/emails', endpointPath)
+      )
+      requestBody = applyContextScopeToBody(body, scopeFromRequest ? { tenantId: null, organizationId: null } : ctx)
     }
 
     // Build headers

@@ -12,13 +12,14 @@
  * output shape are unchanged.
  */
 import { z } from 'zod'
-import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
+import { defineAiTool } from '@open-mercato/shared/lib/ai/tool-definition'
 import {
   createAiApiOperationRunner,
   type AiApiOperationRequest,
   type AiToolExecutionContext,
 } from '@open-mercato/shared/lib/ai/api-operation-runner'
-import { assertTenantScope, type CustomersAiToolDefinition, type CustomersToolContext } from './types'
+import { assertTenantScope, type CustomersAiToolDefinition } from './types'
+import { readCustomerPage, selectedCustomerIds } from './intake-selection'
 import { buildCompanyCitationLabel } from '../lib/recordLinks'
 import { registerCitations, registerCustomerListCitations, toCustomerCitation } from './_citations'
 import {
@@ -30,6 +31,7 @@ import {
 
 const listCompaniesInput = z
   .object({
+    ids: selectedCustomerIds,
     q: z.string().trim().optional().describe('Search text matched against display name / email / domain. Omit or leave empty to list all.'),
     limit: z.number().int().min(1).max(100).optional().describe('Maximum rows to return (default 50, max 100).'),
     offset: z.number().int().min(0).optional().describe('Number of rows to skip (default 0).'),
@@ -70,6 +72,7 @@ type ListCompaniesApiItem = {
 type ListCompaniesApiResponse = {
   items?: ListCompaniesApiItem[]
   total?: number
+  totalIsCapped?: boolean
 }
 
 type ListCompaniesOutput = {
@@ -79,41 +82,34 @@ type ListCompaniesOutput = {
   offset: number
 }
 
-const listCompaniesTool = Object.assign(defineApiBackedAiTool<
-  ListCompaniesInput,
-  ListCompaniesApiResponse,
-  ListCompaniesOutput
->({
+const listCompaniesTool = defineAiTool<ListCompaniesInput, ListCompaniesOutput>({
   name: 'customers.list_companies',
   displayName: 'List companies',
   description:
     'Search / list companies for the caller tenant + organization. Returns { items, total, totalIsCapped, limit, offset }. When totalIsCapped is true, total is a floor ("at least N", render it as "N+"), and pagination is exhausted only when a page returns fewer than limit items — never when offset reaches total.',
   inputSchema: listCompaniesInput,
   requiredFeatures: ['customers.companies.view'],
-  toOperation: (input, ctx) => {
-    assertTenantScope(ctx as unknown as CustomersToolContext)
+  tags: ['read', 'customers', 'citations'],
+  isMutation: false,
+  handler: async (input, context) => {
+    const ctx = { ...context, tool: listCompaniesTool } as AiToolExecutionContext
+    assertTenantScope(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-    const page = Math.floor(offset / limit) + 1
-
-    const query: Record<string, string | number | boolean | null | undefined> = {
-      page,
-      pageSize: limit,
-    }
+    const query: NonNullable<AiApiOperationRequest['query']> = { pageSize: limit }
     if (input.q?.trim()) query.search = input.q.trim()
     if (input.tags && input.tags.length > 0) query.tagIds = input.tags.join(',')
+    const selected = selectedCustomerIds.parse(input.ids)
+    if (selected) query.ids = selected.join(',')
 
-    const operation: AiApiOperationRequest = {
-      method: 'GET',
-      path: '/customers/companies',
-      query,
-    }
-    return operation
-  },
-  mapResponse: async (response, input, ctx) => {
-    const limit = input.limit ?? 50
-    const offset = input.offset ?? 0
-    const data = (response.data ?? {}) as ListCompaniesApiResponse
+    const runner = createAiApiOperationRunner(ctx)
+    const data = await readCustomerPage<ListCompaniesApiItem>(async (page) => {
+      const response = await runner.run<ListCompaniesApiResponse>({
+        method: 'GET', path: '/customers/companies', query: { ...query, page },
+      })
+      if (!response.success) throw new Error(response.error ?? 'API operation failed for tool "customers.list_companies"')
+      return response.data ?? {}
+    }, offset, limit)
     const rawItems: ListCompaniesApiItem[] = Array.isArray(data.items) ? data.items : []
     await registerCustomerListCitations(
       ctx,
@@ -131,12 +127,12 @@ const listCompaniesTool = Object.assign(defineApiBackedAiTool<
       total: typeof data.total === 'number' ? data.total : 0,
       // A capped count reports a floor: phrase the total as "at least N" and
       // never treat it as proof that pagination is exhausted.
-      totalIsCapped: (data as { totalIsCapped?: boolean }).totalIsCapped === true,
+      totalIsCapped: data.totalIsCapped === true,
       limit,
       offset,
     }
   },
-}), { tags: ['read', 'customers', 'citations'] }) as unknown as CustomersAiToolDefinition
+}) as unknown as CustomersAiToolDefinition
 
 const getCompanyInput = z.object({
   companyId: z.string().uuid().describe('Company entity id (UUID).'),

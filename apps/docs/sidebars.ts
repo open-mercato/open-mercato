@@ -487,6 +487,7 @@ const sidebars: SidebarsConfig = {
             "framework/ai-assistant/overview",
             "framework/ai-assistant/architecture",
             "framework/ai-assistant/mcp",
+            "framework/ai-assistant/crm-agent-workflows",
             "framework/ai-assistant/developer-guide",
             "framework/ai-assistant/agents",
             "framework/ai-assistant/ui-parts",

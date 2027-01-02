@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 const mockEm = {
-  fork: jest.fn(() => mockEm),
+  fork: jest.fn((): unknown => mockEm),
   // The route now also resolves the caller's conversation-share grants before
   // building the thread list. No shares in these org-scoping fixtures.
   find: jest.fn(async () => []),
@@ -35,6 +35,7 @@ jest.mock('../../../../../lib/personEmailThreads', () => ({
 }))
 
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { bindVerifiedReadUser } from '@open-mercato/shared/lib/ai/session-user'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { buildPersonEmailThreads } from '../../../../../lib/personEmailThreads'
@@ -109,6 +110,25 @@ describe('person email-threads — organization scoping and ACL', () => {
 
     expect(response.status).toBe(403)
     expect(buildPersonEmailThreads).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('keeps API-key visibility shared-only unless session verified (%s)', async (verified) => {
+    const auth = {
+      tenantId: 'tenant-1', orgId: 'org-x', sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1', userId: 'user-1',
+    }
+    if (verified) bindVerifiedReadUser(auth, {
+      userId: auth.sub, principalApiKeyId: auth.keyId, apiKeyUserId: auth.userId,
+    })
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue(auth)
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+      selectedId: 'org-x', filterIds: ['org-x'], allowedIds: ['org-x'], tenantId: 'tenant-1',
+    })
+    const response = await GET(request(), { params: { id: PERSON_ID } })
+    expect(response.status).toBe(200)
+    expect(buildPersonEmailThreads).toHaveBeenCalledWith(
+      mockEm,
+      expect.objectContaining({ personId: PERSON_ID, viewerUserId: verified ? 'user-1' : null }),
+    )
   })
 
   it('denies a restricted caller who cannot see the record\'s organization', async () => {

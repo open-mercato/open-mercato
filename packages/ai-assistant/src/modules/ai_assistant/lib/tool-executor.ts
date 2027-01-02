@@ -1,4 +1,5 @@
 import type { Locale } from '@open-mercato/shared/lib/i18n/config'
+import { resolveTranslations, withRequestLocale } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -32,6 +33,8 @@ export type ToolExecutionRequester = {
 export type ExecuteToolOptions = {
   channel?: ToolExecutionChannel
   mutationMode?: McpMutationMode
+  /** Untrusted namespaced MCP metadata. Validated before the write gate. */
+  effectId?: unknown
   requester?: ToolExecutionRequester
   correlationId?: string | null
   /**
@@ -109,10 +112,11 @@ async function queueMutationForApproval(
   options: ExecuteToolOptions,
 ): Promise<ToolExecutionResult> {
   try {
-    const { pendingAction, summary } = await prepareRawToolMutation(
+    const { pendingAction, summary, replayed } = await prepareRawToolMutation(
       {
         tool,
         toolCallArgs: toArgsRecord(parsedInput),
+        ...(typeof options.effectId === 'string' ? { effectId: options.effectId } : {}),
         channel,
         requesterUserId: options.requester?.userId ?? null,
         apiKeyId: options.requester?.apiKeyId ?? null,
@@ -122,11 +126,13 @@ async function queueMutationForApproval(
     )
     const pendingActionId = pendingAction.id
     const expiresAt = pendingAction.expiresAt.toISOString()
+    const recovered = replayed && (pendingAction.status !== 'pending' || Date.parse(expiresAt) <= Date.now())
     return {
       success: true,
-      pendingApproval: { pendingActionId, expiresAt },
+      pendingApproval: { pendingActionId, expiresAt, ...(recovered ? { recovered: true } : {}) },
       result: {
-        status: 'pending_approval',
+        status: recovered ? (pendingAction.status === 'pending' ? 'expired' : pendingAction.status) : 'pending_approval',
+        ...(replayed ? { replayed: true } : {}),
         pendingActionId,
         expiresAt,
         approvalPath: `${PENDING_ACTION_APPROVAL_PATH_PREFIX}${pendingActionId}`,
@@ -234,6 +240,18 @@ async function resolveMutationGate(
   const mutationMode = options.mutationMode ?? 'deny'
   if (tool.mcp?.explicitDirectOnly && (mutationMode !== 'direct' || options.explicitDirectMode !== true)) {
     return buildMutationRequiresApprovalResult(tool.name)
+  }
+  if (options.effectId !== undefined) {
+    if (typeof options.effectId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(options.effectId)) {
+      const { translate } = await resolveTranslations()
+      return {
+        success: false,
+        errorCode: 'VALIDATION_ERROR',
+        error: translate('ai_assistant.errors.invalidEffectId', 'Invalid MCP effect ID.'),
+      }
+    }
+    // Never silently downgrade a replayable request to an immediate write.
+    if (mutationMode !== 'approval') return buildMutationRequiresApprovalResult(tool.name)
   }
   if (mutationMode === 'direct') return null
   if (mutationMode === 'approval') {
@@ -350,6 +368,16 @@ export async function executeTool(
   input: unknown,
   context: McpToolContext,
   options: ExecuteToolOptions = {}
+): Promise<ToolExecutionResult> {
+  const run = () => executeInRequest(toolName, input, context, options)
+  return options.validationLocale ? withRequestLocale(options.validationLocale, run) : run()
+}
+
+async function executeInRequest(
+  toolName: string,
+  input: unknown,
+  context: McpToolContext,
+  options: ExecuteToolOptions,
 ): Promise<ToolExecutionResult> {
   const registry = getToolRegistry()
   const tool = registry.getTool(toolName)
