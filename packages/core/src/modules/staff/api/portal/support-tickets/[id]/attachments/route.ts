@@ -209,10 +209,13 @@ export async function POST(req: Request) {
       if (!(req.headers.get('content-type') || '').toLowerCase().includes('multipart/form-data')) {
         return NextResponse.json({ ok: false, error: t('staff.errors.invalid_request', 'Invalid request') }, { status: 400 })
       }
-      if (!api.isMultipartRequestWithinUploadLimit(req.headers.get('content-length'))) {
+      let form: FormData
+      try {
+        form = await api.parseMultipartFormDataWithinUploadLimit(req)
+      } catch (error) {
+        if (!api.isMultipartUploadLimitError(error)) throw error
         return NextResponse.json({ ok: false, error: t('attachments.errors.maxUploadSize', 'Attachment exceeds the maximum upload size.') }, { status: 413 })
       }
-      const form = await req.formData()
       const file = form.get('file')
       if (!(file instanceof File)) {
         return NextResponse.json({ ok: false, error: t('staff.support.errors.fileRequired', 'Choose a file before uploading.') }, { status: 400 })

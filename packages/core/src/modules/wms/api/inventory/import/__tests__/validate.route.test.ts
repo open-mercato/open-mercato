@@ -123,3 +123,94 @@ describe('WMS inventory import validate route duplicate headers', () => {
     )
   })
 })
+
+describe('WMS inventory import validate route upload size limit (#13991)', () => {
+  const MAX_UPLOAD_MB = 1
+  const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+  const BOUNDARY = '----om-wms-import-limit'
+  const encoder = new TextEncoder()
+  const originalMaxUpload = process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
+
+  beforeAll(() => {
+    process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = String(MAX_UPLOAD_MB)
+  })
+
+  afterAll(() => {
+    if (originalMaxUpload === undefined) delete process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
+    else process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = originalMaxUpload
+  })
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockLocale = 'en'
+    jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+  })
+
+  function chunkedCsvUpload(csvHeader: string, paddingBytes: number) {
+    const field = (name: string, value: string) =>
+      `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
+    const parts: Uint8Array[] = [encoder.encode(
+      field('tenantId', tenantId)
+        + field('organizationId', organizationId)
+        + `--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="stock.csv"\r\nContent-Type: text/csv\r\n\r\n${csvHeader}`,
+    )]
+    const chunkBytes = 64 * 1024
+    for (let sent = 0; sent < paddingBytes; sent += chunkBytes) {
+      parts.push(encoder.encode('\n'.repeat(Math.min(chunkBytes, paddingBytes - sent))))
+    }
+    parts.push(encoder.encode(`\r\n--${BOUNDARY}--\r\n`))
+    const totalBytes = parts.reduce((sum, part) => sum + part.byteLength, 0)
+    const progress = { pulledBytes: 0, totalBytes }
+    let index = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (index >= parts.length) {
+          controller.close()
+          return
+        }
+        progress.pulledBytes += parts[index].byteLength
+        controller.enqueue(parts[index])
+        index += 1
+      },
+    })
+    const request = new Request('https://example.test/api/wms/inventory/import/validate', {
+      method: 'POST',
+      headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
+      body,
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' })
+    return { request, progress }
+  }
+
+  it('answers 413 for a chunked upload over the limit and stops reading it near the limit', async () => {
+    const { request, progress } = chunkedCsvUpload('warehouse_code,location_code,sku,quantity\n', MAX_UPLOAD_BYTES * 6)
+    expect(request.headers.get('content-length')).toBeNull()
+
+    const response = await POST(request)
+
+    expect(response.status).toBe(413)
+    await expect(response.json()).resolves.toMatchObject({ error: 'CSV file exceeds the maximum upload size.' })
+    expect(progress.pulledBytes).toBeLessThan(progress.totalBytes / 2)
+    expect(mockValidateInventoryImport).not.toHaveBeenCalled()
+  })
+
+  it('still validates a chunked upload within the limit', async () => {
+    mockValidateInventoryImport.mockResolvedValueOnce({
+      ok: true,
+      importBatchId: '55555555-5555-4555-8555-555555555555',
+      summary: { totalRows: 1, validRows: 1, errorRows: 0, warningRows: 0, skipRows: 0 },
+      rows: [],
+    })
+    const { request } = chunkedCsvUpload('warehouse_code,location_code,sku,quantity\nWH,A,X,4\n', 1024)
+
+    const response = await POST(request)
+
+    expect(response.status).toBe(200)
+    expect(mockValidateInventoryImport).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rows: [{ warehouseCode: 'WH', locationCode: 'A', sku: 'X', quantity: '4' }],
+      }),
+    )
+  })
+})
