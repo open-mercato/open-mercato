@@ -5,6 +5,11 @@ import { createShippingCarrierService } from '@open-mercato/core/modules/shippin
 import { ShipmentIdempotencyConflictError } from '@open-mercato/core/modules/shipping_carriers/lib/shipment-idempotency'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getShippingAdapter } from '@open-mercato/core/modules/shipping_carriers/lib/adapter-registry'
+import {
+  buildWebhookReferenceKey,
+  isEstablishedWebhookReference,
+  resetEstablishedWebhookReferences,
+} from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
@@ -174,5 +179,21 @@ describe('shipping-service createShipment idempotency', () => {
     expect((second as { id: string }).id).not.toBe((first as { id: string }).id)
     expect(em._shipments.size).toBe(2)
     expect(em._claims.size).toBe(0)
+  })
+
+  test('registers the carrierShipmentId webhook reference as established on shipment creation', async () => {
+    resetEstablishedWebhookReferences()
+    const em = makeMockEm()
+    const service = createShippingCarrierService({ em: em as never, integrationCredentialsService: integrationCredentialsService as never })
+
+    const shipment = await service.createShipment(buildInput() as never) as { providerKey: string; carrierShipmentId: string }
+
+    expect(
+      await isEstablishedWebhookReference(
+        'shipping_carriers',
+        buildWebhookReferenceKey(shipment.providerKey, [shipment.carrierShipmentId]),
+      ),
+    ).toBe(true)
+    resetEstablishedWebhookReferences()
   })
 })

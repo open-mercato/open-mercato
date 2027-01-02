@@ -10,7 +10,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
-  description: 'Payment webhook rate-limit isolation at trustProxyDepth=0 and per-IP enforcement at depth=1 (issue #13897)',
+  description: 'Payment webhook rate-limit isolation at trustProxyDepth=0 (including steady invalid floods, #13897/#14974) and per-IP enforcement at depth=1',
   dependsOnModules: ['payment_gateways', 'sales'],
 }
 
@@ -193,6 +193,187 @@ test.describe('TC-PGWY-13897: payment webhook rate-limit isolation at trustProxy
     } finally {
       await anonRequest.dispose()
       await cleanupTransaction(transactionId, sessionId)
+    }
+  })
+})
+
+test.describe('TC-PGWY-14974: payment webhook isolation under steady novel invalid flood at trustProxyDepth=0', () => {
+  test.skip(unavailable !== null, unavailable ?? '')
+
+  let app: IsolatedAppInstance | null = null
+
+  test.beforeAll(async () => {
+    test.setTimeout(240_000)
+    app = await startIsolatedAppInstance({
+      env: {
+        RATE_LIMIT_ENABLED: 'true',
+        OM_RATE_LIMIT_PROVIDER: '',
+        RATE_LIMIT_STRATEGY: 'memory',
+        RATE_LIMIT_KEY_PREFIX: `rl_pgwy_14974_d0_${randomUUID().slice(0, 8)}`,
+        RATE_LIMIT_TRUST_PROXY_DEPTH: '0',
+        OM_TEST_MODE: '1',
+        OM_TEST_RATE_LIMIT_MODE: 'enabled',
+        MOCK_GATEWAY_WEBHOOK_SECRET,
+      },
+    })
+  })
+
+  test.afterAll(async () => {
+    await app?.stop()
+    app = null
+  })
+
+  test('keeps genuine callbacks for stored payments accepted during a steady flow of novel invalid callbacks at trustProxyDepth=0 (#14974)', async ({
+    request,
+  }) => {
+    test.slow()
+    if (!app) throw new Error('[internal] isolated app instance did not start')
+
+    const createdSessions: Array<{ transactionId: string; sessionId: string }> = []
+    const anonRequest = await playwrightRequest.newContext()
+
+    try {
+      const token = await getAuthToken(request)
+      const floodedSession = await createSessionOnInstance(request, app.baseUrl, token)
+      createdSessions.push({ transactionId: floodedSession.transactionId, sessionId: floodedSession.sessionId })
+
+      const genuineSessions: Array<{ transactionId: string; sessionId: string }> = []
+      for (let i = 0; i < 4; i += 1) {
+        const session = await createSessionOnInstance(request, app.baseUrl, token)
+        createdSessions.push({ transactionId: session.transactionId, sessionId: session.sessionId })
+        genuineSessions.push({ transactionId: session.transactionId, sessionId: session.sessionId })
+      }
+
+      const mockWebhookUrl = `${app.baseUrl}/api/payment_gateways/webhook/mock`
+
+      // 1. Fully exhaust floodedSession's per-reference bucket (60) + provider unverified bucket (60)
+      //    and drain floodedSession's 10-per-10s admission bucket with 72 novel invalid callbacks.
+      for (let i = 0; i < 60; i += 1) {
+        const invalidBody = JSON.stringify({
+          type: 'payment.captured',
+          id: floodedSession.sessionId,
+          data: { id: floodedSession.sessionId, status: 'captured', nonce: i },
+        })
+        const res = await anonRequest.post(mockWebhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_GATEWAY_SIGNATURE_HEADER]: `invalid-sig-${i}`,
+          },
+          data: invalidBody,
+        })
+        expect(res.status(), `floodedSession attempt ${i + 1} should return 401`).toBe(401)
+      }
+      for (let i = 0; i < 12; i += 1) {
+        const invalidBody = JSON.stringify({
+          type: 'payment.captured',
+          id: floodedSession.sessionId,
+          data: { id: floodedSession.sessionId, status: 'captured', drain: i },
+        })
+        const res = await anonRequest.post(mockWebhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_GATEWAY_SIGNATURE_HEADER]: `drain-sig-${i}`,
+          },
+          data: invalidBody,
+        })
+        expect(res.status(), `floodedSession drain attempt ${i + 1} should return 429`).toBe(429)
+      }
+
+      // 2. Keep sending novel invalid callbacks (invented references + floodedSession probes)
+      //    interleaved with genuine signed callbacks for stored payments — every genuine callback MUST return 202.
+      for (let idx = 0; idx < genuineSessions.length; idx += 1) {
+        for (let burst = 0; burst < 6; burst += 1) {
+          const invalidRef = burst % 2 === 0
+            ? `steady-flood-${idx}-${burst}-${randomUUID().slice(0, 8)}`
+            : floodedSession.sessionId
+          const invalidBody = JSON.stringify({
+            type: 'payment.captured',
+            id: invalidRef,
+            data: { id: invalidRef, status: 'captured', idx, burst },
+          })
+          const noiseRes = await anonRequest.post(mockWebhookUrl, {
+            headers: {
+              'Content-Type': 'application/json',
+              [MOCK_GATEWAY_SIGNATURE_HEADER]: `steady-bad-sig-${idx}-${burst}`,
+            },
+            data: invalidBody,
+          })
+          expect(noiseRes.status(), 'steady novel invalid callback should be rate limited (429)').toBe(429)
+        }
+
+        const target = genuineSessions[idx]
+        const validBody = JSON.stringify({
+          type: 'payment.captured',
+          id: target.sessionId,
+          data: { id: target.sessionId, status: 'captured', amount: 19.99 },
+        })
+        const validRes = await anonRequest.post(mockWebhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_GATEWAY_SIGNATURE_HEADER]: signMockWebhook(validBody),
+          },
+          data: validBody,
+        })
+        expect(validRes.status(), `genuine callback ${idx + 1} was starved: ${await validRes.text()}`).toBe(202)
+      }
+
+      // 3. Fire a concurrent burst of rotating fresh unrecognized references alongside a genuine
+      //    signed callback for a newly created session — rotating fresh probes are throttled
+      //    pre-DB (429) while the established session callback still succeeds (202).
+      const concurrentSession = await createSessionOnInstance(request, app.baseUrl, token)
+      createdSessions.push({ transactionId: concurrentSession.transactionId, sessionId: concurrentSession.sessionId })
+      const concurrentValidBody = JSON.stringify({
+        type: 'payment.captured',
+        id: concurrentSession.sessionId,
+        data: { id: concurrentSession.sessionId, status: 'captured', amount: 19.99 },
+      })
+      const rotatingPromises = Array.from({ length: 16 }, (_, idx) => {
+        const ref = `concurrent-rotating-${idx}-${randomUUID().slice(0, 8)}`
+        return anonRequest.post(mockWebhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_GATEWAY_SIGNATURE_HEADER]: `rotating-sig-${idx}`,
+          },
+          data: JSON.stringify({
+            type: 'payment.captured',
+            id: ref,
+            data: { id: ref, status: 'captured', idx },
+          }),
+        })
+      })
+      const [concurrentValidRes, ...rotatingResults] = await Promise.all([
+        anonRequest.post(mockWebhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_GATEWAY_SIGNATURE_HEADER]: signMockWebhook(concurrentValidBody),
+          },
+          data: concurrentValidBody,
+        }),
+        ...rotatingPromises,
+      ])
+      expect(concurrentValidRes.status(), `concurrent genuine callback was starved: ${await concurrentValidRes.text()}`).toBe(202)
+      for (const res of rotatingResults) {
+        expect(res.status(), 'rotating unrecognized callback under exhaustion should be rate limited (429)').toBe(429)
+      }
+
+      // 4. Confirm the concurrent genuine payment actually transitioned to captured.
+      let currentStatus = 'authorized'
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const statusRes = await request.get(
+          `${app.baseUrl}/api/payment_gateways/status?transactionId=${concurrentSession.transactionId}`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        )
+        const statusBody = await readJsonSafe<{ status?: string }>(statusRes)
+        currentStatus = statusBody?.status ?? currentStatus
+        if (currentStatus === 'captured') break
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      expect(currentStatus).toBe('captured')
+    } finally {
+      await anonRequest.dispose()
+      for (const item of createdSessions) {
+        await cleanupTransaction(item.transactionId, item.sessionId)
+      }
     }
   })
 })

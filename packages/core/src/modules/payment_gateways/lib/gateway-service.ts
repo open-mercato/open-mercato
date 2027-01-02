@@ -22,6 +22,8 @@ import {
 import type { CredentialsService } from '../../integrations/lib/credentials-service'
 import type { IntegrationStateService } from '../../integrations/lib/state-service'
 import type { IntegrationLogService } from '../../integrations/lib/log-service'
+import type { WebhookReferenceCache } from '../../integrations/lib/untrusted-webhook-admission'
+import { markPaymentWebhookReferencesEstablished } from './webhook-reference'
 import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { transactionNotFound } from './transaction-not-found'
 import { GatewayPaymentOperation, GatewaySessionInitialization, GatewayTransaction } from '../data/entities'
@@ -180,6 +182,11 @@ export interface PaymentGatewayServiceDeps {
    * the ISO 4217 digits are used to compare session amounts with the order total.
    */
   currencyPrecisionResolver?: CurrencyPrecisionResolver | null
+  /**
+   * Optional shared cache used to register established payment webhook
+   * references across replicas after trusted session creation.
+   */
+  cache?: WebhookReferenceCache | null
   sessionClaimOptions?: {
     staleAfterMs?: number
     heartbeatIntervalMs?: number
@@ -556,6 +563,12 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     input: CreatePaymentSessionInput,
     scope: { organizationId: string; tenantId: string },
   ): Promise<void> {
+    await markPaymentWebhookReferencesEstablished(
+      transaction.providerKey,
+      transaction.providerSessionId ?? null,
+      transaction.paymentId,
+      { cache: deps.cache },
+    )
     await emitPaymentGatewayEvent('payment_gateways.session.created', {
       transactionId: transaction.id,
       paymentId: transaction.paymentId,
@@ -681,6 +694,12 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           if (!transaction) {
             throw new Error('[internal] Completed payment session is missing its gateway transaction')
           }
+          await markPaymentWebhookReferencesEstablished(
+            transaction.providerKey,
+            transaction.providerSessionId ?? null,
+            transaction.paymentId,
+            { cache: deps.cache },
+          )
           return { transaction, session: restoreSession(transaction) }
         }
 

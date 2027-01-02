@@ -11,7 +11,7 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
 import { defaultDestination, defaultOrigin, defaultPackage } from './helpers/fixtures'
 
 export const integrationMeta = {
-  description: 'Shipping carrier webhook rate-limit isolation at trustProxyDepth=0 and per-IP enforcement at depth=1 (issue #13897)',
+  description: 'Shipping carrier webhook rate-limit isolation at trustProxyDepth=0 (including steady invalid floods, #13897/#14974) and per-IP enforcement at depth=1',
   dependsOnModules: ['shipping_carriers'],
 }
 
@@ -161,6 +161,181 @@ test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxy
     } finally {
       await anonRequest.dispose()
       await cleanupShipment(shipmentId)
+    }
+  })
+})
+
+test.describe('TC-SHIP-14974: carrier webhook isolation under steady novel invalid flood at trustProxyDepth=0', () => {
+  test.skip(unavailable !== null, unavailable ?? '')
+
+  let app: IsolatedAppInstance | null = null
+
+  test.beforeAll(async () => {
+    test.setTimeout(240_000)
+    app = await startIsolatedAppInstance({
+      env: {
+        RATE_LIMIT_ENABLED: 'true',
+        OM_RATE_LIMIT_PROVIDER: '',
+        RATE_LIMIT_STRATEGY: 'memory',
+        RATE_LIMIT_KEY_PREFIX: `rl_ship_14974_d0_${randomUUID().slice(0, 8)}`,
+        RATE_LIMIT_TRUST_PROXY_DEPTH: '0',
+        OM_TEST_MODE: '1',
+        OM_TEST_RATE_LIMIT_MODE: 'enabled',
+        MOCK_CARRIER_WEBHOOK_SECRET,
+      },
+    })
+  })
+
+  test.afterAll(async () => {
+    await app?.stop()
+    app = null
+  })
+
+  test('keeps genuine carrier callbacks accepted during a steady flow of novel invalid callbacks at trustProxyDepth=0 (#14974)', async ({
+    request,
+  }) => {
+    test.slow()
+    if (!app) throw new Error('[internal] isolated app instance did not start')
+
+    const createdShipmentIds: string[] = []
+    const anonRequest = await playwrightRequest.newContext()
+
+    try {
+      const token = await getAuthToken(request)
+      const floodedShipment = await createShipmentOnInstance(request, app.baseUrl, token)
+      createdShipmentIds.push(floodedShipment.shipmentId)
+
+      const genuineShipments: Array<{ shipmentId: string; carrierShipmentId: string; trackingNumber: string }> = []
+      for (let i = 0; i < 4; i += 1) {
+        const shipment = await createShipmentOnInstance(request, app.baseUrl, token)
+        createdShipmentIds.push(shipment.shipmentId)
+        genuineShipments.push(shipment)
+      }
+
+      const webhookUrl = `${app.baseUrl}/api/shipping-carriers/webhook/mock_carrier`
+
+      // 1. Fully exhaust floodedShipment's per-reference bucket (60) + provider unverified bucket (60)
+      //    and drain floodedShipment's 10-per-10s admission bucket with 72 novel invalid callbacks.
+      for (let i = 0; i < 60; i += 1) {
+        const invalidBody = JSON.stringify({
+          shipmentId: floodedShipment.carrierShipmentId,
+          eventType: 'shipment.in_transit',
+          data: { status: 'in_transit', nonce: i },
+        })
+        const res = await anonRequest.post(webhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_CARRIER_SIGNATURE_HEADER]: `invalid-sig-${i}`,
+          },
+          data: invalidBody,
+        })
+        expect(res.status(), `floodedShipment attempt ${i + 1} should return 401`).toBe(401)
+      }
+      for (let i = 0; i < 12; i += 1) {
+        const invalidBody = JSON.stringify({
+          shipmentId: floodedShipment.carrierShipmentId,
+          eventType: 'shipment.in_transit',
+          data: { status: 'in_transit', drain: i },
+        })
+        const res = await anonRequest.post(webhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_CARRIER_SIGNATURE_HEADER]: `drain-sig-${i}`,
+          },
+          data: invalidBody,
+        })
+        expect(res.status(), `floodedShipment drain attempt ${i + 1} should return 429`).toBe(429)
+      }
+
+      // 2. Interleave a steady flow of novel invalid callbacks (invented references + floodedShipment probes)
+      //    with genuine signed callbacks for stored shipments — every genuine callback MUST return 202.
+      for (let idx = 0; idx < genuineShipments.length; idx += 1) {
+        for (let burst = 0; burst < 6; burst += 1) {
+          const invalidRef = burst % 2 === 0
+            ? `steady-flood-${idx}-${burst}-${randomUUID().slice(0, 8)}`
+            : floodedShipment.carrierShipmentId
+          const invalidBody = JSON.stringify({
+            shipmentId: invalidRef,
+            eventType: 'shipment.in_transit',
+            data: { status: 'in_transit', idx, burst },
+          })
+          const noiseRes = await anonRequest.post(webhookUrl, {
+            headers: {
+              'Content-Type': 'application/json',
+              [MOCK_CARRIER_SIGNATURE_HEADER]: `steady-bad-sig-${idx}-${burst}`,
+            },
+            data: invalidBody,
+          })
+          expect(noiseRes.status(), 'steady novel invalid carrier callback should be rate limited (429)').toBe(429)
+        }
+
+        const target = genuineShipments[idx]
+        const validBody = JSON.stringify({
+          shipmentId: target.carrierShipmentId,
+          eventType: 'shipment.in_transit',
+          data: {
+            trackingNumber: target.trackingNumber,
+            status: 'in_transit',
+          },
+        })
+        const validRes = await anonRequest.post(webhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_CARRIER_SIGNATURE_HEADER]: signCarrierWebhook(validBody),
+          },
+          data: validBody,
+        })
+        expect(validRes.status(), `genuine carrier callback ${idx + 1} was starved: ${await validRes.text()}`).toBe(202)
+        expect(await readJsonSafe(validRes)).toEqual({ received: true, queued: true })
+      }
+
+      // 3. Fire a concurrent burst of rotating fresh unrecognized references alongside a genuine
+      //    signed callback for a newly created shipment — rotating fresh probes are throttled
+      //    pre-DB (429) while the established shipment callback still succeeds (202).
+      const concurrentShipment = await createShipmentOnInstance(request, app.baseUrl, token)
+      createdShipmentIds.push(concurrentShipment.shipmentId)
+      const concurrentValidBody = JSON.stringify({
+        shipmentId: concurrentShipment.carrierShipmentId,
+        eventType: 'shipment.in_transit',
+        data: {
+          trackingNumber: concurrentShipment.trackingNumber,
+          status: 'in_transit',
+        },
+      })
+      const rotatingPromises = Array.from({ length: 16 }, (_, idx) => {
+        const ref = `concurrent-rotating-ship-${idx}-${randomUUID().slice(0, 8)}`
+        return anonRequest.post(webhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_CARRIER_SIGNATURE_HEADER]: `rotating-sig-${idx}`,
+          },
+          data: JSON.stringify({
+            shipmentId: ref,
+            eventType: 'shipment.in_transit',
+            data: { status: 'in_transit', idx },
+          }),
+        })
+      })
+      const [concurrentValidRes, ...rotatingResults] = await Promise.all([
+        anonRequest.post(webhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_CARRIER_SIGNATURE_HEADER]: signCarrierWebhook(concurrentValidBody),
+          },
+          data: concurrentValidBody,
+        }),
+        ...rotatingPromises,
+      ])
+      expect(concurrentValidRes.status(), `concurrent genuine carrier callback was starved: ${await concurrentValidRes.text()}`).toBe(202)
+      expect(await readJsonSafe(concurrentValidRes)).toEqual({ received: true, queued: true })
+      for (const res of rotatingResults) {
+        expect(res.status(), 'rotating unrecognized carrier callback under exhaustion should be rate limited (429)').toBe(429)
+      }
+    } finally {
+      await anonRequest.dispose()
+      for (const id of createdShipmentIds) {
+        await cleanupShipment(id)
+      }
     }
   })
 })

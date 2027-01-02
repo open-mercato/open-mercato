@@ -12,11 +12,13 @@ import {
 } from '../../../../integrations/lib/credentials-service'
 import {
   acquireUntrustedAdmission,
+  buildWebhookReferenceKey,
   buildWebhookVerificationFingerprint,
   chargeUnverifiedFailure,
   rewardUntrustedAdmission,
   type UntrustedAdmissionScope,
 } from '../../../../integrations/lib/untrusted-webhook-admission'
+import { markShippingWebhookReferenceEstablished } from '../../../lib/webhook-reference'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CarrierShipment } from '../../../data/entities'
 import { getShippingAdapter } from '../../../lib/adapter-registry'
@@ -61,14 +63,38 @@ const shippingCarrierVerifiedWebhookRateLimitConfig = {
   keyPrefix: 'shipping_carriers:webhook:verified',
 }
 
-function buildWebhookAdmissionScope(providerKey: string): UntrustedAdmissionScope {
+function buildProviderUnverifiedScope(providerKey: string): UntrustedAdmissionScope {
   return {
     namespace: 'shipping_carriers',
-    scopeKey: providerKey,
+    scopeKey: `${providerKey}:provider`,
+    concurrencyKey: providerKey,
     unverifiedConfig: shippingCarrierUnverifiedWebhookRateLimitConfig,
     admissionConfig: shippingCarrierUntrustedAdmissionRateLimitConfig,
     telemetryModule: 'shipping_carriers',
     telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
+  }
+}
+
+function buildWebhookReferenceAdmissionScope(
+  providerKey: string,
+  carrierShipmentId: string,
+  providerUnverifiedScope: UntrustedAdmissionScope,
+): UntrustedAdmissionScope {
+  return {
+    namespace: 'shipping_carriers',
+    scopeKey: buildWebhookReferenceKey(providerKey, [carrierShipmentId]),
+    concurrencyKey: providerKey,
+    unverifiedConfig: shippingCarrierUnverifiedWebhookRateLimitConfig,
+    admissionConfig: shippingCarrierUntrustedAdmissionRateLimitConfig,
+    telemetryModule: 'shipping_carriers',
+    telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
+    maxConcurrentPerScope: 2,
+    maxConcurrentPerGroup: 8,
+    maxConcurrentUnderPressure: 1,
+    maxConcurrentUnderPressurePerGroup: 2,
+    maxConcurrentUnrecognizedPerGroup: 2,
+    promoteAfterFailures: 3,
+    sharedNegativeScope: providerUnverifiedScope,
   }
 }
 
@@ -110,7 +136,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     headers[key] = value
   })
   const requestFingerprint = buildWebhookVerificationFingerprint(providerKey, rawBody, headers)
-  const admissionScope = buildWebhookAdmissionScope(providerKey)
+  const providerUnverifiedScope = buildProviderUnverifiedScope(providerKey)
 
   const em = container.resolve('em') as EntityManager
   const integrationCredentialsService = container.resolve('integrationCredentialsService') as CredentialsService
@@ -120,12 +146,27 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
 
   if (!carrierShipmentId) {
     logger.warn('Webhook verification failed', { providerKey, reason: 'missing_shipment_id' })
-    const unverifiedRateLimitResponse = await chargeUnverifiedFailure(container, req, admissionScope, requestFingerprint)
+    const unverifiedRateLimitResponse = await chargeUnverifiedFailure(
+      container,
+      req,
+      providerUnverifiedScope,
+      requestFingerprint,
+    )
     if (unverifiedRateLimitResponse) return unverifiedRateLimitResponse
     return NextResponse.json({ error: WEBHOOK_VERIFICATION_FAILED }, { status: 401 })
   }
 
-  const admission = await acquireUntrustedAdmission(container, req, admissionScope, requestFingerprint)
+  const referenceAdmissionScope = buildWebhookReferenceAdmissionScope(
+    providerKey,
+    carrierShipmentId,
+    providerUnverifiedScope,
+  )
+  const admission = await acquireUntrustedAdmission(
+    container,
+    req,
+    referenceAdmissionScope,
+    requestFingerprint,
+  )
   if (!admission.allowed) return admission.response
 
   let match: {
@@ -217,7 +258,20 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
   } catch (error: unknown) {
     logger.warn('Webhook verification failed', { providerKey, err: error })
     if (shouldChargeUnverified) {
-      const unverifiedRateLimitResponse = await chargeUnverifiedFailure(container, req, admissionScope, requestFingerprint)
+      const refRateLimitResponse = await chargeUnverifiedFailure(
+        container,
+        req,
+        referenceAdmissionScope,
+        requestFingerprint,
+      )
+      const providerRateLimitResponse = await chargeUnverifiedFailure(
+        container,
+        req,
+        providerUnverifiedScope,
+        requestFingerprint,
+        { alignToAdmissionHeaders: true },
+      )
+      const unverifiedRateLimitResponse = refRateLimitResponse ?? providerRateLimitResponse
       if (unverifiedRateLimitResponse) return unverifiedRateLimitResponse
     }
     return NextResponse.json({ error: WEBHOOK_VERIFICATION_FAILED }, { status: 401 })
@@ -225,7 +279,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     admission.release()
   }
 
-  await rewardUntrustedAdmission(container, admissionScope, admission)
+  await markShippingWebhookReferenceEstablished(
+    providerKey,
+    match.shipment.carrierShipmentId ?? carrierShipmentId,
+    { container, extraScopeKeys: [referenceAdmissionScope.scopeKey] },
+  )
+  await rewardUntrustedAdmission(container, referenceAdmissionScope, admission)
 
   try {
     const verifiedRateLimitResponse = await checkVerifiedWebhookRateLimit(

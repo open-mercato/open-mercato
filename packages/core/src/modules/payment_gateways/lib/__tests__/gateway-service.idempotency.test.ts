@@ -10,6 +10,11 @@ import {
 } from '@open-mercato/shared/modules/payment_gateways/types'
 import { createPaymentGatewayService } from '../gateway-service'
 import { buildPaymentSessionOperationKey } from '../session-idempotency'
+import {
+  buildWebhookReferenceKey,
+  isEstablishedWebhookReference,
+  resetEstablishedWebhookReferences,
+} from '../../../integrations/lib/untrusted-webhook-admission'
 
 const mockLoggerWarn = jest.fn()
 
@@ -334,5 +339,34 @@ describe('payment gateway service session idempotency (#4035)', () => {
     expect(createSession.mock.calls[0]?.[0].idempotencyKey).not.toBe(
       createSession.mock.calls[1]?.[0].idempotencyKey,
     )
+  })
+
+  it('registers session and payment webhook references as established when creating a session', async () => {
+    resetEstablishedWebhookReferences()
+    const { service, gate } = buildService()
+    gate.resolve()
+    const input = buildInput('checkout-submit-key-0008')
+
+    const { transaction, session } = await service.createPaymentSession(input)
+
+    expect(
+      await isEstablishedWebhookReference(
+        'payment_gateways',
+        buildWebhookReferenceKey(PROVIDER_KEY, [session.sessionId, null]),
+      ),
+    ).toBe(true)
+    expect(
+      await isEstablishedWebhookReference(
+        'payment_gateways',
+        buildWebhookReferenceKey(PROVIDER_KEY, [null, transaction.paymentId.toLowerCase()]),
+      ),
+    ).toBe(true)
+    expect(
+      await isEstablishedWebhookReference(
+        'payment_gateways',
+        buildWebhookReferenceKey(PROVIDER_KEY, [session.sessionId, transaction.paymentId.toLowerCase()]),
+      ),
+    ).toBe(true)
+    resetEstablishedWebhookReferences()
   })
 })

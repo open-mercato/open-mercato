@@ -33,6 +33,12 @@ import {
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getCachedCacheService } from '../bootstrap'
+import {
+  buildWebhookReferenceKey,
+  isEstablishedWebhookReference,
+  markEstablishedWebhookReference,
+  resetEstablishedWebhookReferences,
+} from '../modules/integrations/lib/untrusted-webhook-admission'
 
 const CACHE_GLOBAL_KEY = '__openMercatoCacheService__'
 const tenantId = '0f6b3c9e-6d1f-4a8e-9b21-3c7a5d2e8f40'
@@ -141,5 +147,25 @@ describe('core bootstrap persistent cache sealing', () => {
       attributes: { operation: 'seal', reason: 'error', strategy: 'jsonfile' },
     }))
     expect(JSON.stringify(reportError.mock.calls)).not.toContain(tenantId)
+  })
+
+  it('persists established webhook references across tenant contexts and replicas under write-mode cache sealing', async () => {
+    const { metrics } = installTelemetry()
+    const cache = getCachedCacheService()!
+    const refKey = buildWebhookReferenceKey('stripe', ['sess_cross_replica_sealed', null])
+
+    resetEstablishedWebhookReferences()
+    await runWithCacheTenant(tenantId, () =>
+      markEstablishedWebhookReference('payment_gateways', refKey, { cache }),
+    )
+    // Simulate a second replica with empty in-process state reading from the shared persistent cache.
+    resetEstablishedWebhookReferences()
+
+    const recognized = await runWithCacheTenant(null, () =>
+      isEstablishedWebhookReference('payment_gateways', refKey, { cache }),
+    )
+    expect(recognized).toBe(true)
+    expect(metrics.filter((point) => point.name === 'om.cache.sealing_issues')).toHaveLength(0)
+    resetEstablishedWebhookReferences()
   })
 })
