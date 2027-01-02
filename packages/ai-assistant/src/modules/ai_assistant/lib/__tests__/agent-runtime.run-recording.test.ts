@@ -3,6 +3,11 @@ const generateTextMock = jest.fn()
 const generateObjectMock = jest.fn()
 const convertToModelMessagesMock = jest.fn((messages: unknown) => messages)
 const recordAgentRunMock = jest.fn()
+const mockTokenUsage = jest.fn()
+
+jest.mock('../token-usage-recorder', () => ({
+  recordTokenUsage: (...args: unknown[]) => mockTokenUsage(...args),
+}))
 
 jest.mock('ai', () => {
   const actual = jest.requireActual('ai')
@@ -152,6 +157,53 @@ describe('agent runtime run recording', () => {
   afterAll(() => {
     resetAgentRegistryForTests()
     toolRegistry.clear()
+  })
+
+  it('records SDK 7 cache reads and reasoning per chat step without adding them to the totals', async () => {
+    seedRegistry('chat')
+    await runAiAgentText({
+      agentId: 'customers.run_agent',
+      messages: baseMessages as never,
+      authContext: baseAuth,
+      container,
+      generateText: async (options) => {
+        await options.onStepFinish?.({
+          ...buildStepEvent(),
+          usage: {
+            inputTokens: 120, outputTokens: 50, cachedInputTokens: 99,
+            inputTokenDetails: { cacheReadTokens: 30, cacheWriteTokens: 10 },
+            outputTokenDetails: { reasoningTokens: 12 },
+          },
+        } as never)
+        return { toUIMessageStreamResponse: () => sseResponse([]) } as never
+      },
+    })
+    expect(mockTokenUsage).toHaveBeenCalledTimes(1)
+    expect(mockTokenUsage.mock.calls[0][0].usage).toEqual({
+      inputTokens: 120, outputTokens: 50, cachedInputTokens: 30, reasoningTokens: 12,
+    })
+  })
+
+  it('keeps explicit SDK 7 zeros and legacy fallback in object runs', async () => {
+    seedRegistry('object')
+    generateObjectMock.mockResolvedValue({
+      object: { verdict: 'approve' },
+      finishReason: 'stop',
+      usage: {
+        inputTokens: 30, outputTokens: 5, cachedInputTokens: 7, reasoningTokens: 2,
+        inputTokenDetails: { cacheReadTokens: 0 },
+      },
+    })
+    await runAiAgentObject({
+      agentId: 'customers.run_agent',
+      input: 'judge it',
+      authContext: baseAuth,
+      container,
+    })
+    expect(mockTokenUsage).toHaveBeenCalledTimes(1)
+    expect(mockTokenUsage.mock.calls[0][0].usage).toEqual({
+      inputTokens: 30, outputTokens: 5, cachedInputTokens: 0, reasoningTokens: 2,
+    })
   })
 
   it('records a text run once with steps, tool calls and runId even when emitLoopTrace is off', async () => {
