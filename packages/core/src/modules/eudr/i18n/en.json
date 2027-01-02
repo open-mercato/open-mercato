@@ -78,6 +78,8 @@
   "eudr.dashboard.riskReviewsDueSoon": "Risk reviews due",
   "eudr.dashboard.statementsByStatus": "Statements by status",
   "eudr.dashboard.submissionsByStatus": "Evidence by status",
+  "eudr.dashboard.widgets.complianceOverview.description": "Track due diligence readiness, evidence completeness, and upcoming EUDR review work.",
+  "eudr.dashboard.widgets.complianceOverview.title": "EUDR compliance",
   "eudr.due_diligence_statement": "Due diligence statement",
   "eudr.due_diligence_statement.created": "Due diligence statement created",
   "eudr.due_diligence_statement.deleted": "Due diligence statement deleted",

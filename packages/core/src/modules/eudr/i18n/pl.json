@@ -78,6 +78,8 @@
   "eudr.dashboard.riskReviewsDueSoon": "Wymagane przeglądy ryzyka",
   "eudr.dashboard.statementsByStatus": "Oświadczenia według statusu",
   "eudr.dashboard.submissionsByStatus": "Dowody według statusu",
+  "eudr.dashboard.widgets.complianceOverview.description": "Śledź gotowość należytej staranności, kompletność dowodów i nadchodzące przeglądy EUDR.",
+  "eudr.dashboard.widgets.complianceOverview.title": "Zgodność EUDR",
   "eudr.due_diligence_statement": "Oświadczenie należytej staranności",
   "eudr.due_diligence_statement.created": "Utworzono oświadczenie należytej staranności",
   "eudr.due_diligence_statement.deleted": "Usunięto oświadczenie należytej staranności",

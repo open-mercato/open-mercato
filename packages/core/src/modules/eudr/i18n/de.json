@@ -78,6 +78,8 @@
   "eudr.dashboard.riskReviewsDueSoon": "Fällige Risikoüberprüfungen",
   "eudr.dashboard.statementsByStatus": "Erklärungen nach Status",
   "eudr.dashboard.submissionsByStatus": "Nachweise nach Status",
+  "eudr.dashboard.widgets.complianceOverview.description": "Verfolgen Sie die Sorgfaltspflicht-Bereitschaft, Vollständigkeit der Nachweise und anstehende EUDR-Prüfungen.",
+  "eudr.dashboard.widgets.complianceOverview.title": "EUDR-Compliance",
   "eudr.due_diligence_statement": "Sorgfaltserklärung",
   "eudr.due_diligence_statement.created": "Sorgfaltserklärung erstellt",
   "eudr.due_diligence_statement.deleted": "Sorgfaltserklärung gelöscht",
