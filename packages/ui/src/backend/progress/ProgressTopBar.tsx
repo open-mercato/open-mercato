@@ -7,14 +7,37 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import { useProgress } from './useProgress'
 import { useAutoHideCompletedJobs } from './useAutoHideCompletedJobs'
 import type { ProgressJobDto } from './useProgressPoll'
-import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useOptionalLocale, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '../utils/apiCall'
 import { useBackendChrome } from '../BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 
+function pluralCategory(locale: string, count: number): Intl.LDMLPluralRule {
+  try {
+    return new Intl.PluralRules(locale).select(count)
+  } catch {
+    return count === 1 ? 'one' : 'other'
+  }
+}
+
+function resolveRecentlyFailedLabel(t: TranslateFn, count: number, locale: string): string {
+  const fallback = count === 1 ? '{count} operation failed' : '{count} operations failed'
+  switch (pluralCategory(locale, count)) {
+    case 'one':
+      return t('progress.recentlyFailed.one', fallback, { count })
+    case 'few':
+      return t('progress.recentlyFailed.few', fallback, { count })
+    case 'many':
+      return t('progress.recentlyFailed.many', fallback, { count })
+    default:
+      return t('progress.recentlyFailed.other', fallback, { count })
+  }
+}
+
 export type ProgressTopBarProps = {
   className?: string
   t: TranslateFn
+  locale?: string
   /**
    * How long (ms) to keep successfully completed jobs visible before auto-hiding.
    * Set to `false` or `0` to disable auto-hide. Defaults to 10 000 ms.
@@ -33,7 +56,9 @@ export function ProgressTopBar(props: ProgressTopBarProps) {
   return <ProgressTopBarContent {...props} />
 }
 
-function ProgressTopBarContent({ className, t, completedAutoHideMs }: ProgressTopBarProps) {
+function ProgressTopBarContent({ className, t, locale, completedAutoHideMs }: ProgressTopBarProps) {
+  const contextLocale = useOptionalLocale()
+  const resolvedLocale = locale ?? contextLocale ?? 'en'
   const { activeJobs, recentlyCompleted, refresh } = useProgress()
   const visibleCompleted = useAutoHideCompletedJobs(recentlyCompleted, completedAutoHideMs)
   const [expanded, setExpanded] = React.useState(false)
@@ -92,7 +117,7 @@ function ProgressTopBarContent({ className, t, completedAutoHideMs }: ProgressTo
               )}
               <span className="truncate text-muted-foreground">
                 {failedCount > 0
-                  ? t('progress.recentlyFailed', '{count} operations failed', { count: failedCount })
+                  ? resolveRecentlyFailedLabel(t, failedCount, resolvedLocale)
                   : cancelledCount > 0
                     ? t('progress.recentlyCancelled', '{count} operations cancelled', { count: cancelledCount })
                     : t('progress.recentlyCompleted', '{count} operations completed', { count: visibleCompleted.length })}
