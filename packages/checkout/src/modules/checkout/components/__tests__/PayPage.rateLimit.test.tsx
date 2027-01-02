@@ -147,4 +147,21 @@ describe('PayPage Polish 429 and 503 server error display', () => {
       expect(screen.getByText(expected)).toBeInTheDocument()
     })
   })
+
+  it.each([
+    { label: 'network failure', error: new TypeError('Failed to fetch') },
+    { label: 'non-JSON 503', error: Object.assign(new Error('Request failed (503)'), { status: 503 }) },
+  ])('falls back to localized Polish password copy on $label without leaking raw English', async ({ error }) => {
+    mockApiCallOrThrow.mockRejectedValueOnce(error)
+
+    render(<PayPage initialPayload={buildPayload({ requiresPassword: true })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Kontynuuj' }))
+
+    await waitFor(() => {
+      expect(screen.getByText(POLISH_DICT['checkout.payPage.errors.password'])).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Failed to fetch')).not.toBeInTheDocument()
+    expect(screen.queryByText('Request failed (503)')).not.toBeInTheDocument()
+  })
 })

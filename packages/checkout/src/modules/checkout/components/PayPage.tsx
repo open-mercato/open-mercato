@@ -348,6 +348,16 @@ function readErrorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
+function isLocalizedServerRateLimitError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const record = error as { status?: unknown; error?: unknown }
+  return (
+    (record.status === 429 || record.status === 503)
+    && typeof record.error === 'string'
+    && record.error.trim().length > 0
+  )
+}
+
 function readTranslatedErrorMessage(
   error: unknown,
   translate: (key: string, fallback: string) => string,
@@ -360,7 +370,7 @@ function readTranslatedErrorMessage(
   if (!message) return fallback
   const translated = translate(message, message)
   if (translated !== message) return translated
-  return message.startsWith('checkout.') ? fallback : message
+  return isLocalizedServerRateLimitError(error) ? message : fallback
 }
 
 function setSubmitDataFieldValue(

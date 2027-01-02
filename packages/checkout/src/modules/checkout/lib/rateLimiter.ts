@@ -124,13 +124,14 @@ export async function enforceCheckoutRateLimit(options: {
     config,
     namespace,
     errorMessage,
-    unavailableMessage,
+    unavailableMessage: rawUnavailableMessage,
     posture,
     checkoutSlug,
     resolveResource,
     keyOverride,
     noClientIpKey,
   } = options
+  const unavailableMessage = rawUnavailableMessage?.trim() || undefined
   if (keyOverride !== undefined && checkoutSlug !== undefined) {
     throw new Error('[internal] enforceCheckoutRateLimit: keyOverride cannot be combined with checkoutSlug')
   }
