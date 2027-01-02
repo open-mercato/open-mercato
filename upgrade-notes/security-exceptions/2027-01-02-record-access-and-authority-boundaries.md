@@ -1,6 +1,6 @@
 ---
 pr: 15228
-surface: "Portal event stream delivery (FROZEN §5), workflow definition, encryption map, custom entity, login token, raw storage, portal warranty claim, public form submission and sales payment routes (STABLE §7), search_get tool output"
+surface: "Portal event stream delivery (FROZEN §5), workflow definition, encryption map, custom entity, login token, raw storage, portal warranty claim, public form submission and sales payment, webhook, attachment partition and session key routes (STABLE §7), search_get tool output, search source, forms.submission.revision_appended triggers, workflow action identity, example payment providers"
 classification: FROZEN, STABLE
 waiver_by: pending
 spec: .ai/specs/2027-01-02-record-access-and-authority-boundaries.md
@@ -26,5 +26,12 @@ The change narrows who receives data or may use a power on these surfaces. The f
 | Sales payments and orders | The currency was compared only when the request named the order | Compared on every write |
 | Public form submissions, save and upload | The invitation was checked when the submission started | It is checked on every save, upload and submit |
 | `search_get` | The record without the excluded fields | The fields declared as `searchable` or `returnable` |
+| Search indexing | Every custom field was passed to `buildSource` | Custom fields whose names say that they hold a credential or a digest are left out |
+| `forms.submission.revision_appended` | Could start webhooks and workflows | Excluded from triggers. Existing subscriptions stop firing. The ID and the payload are unchanged |
+| Workflow and business rule actions | Ran for the account that started them, whatever its state | Stop with an error when that account is no longer active |
+| Personal AI and MCP keys, `POST /api/ai_assistant/session-key` | Kept working after a password change or the end of the session | End with the password change. A caller whose session has ended gets `401` |
+| `PUT` and `DELETE /api/webhooks` | Without a selected organization, `DELETE` used the caller's own one | Answer `400` |
+| Attachment partitions | Any code could be created | `uploads` and `storage` are reserved, `409` |
+| Example payment providers | Registered in every environment | Not registered in production. `OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS` turns these demo providers on again |
 
 Event IDs, route URLs and methods, DI keys, ACL feature IDs, tables and columns are unchanged. The only migration adds an index. Refusals use the existing status codes. Deprecation steps 4 and 5 are met by the [upgrade note](../unreleased/2027-01-02-record-access-and-authority-boundaries.md) and the [specification](../../.ai/specs/2027-01-02-record-access-and-authority-boundaries.md#migration--backward-compatibility).

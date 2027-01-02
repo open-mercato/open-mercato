@@ -74,14 +74,14 @@ Existing data is not corrected. Claims that already carry dates stated by a cust
 
 ## Risks and verification
 
-| Risk | Mitigation |
-| --- | --- |
-| A third-party module broadcasts a portal event without a recipient and its customers stop receiving it | The server logs a warning once per event ID and process, and the upgrade note shows both ways to declare the audience |
-| A new route, event, file owner or search entity skips its rule | Guard tests enumerate portal broadcast events with their recipient field, workflow definition writers, staff attachment owners, raw storage routes, search configurations, direct key creation in routes and dashboard AI routes |
-| A decision races with a write | Invitations, claims, orders, definitions and sessions are locked and read again inside the writing transaction |
-| A check cannot run | File, storage and key checks refuse. Only the dashboard rate limit lets a request through when its store is down |
+| Risk | Severity | Affected area | Mitigation | Residual risk |
+| --- | --- | --- | --- | --- |
+| A third-party module broadcasts a portal event without a recipient and its customers stop receiving it | Medium | Portal live updates | The server logs a warning once per event ID and process, and the upgrade note shows both ways to declare the audience | Pages of that module refresh only on reload until it is updated |
+| A new route, event, file owner or search entity skips its rule | High | All modules | Guard tests enumerate portal broadcast events with their recipient field, workflow definition writers, staff attachment owners, raw storage routes, search configurations, direct key creation in routes and dashboard AI routes | Modules outside this repository do not run these tests |
+| A decision races with a write | High | Forms, claims, sales, workflows, sign-in | Invitations, claims, orders, definitions and sessions are locked and read again inside the writing transaction | Two writers on one record wait for each other |
+| A check cannot run | Medium | Files, storage, keys, dashboards | File, storage and key checks refuse. Only the dashboard rate limit lets a request through when its store is down | An outage of a dependency refuses legitimate requests |
 
-Integration coverage: `TC-WF-090`, `TC-STAFF-060`, `TC-CRM-12250` (files of private e-mails), `TC-ATT-042` (attachment objects on the raw storage routes), `TC-ATT-12644` (reserved partition codes), `TC-ENTITIES-017`, `TC-ENTITIES-018`, `TC-APIKEY-011`, `TC-AUTH-LOGIN-TOKEN-001`, `TC-WC-044`, `TC-FORMS-INV-016` and `TC-SALES-061`. `search_get` has no HTTP route of its own and is covered by `ai-tools.get.test.ts` against the real module configurations.
+Integration coverage: `TC-WF-090`, `TC-STAFF-15228`, `TC-CRM-12250` (files of private e-mails), `TC-ATT-042` (attachment objects on the raw storage routes), `TC-ATT-12644` (reserved partition codes), `TC-ENTITIES-017`, `TC-ENTITIES-018`, `TC-APIKEY-15228`, `TC-AUTH-LOGIN-TOKEN-001`, `TC-WC-044`, `TC-FORMS-INV-016` and `TC-SALES-15228`. `search_get` has no HTTP route of its own and is covered by `ai-tools.get.test.ts` against the real module configurations.
 
 ## Final Compliance Report
 

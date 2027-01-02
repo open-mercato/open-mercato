@@ -51,18 +51,18 @@ async function readKeyAuditEntries(
 }
 
 /**
- * TC-APIKEY-011: Keys that act as a user end with that user's password
+ * TC-APIKEY-15228: Keys that act as a user end with that user's password
  *
  * A personal AI/MCP key acts as its owner, so changing the owner's password revokes it.
  * An organization key the same person issued is an integration credential and keeps working.
  * Creating and revoking a key leaves action log rows that describe it without its secret.
  */
-test.describe('TC-APIKEY-011: a password change revokes the keys that act as the user', () => {
+test.describe('TC-APIKEY-15228: a password change revokes the keys that act as the user', () => {
   test('revokes the personal key, keeps the organization key and records both steps', async ({ request }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenContext(superadminToken)
     const stamp = randomUUID()
-    const email = `qa-apikey-011-${stamp}@example.com`
+    const email = `qa-apikey-15228-${stamp}@example.com`
     const password = `Qa!${randomUUID()}1`
     const keyIds: string[] = []
     let organizationId: string | null = null
@@ -70,8 +70,8 @@ test.describe('TC-APIKEY-011: a password change revokes the keys that act as the
     let userId: string | null = null
 
     try {
-      organizationId = await createOrganizationFixture(request, superadminToken, { name: `QA APIKEY-011 ${stamp}`, tenantId })
-      roleId = await createRoleFixture(request, superadminToken, { name: `qa-apikey-011-${stamp}`, tenantId })
+      organizationId = await createOrganizationFixture(request, superadminToken, { name: `QA APIKEY-15228 ${stamp}`, tenantId })
+      roleId = await createRoleFixture(request, superadminToken, { name: `qa-apikey-15228-${stamp}`, tenantId })
       await setRoleAclFeatures(request, superadminToken, {
         roleId,
         features: ['api_keys.create', 'api_keys.view'],
@@ -82,7 +82,7 @@ test.describe('TC-APIKEY-011: a password change revokes the keys that act as the
 
       const personalResponse = await apiRequest(request, 'POST', '/api/ai_assistant/mcp-key', {
         token: userToken,
-        data: { name: `QA APIKEY-011 personal ${stamp}` },
+        data: { name: `QA APIKEY-15228 personal ${stamp}` },
       })
       expect(personalResponse.status(), 'The personal key should be created').toBe(200)
       const personalBody = await readJsonSafe<{ id?: string; secret?: string; keyPrefix?: string }>(personalResponse)
@@ -90,7 +90,7 @@ test.describe('TC-APIKEY-011: a password change revokes the keys that act as the
       keyIds.push(personalKeyId)
       const personalSecret = expectId(personalBody?.secret, 'Personal key secret')
 
-      const organizationKey = await createApiKeyFixture(request, userToken, `QA APIKEY-011 organization ${stamp}`, [roleId])
+      const organizationKey = await createApiKeyFixture(request, userToken, `QA APIKEY-15228 organization ${stamp}`, [roleId])
       keyIds.push(organizationKey.id)
 
       expect(await readStatusWithKey(personalSecret), 'The personal key should authenticate').toBe(200)
@@ -100,7 +100,7 @@ test.describe('TC-APIKEY-011: a password change revokes the keys that act as the
       expect(created.map((entry) => entry.commandId)).toEqual(['api_keys.personal_keys.create'])
       expect(created[0].snapshotAfter).toMatchObject({
         id: personalKeyId,
-        name: `QA APIKEY-011 personal ${stamp}`,
+        name: `QA APIKEY-15228 personal ${stamp}`,
         keyPrefix: personalBody?.keyPrefix,
         organizationId,
       })

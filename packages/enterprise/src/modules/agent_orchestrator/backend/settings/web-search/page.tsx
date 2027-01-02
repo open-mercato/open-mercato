@@ -299,26 +299,30 @@ function PageSave({
   )
 }
 
-function ToggleRow({
-  label,
-  hint,
-  checked,
-  disabled,
-  onChange,
-}: {
+type ToggleProps = {
   label: string
   hint?: string
   checked: boolean
   disabled?: boolean
   onChange: (next: boolean) => void
-}) {
+}
+
+function ToggleField({ label, hint, checked, disabled, onChange }: ToggleProps) {
   return (
-    <div className="flex items-start gap-3 rounded-lg border border-border p-3">
+    <div className="flex items-start gap-3">
       <Switch checked={checked} disabled={disabled} onCheckedChange={onChange} />
       <div className="min-w-0">
         <Label>{label}</Label>
         {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
       </div>
+    </div>
+  )
+}
+
+function ToggleRow(props: ToggleProps) {
+  return (
+    <div className="rounded-lg border border-border p-3">
+      <ToggleField {...props} />
     </div>
   )
 }
@@ -921,7 +925,7 @@ export default function WebSearchSettingsPage() {
             </FieldGroup>
 
             <FieldGroup title={t('agent_orchestrator.settings.webSearch.groupEgress', 'Network egress')}>
-              <ToggleRow
+              <ToggleField
                 label={t(
                   'agent_orchestrator.settings.webSearch.searchAfterPrivateData',
                   'Allow web search after a run has read workspace data',

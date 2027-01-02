@@ -18,7 +18,7 @@ async function readPayment(request: APIRequestContext, token: string, orderId: s
   return payment as JsonRecord
 }
 
-test.describe('TC-SALES-061: a payment keeps the currency of its order', () => {
+test.describe('TC-SALES-15228: a payment keeps the currency of its order', () => {
   test('every payment write compares its currency with the stored order', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const orderIds: string[] = []

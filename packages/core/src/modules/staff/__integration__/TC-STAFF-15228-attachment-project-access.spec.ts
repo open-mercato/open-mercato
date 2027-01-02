@@ -1,5 +1,5 @@
 /**
- * TC-STAFF-060: Files of a time-tracking task follow project membership.
+ * TC-STAFF-15228: Files of a time-tracking task follow project membership.
  *
  * A caller who cannot open a task through the task list cannot list, download, add or
  * delete its files either. Managers of all projects keep access to every file.
@@ -43,7 +43,7 @@ function filesAs(token: string, headers: Record<string, string> = {}) {
   }
 }
 
-test.describe('TC-STAFF-060: Task files follow project membership', () => {
+test.describe('TC-STAFF-15228: Task files follow project membership', () => {
   test('a member reaches the files, a user outside the project does not, a manager keeps access', async ({ request }) => {
     test.slow()
     const cleanup = new Cleanup()
