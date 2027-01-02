@@ -107,7 +107,7 @@ describe('guided_tours.tour_state.save', () => {
     expect(emit).toHaveBeenCalledWith(
       'guided_tours.tour.started',
       expect.objectContaining({ tourId: 'workflows.first-run', tourVersion: 1, userId: USER }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 
@@ -132,7 +132,7 @@ describe('guided_tours.tour_state.save', () => {
     expect(emit).toHaveBeenCalledWith(
       'guided_tours.tour.dismissed',
       expect.objectContaining({ stepKey: 'two' }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 

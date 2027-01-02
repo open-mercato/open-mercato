@@ -153,7 +153,7 @@ describe('messages send-email worker — external participants', () => {
     expect(finished).toEqual([[
       'messages.message.delivery_finished',
       { messageId: 'message-1', sentCount: 1, failedCount: 1, tenantId: 'tenant-1', organizationId: 'org-1' },
-      { persistent: true },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
     ]])
     expect(enqueueMock).not.toHaveBeenCalled()
   })
