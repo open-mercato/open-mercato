@@ -28,6 +28,8 @@ function looksEnglishPhrase(value) {
   return /[A-Za-z]{2,}/.test(trimmed)
 }
 
+const TEST_ONLY_DIRECTORIES = new Set(['__tests__', '__integration__', '__fixtures__'])
+
 function collectSourceFiles(root) {
   const sourceRoot = path.join(root, 'src')
   if (!fs.existsSync(sourceRoot)) return []
@@ -41,7 +43,7 @@ function collectSourceFiles(root) {
         entry.isFile()
         && /\.(?:ts|tsx)$/.test(entry.name)
         && !/\.(?:test|spec)\.(?:ts|tsx)$/.test(entry.name)
-        && !absolutePath.split(path.sep).some((segment) => segment === '__tests__' || segment === '__integration__')
+        && !absolutePath.split(path.sep).some((segment) => TEST_ONLY_DIRECTORIES.has(segment))
       ) files.push(absolutePath)
     }
   }
@@ -60,6 +62,8 @@ function literalParts(node) {
     return [{ value: node.getLiteralValue(), offset: node.getStart() + 1 }]
   }
   if (node.getKind() !== SyntaxKind.TemplateExpression) return []
+  // The `[internal]` opt-out covers the whole template, not only the text before the first `${...}`.
+  if (node.getHead().getLiteralText().trim().startsWith('[internal]')) return []
   return [node.getHead(), ...node.getTemplateSpans().map((span) => span.getLiteral())]
     .map((literal) => ({ value: literal.getLiteralText(), offset: literal.getStart() + 1 }))
 }
