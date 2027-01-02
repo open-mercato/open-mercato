@@ -8,7 +8,7 @@ import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { EcommerceStore, EcommerceStoreChannelBinding, EcommerceStoreDomainBinding } from '../data/entities'
-import { resolveScopeOrganizationId } from './crudSupport'
+import { resolveWriteScopeAsync } from './crudSupport'
 import {
   buildStoreChannelBindingEventPayload,
   buildStoreDomainBindingEventPayload,
@@ -71,14 +71,12 @@ export async function cascadeStoreBindingDelete(
   ctx: CrudCtx,
   now: Date = new Date(),
 ): Promise<StoreBindingCascade> {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = resolveScopeOrganizationId(ctx)
-  if (!tenantId || !organizationId) return { domainBindings: [], channelBindings: [] }
+  const { tenantId, organizationId } = await resolveWriteScopeAsync(ctx)
   const where = buildScopedWhere(
     { storeId },
     {
       organizationId,
-      organizationIds: ctx.organizationIds ?? undefined,
+      organizationIds: [organizationId],
       tenantId,
       orgField: 'organizationId',
       tenantField: 'tenantId',
@@ -92,7 +90,11 @@ export async function cascadeStoreBindingDelete(
       channelBindings: await softDeleteLiveBindings(tem, EcommerceStoreChannelBinding, where, decryptionScope, now),
     }))
   } catch (err) {
-    await em.nativeUpdate(EcommerceStore, { id: storeId, tenantId, deletedAt: { $ne: null } }, { deletedAt: null })
+    await em.nativeUpdate(
+      EcommerceStore,
+      { id: storeId, tenantId, organizationId, deletedAt: { $ne: null } },
+      { deletedAt: null },
+    )
     throw err
   }
 }

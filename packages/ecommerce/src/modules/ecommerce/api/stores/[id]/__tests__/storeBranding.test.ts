@@ -98,7 +98,14 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => authValue),
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => null),
+  resolveOrganizationScopeForRequest: jest.fn(async () => ({
+    selectedId: ORG_ID,
+    filterIds: [ORG_ID],
+    allowedIds: null,
+    tenantId: TENANT_ID,
+  })),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => ORG_ID),
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
 }))
 jest.mock('@open-mercato/shared/lib/crud/mutation-guard-store', () => ({
   getAllMutationGuardInstances: jest.fn(() => guards),
@@ -508,7 +515,7 @@ describe('ecommerce store branding routes', () => {
       expect(previewRes.status).toBe(403)
     })
 
-    it('allows selected org B and preserves unrestricted home org A (#13898)', async () => {
+    it('allows selected org B and fails closed on unrestricted unselected scope for non-superadmin (#13898)', async () => {
       store.organizationId = OTHER_ORG_ID
       ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValueOnce({
         selectedId: OTHER_ORG_ID,
@@ -521,13 +528,23 @@ describe('ecommerce store branding routes', () => {
 
       store.organizationId = ORG_ID
       ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValueOnce({
+        selectedId: ORG_ID,
+        filterIds: [ORG_ID],
+        allowedIds: null,
+        tenantId: TENANT_ID,
+      })
+      const resolvedHomeRes = await GET(previewRequest({ primaryColor: '#000000' }), params())
+      expect(resolvedHomeRes.status).toBe(200)
+
+      ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValueOnce({
         selectedId: null,
         filterIds: null,
         allowedIds: null,
         tenantId: TENANT_ID,
       })
-      const unrestrictedRes = await GET(previewRequest({ primaryColor: '#000000' }), params())
-      expect(unrestrictedRes.status).toBe(200)
+      const unselectedRes = await GET(previewRequest({ primaryColor: '#000000' }), params())
+      expect(unselectedRes.status).toBe(400)
+      expect(await unselectedRes.json()).toMatchObject({ code: 'organization_scope_required' })
     })
   })
 })

@@ -35,43 +35,46 @@ describe('resolveScopeOrganizationId (#13898)', () => {
   const homeOrgId = '22222222-2222-4222-8222-222222222222'
   const allowedOrgId = '33333333-3333-4333-8333-333333333333'
 
-  it('denies home org A with 403 when organizationScope is limited to org B and nothing is selected', () => {
+  it('never falls back to home org A when organizationScope is limited to org B and nothing is selected', () => {
     const ctx = {
-      auth: { tenantId, orgId: homeOrgId },
+      auth: { sub: 'user-1', tenantId, orgId: homeOrgId },
       organizationScope: { tenantId, selectedId: null, filterIds: [allowedOrgId], allowedIds: [allowedOrgId] },
       selectedOrganizationId: null,
     } as unknown as CrudCtx
 
-    expect(() => resolveScopeOrganizationId(ctx)).toThrow(expect.objectContaining({ status: 403 }))
+    expect(resolveScopeOrganizationId(ctx)).toBeNull()
     expect(() => resolveWriteScope(ctx)).toThrow(expect.objectContaining({ status: 403 }))
   })
 
-  it('returns org B when selected and preserves home org A for unrestricted or absent scope', () => {
+  it('returns org B when selected and fails closed on unrestricted unselected or absent scope', () => {
     const selectedCtx = {
-      auth: { tenantId, orgId: homeOrgId },
+      auth: { sub: 'user-1', tenantId, orgId: homeOrgId },
       organizationScope: { tenantId, selectedId: allowedOrgId, filterIds: [allowedOrgId], allowedIds: [allowedOrgId] },
       selectedOrganizationId: allowedOrgId,
     } as unknown as CrudCtx
     expect(resolveScopeOrganizationId(selectedCtx)).toBe(allowedOrgId)
+    expect(resolveWriteScope(selectedCtx)).toEqual({ tenantId, organizationId: allowedOrgId })
 
     const unrestrictedCtx = {
-      auth: { tenantId, orgId: homeOrgId },
+      auth: { sub: 'user-1', tenantId, orgId: homeOrgId },
       organizationScope: { tenantId, selectedId: null, filterIds: null, allowedIds: null },
       selectedOrganizationId: null,
     } as unknown as CrudCtx
-    expect(resolveScopeOrganizationId(unrestrictedCtx)).toBe(homeOrgId)
+    expect(resolveScopeOrganizationId(unrestrictedCtx)).toBeNull()
+    expect(() => resolveWriteScope(unrestrictedCtx)).toThrow(expect.objectContaining({ status: 400 }))
 
     const absentScopeCtx = {
-      auth: { tenantId, orgId: homeOrgId },
+      auth: { sub: 'user-1', tenantId, orgId: homeOrgId },
       organizationScope: null,
       selectedOrganizationId: null,
     } as unknown as CrudCtx
-    expect(resolveScopeOrganizationId(absentScopeCtx)).toBe(homeOrgId)
+    expect(() => resolveScopeOrganizationId(absentScopeCtx)).toThrow(expect.objectContaining({ status: 400 }))
+    expect(() => resolveWriteScope(absentScopeCtx)).toThrow(expect.objectContaining({ status: 400 }))
   })
 
   it('denies an explicitly empty organizationScope', () => {
     const emptyCtx = {
-      auth: { tenantId, orgId: homeOrgId },
+      auth: { sub: 'user-1', tenantId, orgId: homeOrgId },
       organizationScope: { tenantId, selectedId: null, filterIds: [], allowedIds: [] },
       selectedOrganizationId: null,
     } as unknown as CrudCtx

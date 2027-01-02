@@ -56,7 +56,7 @@ function createCtx(em: unknown, services: Record<string, unknown> = {}): CrudCtx
       },
     },
     auth: { tenantId: TENANT_ID, sub: 'user-1', orgId: ORG_ID },
-    organizationScope: null,
+    organizationScope: { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: null, tenantId: TENANT_ID },
     selectedOrganizationId: ORG_ID,
     organizationIds: [ORG_ID],
   } as unknown as CrudCtx
@@ -749,7 +749,7 @@ describe('ecommerce store CRUD route', () => {
 
       expect(em.nativeUpdate).toHaveBeenLastCalledWith(
         EcommerceStore,
-        { id: STORE_ID, tenantId: TENANT_ID, deletedAt: { $ne: null } },
+        { id: STORE_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: { $ne: null } },
         { deletedAt: null },
       )
       expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()

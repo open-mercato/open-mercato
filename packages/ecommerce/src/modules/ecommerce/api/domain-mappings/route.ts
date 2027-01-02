@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { buildCrudErrorResponse } from '../../lib/authorizedOrgScope'
 import { loadOrganizationDomainMappings } from '../../lib/domainMappingSummaries'
 import { resolveBrandingRouteContext } from '../../lib/storeBrandingRoute'
 import { ecommerceInternalErrorBody, translateEcommerceError } from '../../lib/crudSupport'
@@ -30,7 +31,7 @@ export async function GET(req: Request) {
     const items = [...mappings].sort((left, right) => left.hostname.localeCompare(right.hostname))
     return NextResponse.json({ items, total: items.length }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('ecommerce.domain-mappings.GET failed', { err })
     return NextResponse.json(await ecommerceInternalErrorBody(), { status: 500 })
   }
@@ -68,7 +69,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'No organization is selected', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing ecommerce.stores.view', schema: errorSchema },
+        { status: 403, description: 'Missing ecommerce.stores.view or organization scope denied', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
         { status: 503, description: 'The domain mapping service is not available', schema: errorSchema },
       ],
     },

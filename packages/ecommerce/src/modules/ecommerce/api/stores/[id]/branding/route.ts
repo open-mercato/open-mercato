@@ -26,6 +26,7 @@ import {
   STORE_BRANDING_RESOURCE_KIND,
   STORE_BRANDING_UPDATE_COMMAND_ID,
 } from '../../../../lib/storeBranding'
+import { buildCrudErrorResponse } from '../../../../lib/authorizedOrgScope'
 import { ecommerceInternalErrorBody } from '../../../../lib/crudSupport'
 
 export const metadata = {
@@ -150,7 +151,7 @@ export async function PUT(req: Request, ctx: RouteParams) {
     }
     return response
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
@@ -193,12 +194,12 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { schema: ecommerceStoreBrandingSchema },
       responses: [{ status: 200, description: 'Branding saved', schema: brandingResponseSchema }],
       errors: [
-        { status: 400, description: 'A branding value is invalid; fieldErrors maps each rejected key to a message', schema: fieldErrorsSchema },
+        { status: 400, description: 'A branding value is invalid (fieldErrors maps each rejected key to a message) or organization scope is required', schema: z.union([fieldErrorsSchema, errorSchema]) },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing ecommerce.branding.manage', schema: errorSchema },
+        { status: 403, description: 'Missing ecommerce.branding.manage or organization scope denied', schema: errorSchema },
         { status: 404, description: 'The store does not exist in the selected organization', schema: errorSchema },
         { status: 409, description: 'The store changed since it was loaded (optimistic lock)', schema: conflictSchema },
-        { status: 422, description: 'Blocked by a mutation guard', schema: errorSchema },
+        { status: 422, description: 'Blocked by a mutation guard or selected organization is no longer available', schema: errorSchema },
       ],
     },
   },
