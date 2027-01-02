@@ -184,12 +184,14 @@ export async function scimRequest(
   path: string,
   scimToken: string,
   data?: unknown,
+  extraHeaders?: Record<string, string>,
 ) {
   return request.fetch(`${BASE_URL}${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${scimToken}`,
       'Content-Type': 'application/scim+json',
+      ...extraHeaders,
     },
     data,
   })

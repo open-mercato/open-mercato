@@ -62,6 +62,8 @@ function createScimFixture(options: {
     tenantId: configTenantId,
     isActive: true,
     jitEnabled: false,
+    autoLinkByEmail: true,
+    allowedDomains: ['example.com'],
     authorizationUserId: '88888888-8888-4888-8888-888888888888',
     deletedAt: null,
   } as SsoConfig

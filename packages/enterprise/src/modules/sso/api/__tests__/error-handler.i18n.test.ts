@@ -5,12 +5,15 @@ import pl from '../../i18n/pl.json'
 import de from '../../i18n/de.json'
 import es from '../../i18n/es.json'
 import ko from '../../i18n/ko.json'
-import { SsoConfig } from '../../data/entities'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { SsoConfig, SsoIdentity } from '../../data/entities'
 import type { SsoProviderRegistry } from '../../lib/registry'
+import type { ScimScope } from '../scim/context'
+import { ScimService } from '../../services/scimService'
 import { SsoConfigService } from '../../services/ssoConfigService'
 import { ScimTokenError } from '../../services/scimTokenService'
 import type { SsoAuthorizationService } from '../../services/ssoAuthorizationService'
-import { handleSsoAdminApiError } from '../error-handler'
+import { handleScimApiError, handleSsoAdminApiError } from '../error-handler'
 import { POST as createConfig } from '../config/route'
 import { DELETE as deleteConfig } from '../config/[id]/route'
 import { POST as addDomain, DELETE as removeDomain } from '../config/[id]/domains/route'
@@ -160,4 +163,98 @@ describe('SSO admin API errors are translated for the request locale', () => {
     expect(response.status).toBe(400)
     await expect(readError(response)).resolves.toBe(pl['sso.errors.invalidRequest'])
   })
+})
+
+describe('SCIM user creation refusals are translated for the request locale', () => {
+  function buildScimFixture(options: { existingUser?: User | null; config: Partial<SsoConfig> }) {
+    const config = Object.assign(new SsoConfig(), {
+      id: CONFIG_ID,
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+      isActive: true,
+      jitEnabled: false,
+      autoLinkByEmail: false,
+      allowedDomains: ['example.com'],
+      authorizationUserId: 'config-author',
+      deletedAt: null,
+      ...options.config,
+    })
+    const em = {
+      findOne: jest.fn(async (entity: unknown) => {
+        if (entity === SsoConfig) return config
+        if (entity === User) return options.existingUser ?? null
+        if (entity === SsoIdentity) return null
+        return null
+      }),
+      transactional: jest.fn(),
+    }
+    em.transactional.mockImplementation(async (callback: (tx: EntityManager) => Promise<unknown>) => callback(em as unknown as EntityManager))
+    const authorization = {
+      assertConfiguration: jest.fn().mockResolvedValue('tenant-1'),
+      assertAccount: jest.fn().mockResolvedValue('tenant-1'),
+    } as unknown as SsoAuthorizationService
+    const service = new ScimService(em as unknown as EntityManager, authorization)
+    const scope: ScimScope = {
+      ssoConfigId: config.id,
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+      actorUserId: 'token-author',
+      config,
+    }
+    return { service, scope }
+  }
+
+  it.each(['pl', 'de', 'es', 'ko', 'en'] as const)(
+    'returns the %s SCIM error detail when email domain is disallowed',
+    async (locale) => {
+      mockLocale = locale
+      const { service, scope } = buildScimFixture({
+        config: { allowedDomains: ['example.com'], autoLinkByEmail: true },
+      })
+      let caught: unknown
+      try {
+        await service.createUser({ userName: 'outsider@other.example.com' }, scope, 'https://mercato.example')
+      } catch (err) {
+        caught = err
+      }
+      const response = handleScimApiError(caught, 'SCIM Users API')
+      expect(response.status).toBe(403)
+      const body = await response.json() as { detail?: string }
+      expect(body.detail).toBe(mockDictionaries[locale]['sso.errors.scimEmailDomainNotAllowed'])
+      if (locale !== 'en') {
+        expect(body.detail).not.toBe(en['sso.errors.scimEmailDomainNotAllowed'])
+      }
+    },
+  )
+
+  it.each(['pl', 'de', 'es', 'ko', 'en'] as const)(
+    'returns the %s SCIM error detail when auto-link by email is disabled',
+    async (locale) => {
+      mockLocale = locale
+      const existingUser = Object.assign(new User(), {
+        id: 'user-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        email: 'staff@example.com',
+        deletedAt: null,
+      })
+      const { service, scope } = buildScimFixture({
+        existingUser,
+        config: { allowedDomains: ['example.com'], autoLinkByEmail: false },
+      })
+      let caught: unknown
+      try {
+        await service.createUser({ userName: 'staff@example.com' }, scope, 'https://mercato.example')
+      } catch (err) {
+        caught = err
+      }
+      const response = handleScimApiError(caught, 'SCIM Users API')
+      expect(response.status).toBe(403)
+      const body = await response.json() as { detail?: string }
+      expect(body.detail).toBe(mockDictionaries[locale]['sso.errors.scimAutoLinkDisabled'])
+      if (locale !== 'en') {
+        expect(body.detail).not.toBe(en['sso.errors.scimAutoLinkDisabled'])
+      }
+    },
+  )
 })
