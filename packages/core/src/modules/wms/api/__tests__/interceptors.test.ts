@@ -6,7 +6,33 @@ import {
   WMS_CATALOG_PROFILE_HEADER,
   encodeCatalogInventoryProfileIntent,
 } from '../../lib/catalogInventoryProfileIntent'
-import type { InterceptorContext, InterceptorRequest } from '@open-mercato/shared/lib/crud/api-interceptor'
+import type { InterceptorContext, InterceptorRequest, InterceptorResponse } from '@open-mercato/shared/lib/crud/api-interceptor'
+import { syncCatalogInventoryProfile } from '../../lib/catalogInventoryProfileSync'
+
+const mockLoggerError = jest.fn()
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const mocked = {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    child: jest.fn(),
+  }
+  mocked.child.mockImplementation(() => mocked)
+  return { createLogger: jest.fn(() => mocked) }
+})
+
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
+jest.mock('../../lib/catalogInventoryProfileSync', () => ({
+  ...jest.requireActual('../../lib/catalogInventoryProfileSync'),
+  syncCatalogInventoryProfile: jest.fn(),
+}))
+
+const syncCatalogInventoryProfileMock = jest.mocked(syncCatalogInventoryProfile)
 
 const [productInterceptor, variantInterceptor] = interceptors
 
@@ -86,5 +112,64 @@ describe('wms catalog inventory-profile interceptors (#7434)', () => {
       contextWithFeatures(true).context,
     )
     expect(result.metadata).toBeUndefined()
+  })
+
+  it.each([
+    { interceptor: productInterceptor, entityId: E.catalog.catalog_product, target: 'product' },
+    { interceptor: variantInterceptor, entityId: E.catalog.catalog_product_variant, target: 'variant' },
+  ])('keeps the committed $target write successful when the profile sync fails afterwards', async ({ interceptor, entityId, target }) => {
+    const failure = new Error('numeric field overflow')
+    syncCatalogInventoryProfileMock.mockClear()
+    mockReportError.mockClear()
+    mockLoggerError.mockClear()
+    syncCatalogInventoryProfileMock.mockRejectedValueOnce(failure)
+    const { context } = contextWithFeatures(true)
+    const request = requestWithIntent(entityId)
+    const before = await interceptor.before!(request, context)
+    const response: InterceptorResponse = { statusCode: 201, body: { id: 'catalog-record-1' }, headers: {} }
+
+    await expect(
+      interceptor.after!(request, response, { ...context, metadata: before.metadata }),
+    ).resolves.toEqual({})
+
+    expect(syncCatalogInventoryProfileMock).toHaveBeenCalledWith(
+      expect.objectContaining({ target, recordId: 'catalog-record-1' }),
+    )
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ target, recordId: 'catalog-record-1', err: failure }),
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      failure,
+      expect.objectContaining({
+        module: 'wms',
+        code: 'wms.catalog_inventory_profile_sync_failed',
+        attributes: { target },
+      }),
+    )
+  })
+
+  it.each([
+    { interceptor: productInterceptor, entityId: E.catalog.catalog_product, target: 'product' },
+    { interceptor: variantInterceptor, entityId: E.catalog.catalog_product_variant, target: 'variant' },
+  ])('reports nothing when the $target profile sync succeeds', async ({ interceptor, entityId, target }) => {
+    syncCatalogInventoryProfileMock.mockClear()
+    mockReportError.mockClear()
+    mockLoggerError.mockClear()
+    syncCatalogInventoryProfileMock.mockResolvedValueOnce(undefined)
+    const { context } = contextWithFeatures(true)
+    const request = requestWithIntent(entityId)
+    const before = await interceptor.before!(request, context)
+    const response: InterceptorResponse = { statusCode: 200, body: { id: 'catalog-record-2' }, headers: {} }
+
+    await expect(
+      interceptor.after!(request, response, { ...context, metadata: before.metadata }),
+    ).resolves.toEqual({})
+
+    expect(syncCatalogInventoryProfileMock).toHaveBeenCalledWith(
+      expect.objectContaining({ target, recordId: 'catalog-record-2' }),
+    )
+    expect(mockLoggerError).not.toHaveBeenCalled()
+    expect(mockReportError).not.toHaveBeenCalled()
   })
 })
