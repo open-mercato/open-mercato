@@ -39,6 +39,7 @@ import {
   resolveEffectiveTenantId,
 } from '../../../lib/publicQuoteTenantScope'
 import { QuoteAcceptedAdminEmail } from '../../../emails/QuoteAcceptedAdminEmail'
+import { resolveQuoteAcceptanceRecipientEmail } from '../../../lib/quoteAcceptanceRecipient'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -268,13 +269,20 @@ export async function POST(req: Request) {
 
     if (acceptance.response) return acceptance.response
     const { quote, orderId } = acceptance
-    const order = await findOneWithDecryption(em, SalesOrder, { id: orderId, deletedAt: null }, {}, tenantScope)
+    const quoteScope = { tenantId: quote.tenantId, organizationId: quote.organizationId }
+    const order = await findOneWithDecryption(
+      em,
+      SalesOrder,
+      { id: orderId, tenantId: quote.tenantId, organizationId: quote.organizationId, deletedAt: null },
+      {},
+      quoteScope,
+    )
     const orderNumber = order?.orderNumber ?? orderId
 
-    // Admin notification should not block acceptance.
-    const adminEmail = process.env.ADMIN_EMAIL || ''
-    if (adminEmail) {
-      try {
+    // Seller notification stays strictly within the quote's tenant/organization and never blocks acceptance.
+    try {
+      const recipientEmail = await resolveQuoteAcceptanceRecipientEmail({ em, container, quote })
+      if (recipientEmail) {
         const appUrl = process.env.APP_URL || ''
         const orderUrl = appUrl ? `${appUrl.replace(/\/$/, '')}/backend/sales/orders/${orderId}` : `/backend/sales/orders/${orderId}`
 
@@ -290,7 +298,7 @@ export async function POST(req: Request) {
         }
 
         await sendEmail({
-          to: adminEmail,
+          to: recipientEmail,
           subject: translate('sales.quotes.accept.adminSubject', 'Quote {quoteNumber} accepted → Order {orderNumber}', {
             quoteNumber: quote.quoteNumber,
             orderNumber,
@@ -299,8 +307,22 @@ export async function POST(req: Request) {
           tenantId: quote.tenantId,
           organizationId: quote.organizationId,
         })
-      } catch (err) {
-        logger.error('sales.quotes.accept.adminEmail failed', { err })
+      }
+    } catch (err) {
+      logger.error('sales.quotes.accept.sellerEmail failed', { err, quoteId: quote.id })
+      try {
+        const attrs = {
+          module: 'sales',
+          code: 'sales.quotes_accept_seller_email_failed',
+          attributes: { quoteId: quote.id },
+        }
+        if (typeof reportTelemetryError === 'function') {
+          reportTelemetryError(err, attrs)
+        } else if (typeof getTelemetryRuntime === 'function') {
+          getTelemetryRuntime()?.reportError(err, attrs)
+        }
+      } catch {
+        // Telemetry must never disrupt quote acceptance responses.
       }
     }
 

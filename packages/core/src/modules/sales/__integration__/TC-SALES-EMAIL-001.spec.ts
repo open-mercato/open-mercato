@@ -18,6 +18,7 @@ import {
 import {
   clearCapturedSystemEmails,
   isChannelSeedingAvailable,
+  listCapturedSystemEmails,
   seedSystemEmailChannel,
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
@@ -89,23 +90,42 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
     }
   })
 
-  test('quote send and quote accept admin notification dispatch through Communications Hub', async ({ request }) => {
+  test('quote send and quote accept notify the tenant seller through Communications Hub without leaking to ADMIN_EMAIL', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const scope = getTokenScope(token)
-    const adminEmail = process.env.ADMIN_EMAIL || 'ops@your-domain.com'
+    expect(scope.organizationId).toBeTruthy()
+    const adminEmail = (process.env.ADMIN_EMAIL || 'ops@your-domain.com').trim().toLowerCase()
     const seedingAvailable = await isChannelSeedingAvailable(request, token)
     test.skip(!seedingAvailable, 'OM_ENABLE_TEST_CHANNEL_SEEDING is not enabled.')
 
     await seedSystemEmailChannel(request, token)
     await clearCapturedSystemEmails(request, token)
 
-    const stamp = Date.now()
+    const stamp = crypto.randomUUID()
     const customerEmail = `qa-sales-email-${stamp}@example.test`
+    const sellerEmail = `qa-sales-seller-${stamp}@example.test`
+    const sellerPassword = `QaSeller1!${stamp}`
     let personId: string | null = null
     let quoteId: string | null = null
     let orderId: string | null = null
+    let sellerRoleId: string | null = null
+    let sellerUserId: string | null = null
 
     try {
+      sellerRoleId = await createRoleFixture(request, token, { name: `QA Quote Seller ${stamp}` })
+      await setRoleAclFeatures(request, token, {
+        roleId: sellerRoleId,
+        organizations: [scope.organizationId!],
+        features: ['sales.quotes.view', 'sales.quotes.manage', 'sales.orders.view', 'customers.people.view'],
+      })
+      sellerUserId = await createUserFixture(request, token, {
+        email: sellerEmail,
+        password: sellerPassword,
+        organizationId: scope.organizationId!,
+        roles: [sellerRoleId],
+      })
+      const sellerToken = await getAuthToken(request, sellerEmail, sellerPassword)
+
       personId = await createPersonFixture(request, token, {
         firstName: 'Quote',
         lastName: 'Recipient',
@@ -154,7 +174,7 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
       }
 
       const send = await apiRequest(request, 'POST', '/api/sales/quotes/send', {
-        token,
+        token: sellerToken,
         data: { quoteId, validForDays: 14 },
       })
       expect(send.status(), `quote send response: ${JSON.stringify(await readJsonSafe(send))}`).toBe(200)
@@ -199,16 +219,28 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
       const acceptedEmail = await waitForCapturedSystemEmail(
         request,
         token,
-        (email) => email.metadata?.to === adminEmail && String(email.metadata?.subject ?? '').includes('accepted'),
-        { description: 'sales quote accepted admin email' },
+        (email) => email.metadata?.to === sellerEmail && String(email.metadata?.subject ?? '').includes('accepted'),
+        { description: 'sales quote accepted seller email' },
       )
       expect(acceptedEmail.scope.tenantId).toBe(scope.tenantId)
       expect(acceptedEmail.scope.organizationId).toBe(scope.organizationId)
       expect(acceptedEmail.content.bodyFormat).toBe('html')
+
+      const capturedAfterAccept = await listCapturedSystemEmails(request, token)
+      const acceptedEmails = capturedAfterAccept.filter((email) =>
+        String(email.metadata?.subject ?? '').includes('accepted'),
+      )
+      expect(acceptedEmails.map((email) => email.metadata?.to)).toEqual([sellerEmail])
+      const leakedToAdminEmail = acceptedEmails.filter(
+        (email) => String(email.metadata?.to ?? '').trim().toLowerCase() === adminEmail,
+      )
+      expect(leakedToAdminEmail).toEqual([])
     } finally {
       await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
       await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
       await deleteEntityIfExists(request, token, '/api/customers/people', personId)
+      await deleteUserIfExists(request, token, sellerUserId)
+      await deleteRoleIfExists(request, token, sellerRoleId)
     }
   })
 })
