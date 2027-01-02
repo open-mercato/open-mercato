@@ -34,6 +34,8 @@ const CHANNEL = '44444444-4444-4444-8444-444444444444'
 function buildChannel(overrides: Record<string, unknown> = {}) {
   return {
     id: CHANNEL,
+    tenantId: TENANT,
+    organizationId: ORG,
     providerKey: 'gmail',
     isActive: true,
     status: 'connected',
@@ -166,7 +168,38 @@ describe('pushRegister', () => {
     expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
       'communication_channels.push.registered',
       expect.objectContaining({ channelId: CHANNEL, providerKey: 'gmail' }),
-      expect.objectContaining({ persistent: true }),
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
+    )
+  })
+
+  it('emits organizationId: null for tenant-wide channels even when credentials scope uses tenantId', async () => {
+    const channel = buildChannel({ tenantId: TENANT, organizationId: null, userId: null })
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(channel)
+    ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({
+      get: jest.fn().mockReturnValue({
+        providerKey: 'gmail',
+        registerPush: jest.fn().mockResolvedValue({
+          status: 'active',
+          channelStatePatch: { pushStatus: 'active' },
+        }),
+      }),
+    })
+    ;(refreshCredentialsIfNeeded as jest.Mock).mockResolvedValue({
+      refreshed: false,
+      credentials: { accessToken: 'tok' },
+    })
+    const { container } = buildContainer()
+
+    await pushRegister({
+      container,
+      scope: { tenantId: TENANT, organizationId: TENANT, userId: null },
+      input: { channelId: CHANNEL },
+    })
+
+    expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
+      'communication_channels.push.registered',
+      expect.objectContaining({ channelId: CHANNEL, providerKey: 'gmail' }),
+      { persistent: true, tenantId: TENANT, organizationId: null },
     )
   })
 
@@ -227,7 +260,7 @@ describe('pushRegister', () => {
     expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
       'communication_channels.push.failed',
       expect.objectContaining({ channelId: CHANNEL, error: expect.any(Object) }),
-      expect.objectContaining({ persistent: true }),
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 })

@@ -421,8 +421,8 @@ export async function pushRegister(params: {
       },
       {
         persistent: true,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId ?? null,
+        tenantId: channel.tenantId ?? scope.tenantId,
+        organizationId: channel.organizationId ?? null,
       },
     )
   } else {
@@ -437,8 +437,8 @@ export async function pushRegister(params: {
       },
       {
         persistent: true,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId ?? null,
+        tenantId: channel.tenantId ?? scope.tenantId,
+        organizationId: channel.organizationId ?? null,
       },
     )
   }

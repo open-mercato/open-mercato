@@ -100,6 +100,14 @@ export default async function handler(
     { tenantId: parsed.tenantId, organizationId: null },
   )
 
+  const trustedTenantId =
+    !hasDatabaseInferredTenant(ctx) &&
+    typeof ctx.tenantId === 'string' &&
+    ctx.tenantId.trim().length > 0 &&
+    ctx.tenantId === parsed.tenantId
+      ? ctx.tenantId
+      : null
+
   const pausedChannels: Array<{
     id: string
     providerKey: string
@@ -124,6 +132,10 @@ export default async function handler(
             userId: parsed.id,
           },
           input: { channelId: channel.id },
+          eventScope: {
+            tenantId: trustedTenantId,
+            organizationId: trustedTenantId ? (channel.organizationId ?? null) : null,
+          },
         })
         unregisteredPush = result.status === 'unregistered'
       } catch (err) {
@@ -177,14 +189,6 @@ export default async function handler(
   if (needsFlush) {
     await em.flush()
   }
-
-  const trustedTenantId =
-    !hasDatabaseInferredTenant(ctx) &&
-    typeof ctx.tenantId === 'string' &&
-    ctx.tenantId.trim().length > 0 &&
-    ctx.tenantId === parsed.tenantId
-      ? ctx.tenantId
-      : null
 
   for (const channel of pausedChannels) {
     await emitCommunicationChannelsEvent(

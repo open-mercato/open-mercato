@@ -121,23 +121,49 @@ describe('user-deactivated-pause subscriber behaviour', () => {
     )
   })
 
-  it('does not promote untrusted payload scope into emit options when ctx scope is missing, mismatched, or database-inferred', async () => {
+  it('does not promote untrusted payload scope into emit options or pushUnregister eventScope when ctx scope is missing, mismatched, or database-inferred', async () => {
     for (const ctxScope of [
       {},
       { tenantId: 'other-tenant', organizationId: 'org-1' },
       { tenantId: 'tenant-1', organizationId: 'org-1', databaseTenantInferred: true },
     ]) {
       jest.clearAllMocks()
-      const personalActive = makeChannel({ id: 'ch-untrusted', userId: 'user-1', isActive: true, organizationId: 'org-1' })
-      const findOne = jest.fn(async () => ({ id: 'user-1', isConfirmed: false, organizationId: 'org-1' }))
+      const personalActive = makeChannel({
+        id: 'ch-untrusted',
+        userId: 'user-1',
+        isActive: true,
+        organizationId: 'org-1',
+        channelState: { pushStatus: 'active', watchExpirationMs: Date.now() + 60_000 },
+      })
+      const findOne = jest.fn(async (entity) => {
+        if (entity === User) return { id: 'user-1', isConfirmed: false, organizationId: 'org-1' }
+        if (entity === CommunicationChannel) return personalActive
+        return null
+      })
       const find = jest.fn(async () => [personalActive])
       const flush = jest.fn(async () => undefined)
+      const transactional = jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({ findOne, flush }),
+      )
+      const em = {
+        findOne,
+        find,
+        flush,
+        transactional,
+        fork: () => ({ findOne, find, flush, transactional }),
+      }
 
       await handler(
         { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' },
-        makeCtx({ findOne, find, flush }, ctxScope),
+        makeCtx(em, ctxScope),
       )
 
+      expect(pushUnregisterMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          input: { channelId: 'ch-untrusted' },
+          eventScope: { tenantId: null, organizationId: null },
+        }),
+      )
       expect(emitMock).toHaveBeenCalledWith(
         'communication_channels.channel.disconnected',
         expect.objectContaining({ channelId: 'ch-untrusted', tenantId: 'tenant-1' }),
@@ -170,12 +196,16 @@ describe('user-deactivated-pause subscriber behaviour', () => {
       fork: () => ({ findOne, find, flush, transactional }),
     }
 
-    await handler({ id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' }, makeCtx(em))
+    await handler(
+      { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+      makeCtx(em, { tenantId: 'tenant-1', organizationId: 'org-1' }),
+    )
 
     expect(pushUnregisterMock).toHaveBeenCalledWith(
       expect.objectContaining({
         scope: { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
         input: { channelId: 'ch-gmail' },
+        eventScope: { tenantId: 'tenant-1', organizationId: 'org-1' },
       }),
     )
     expect(gmailChannel.isActive).toBe(false)

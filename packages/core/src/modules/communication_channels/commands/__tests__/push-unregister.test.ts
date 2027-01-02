@@ -46,6 +46,8 @@ function buildContainer(opts: { flushSpy?: jest.Mock } = {}) {
 function buildActiveGmailChannel(overrides: Record<string, unknown> = {}) {
   return {
     id: CHANNEL,
+    tenantId: TENANT,
+    organizationId: ORG,
     providerKey: 'gmail',
     credentialsRef: 'channel_gmail',
     userId: USER,
@@ -147,7 +149,7 @@ describe('pushUnregister', () => {
     expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
       'communication_channels.push.deactivated',
       expect.objectContaining({ channelId: CHANNEL, reason: 'unregistered' }),
-      expect.objectContaining({ persistent: true }),
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 
@@ -180,6 +182,37 @@ describe('pushUnregister', () => {
       }),
       undefined,
       { tenantId: TENANT, organizationId: null },
+    )
+    expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
+      'communication_channels.push.deactivated',
+      expect.objectContaining({ channelId: CHANNEL, reason: 'unregistered' }),
+      { persistent: true, tenantId: TENANT, organizationId: null },
+    )
+  })
+
+  it('honors an explicit eventScope override (e.g. fail-closed subscriber re-emit)', async () => {
+    const channel = buildActiveGmailChannel()
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(channel)
+    ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({
+      get: jest.fn().mockReturnValue({
+        providerKey: 'gmail',
+        unregisterPush: jest.fn().mockResolvedValue(undefined),
+      }),
+    })
+    const { container } = buildContainer()
+
+    const result = await pushUnregister({
+      container,
+      scope: { tenantId: TENANT, organizationId: ORG, userId: USER },
+      input: { channelId: CHANNEL },
+      eventScope: { tenantId: null, organizationId: null },
+    })
+
+    expect(result.status).toBe('unregistered')
+    expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
+      'communication_channels.push.deactivated',
+      expect.objectContaining({ channelId: CHANNEL, reason: 'unregistered' }),
+      { persistent: true, tenantId: null, organizationId: null },
     )
   })
 

@@ -127,4 +127,61 @@ describe('persistent emit trusted scope propagation through EventBus and events 
       await queue.close()
     }
   })
+
+  it('delivers trusted scope inline to wildcard subscribers when single-delivery is disabled and fails closed on payload-only scope', async () => {
+    process.env.OM_EVENTS_SINGLE_DELIVERY = 'false'
+    const bus = createEventBus({ resolve: () => { throw new Error('[internal] Unexpected resolution') } })
+    const inlineObserved: Array<{
+      eventName?: string
+      tenantId?: string | null
+      organizationId?: string | null
+      eventScope?: SubscriberContext['eventScope']
+    }> = []
+
+    bus.on('*', async (_payload, ctx) => {
+      inlineObserved.push({
+        eventName: ctx.eventName,
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        eventScope: ctx.eventScope,
+      })
+    }, { id: 'test:wildcard-inline', persistent: true })
+
+    await bus.emit(
+      'communication_channels.push.registered',
+      { channelId: 'ch-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    await bus.emit(
+      'communication_channels.push.registered',
+      { channelId: 'ch-2', tenantId: 'tenant-1', organizationId: null },
+      { persistent: true, tenantId: 'tenant-1', organizationId: null },
+    )
+    await bus.emit(
+      'communication_channels.push.registered',
+      { channelId: 'ch-3', tenantId: 'forged-tenant', organizationId: 'forged-org' },
+      { persistent: true },
+    )
+
+    expect(inlineObserved).toEqual([
+      {
+        eventName: 'communication_channels.push.registered',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        eventScope: { tenantId: 'tenant-1', organizationId: 'org-1' },
+      },
+      {
+        eventName: 'communication_channels.push.registered',
+        tenantId: 'tenant-1',
+        organizationId: null,
+        eventScope: { tenantId: 'tenant-1', organizationId: null },
+      },
+      {
+        eventName: 'communication_channels.push.registered',
+        tenantId: null,
+        organizationId: null,
+        eventScope: undefined,
+      },
+    ])
+  })
 })

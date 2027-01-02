@@ -62,9 +62,10 @@ export async function pushUnregister(params: {
   container: AwilixContainer
   scope: PushUnregisterScope
   input: { channelId: string }
+  eventScope?: { tenantId: string | null; organizationId: string | null }
 }): Promise<PushUnregisterResult> {
   const input = pushUnregisterSchema.parse(params.input)
-  const { container, scope } = params
+  const { container, scope, eventScope } = params
 
   const em = (container.resolve('em') as EntityManager).fork()
   // The channel ROW and the credentials store use DIFFERENT orgs. A tenant-wide push channel is
@@ -168,6 +169,10 @@ export async function pushUnregister(params: {
   })
   if (!committed) return { channelId: channel.id, status: 'noop' }
 
+  const trustedEmitScope = eventScope ?? {
+    tenantId: channel.tenantId ?? scope.tenantId,
+    organizationId: channel.organizationId ?? null,
+  }
   await emitCommunicationChannelsEvent(
     'communication_channels.push.deactivated',
     {
@@ -179,8 +184,8 @@ export async function pushUnregister(params: {
     },
     {
       persistent: true,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId ?? null,
+      tenantId: trustedEmitScope.tenantId,
+      organizationId: trustedEmitScope.organizationId,
     },
   )
 
