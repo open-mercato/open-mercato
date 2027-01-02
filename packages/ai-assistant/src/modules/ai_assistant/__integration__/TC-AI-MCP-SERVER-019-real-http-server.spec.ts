@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import {
   createRoleFixture,
@@ -6,12 +6,13 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures';
 import { createDealFixture } from '@open-mercato/core/helpers/integration/crmFixtures';
-import { getTokenContext, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
+import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch';
 import {
   DEAL_MUTATION_TOOL,
   DEAL_READ_TOOL,
   createScopedUser,
+  createServerApiKey,
   deleteDeal,
   deleteScopedUser,
   uniqueStamp,
@@ -69,22 +70,6 @@ async function listToolNames(url: string, headers: Record<string, string>): Prom
   return (body.result?.tools ?? []).map((tool) => tool.name ?? '');
 }
 
-async function createServerApiKey(
-  request: APIRequestContext,
-  adminToken: string,
-  roleId: string,
-): Promise<{ id: string; secret: string }> {
-  const { organizationId } = getTokenScope(adminToken);
-  const response = await apiRequest(request, 'POST', '/api/api_keys/keys', {
-    token: adminToken,
-    data: { name: `it-mcp-server-${uniqueStamp()}`, roles: [roleId], organizationId },
-  });
-  expect(response.ok(), `server API key creation failed: ${response.status()}`).toBeTruthy();
-  const body = await readJsonSafe<{ id?: string; secret?: string }>(response);
-  expect(typeof body?.id === 'string' && typeof body?.secret === 'string').toBe(true);
-  return { id: body!.id!, secret: body!.secret! };
-}
-
 test('TC-AI-MCP-SERVER-019: real MCP HTTP server filters tools per principal and checks ACL per call', async ({ request }) => {
   test.setTimeout(300_000);
   const adminToken = await getAuthToken(request, 'admin');
@@ -108,7 +93,7 @@ test('TC-AI-MCP-SERVER-019: real MCP HTTP server filters tools per principal and
     const dealTitle = `IT MCP server deal ${uniqueStamp()}`;
     dealId = await createDealFixture(request, adminToken, { title: dealTitle, status: 'open' });
     const sessionToken = await issueSessionToken(request, user.token);
-    server = await startMcpHttpServer(serverKey.secret);
+    server = await startMcpHttpServer(serverKey.secret, { useRequestLanguage: true });
     const keyHeaders = { 'x-api-key': serverKey.secret };
 
     expect((await postMcp(server.url, 'tools/list', {})).status, '/mcp without x-api-key is refused').toBe(401);
@@ -129,6 +114,18 @@ test('TC-AI-MCP-SERVER-019: real MCP HTTP server filters tools per principal and
     const permitted = await server.callTool(serverKey.secret, DEAL_READ_TOOL, { q: dealTitle, _sessionToken: sessionToken });
     expect(permitted.isError, `deal read call failed: ${JSON.stringify(permitted.payload)}`).toBe(false);
     expect(JSON.stringify(permitted.payload), 'the deal read returns the fixture deal').toContain(dealId);
+
+    // The range passes schema validation. Its handler must still see the
+    // negotiated language, independently for each concurrent request.
+    const reversed = { closedAtFrom: '2026-03-02T00:00:00Z', closedAtTo: '2026-03-01T00:00:00Z', _sessionToken: sessionToken };
+    const [polish, english] = await Promise.all([
+      server.callTool(serverKey.secret, DEAL_READ_TOOL, reversed, 'pl-PL, en;q=0.5'),
+      server.callTool(serverKey.secret, DEAL_READ_TOOL, reversed, 'en'),
+    ]);
+    expect(polish.isError).toBe(true);
+    expect(english.isError).toBe(true);
+    expect(JSON.stringify(polish.payload)).toContain('Początek zakresu dat zamknięcia');
+    expect(JSON.stringify(english.payload)).toContain('The start of a close-date range');
 
     const forbidden = await server.callTool(serverKey.secret, PEOPLE_READ_TOOL, { _sessionToken: sessionToken });
     expect(forbidden.isError, 'a tool outside the session user role is refused').toBe(true);

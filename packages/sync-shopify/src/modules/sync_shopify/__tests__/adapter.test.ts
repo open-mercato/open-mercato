@@ -94,6 +94,33 @@ describe('shopify data sync adapter', () => {
     expect(batches).toEqual([])
   })
 
+  it.each(['products', 'customers', 'orders'])('stops %s before the next write or page checkpoint', async (entityType) => {
+    const controller = new AbortController()
+    const upsert = jest.fn(async () => {
+      controller.abort()
+      return { externalId: product.id, action: 'create', data: {} } satisfies ImportItem
+    })
+    const page = async () => ({ nodes: [product, product, product], endCursor: 'page-2', hasNextPage: true })
+    const adapter = createShopifyDataSyncAdapter({
+      createClient: () => ({
+        ...client([]),
+        listProducts: page,
+        listCustomers: page,
+        listOrders: page,
+      } as unknown as ShopifyClient),
+      createImporter: async () => ({ upsertProduct: upsert, upsertCustomer: upsert, upsertOrder: upsert }),
+    })
+    const batches = []
+    for await (const batch of adapter.streamImport!({
+      entityType, scope, credentials: {}, batchSize: 10, signal: controller.signal,
+      mapping: await adapter.getMapping({ entityType, scope }),
+    })) {
+      batches.push(batch)
+    }
+    expect(upsert).toHaveBeenCalledTimes(1)
+    expect(batches).toEqual([])
+  })
+
   it('reports a failed connection check', async () => {
     const adapter = createShopifyDataSyncAdapter({
       createClient: () => ({

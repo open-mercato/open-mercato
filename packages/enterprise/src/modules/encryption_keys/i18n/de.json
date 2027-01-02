@@ -1,4 +1,5 @@
 {
+  "encryption_keys.cli.discardConflict": "Verwenden Sie --discard getrennt von --dry-run oder --resume.",
   "encryption_keys.cli.discarded": "Prüfpunkt {checkpointId} verworfen (entfernte vorbereitete Schlüsselumschläge: {count}).",
   "encryption_keys.cli.noBinding": "keine",
   "encryption_keys.cli.rewrap": "[encryption_keys] {mode} {kind} ({sourceProfile} → {targetProfile}): {status}, Schlüsselbereiche={scopes}, Epoche={baseEpoch}→{targetEpoch}{run}",

@@ -20,6 +20,7 @@ jest.mock('../events', () => ({
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
 import handle from '../workers/process-execution-starter'
+import { syncProcessSchedule } from '../lib/tasks/schedule'
 import projectWorkflowProgress from '../subscribers/process-workflow-started'
 
 function buildHarness(registrations: Record<string, unknown>) {
@@ -37,7 +38,9 @@ function buildHarness(registrations: Record<string, unknown>) {
     failureReason: null as string | null,
     completedAt: null as Date | null,
   }
-  const definition = { id: 'def-1', workflowId: 'wf-1' }
+  const definition = Object.assign(new ProcessDefinition(), {
+    id: 'def-1', workflowId: 'wf-1', enabled: true, tenantId: execution.tenantId, organizationId: execution.organizationId,
+  })
   const em = {
     fork: jest.fn(),
     findOne: jest.fn(async (entity: unknown) => {
@@ -74,7 +77,7 @@ function buildHarness(registrations: Record<string, unknown>) {
     if (entity === ProcessDefinition) return definition as never
     return null
   })
-  return { execution, em, container, transactional }
+  return { execution, definition, em, container, transactional }
 }
 
 type HandlerArgs = Parameters<typeof handle>
@@ -129,6 +132,62 @@ describe('process-execution-starter without the workflows module (#9188)', () =>
     expect(execution).toMatchObject({ currentStage: 'start' })
     expect(execution.status).toBe('running')
     expect(mockEmitEvent).not.toHaveBeenCalled()
+  })
+
+  test('redelivery after a definition rebind starts only the workflow captured at enqueue', async () => {
+    const workflowExecutor = {
+      startWorkflow: jest.fn().mockResolvedValue({ id: 'instance-1' }),
+      executeWorkflow: jest.fn().mockResolvedValue(undefined),
+    }
+    const { execution, definition } = buildHarness({ workflowExecutor })
+    definition.workflowId = 'wf-2'
+
+    await handle(job, ctx)
+    await handle(job, ctx)
+
+    expect(workflowExecutor.startWorkflow).toHaveBeenCalledTimes(1)
+    expect(workflowExecutor.startWorkflow).toHaveBeenCalledWith(
+      expect.anything(), expect.objectContaining({ workflowId: execution.workflowId }), expect.anything(),
+    )
+    expect(execution.workflowId).toBe('wf-1')
+  })
+
+  test('only accepts ticks matching a live slot and its registered timing, including legacy slots', async () => {
+    const commandBus = { execute: jest.fn() }
+    const schedulerService = { register: jest.fn(), unregister: jest.fn() }
+    const { definition, container } = buildHarness({ commandBus, schedulerService })
+    const first = { kind: 'schedule' as const, cron: '0 7 * * *', timezone: 'UTC', enabled: true }
+    const second = { ...first, cron: '0 8 * * *' }
+    definition.triggers = [first, second]
+    await syncProcessSchedule(container as unknown as Parameters<typeof syncProcessSchedule>[0], definition)
+    const { targetPayload } = schedulerService.register.mock.calls[1][0]
+    const tick = (payload: unknown, createdAt = new Date().toISOString()) => handle({ payload, createdAt } as HandlerArgs[0], ctx)
+    const legacy = { scheduledProcessDefinitionId: definition.id, scheduleId: targetPayload.scheduleId }
+    expect(targetPayload.scheduleRevision).toEqual(expect.any(String))
+
+    definition.triggers = [first, { ...second, enabled: false }]
+    await tick(targetPayload)
+    await tick(legacy)
+    definition.triggers = [second, first]
+    await tick(targetPayload)
+    await tick(legacy, new Date(definition.updatedAt.getTime() - 1).toISOString())
+    definition.triggers = [first, { ...second, cron: '0 9 * * *' }]
+    await tick(targetPayload)
+    definition.triggers = [first, { ...second, timezone: 'Europe/Warsaw' }]
+    await tick(targetPayload)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+
+    definition.triggers = [first, second]
+    await tick({ ...targetPayload, _idempotencyKey: 'scheduler-firing' })
+    await tick(legacy)
+    expect(commandBus.execute).toHaveBeenCalledTimes(2)
+    expect(commandBus.execute).toHaveBeenCalledWith('agent_orchestrator.processes.startExecution', expect.objectContaining({
+      input: expect.objectContaining({
+        triggeredBy: { kind: 'schedule', ref: targetPayload.scheduleId },
+        scheduleRevision: targetPayload.scheduleRevision,
+        idempotencyKey: 'scheduler-firing',
+      }),
+    }))
   })
 
   test('a delayed initial lifecycle event leaves the current stage alone', async () => {

@@ -10,6 +10,7 @@ import {
   type OrganizationScope,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { Message, MessageAccessToken, MessageObject, MessageRecipient } from '../../../data/entities'
+import { User } from '../../../../auth/data/entities'
 import { MAX_TOKEN_USE_COUNT } from '../../../commands/tokens'
 import { resolveStoredMessageActionsForToken } from '../../../lib/actions'
 import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../../lib/objectPresentation'
@@ -79,6 +80,22 @@ async function resolveTokenAccess(em: EntityManager, token: string): Promise<Tok
     tenantScope,
   )
   if (!recipient) {
+    throw new Error('Invalid or expired link')
+  }
+
+  const recipientUser = await findOneWithDecryption(
+    em,
+    User,
+    {
+      id: accessToken.recipientUserId,
+      tenantId: message.tenantId,
+      deletedAt: null,
+      isConfirmed: true,
+    },
+    undefined,
+    tenantScope,
+  )
+  if (!recipientUser || recipientUser.isConfirmed === false) {
     throw new Error('Invalid or expired link')
   }
 

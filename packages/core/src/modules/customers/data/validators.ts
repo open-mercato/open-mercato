@@ -1066,6 +1066,8 @@ export const entityRoleUpdateSchema = scopedSchema.extend({
 
 export const entityRoleDeleteSchema = scopedSchema.extend({
   id: uuid(),
+  expectedRoleUpdatedAt: z.string().datetime({ offset: true }).optional()
+    .describe('Version of the role assignment from its updatedAt. The request lock header still belongs to the parent customer.'),
 })
 
 export type EntityRoleCreateInput = z.infer<typeof entityRoleCreateSchema>

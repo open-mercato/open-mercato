@@ -27,7 +27,8 @@ function defaultResolve(name: string) {
 
 const hasRegistrationMock = jest.fn((name: string) => name === 'schedulerService')
 
-const container = { resolve: jest.fn(defaultResolve), hasRegistration: hasRegistrationMock }
+type TestService = ReturnType<typeof defaultResolve> | { exists: typeof scheduleExistsMock }
+const container = { resolve: jest.fn<TestService, [string]>(defaultResolve), hasRegistration: hasRegistrationMock }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),
@@ -46,6 +47,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import { GET } from '../route'
+import { bindVerifiedReadUser } from '@open-mercato/shared/lib/ai/session-user'
 import { pollTickScheduleId } from '../../../../../lib/automatic-sync'
 
 type SerializedChannel = {
@@ -97,6 +99,23 @@ describe('communication_channels me/channels route', () => {
     adapterGetMock.mockImplementation((providerKey: string) =>
       providerKey === 'gmail' ? { registerPush: jest.fn() } : {},
     )
+  })
+
+  it('never queries a personal mailbox using raw key owner or acting-user metadata', async () => {
+    getAuthFromRequestMock.mockResolvedValue({
+      sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1', userId, tenantId, orgId: organizationId,
+    })
+    await expect(invoke()).resolves.toEqual([])
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('queries a verified session user’s mailbox with the current tenant and organization', async () => {
+    const auth = { sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1', userId, tenantId, orgId: organizationId }
+    bindVerifiedReadUser(auth, { userId: auth.sub, principalApiKeyId: auth.keyId, apiKeyUserId: userId })
+    getAuthFromRequestMock.mockResolvedValue(auth)
+    findWithDecryptionMock.mockResolvedValue([])
+    await invoke()
+    expect(findWithDecryptionMock.mock.calls[0][2]).toEqual({ userId, tenantId, organizationId, deletedAt: null })
   })
 
   it('reports a realtimePush provider as push-driven and not push-registerable', async () => {

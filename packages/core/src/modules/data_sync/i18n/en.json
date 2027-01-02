@@ -84,6 +84,8 @@
   "data_sync.dashboard.status.running": "Running",
   "data_sync.dashboard.title": "Sync Runs",
   "data_sync.errors.integrationDisabled": "Integration is disabled",
+  "data_sync.errors.missingRunInput": "This run has no saved input. Reopen the integration and confirm the mapping before importing again.",
+  "data_sync.errors.unsupportedDirection": "This integration does not support the requested sync direction.",
   "data_sync.integrationTab.columns.actions": "Actions",
   "data_sync.integrationTab.columns.lastRun": "Last run",
   "data_sync.integrationTab.columns.value": "Value",

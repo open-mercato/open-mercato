@@ -5,6 +5,7 @@ import {
   MessageObject,
   MessageRecipient,
 } from '@open-mercato/core/modules/messages/data/entities'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 
 const createRequestContainerMock = jest.fn()
@@ -136,6 +137,15 @@ describe('messages /api/messages/token/[token]', () => {
     }
   }
 
+  function createActiveUser() {
+    return {
+      id: 'user-1',
+      tenantId: 'tenant-1',
+      deletedAt: null,
+      isConfirmed: true,
+    }
+  }
+
   it('returns 404 when access token is not found', async () => {
     const { commandBus } = setupContainer(async () => null)
 
@@ -191,6 +201,7 @@ describe('messages /api/messages/token/[token]', () => {
       if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
       if (entity === Message && where.id === 'message-1') return message
       if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+      if (entity === User && where.id === 'user-1' && where.isConfirmed === true) return createActiveUser()
       return null
     })
 
@@ -230,6 +241,7 @@ describe('messages /api/messages/token/[token]', () => {
       if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
       if (entity === Message && where.id === 'message-1') return createMessage()
       if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+      if (entity === User && where.id === 'user-1' && where.isConfirmed === true) return createActiveUser()
       return null
     })
 
@@ -260,6 +272,7 @@ describe('messages /api/messages/token/[token]', () => {
       if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
       if (entity === Message && where.id === 'message-1') return createMessage()
       if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+      if (entity === User && where.id === 'user-1' && where.isConfirmed === true) return createActiveUser()
       return null
     })
 
@@ -287,6 +300,7 @@ describe('messages /api/messages/token/[token]', () => {
       if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
       if (entity === Message && where.id === 'message-1') return createMessage()
       if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+      if (entity === User && where.id === 'user-1' && where.isConfirmed === true) return createActiveUser()
       return null
     })
 
@@ -397,6 +411,7 @@ describe('messages /api/messages/token/[token]', () => {
       if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
       if (entity === Message && where.id === 'message-1') return message
       if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+      if (entity === User && where.id === 'user-1' && where.isConfirmed === true) return createActiveUser()
       return null
     })
 
@@ -422,6 +437,7 @@ describe('messages /api/messages/token/[token]', () => {
         if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
         if (entity === Message && where.id === 'message-1') return message
         if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+        if (entity === User && where.id === 'user-1' && where.isConfirmed === true) return createActiveUser()
         return null
       })
 
@@ -739,6 +755,7 @@ describe('messages /api/messages/token/[token]', () => {
           if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
           if (entity === Message && where.id === 'message-1') return message
           if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+          if (entity === User && where.id === 'user-1' && where.isConfirmed === true) return createActiveUser()
           return null
         },
         { includeLoadAcl: true },
@@ -792,6 +809,7 @@ describe('messages /api/messages/token/[token]', () => {
             if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
             if (entity === Message && where.id === 'message-1') return message
             if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+            if (entity === User && where.id === 'user-1' && where.isConfirmed === true) return createActiveUser()
             return null
           },
           { includeLoadAcl: true },
@@ -906,6 +924,7 @@ describe('messages /api/messages/token/[token]', () => {
         if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
         if (entity === Message && where.id === 'message-1') return createMessage()
         if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+        if (entity === User && where.id === 'user-1' && where.isConfirmed === true) return createActiveUser()
         return null
       })
 
@@ -915,5 +934,47 @@ describe('messages /api/messages/token/[token]', () => {
       expect(resolveOrganizationScopeForRequestMock).not.toHaveBeenCalled()
       expect(getGrantedFeaturesMock).not.toHaveBeenCalled()
     })
+  })
+
+  it('rejects token access with 404 when the recipient account is deactivated or deleted (#14968)', async () => {
+    const { em, commandBus } = setupContainer(async (entity, where) => {
+      if (entity === MessageAccessToken && where.token === hashAuthToken('deactivated-tok')) {
+        return { ...createValidToken(), token: hashAuthToken('deactivated-tok') }
+      }
+      if (entity === Message && where.id === 'message-1') return createMessage()
+      if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+      if (entity === User) return null
+      return null
+    })
+
+    const response = await GET(new Request('http://localhost'), { params: { token: 'deactivated-tok' } })
+
+    expect(response.status).toBe(404)
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid or expired link' })
+    expect(em.findOne).toHaveBeenCalledWith(User, {
+      id: 'user-1',
+      tenantId: 'tenant-1',
+      deletedAt: null,
+      isConfirmed: true,
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('defensively rejects token access if the User lookup returns isConfirmed: false (#14968)', async () => {
+    const { commandBus } = setupContainer(async (entity, where) => {
+      if (entity === MessageAccessToken && where.token === hashAuthToken('deactivated-tok')) {
+        return { ...createValidToken(), token: hashAuthToken('deactivated-tok') }
+      }
+      if (entity === Message && where.id === 'message-1') return createMessage()
+      if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+      if (entity === User) return { ...createActiveUser(), isConfirmed: false }
+      return null
+    })
+
+    const response = await GET(new Request('http://localhost'), { params: { token: 'deactivated-tok' } })
+
+    expect(response.status).toBe(404)
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid or expired link' })
+    expect(commandBus.execute).not.toHaveBeenCalled()
   })
 })

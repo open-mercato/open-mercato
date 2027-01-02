@@ -1,4 +1,5 @@
 import { FeatureToggle, FeatureToggleOverride } from "../data/entities"
+import { randomUUID } from 'node:crypto'
 import { EntityManager } from "@mikro-orm/core"
 import { CacheService, runWithCacheTenant } from "@open-mercato/cache"
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -57,6 +58,7 @@ export const getIsEnabledCacheKey = (identifier: string, tenantId: string) => {
 }
 
 const getIdentifierTag = (identifier: string) => `feature_toggles:identifier:${identifier}`
+const getRevisionKey = (identifier: string) => `feature_toggles:revision:${identifier}`
 const getTenantTag = (tenantId: string) => `feature_toggles:tenant:${tenantId}`
 
 const getCacheTags = (identifier: string, tenantId: string) => {
@@ -80,27 +82,25 @@ export class FeatureTogglesService {
     private readonly em: EntityManager
   ) { }
 
-  private async saveCache(
-    identifier: string,
-    tenantId: string,
-    result: ToggleResolutionResult,
-  ) {
-    if (this.cacheDisabled) return
-    const key = getIsEnabledCacheKey(identifier, tenantId)
-    await runWithCacheTenant(
-      tenantId,
-      () => this.cache.set(key, result, { ttl: this.cacheTtlMs, tags: getCacheTags(identifier, tenantId) }),
-    )
+  private async resolutionKey(identifier: string, tenantId: string) {
+    const revision = await runWithCacheTenant(null, async () => {
+      const key = getRevisionKey(identifier)
+      const current = await this.cache.get(key)
+      if (typeof current === 'string') return current
+      const next = randomUUID()
+      await this.cache.set(key, next, { ttl: this.cacheTtlMs * 2, tags: [getIdentifierTag(identifier)] })
+      return next
+    })
+    return `${getIsEnabledCacheKey(identifier, tenantId)}:${revision}`
   }
 
   private async resolveToggle(identifier: string, tenantId: string): Promise<ToggleResolutionResult> {
-    const key = getIsEnabledCacheKey(identifier, tenantId)
-
-    if (!this.cacheDisabled) {
+    const key = this.cacheDisabled ? null : await this.resolutionKey(identifier, tenantId)
+    if (key) {
       const cached = await runWithCacheTenant(tenantId, () => this.cache.get(key))
       if (cached) {
         const parsed = toCachedResolution(cached)
-        if (parsed) return parsed
+        if (parsed?.tenantId === tenantId && parsed.identifier === identifier) return parsed
       }
     }
 
@@ -132,18 +132,22 @@ export class FeatureTogglesService {
       tenantId,
     }
 
-    await this.saveCache(identifier, tenantId, result)
+    if (key) {
+      await runWithCacheTenant(tenantId, () =>
+        this.cache.set(key, result, { ttl: this.cacheTtlMs, tags: getCacheTags(identifier, tenantId) }),
+      )
+    }
     return result
   }
 
   public async invalidateIsEnabledCacheByIdentifierTag(identifier: string) {
     if (this.cacheDisabled) return
-    await this.cache.deleteByTags([getIdentifierTag(identifier)])
+    await runWithCacheTenant(null, () => this.cache.deleteByTags([getIdentifierTag(identifier)]))
   }
 
   public async invalidateIsEnabledCacheByKey(identifier: string, tenantId: string) {
     if (this.cacheDisabled) return
-    await runWithCacheTenant(tenantId, () => this.cache.delete(getIsEnabledCacheKey(identifier, tenantId)))
+    await runWithCacheTenant(tenantId, () => this.cache.deleteByTags([getIdentifierTag(identifier)]))
   }
 
   public async getFeatureToggleValue<T>(

@@ -105,6 +105,20 @@ describe('parseSearchResult', () => {
     expect(parseSearchResult('<root></root>', '5252344078').kind).toBe('error')
   })
 
+  it('keeps only matching candidates before ranking head offices and local units', () => {
+    const mixed = SEARCH_MULTIPLE_INNER.replaceAll('5252344078', '5260250274').replace('5260250274', '5252344078')
+    const result = parseSearchResult(mixed, '5252344078')
+    expect(result.kind === 'found' && result.companies.map((company) => company.type)).toEqual(['LP'])
+    expect(parseSearchResult(SEARCH_FOUND_INNER, '5260250274')).toEqual({ kind: 'not_found' })
+  })
+
+  it('retains the requested NIP on a local unit without its own identifier', () => {
+    const xml = '<root><dane><Typ>LP</Typ><Regon>14018284000001</Regon></dane></root>'
+    expect(parseSearchResult(xml, '5252344078')).toMatchObject({
+      kind: 'found', companies: [{ type: 'LP', nip: '5252344078' }],
+    })
+  })
+
   it('returns every record for multi-record responses', () => {
     const result = parseSearchResult(SEARCH_MULTIPLE_INNER, '5252344078')
     expect(result.kind === 'found' && result.companies.map((c) => c.type)).toEqual(['LP', 'P'])

@@ -10,21 +10,9 @@
  * shape.
  */
 import type { z } from 'zod'
-import type { AwilixContainer } from 'awilix'
-import type { AiCitationCandidateCollector } from '@open-mercato/shared/lib/ai/citations'
+import type { McpToolContext } from '@open-mercato/shared/lib/ai/tool-types'
 
-export interface CustomersToolContext {
-  tenantId: string | null
-  organizationId: string | null
-  userId: string | null
-  container: AwilixContainer
-  userFeatures: string[]
-  isSuperAdmin: boolean
-  apiKeyId?: string | null
-  apiKeySecret?: string
-  sessionId?: string
-  citationCandidates?: AiCitationCandidateCollector
-}
+export type CustomersToolContext = McpToolContext
 
 /**
  * Shape returned by `loadBeforeRecord` on a mutation tool. Mirrors
@@ -53,6 +41,7 @@ export interface CustomersAiToolDefinition<TInput = unknown, TOutput = unknown> 
   requiredFeatures?: string[]
   tags?: string[]
   isMutation?: boolean
+  approvalInput?: 'submitted' | 'parsed'
   /**
    * Marks the mutation as destructive — gates the call through the
    * approval card under `destructive-confirm-required` policy. Accepts a

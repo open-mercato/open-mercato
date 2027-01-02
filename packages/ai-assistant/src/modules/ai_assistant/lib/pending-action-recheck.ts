@@ -18,6 +18,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -641,7 +642,21 @@ async function checkConfirmationRecords(
     }
     return { ok: true, executionPlan: plan }
   }
-  const before = await tool.loadBeforeRecord(resolverInput as never, handlerContext)
+  let before
+  try {
+    before = await tool.loadBeforeRecord(resolverInput as never, handlerContext)
+  } catch (error) {
+    // Targets can disappear or become unavailable between preview and
+    // confirmation. Do not expose the resolver's diagnostic or execute it.
+    if (!isCrudHttpError(error) || ![403, 404, 409, 410, 412, 422].includes(error.status)) throw error
+    return {
+      ok: false,
+      status: 412,
+      code: 'stale_version',
+      message: (await resolvePendingActionBatchMessages()).singleRecordStale,
+      extra: { recordId: action.targetRecordId },
+    }
+  }
   const targetRecordId = action.targetRecordId
   const captured = action.recordVersion ?? null
   const identityChanged = targetRecordId && before?.recordId !== targetRecordId

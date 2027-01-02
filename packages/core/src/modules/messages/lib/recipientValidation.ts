@@ -11,6 +11,13 @@ export type ValidateRecipientUsersOptions = {
    * while still enforcing the tenant boundary.
    */
   allowDeleted?: boolean
+  /**
+   * Allow deactivated (`isConfirmed = false`) users that still belong to the
+   * same tenant. Used for server-side channel ingest (`inboundFromChannel`) so
+   * incoming customer mail addressed to a deactivated conversation assignee is
+   * not dropped, while still enforcing the tenant boundary.
+   */
+  allowInactive?: boolean
 }
 
 async function createInvalidRecipientsError(): Promise<CrudHttpError> {
@@ -23,10 +30,11 @@ async function createInvalidRecipientsError(): Promise<CrudHttpError> {
 }
 
 /**
- * Verifies that every recipient user ID resolves to a user in `tenantId`.
+ * Verifies that every recipient user ID resolves to an active user in `tenantId`.
  * Returns an identical HTTP 400 error whether a user ID belongs to another
- * tenant, is soft-deleted (unless `allowDeleted` is true), or does not exist,
- * preventing cross-tenant user existence probing (#14638).
+ * tenant, is soft-deleted (unless `allowDeleted` is true), is deactivated
+ * (unless `allowInactive` is true), or does not exist, preventing cross-tenant
+ * or account-status probing (#14638, #14968).
  */
 export async function assertTenantRecipientUsers(
   em: EntityManager,
@@ -48,11 +56,18 @@ export async function assertTenantRecipientUsers(
   if (!options.allowDeleted) {
     where.deletedAt = null
   }
+  if (!options.allowInactive) {
+    where.isConfirmed = true
+  }
 
-  const users = await em.find(User, where, { fields: ['id', 'tenantId'] })
+  const users = await em.find(User, where, { fields: ['id', 'tenantId', 'deletedAt', 'isConfirmed'] })
   const validIds = new Set(
     users
-      .filter((user) => user.tenantId === undefined || user.tenantId === tenantId)
+      .filter((user) =>
+        (user.tenantId === undefined || user.tenantId === tenantId)
+        && (options.allowDeleted || user.deletedAt == null)
+        && (options.allowInactive || user.isConfirmed !== false),
+      )
       .map((user) => user.id),
   )
 
@@ -62,9 +77,10 @@ export async function assertTenantRecipientUsers(
 }
 
 /**
- * Filters a list of candidate user IDs to those that belong to `tenantId`.
- * Used when auto-deriving reply recipients from a pre-existing message so
- * legacy cross-tenant recipient rows are never propagated to new replies.
+ * Filters a list of candidate user IDs to active, non-deleted users belonging
+ * to `tenantId`. Used when auto-deriving reply recipients from a pre-existing
+ * message so legacy cross-tenant, soft-deleted, or deactivated recipient rows
+ * are never propagated to new replies (#14638, #14968).
  */
 export async function filterTenantRecipientUserIds(
   em: EntityManager,
@@ -74,10 +90,18 @@ export async function filterTenantRecipientUserIds(
   const uniqueIds = Array.from(new Set(recipientUserIds))
   if (uniqueIds.length === 0 || !tenantId) return []
 
-  const users = await em.find(User, { id: { $in: uniqueIds }, tenantId }, { fields: ['id', 'tenantId'] })
+  const users = await em.find(
+    User,
+    { id: { $in: uniqueIds }, tenantId, deletedAt: null, isConfirmed: true },
+    { fields: ['id', 'tenantId', 'deletedAt', 'isConfirmed'] },
+  )
   const validIds = new Set(
     users
-      .filter((user) => user.tenantId === undefined || user.tenantId === tenantId)
+      .filter((user) =>
+        (user.tenantId === undefined || user.tenantId === tenantId)
+        && user.deletedAt == null
+        && user.isConfirmed !== false,
+      )
       .map((user) => user.id),
   )
   return uniqueIds.filter((id) => validIds.has(id))

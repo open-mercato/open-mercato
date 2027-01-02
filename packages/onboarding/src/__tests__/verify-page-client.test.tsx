@@ -52,6 +52,17 @@ describe('VerifyPageClient rendering and accessibility', () => {
     expect(doc.getElementById('password-requirements')).not.toBeNull()
   })
 
+  it('offers an explicit retry without a password form during setup', () => {
+    const html = renderToStaticMarkup(
+      <VerifyPageClient onboardingEnabled={true} status="processing" token="token+value" />,
+    )
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    const retry = doc.querySelector('[data-onboarding-verify-state="processing"] a')
+    expect(retry?.getAttribute('href')).toBe('/api/onboarding/onboarding/verify?token=token%2Bvalue')
+    expect(retry?.getAttribute('rel')).toBe('noreferrer')
+    expect(doc.querySelector('form')).toBeNull()
+  })
+
   it('renders the invalid-link state without password inputs', () => {
     const parser = new DOMParser()
     const html = renderToStaticMarkup(
