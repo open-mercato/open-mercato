@@ -2265,6 +2265,7 @@ async function applyUpdateToExistingInteractionLink(
       persisted.contentHash = contentHash
       persisted.attendeeEmailHashes = attendeeHashes
       persisted.htmlLink = event.htmlLink ?? persisted.htmlLink ?? null
+      persisted.conferencePending = Boolean(event.conference?.pending)
       persisted.startsAt = startDate
       persisted.lastSeenAt = now
       persisted.lastSyncedAt = now

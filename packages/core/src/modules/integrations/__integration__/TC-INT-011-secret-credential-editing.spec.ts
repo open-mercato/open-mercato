@@ -139,3 +139,89 @@ test.describe('TC-INT-011: write-only integration secret editing', () => {
     })
   })
 })
+
+test.describe('TC-INT-011: manual probes preserve pending credentials and refresh the edit version', () => {
+  for (const action of ['state', 'version']) {
+    test(`uses the post-probe version for a ${action} edit`, async ({ page }) => {
+      await login(page, 'admin')
+      const checkedAt = '2026-08-21T12:01:00.000Z'
+      const base = '**/api/integrations/gateway_stripe'
+      let checked = false
+      let delayed = false
+      const overlapping = Promise.withResolvers<void>()
+      const releaseOverlap = Promise.withResolvers<void>()
+      const refreshStarted = Promise.withResolvers<void>()
+      const releaseRefresh = Promise.withResolvers<void>()
+      await page.route(base, async (route) => {
+        if (checked && !delayed) {
+          delayed = true
+          refreshStarted.resolve()
+          await releaseRefresh.promise
+          if (action === 'state') return route.fulfill({ status: 503, json: {} })
+        } else if (checked && action === 'version') {
+          overlapping.resolve()
+          await releaseOverlap.promise
+        }
+        await route.fulfill({
+          json: {
+            ...integrationDetail,
+            integration: {
+              ...integrationDetail.integration,
+              apiVersions: [{ id: 'v1', status: 'stable' }, { id: 'v2', status: 'stable' }],
+            },
+            state: { ...integrationDetail.state, updatedAt: checked ? checkedAt : integrationDetail.state.updatedAt },
+          },
+        })
+      })
+      await page.route(`${base}/credentials`, (route) => route.fulfill({
+        json: { credentials: { publishableKey: 'original' }, updatedAt: integrationDetail.credentialsUpdatedAt },
+      }))
+      await page.route('**/api/integrations/logs?*', (route) => route.fulfill({ json: { items: [] } }))
+      await page.route(`${base}/health`, (route) => {
+        checked = true
+        return route.fulfill({ json: { status: 'healthy', checkedAt, latencyMs: 20 } })
+      })
+      await page.route(`${base}/${action}`, (route) => route.fulfill({ json: { ok: true } }))
+      await page.route('**/api/data_sync/runs/*', (route) => route.fulfill({ status: 404, json: {} }))
+      await page.goto('/backend/integrations/gateway_stripe' + (action === 'version' ? '?runId=probe-refresh' : ''))
+      const draft = page.locator('[data-crud-field-id="publishableKey"] input')
+      await expect(draft).toHaveValue('original')
+      await draft.fill('unsaved')
+      const initialActivity = action === 'version' ? page.waitForResponse(base) : null
+      await page.getByRole('tab', { name: 'Health', exact: true }).click()
+      await initialActivity
+      const check = page.getByRole('button', { name: 'Run Check', exact: true })
+      const toggle = page.getByRole('switch').first()
+      const version = page.getByText('v2', { exact: true })
+      await check.click()
+      try {
+        await refreshStarted.promise
+        await expect(toggle).toBeDisabled()
+        if (action === 'version') {
+          await page.getByRole('button', { name: 'Refresh', exact: true }).last().click()
+          await overlapping.promise
+          releaseRefresh.resolve()
+          await expect(check).toBeEnabled()
+          await expect(toggle).toBeDisabled()
+          await page.getByRole('tab', { name: 'Version', exact: true }).click()
+          await expect(page.locator('[aria-disabled="true"]').filter({ has: version })).toBeVisible()
+        }
+      } finally {
+        releaseRefresh.resolve()
+        releaseOverlap.resolve()
+      }
+      if (action === 'state') {
+        await expect(page.getByText('Failed to load integration', { exact: true })).toBeVisible()
+        await expect(toggle).toBeDisabled()
+        await page.getByRole('button', { name: 'Refresh', exact: true }).first().click()
+      }
+      await expect(toggle).toBeEnabled()
+      const write = page.waitForRequest((request) => request.method() === 'PUT' && request.url().endsWith(`/gateway_stripe/${action}`))
+      if (action === 'state') await toggle.click()
+      else await version.click()
+      expect(await (await write).headerValue('x-om-ext-optimistic-lock-expected-updated-at')).toBe(checkedAt)
+      await page.getByRole('tab', { name: 'Credentials', exact: true }).click()
+      await expect(draft).toHaveValue('unsaved')
+    })
+  }
+})

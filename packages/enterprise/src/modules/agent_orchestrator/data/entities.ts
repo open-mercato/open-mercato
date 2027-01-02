@@ -683,7 +683,7 @@ export type AgentEvalCaseStatus = 'draft' | 'approved' | 'archived'
 export class AgentEvalCase {
   [OptionalProps]?:
     | 'sourceId' | 'externalKey' | 'name' | 'processType' | 'inputKey' | 'expected' | 'assertions' | 'status'
-    | 'approvedByUserId'
+    | 'approvedByUserId' | 'mocks' | 'mockCount'
     | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
@@ -739,6 +739,14 @@ export class AgentEvalCase {
   /** Assertion keys to apply when this case runs. */
   @Property({ name: 'assertions', type: 'jsonb', nullable: true })
   assertions?: unknown | null
+
+  /** Normalized tool mocks (`lib/eval/caseMocks.ts`); null = the case runs with live tools. */
+  @Property({ name: 'mocks', type: 'jsonb', nullable: true })
+  mocks?: unknown | null
+
+  /** Plaintext mock count, so the list never reads the encrypted `mocks`. */
+  @Property({ name: 'mock_count', type: 'integer', default: 0 })
+  mockCount: number = 0
 
   @Property({ name: 'status', type: 'varchar', length: 20, default: 'draft' })
   status: AgentEvalCaseStatus = 'draft'

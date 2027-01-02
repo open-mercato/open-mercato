@@ -14,6 +14,7 @@ import { resolveActiveAgentRunContext } from '../lib/runtime/activeAgent'
 import { withRunContext } from '../lib/runtime/runContext'
 import { disposeProposalCommand } from '../commands/dispose'
 import * as findMod from '@open-mercato/shared/lib/encryption/find'
+import * as eventsMod from '../events'
 
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-runtime', () => ({
   runAiAgentObject: jest.fn(),
@@ -22,6 +23,11 @@ jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-runtime', (
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
   findOneWithDecryption: jest.fn(),
+}))
+
+jest.mock('../events', () => ({
+  ...jest.requireActual('../events'),
+  emitAgentOrchestratorEvent: jest.fn(async () => undefined),
 }))
 
 const runAiAgentObjectMock = aiRuntime.runAiAgentObject as jest.Mock
@@ -124,6 +130,49 @@ describe('NativeAgentRunner UI-defined agents, live allowedActions enforcement, 
     runAiAgentObjectMock.mockReset()
     findOneWithDecryptionMock.mockReset()
     jest.restoreAllMocks()
+  })
+
+  it('narrates a run to its starter when a clientRunId asks for it, even with capture hooks composed', async () => {
+    const { container, commandBus } = makeHarness()
+    const entry = makeUiProposalEntry({ allowedActions: ['sales.orders.update_status'] })
+    const emitMock = eventsMod.emitAgentOrchestratorEvent as unknown as jest.Mock
+    emitMock.mockClear()
+    jest.spyOn(actionVocabMod, 'loadActionVocabulary').mockResolvedValue({
+      commandIds: new Set(['sales.orders.update_status']),
+      activityTypeIds: new Set(),
+      available: true,
+    })
+    runAiAgentObjectMock.mockImplementationOnce(async (args: {
+      observe: { onModelCallStart: (event: unknown) => void; onModelCallEnd: (event: unknown) => void }
+      loop: { onStepFinish: (event: unknown) => Promise<void> }
+    }) => {
+      const toolCall = { type: 'tool-call', toolCallId: 'call-1', toolName: 'sales__get_order', input: {} }
+      args.observe.onModelCallStart({ callId: 'c1', stepNumber: 0 })
+      args.observe.onModelCallEnd({ callId: 'c1', content: [toolCall], finishReason: 'tool-calls' })
+      await args.loop.onStepFinish({ toolCalls: [toolCall], finishReason: 'tool-calls', usage: {} })
+      return { mode: 'generate', object: { kind: 'proposal', proposal: { options: [] } }, finishReason: 'stop' }
+    })
+
+    const runner = new NativeAgentRunner({ container, commandBus: commandBus as never })
+    await runner
+      .run(entry.id, entry, {}, {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+        progressClientRunId: 'client-1',
+      })
+      .catch(() => undefined)
+
+    const frames = emitMock.mock.calls
+      .filter(([eventId]) => eventId === 'agent_orchestrator.run.progress')
+      .map(([, payload]) => payload)
+    expect(frames.map((frame) => frame.stage).slice(0, 4)).toEqual([
+      'started',
+      'thinking',
+      'tools_started',
+      'tools_finished',
+    ])
+    expect(frames.every((frame) => frame.recipientUserId === USER_ID && frame.clientRunId === 'client-1')).toBe(true)
   })
 
   it('passes ephemeral agentDefinition (effectiveInstructions & effectiveTools) to runAiAgentObject without registering in global agentsById', async () => {

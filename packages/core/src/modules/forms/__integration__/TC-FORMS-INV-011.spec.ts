@@ -5,6 +5,7 @@ import {
   withCredentialIsolatedRequest,
 } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 import {
   createDistributionFixture,
   createInvitationsFixture,
@@ -19,6 +20,10 @@ import {
   waitForAutosaveWindow,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
+
 /**
  * TC-FORMS-INV-011: a personal invitation token is redeemable end to end, and the
  * invitation's own status tracks the run.
@@ -30,6 +35,7 @@ import {
  * the link can call it — so it must not echo the recipient's email or name.
  */
 test.describe('TC-FORMS-INV-011: invitation redemption end to end', () => {
+  useRaisedExternalEmailBudget()
   test('resolves the token, starts, autosaves, submits and advances the invitation status', async ({ request }) => {
     test.setTimeout(180_000)
 

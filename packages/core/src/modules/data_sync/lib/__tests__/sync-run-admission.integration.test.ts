@@ -74,6 +74,17 @@ describeWithPostgres('data sync run admission in PostgreSQL', () => {
     jest.clearAllMocks()
   })
 
+  it('allows only one terminal transition across independent worker sessions', async () => {
+    const scope = { organizationId: randomUUID(), tenantId: randomUUID() }
+    const first = createSyncRunService(orm.em.fork())
+    const second = createSyncRunService(orm.em.fork())
+    const run = await first.createRun({ integrationId: 'sync_terminal', entityType: 'products', direction: 'import' }, scope)
+    await first.markStatus(run.id, 'running', scope)
+    const claims = await Promise.all([first, second].map((service) => service.markStatus(run.id, 'completed', scope)))
+    expect(claims.filter(Boolean)).toHaveLength(1)
+    expect(claims.find(Boolean)).toMatchObject({ status: 'completed', batchesCompleted: 0 })
+  })
+
   it('admits a single active run per scope and allows a new run after completion', async () => {
     const scope = { organizationId: randomUUID(), tenantId: randomUUID() }
     const input = {
@@ -213,6 +224,7 @@ describeWithPostgres('data sync run admission in PostgreSQL', () => {
       providerKey,
       direction: 'import',
       supportedEntities: ['catalog.product'],
+      streamImport: jest.fn(),
       getMapping: async ({ entityType }) => ({ entityType, matchStrategy: 'externalId', fields: [] }),
     })
     mockGetIntegration.mockReturnValue({ id: integrationId, providerKey })

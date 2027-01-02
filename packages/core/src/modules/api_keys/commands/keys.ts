@@ -5,6 +5,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { createApiKey, deleteApiKey } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
@@ -187,7 +188,7 @@ export const deleteApiKeyCommand: CommandHandler<DeleteApiKeyInput, { id: string
     }
     const deleted = await deleteApiKey(em, input.id, {
       rbac,
-      authorize: (record) => {
+      authorize: async (record) => {
         if (
           emptyScope
           || record.tenantId?.trim().toLowerCase() !== normalizedTenantId
@@ -201,6 +202,12 @@ export const deleteApiKeyCommand: CommandHandler<DeleteApiKeyInput, { id: string
             error: translate('api_keys.errors.notFound', 'Not found'),
           })
         }
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: 'api_keys.key',
+          resourceId: input.id,
+          current: record.updatedAt ?? record.createdAt,
+          request: ctx.request,
+        })
       },
     })
     if (!deleted) {

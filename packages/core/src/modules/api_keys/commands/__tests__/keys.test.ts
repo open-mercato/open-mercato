@@ -33,6 +33,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createApiKeyCommand, deleteApiKeyCommand } from '../keys'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -82,6 +83,24 @@ describe('api_keys.keys.delete', () => {
       'key-1',
       expect.objectContaining({ rbac: harness.rbacService, authorize: expect.any(Function) }),
     )
+  })
+
+  it('checks the submitted version against the locked key and ignores routine last-use writes', async () => {
+    const harness = makeContext()
+    const createdAt = new Date('2026-01-01T00:00:00Z')
+    const updatedAt = new Date('2026-01-02T00:00:00Z')
+    const record = { tenantId, organizationId: allowedOrganizationId, createdAt, lastUsedAt: updatedAt }
+    const request = new Request('http://localhost/api/api_keys/keys?id=key-1', {
+      method: 'DELETE', headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: createdAt.toISOString() },
+    })
+    mockDeleteApiKey.mockImplementation(async (_em, _id, options) => {
+      await options.authorize(record)
+      return true
+    })
+    const execute = () => deleteApiKeyCommand.execute({ id: 'key-1' }, { ...harness.ctx, request } as never)
+    await expect(execute()).resolves.toEqual({ id: 'key-1' })
+    Object.assign(record, { updatedAt })
+    await expect(execute()).rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
   })
 
   it('fails closed for a key outside the locked actor scope', async () => {

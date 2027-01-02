@@ -103,7 +103,7 @@ export interface ToolExecutionResult {
     | 'NOT_EXPOSED'
     | 'MUTATION_NOT_ALLOWED'
     | 'SUBJECT_MISMATCH'
-  pendingApproval?: { pendingActionId: string; expiresAt: string }
+  pendingApproval?: { pendingActionId: string; expiresAt: string; recovered?: boolean }
   /** Set with `errorCode: 'RATE_LIMITED'`: seconds until the caller's agent-tool bucket refills. */
   retryAfterSeconds?: number
 }

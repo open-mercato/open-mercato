@@ -5,7 +5,7 @@
 const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const runMock = jest.fn()
-const createRunnerMock = jest.fn(() => ({ run: runMock }))
+const createRunnerMock = jest.fn((..._args: unknown[]) => ({ run: runMock }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
@@ -24,9 +24,10 @@ import './scope-fixture'
 import peopleAiTools from '../../ai-tools/people-pack'
 import companiesAiTools from '../../ai-tools/companies-pack'
 import dealsAiTools from '../../ai-tools/deals-pack'
+import type { CustomersToolContext } from '../../ai-tools/types'
 import dealAnalyzerAiTools from '../../ai-tools/deal-analyzer-pack'
 import customersAiTools from '../../ai-tools'
-import { CustomerCompanyProfile, CustomerDeal, CustomerPersonProfile } from '../../data/entities'
+import { CustomerCompanyProfile, CustomerPersonProfile } from '../../data/entities'
 import { makeCtx } from './shared'
 
 const PERSON_ID = '11111111-1111-4111-8111-111111111111'
@@ -273,6 +274,19 @@ describe('customers.list_companies citations', () => {
 describe('customers.list_deals citations', () => {
   const tool = findTool('customers.list_deals')
 
+  it('cites only the returned window when it spans two pages', async () => {
+    const otherDealId = '66666666-6666-4666-8666-666666666666'
+    runMock
+      .mockResolvedValueOnce({ success: true, data: { items: [{ id: 'skipped' }, { id: DEAL_ID }], total: 4 } })
+      .mockResolvedValueOnce({ success: true, data: { items: [{ id: otherDealId }, { id: 'after' }], total: 4 } })
+    const ctx = makeCitingCtx()
+    await tool.handler({ limit: 2, offset: 1 }, ctx as unknown as CustomersToolContext)
+    expect(registered(ctx).map((candidate) => candidate.ref)).toEqual([
+      `customers:customer_deal:${DEAL_ID}`,
+      `customers:customer_deal:${otherDealId}`,
+    ])
+  })
+
   it('registers every returned deal with its title and deal href', async () => {
     runMock.mockResolvedValue({
       success: true,
@@ -375,28 +389,13 @@ describe('customers.analyze_deals citations', () => {
   const tool = findTool('customers.analyze_deals')
 
   it('registers the ranked deals it returns', async () => {
-    findWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
-      if (entity === CustomerDeal) {
-        return [
-          {
-            id: DEAL_ID,
-            title: 'Big deal',
-            status: 'open',
-            pipelineStage: null,
-            valueAmount: '100',
-            valueCurrency: 'USD',
-            tenantId: 'tenant-1',
-            organizationId: 'org-1',
-          },
-        ]
-      }
-      return []
+    runMock.mockResolvedValue({
+      success: true,
+      data: { items: [
+        { id: DEAL_ID, title: 'Big deal', status: 'open', tenant_id: 'tenant-1', organization_id: 'org-1', last_contacted_at: null },
+      ] },
     })
     const ctx = makeCitingCtx()
-    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
-      if (name === 'em') return { find: jest.fn().mockResolvedValue([]) }
-      throw new Error(`unexpected resolve: ${name}`)
-    })
     await tool.handler({}, ctx as any)
     expect(registered(ctx)).toEqual([
       {

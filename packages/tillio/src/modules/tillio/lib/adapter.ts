@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { PhoneCallProviderAdapter } from '@open-mercato/shared/modules/phone_calls/provider'
 import type {
   FetchPhoneCallsInput,
@@ -81,6 +82,7 @@ export function createTillioAdapter(deps: TillioClientDeps = {}): PhoneCallProvi
       const limit = input.limit && input.limit > 0 ? Math.trunc(input.limit) : TILLIO_DEFAULT_BATCH_LIMIT
 
       const calls: NormalizedPhoneCall[] = []
+      let invalidCallCount = 0
       let page = parseCursor(input.cursor)
       let nextCursor: string | null = null
       let anomaly: PhoneCallBatchAnomaly | null = null
@@ -96,7 +98,12 @@ export function createTillioAdapter(deps: TillioClientDeps = {}): PhoneCallProvi
         })
 
         for (const rawCall of response.calls) {
-          calls.push(normalizeTillioCall(rawCall, { operatorId: operator.id, plugin: operator.plugin, timeZone }))
+          try {
+            calls.push(normalizeTillioCall(rawCall, { operatorId: operator.id, plugin: operator.plugin, timeZone }))
+          } catch (error) {
+            reportTelemetryError(error, { module: 'tillio', code: 'tillio.call_normalization_failed' })
+            invalidCallCount += 1
+          }
         }
 
         // These stop a broken response from spinning the loop forever, and they are reported
@@ -121,13 +128,13 @@ export function createTillioAdapter(deps: TillioClientDeps = {}): PhoneCallProvi
         page += 1
         // The current page is always drained before stopping, so the cursor never
         // advances past calls we did not collect.
-        if (calls.length >= limit) {
+        if (calls.length + invalidCallCount >= limit) {
           nextCursor = String(page)
           break
         }
       }
 
-      return { calls, nextCursor, anomaly, anomalyCursor }
+      return { calls, nextCursor, anomaly, anomalyCursor, ...(invalidCallCount ? { invalidCallCount } : {}) }
     },
   }
 }

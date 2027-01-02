@@ -1,5 +1,6 @@
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { CHANNEL_EMAIL_READER } from '@open-mercato/core/helpers/email/deliveryReaders'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { asScopedService, defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import { getRequestScopeContainer, runInRequestScope } from '@open-mercato/shared/lib/di/request-scope'
@@ -20,6 +21,7 @@ import { resolveChannelTypeSafely } from './lib/resolve-channel-type'
 import { enqueueOutboundDelivery } from './lib/queue'
 import { resolveChannelThreadAccessSafely } from './lib/channel-thread-access'
 import { createChannelFolderCursorStore } from './lib/channel-folder-cursor-store'
+import { createChannelEmailReader } from './lib/channel-email-reader'
 import { buildChannelInboxPredicate } from './lib/channel-inbox-predicate'
 import {
   buildInboundMessagePredicate,
@@ -58,6 +60,9 @@ function registerServices(container: AppContainer) {
     MessageChannelLink: asValue(MessageChannelLink),
     ChannelThreadMapping: asValue(ChannelThreadMapping),
     MessageReaction: asValue(MessageReaction),
+    [CHANNEL_EMAIL_READER]: asScopedService((scope) =>
+      createChannelEmailReader(scope.resolve<EntityManager>('em')),
+    ),
 
     // Channel adapter registry — process-wide singleton backed by globalThis so
     // the auth-less webhook route resolves the same registry as DI consumers.

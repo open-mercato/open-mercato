@@ -703,20 +703,28 @@ const deleteEntityRoleCommand: CommandHandler<EntityRoleDeleteInput, { roleId: s
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const role = await findOneWithDecryption(
-      em,
-      CustomerEntityRole,
-      { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId, deletedAt: null },
-      undefined,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
-    if (!role) {
-      const { translate } = await resolveTranslations()
-      throw notFound(translate('customers.errors.role_not_found', 'Role not found'))
-    }
-
-    role.deletedAt = new Date()
-    await em.flush()
+    const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    let role!: CustomerEntityRole
+    await withAtomicFlush(em, [async () => {
+      const current = await findOneWithDecryption(
+        em, CustomerEntityRole, { ...scope, id: parsed.id, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope,
+      )
+      if (!current) {
+        const { translate } = await resolveTranslations()
+        throw notFound(translate('customers.errors.role_not_found', 'Role not found'))
+      }
+      // DELETE keeps its original parent guard. Compare only the explicit role
+      // version here, under the same row lock that protects reassignment.
+      if (parsed.expectedRoleUpdatedAt) {
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: 'customers.entityRole', resourceId: current.id, current: current.updatedAt,
+          expected: parsed.expectedRoleUpdatedAt, request: null,
+        })
+      }
+      role = current
+      role.deletedAt = new Date()
+    }], { transaction: true, label: 'customers.entityRoles.delete' })
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({

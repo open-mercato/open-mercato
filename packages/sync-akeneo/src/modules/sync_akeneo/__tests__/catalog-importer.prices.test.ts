@@ -4,10 +4,15 @@ import {
   CatalogProduct,
   CatalogProductPrice,
   CatalogProductVariant,
+  CatalogProductVariantRelation,
 } from '@open-mercato/core/modules/catalog/data/entities'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
+import { SyncExternalIdMapping } from '@open-mercato/core/modules/integrations/data/entities'
 import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import { createAkeneoImporter } from '../lib/catalog-importer'
+import { akeneoDataSyncAdapter } from '../lib/adapter'
+import { createAkeneoClient } from '../lib/client'
+import { buildProductResumeCursor } from '../lib/cursor'
 import {
   buildDefaultAkeneoMapping,
   type AkeneoDataMapping,
@@ -21,6 +26,11 @@ const mockContainerResolve = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
 
+jest.mock('../lib/client', () => ({
+  ...jest.requireActual('../lib/client'),
+  createAkeneoClient: jest.fn(),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: mockContainerResolve,
@@ -32,8 +42,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
-type ProductRow = { id: string; deletedAt: null }
-type VariantRow = { id: string; product: string; sku: string; isDefault: boolean; deletedAt: null }
+type ProductRow = { id: string; deletedAt: null; isActive: boolean }
+type VariantRow = { id: string; product: string; sku: string; isDefault: boolean; deletedAt: null; isActive: boolean }
 type OfferRow = { id: string; product: string; channelId: string; deletedAt: null }
 type PriceRow = {
   id: string
@@ -62,6 +72,7 @@ function createCatalogWorld() {
   const offers: OfferRow[] = []
   const prices: PriceRow[] = []
   const mappings: MappingRow[] = []
+  const relations: Array<{ parentVariant: string; childVariant: string; metadata: { source: string } }> = []
   const deletedPriceIds: string[] = []
   const deletedOfferIds: string[] = []
   const integrationLogWrites: Array<Record<string, unknown>> = []
@@ -77,11 +88,14 @@ function createCatalogWorld() {
       switch (commandId) {
         case 'catalog.products.create': {
           const id = nextId('product')
-          products.push({ id, deletedAt: null })
+          products.push({ id, deletedAt: null, isActive: input.isActive === true })
           return { result: { productId: id } }
         }
-        case 'catalog.products.update':
+        case 'catalog.products.update': {
+          const current = products.find((entry) => entry.id === input.id)
+          if (current && typeof input.isActive === 'boolean') current.isActive = input.isActive
           return { result: { productId: input.id } }
+        }
         case 'catalog.variants.create': {
           const id = nextId('variant')
           variants.push({
@@ -89,12 +103,16 @@ function createCatalogWorld() {
             product: String(input.productId),
             sku: String(input.sku),
             isDefault: input.isDefault === true,
+            isActive: input.isActive === true,
             deletedAt: null,
           })
           return { result: { variantId: id } }
         }
-        case 'catalog.variants.update':
+        case 'catalog.variants.update': {
+          const current = variants.find((entry) => entry.id === input.id)
+          if (current && typeof input.isActive === 'boolean') current.isActive = input.isActive
           return { result: { variantId: input.id } }
+        }
         case 'catalog.offers.create': {
           const id = nextId('offer')
           offers.push({ id, product: String(input.productId), channelId: String(input.channelId), deletedAt: null })
@@ -171,7 +189,16 @@ function createCatalogWorld() {
   }
 
   mockContainerResolve.mockImplementation((key: string) => {
-    if (key === 'em') return { getMetadata: () => ({ has: (entity: unknown) => salesModule.enabled || entity !== SalesChannel }) }
+    if (key === 'integrationStateService') return { isEnabled: async () => true }
+    if (key === 'em') return {
+      getMetadata: () => ({ has: (entity: unknown) => salesModule.enabled || entity !== SalesChannel }),
+      getReference: (_entity: unknown, id: string) => id,
+      create: (_entity: unknown, input: unknown) => input,
+      persist: (row: typeof relations[number]) => relations.push(row),
+      remove: (row: typeof relations[number]) => relations.splice(relations.indexOf(row), 1),
+      isInTransaction: () => true,
+      flush: async () => undefined,
+    }
     if (key === 'integrationLogService') {
       return { write: jest.fn(async (entry: Record<string, unknown>) => { integrationLogWrites.push(entry) }) }
     }
@@ -192,8 +219,10 @@ function createCatalogWorld() {
     }
     if (entity === CatalogProduct) return products.find((product) => product.id === where.id) ?? null
     if (entity === CatalogProductVariant) {
+      const idFilter = where.id as string | { $ne: string } | undefined
       return variants.find((variant) => (
-        (where.id === undefined || variant.id === where.id)
+        (idFilter === undefined || (typeof idFilter === 'string' ? variant.id === idFilter : variant.id !== idFilter.$ne))
+        && (where.isActive === undefined || variant.isActive === where.isActive)
         && (where.product === undefined || variant.product === where.product)
         && (where.sku === undefined || variant.sku === where.sku)
         && (where.isDefault === undefined || variant.isDefault === where.isDefault)
@@ -205,6 +234,10 @@ function createCatalogWorld() {
   mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
     if (entity === SalesChannel && !salesModule.enabled) throw new Error('Metadata for entity SalesChannel not found')
     if (entity === CatalogOffer) return offers.filter((offer) => offer.product === where.product)
+    if (entity === SyncExternalIdMapping) return mappings
+      .filter((row) => row.entityType === where.internalEntityType)
+      .map((row) => ({ internalEntityId: row.localId, externalId: row.externalId }))
+    if (entity === CatalogProductVariantRelation) return relations.filter((row) => row.parentVariant === where.parentVariant)
     if (entity === CatalogProductPrice) {
       return prices.filter((price) => (
         (where.offer === undefined || price.offer === where.offer)
@@ -272,6 +305,10 @@ function createCatalogWorld() {
   return {
     client,
     commandBus,
+    products,
+    variants,
+    variantIdBySku,
+    relations,
     offers,
     prices,
     mappings,
@@ -360,6 +397,66 @@ describe('akeneo catalog importer offer and price reconciliation', () => {
     mockContainerResolve.mockReset()
     mockFindOneWithDecryption.mockReset()
     mockFindWithDecryption.mockReset()
+  })
+
+  it.each([true, false])('keeps the parent active with enabled sibling first = %s, including incremental changes', async (enabledFirst) => {
+    const world = createCatalogWorld()
+    const mapping = buildMapping([])
+    const enabled = buildVariant('uuid-s', 'TEE-S', {})
+    const disabled = { ...buildVariant('uuid-m', 'TEE-M', {}), enabled: false }
+    const importer = await createAkeneoImporter(world.client as never, scope)
+    for (const product of enabledFirst ? [enabled, disabled] : [disabled, enabled]) {
+      await importer.upsertProduct(product, mapping)
+    }
+    expect(world.products).toEqual([expect.objectContaining({ isActive: true })])
+    const incremental = await createAkeneoImporter(world.client as never, scope)
+    await incremental.upsertProduct(disabled, mapping)
+    expect(world.products[0].isActive).toBe(true)
+    expect(world.variants.filter((variant) => variant.isActive).map((variant) => variant.sku)).toEqual(['TEE-S'])
+    await incremental.upsertProduct({ ...enabled, enabled: false }, mapping)
+    expect(world.products[0].isActive).toBe(false)
+  })
+
+  it('rechecks the parent when the only enabled sibling disappears from a full scan', async () => {
+    const world = createCatalogWorld()
+    const mapping = buildMapping([])
+    const importer = await createAkeneoImporter(world.client as never, scope)
+    await importer.upsertProduct(buildVariant('uuid-s', 'TEE-S', {}), mapping)
+    await importer.upsertProduct({ ...buildVariant('uuid-m', 'TEE-M', {}), enabled: false }, mapping)
+    expect(world.products[0].isActive).toBe(true)
+    if (!mapping.settings?.products) throw new Error('[internal] missing products')
+    await importer.reconcileProducts(new Set([MODEL_CODE]), new Set(['uuid-m']), mapping.settings.products.reconciliation)
+    expect(world.variants.every((variant) => !variant.isActive)).toBe(true)
+    expect(world.products[0].isActive).toBe(false)
+  })
+
+  it.each([true, false])('resolves cross-page links with the source first = %s', async (sourceFirst) => {
+    const world = createCatalogWorld()
+    const mapping = buildMapping([])
+    if (!mapping.settings?.products) throw new Error('[internal] missing products')
+    mapping.settings.products.syncAssociations = true
+    const source = { ...buildSimpleProduct('uuid-a', 'SKU-A', {}), associations: { GROUP: { products: ['SKU-B'] } } }
+    const target = buildSimpleProduct('uuid-b', 'SKU-B', {})
+    const listProducts = jest.fn()
+      .mockResolvedValueOnce({ items: [sourceFirst ? source : target], nextUrl: '/next' })
+      .mockResolvedValueOnce({ items: [sourceFirst ? target : source], nextUrl: null })
+    jest.mocked(createAkeneoClient).mockReturnValue({ ...world.client, listProducts } as never)
+    const cursor = buildProductResumeCursor({ updatedAfter: '2026-03-10 11:00:00' })
+    const cursors = []
+    for await (const batch of akeneoDataSyncAdapter.streamImport!({
+      entityType: 'products', batchSize: 1, cursor, credentials: {}, mapping, scope,
+    })) {
+      expect(batch.items.filter((item) => item.action === 'failed')).toEqual([])
+      cursors.push(batch.cursor)
+    }
+    if (sourceFirst) expect(cursors[0]).toBe(cursor)
+    expect(world.relations).toEqual([expect.objectContaining({
+      parentVariant: world.variantIdBySku('SKU-A'), childVariant: world.variantIdBySku('SKU-B'),
+    })])
+    const importer = await createAkeneoImporter(world.client as never, scope)
+    await importer.upsertProduct({ ...source, associations: { GROUP: { products: ['UNKNOWN'] } } }, mapping)
+    await importer.resolvePendingAssociations()
+    expect(world.relations).toHaveLength(1)
   })
 
   it('passes every decimal digit to catalog price create and update commands', async () => {
@@ -591,7 +688,7 @@ describe('akeneo catalog importer offer and price reconciliation', () => {
     expect(world.prices).toHaveLength(4)
   })
 
-  it('removes the leaving variant price under the offer switch alone and keeps it under the price switch alone', async () => {
+  it('preserves prices on shared offers when either cleanup switch is off', async () => {
     const bothChannels = { price: [{ scope: 'ecommerce', amount: '10.00' }, { scope: 'b2b', amount: '7.00' }] }
     const webOnly = { price: [{ scope: 'ecommerce', amount: '10.00' }] }
 
@@ -603,7 +700,7 @@ describe('akeneo catalog importer offer and price reconciliation', () => {
     await offersOnlyImporter.upsertProduct(buildVariant('uuid-s', 'TEE-S', webOnly), offersOnlyMapping)
 
     expect(offersOnly.deletedOfferIds).toEqual([])
-    expect(offersOnly.pricesOf('TEE-S')).toEqual(['regular:channel-web:USD:10'])
+    expect(offersOnly.pricesOf('TEE-S')).toEqual(['regular:channel-web:USD:10', 'sale:channel-b2b:USD:7'])
     expect(offersOnly.pricesOf('TEE-M')).toEqual(['regular:channel-web:USD:10', 'sale:channel-b2b:USD:7'])
 
     const pricesOnly = createCatalogWorld()
@@ -665,7 +762,28 @@ describe('akeneo catalog importer offer and price reconciliation', () => {
     expect(world.pricesOf('TEE-S')).toEqual(['manual:channel-b2b:USD:5', 'manual:channel-web:USD:4', 'regular:channel-web:USD:10'])
   })
 
-  it('does not let a product-level price keep an offer no variant is priced on', async () => {
+  it.each([
+    { deleteMissingPrices: true, deleteMissingOffers: true },
+    { deleteMissingPrices: true, deleteMissingOffers: false },
+    { deleteMissingPrices: false, deleteMissingOffers: true },
+    { deleteMissingPrices: false, deleteMissingOffers: false },
+  ])('protects the last variant’s manual tier and offer with %o', async (settings) => {
+    const world = createCatalogWorld()
+    const importer = await createAkeneoImporter(world.client as never, scope)
+    const mapping = buildMapping([WEB_REGULAR, B2B_SALE], settings)
+    await importer.upsertProduct(buildVariant('uuid-s', 'TEE-S', {
+      price: [{ scope: 'ecommerce', amount: '10.00' }, { scope: 'b2b', amount: '7.00' }],
+    }), mapping)
+    const manualId = world.seedManualPrice({ channelId: 'channel-b2b', sku: 'TEE-S', amount: 5, minQuantity: 10 })
+
+    await importer.upsertProduct(buildVariant('uuid-s', 'TEE-S', { price: [{ scope: 'ecommerce', amount: '10.00' }] }), mapping)
+
+    expect(world.deletedOfferIds).toEqual([])
+    expect(world.deletedPriceIds).toHaveLength(settings.deleteMissingPrices && settings.deleteMissingOffers ? 1 : 0)
+    expect(world.prices.find((row) => row.id === manualId)).toMatchObject({ minQuantity: 10, unitPriceNet: 5 })
+  })
+
+  it('preserves a product-level manual price and the offer it depends on', async () => {
     const world = createCatalogWorld()
     const importer = await createAkeneoImporter(world.client as never, scope)
     const mapping = buildMapping([WEB_REGULAR, B2B_SALE])
@@ -674,13 +792,15 @@ describe('akeneo catalog importer offer and price reconciliation', () => {
     }), mapping)
     await importer.upsertProduct(buildVariant('uuid-m', 'TEE-M', { price: [{ scope: 'ecommerce', amount: '12.00' }] }), mapping)
     expect(world.deletedOfferIds).toEqual([])
-    world.seedManualPrice({ channelId: 'channel-b2b', sku: null, amount: 6 })
+    const manualId = world.seedManualPrice({ channelId: 'channel-b2b', sku: null, amount: 6 })
 
     await importer.upsertProduct(buildVariant('uuid-s', 'TEE-S', { price: [{ scope: 'ecommerce', amount: '10.00' }] }), mapping)
 
-    expect(world.deletedOfferIds).toHaveLength(1)
-    expect(world.offers).toHaveLength(1)
-    expect(world.prices.every((price) => price.channelId === 'channel-web')).toBe(true)
+    expect(world.deletedOfferIds).toHaveLength(0)
+    expect(world.offers).toHaveLength(2)
+    expect(world.prices.filter((price) => price.channelId === 'channel-b2b')).toEqual([
+      expect.objectContaining({ id: manualId, unitPriceNet: 6 }),
+    ])
   })
 
   it('recreates a price whose mapping points at a deleted row and re-points the mapping', async () => {

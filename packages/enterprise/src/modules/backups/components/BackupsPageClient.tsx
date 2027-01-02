@@ -220,7 +220,7 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
 
   const activeRunId = activeRun?.id ?? status?.activeRunId ?? null
   const hasQueuedRuns = (status?.queuedRuns?.length ?? status?.queuedRunCount ?? 0) > 0
-  const hasRunningVerify = runs.some((run) => run.verifyStatus === 'running')
+  const hasRunningVerify = runs.some((run) => run.verifyStatus === 'running' && !run.verificationStale)
   const latestRunId = runs[0]?.id
   const latestRunUpdatedAt = runs[0]?.updatedAt
 

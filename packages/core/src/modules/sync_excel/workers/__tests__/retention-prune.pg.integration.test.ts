@@ -21,7 +21,10 @@ import {
 } from '../../../attachments/data/entities'
 import { DefaultAttachmentService } from '../../../attachments/lib/attachment-service'
 import type { StorageDriver, StorageDriverFactory } from '../../../attachments/lib/drivers'
+import { SyncExternalIdMapping } from '../../../integrations/data/entities'
+import { createExternalIdMappingService } from '../../../data_sync/lib/id-mapping'
 import { SyncCursor, SyncRun } from '../../../data_sync/data/entities'
+import { withRunInput } from '../../../data_sync/lib/run-input'
 import { createSyncRunService } from '../../../data_sync/lib/sync-run-service'
 import { SyncExcelUpload, type SyncExcelUploadStatus } from '../../data/entities'
 import {
@@ -30,7 +33,7 @@ import {
   SYNC_EXCEL_RETENTION_SCHEDULE_KEY,
   SYNC_EXCEL_UPLOADS_RETENTION_ENV_VAR,
 } from '../../lib/retention'
-import { SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION } from '../../lib/upload-storage'
+import { createCursor, SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION, uploadRowMappingType } from '../../lib/upload-storage'
 import { Migration20260329181120_sync_excel } from '../../migrations/Migration20260329181120_sync_excel'
 import {
   Migration20261214234500_sync_excel_retention_indexes,
@@ -316,6 +319,7 @@ describeWithPostgres('TC-SYNC-EXCEL-RET-001 against disposable real PostgreSQL',
         AttachmentDocumentExtraction,
         AttachmentDocumentSection,
         SyncRun,
+        SyncExternalIdMapping,
         SyncCursor,
         SyncExcelUpload,
       ],
@@ -373,14 +377,14 @@ describeWithPostgres('TC-SYNC-EXCEL-RET-001 against disposable real PostgreSQL',
     const oldAPreviewed = await seedUploadWithFile({ ...tenantA, status: 'previewed', createdAt: pastCutoff })
     const oldACompleted = await seedUploadWithFile({ ...tenantA, status: 'completed', createdAt: pastCutoff, syncRunId: runACompleted })
     const oldAFailed = await seedUploadWithFile({ ...tenantA, status: 'failed', createdAt: pastCutoff, syncRunId: runAFailed })
-    const oldACancelledLink = await seedUploadWithFile({ ...tenantA, status: 'failed', createdAt: pastCutoff, syncRunId: runACancelled })
+    const oldACancelledLink = await seedUploadWithFile({ ...tenantA, status: 'importing', createdAt: pastCutoff, syncRunId: runACancelled })
 
     // Tenant A: active & young controls -> PRESERVED
     const youngACompleted = await seedUploadWithFile({ ...tenantA, status: 'completed', createdAt: insideWindow })
     const activeAImporting = await seedUploadWithFile({ ...tenantA, status: 'importing', createdAt: pastCutoff })
     const runARunning = await seedSyncRun({ ...tenantA, status: 'running' })
     const runAPaused = await seedSyncRun({ ...tenantA, status: 'paused' })
-    const oldALinkedRunning = await seedUploadWithFile({ ...tenantA, status: 'failed', createdAt: pastCutoff, syncRunId: runARunning })
+    const oldALinkedRunning = await seedUploadWithFile({ ...tenantA, status: 'importing', createdAt: pastCutoff, syncRunId: runARunning })
     const oldALinkedPaused = await seedUploadWithFile({ ...tenantA, status: 'uploaded', createdAt: pastCutoff, syncRunId: runAPaused })
 
     // Tenant A: source-file / artifact boundaries
@@ -427,10 +431,30 @@ describeWithPostgres('TC-SYNC-EXCEL-RET-001 against disposable real PostgreSQL',
     const activeBImporting = await seedUploadWithFile({ ...tenantB, status: 'importing', createdAt: pastCutoff })
     const runBPending = await seedSyncRun({ ...tenantB, status: 'pending' })
     const oldBLinkedPending = await seedUploadWithFile({ ...tenantB, status: 'previewed', createdAt: pastCutoff, syncRunId: runBPending })
+    const runBCancelled = await seedSyncRun({ ...tenantB, status: 'cancelled' })
+    const oldBResuming = await seedUploadWithFile({ ...tenantB, status: 'importing', createdAt: pastCutoff, syncRunId: runBCancelled })
+    await fork().nativeUpdate(SyncRun, { ...tenantB, id: runBPending }, {
+      parameters: withRunInput(null, {
+        mapping: { entityType: 'customers.person', fields: [], matchStrategy: 'email' },
+        initialCursor: createCursor(oldBResuming.uploadId, 0),
+      }),
+    })
+
+    const mappings = createExternalIdMappingService(fork())
+    const prunedType = uploadRowMappingType(oldACompleted.uploadId)
+    const retainedType = uploadRowMappingType(oldBResuming.uploadId)
+    await mappings.storeExternalIdMapping('sync_excel', prunedType, randomUUID(), 'row-1', tenantA)
+    await mappings.storeExternalIdMapping('sync_excel', prunedType, randomUUID(), 'row-1', tenantB)
+    await mappings.storeExternalIdMapping('sync_excel', retainedType, randomUUID(), 'row-1', tenantB)
+    await mappings.storeExternalIdMapping('sync_excel', 'customers.person', randomUUID(), 'row-1', tenantA)
 
     // Run 1 via worker entrypoint
     await syncExcelRetentionHandle(makeJob({ module: SYNC_EXCEL_MODULE_ID }), makeContext())
 
+    expect(await mappings.lookupLocalId('sync_excel', prunedType, 'row-1', tenantA)).toBeNull()
+    expect(await mappings.lookupLocalId('sync_excel', prunedType, 'row-1', tenantB)).toBeTruthy()
+    expect(await mappings.lookupLocalId('sync_excel', retainedType, 'row-1', tenantB)).toBeTruthy()
+    expect(await mappings.lookupLocalId('sync_excel', 'customers.person', 'row-1', tenantA)).toBeTruthy()
     const remainingUploads = new Set(await readUploadIds())
     const remainingAttachments = new Set(await readAttachmentIds())
 
@@ -473,6 +497,7 @@ describeWithPostgres('TC-SYNC-EXCEL-RET-001 against disposable real PostgreSQL',
       youngBCompleted,
       activeBImporting,
       oldBLinkedPending,
+      oldBResuming,
     ]) {
       expect(remainingUploads.has(preserved.uploadId)).toBe(true)
       expect(remainingAttachments.has(preserved.attachmentId)).toBe(true)
@@ -492,6 +517,49 @@ describeWithPostgres('TC-SYNC-EXCEL-RET-001 against disposable real PostgreSQL',
     })
     expect(await readUploadIds()).toEqual([...remainingUploads].sort())
     expect(await readAttachmentIds()).toEqual([...remainingAttachments].sort())
+  })
+
+  it('waits for retry admission and preserves the expired upload while its new run is still pending', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const syncRunId = await seedSyncRun({ ...scope, status: 'cancelled' })
+    const createdAt = new Date(Date.now() - UPLOAD_WINDOW_MS - HOUR_MS)
+    const upload = await seedUploadWithFile({ ...scope, syncRunId, createdAt, status: 'importing' })
+    let finishAdmission!: () => void
+    let startedAdmission!: () => void
+    const admitted = new Promise<void>((resolve) => { startedAdmission = resolve })
+    const pause = new Promise<void>((resolve) => { finishAdmission = resolve })
+    const retry = createSyncRunService(fork()).createRun({
+      integrationId: 'sync_excel',
+      entityType: 'customers.person',
+      direction: 'import',
+      parameters: withRunInput(null, {
+        mapping: { entityType: 'customers.person', fields: [], matchStrategy: 'email' },
+        initialCursor: createCursor(upload.uploadId, 0),
+      }),
+    }, scope, async () => {
+      startedAdmission()
+      await pause
+      return null
+    })
+    await Promise.race([admitted, retry])
+    const pruning = handleSyncExcelRetentionPruneJob(makeJob({ module: SYNC_EXCEL_MODULE_ID }), makeContext())
+    let waiting = false
+    try {
+      const deadline = Date.now() + 3000
+      do {
+        const locks = await fork().execute("select 1 from pg_locks where locktype = 'advisory' and not granted")
+        waiting = locks.length > 0
+        if (!waiting) await new Promise((resolve) => setTimeout(resolve, 10))
+      } while (!waiting && Date.now() < deadline)
+    } finally {
+      finishAdmission()
+    }
+    const [run, result] = await Promise.all([retry, pruning])
+    expect(waiting).toBe(true)
+    expect(run.status).toBe('pending')
+    expect(result?.affected).toBe(0)
+    expect(await readUploadIds()).toEqual([upload.uploadId])
+    expect(await pathExists(upload.diskPath)).toBe(true)
   })
 
   it('respects OM_SYNC_EXCEL_SYNC_EXCEL_UPLOADS_RETENTION_DAYS=0 opt-off without deleting old rows or files', async () => {

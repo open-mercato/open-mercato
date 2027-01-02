@@ -55,6 +55,7 @@ function buildHarness() {
     getRun: jest.fn(async (runId: string) => ({
       id: runId,
       status: 'completed',
+      failedCount: 0,
       progressJobId: 'run-job-1',
       lastError: null as string | null,
     })),
@@ -137,6 +138,7 @@ describe('Akeneo first import sequence', () => {
     syncRunService.getRun.mockResolvedValueOnce({
       id: 'run-categories',
       status: 'failed',
+      failedCount: 0,
       progressJobId: 'run-job-1',
       lastError: refusal,
     })
@@ -151,6 +153,20 @@ describe('Akeneo first import sequence', () => {
       meta: expect.objectContaining({ currentStep: 'categories', currentRunStatus: 'failed' }),
     }), scope)
     expect(progressService.failJob).toHaveBeenCalledWith(progressJobId, { errorMessage: refusal }, scope)
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+  })
+
+  it('marks the first import incomplete when a completed run has failed items', async () => {
+    const { container, progressService, syncRunService } = buildHarness()
+    syncRunService.getRun.mockImplementation(async (runId) => ({
+      id: runId, status: 'completed', failedCount: runId === 'run-products' ? 1 : 0,
+      progressJobId: 'job-1', lastError: null,
+    }))
+    await runAkeneoFirstImportSequence({ container, progressJobId: 'sequence-job-1', scope })
+    expect(progressService.failJob).toHaveBeenCalledWith('sequence-job-1', {
+      errorMessage: 'sync_akeneo.firstImport.errors.failed',
+      resultSummary: { runId: 'run-products', entityType: 'products', failedCount: 1 },
+    }, scope)
     expect(progressService.completeJob).not.toHaveBeenCalled()
   })
 
