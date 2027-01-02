@@ -254,8 +254,9 @@ All three are **persistent** subscribers (retried on failure).
 |--------|-------|---------|
 | `cleanupExpiredSessions` | `customer-accounts-cleanup-sessions` | Deletes expired and soft-deleted sessions |
 | `cleanupExpiredTokens` | `customer-accounts-cleanup-tokens` | Deletes expired/used email verifications, password resets, and accepted/cancelled invitations |
+| `signupEmailDelivery` | `customer-accounts-signup-email-delivery` | Mints verification tokens and sends signup verification / existing-account emails off the HTTP request path (concurrency: 5) |
 
-Both run with `concurrency: 1`.
+The cleanup workers run with `concurrency: 1`; `signupEmailDelivery` runs with `concurrency: 5`.
 
 ## Notification Types
 

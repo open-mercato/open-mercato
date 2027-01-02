@@ -8,6 +8,8 @@ import {
   deleteCustomerUserFixture,
   uniqueSuffix,
 } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { CUSTOMER_SIGNUP_EMAIL_QUEUE } from '../lib/signupEmailQueue'
 
 export const integrationMeta = { dependsOnModules: ['customer_accounts', 'auth'] }
 
@@ -90,6 +92,8 @@ test.describe('TC-CACC-14634: portal sign-up hourly per-recipient email budget',
       cappedUserId = await findCustomerUserIdByEmail(request, adminToken, cappedEmail)
       expect(cappedUserId, 'first signup should create a pending customer user').toBeTruthy()
 
+      await drainIntegrationQueue(CUSTOMER_SIGNUP_EMAIL_QUEUE)
+
       await expect
         .poll(async () => (await readCapturedEmailsFor(cappedEmail)).length, {
           message: `expected ${initialCount} captured signup emails before cap`,
@@ -105,6 +109,7 @@ test.describe('TC-CACC-14634: portal sign-up hourly per-recipient email budget',
       const overBudgetExisting = await postSignup(cappedEmail, `QA Budget Over Existing ${stamp}`, budgetPoints + 1)
       expect(overBudgetExisting.status()).toBe(202)
       expect(await overBudgetExisting.json()).toEqual({ ok: true })
+      await drainIntegrationQueue(CUSTOMER_SIGNUP_EMAIL_QUEUE)
       await new Promise((resolve) => setTimeout(resolve, 1_000))
       expect(await readCapturedEmailsFor(cappedEmail)).toHaveLength(budgetPoints)
 
@@ -116,6 +121,7 @@ test.describe('TC-CACC-14634: portal sign-up hourly per-recipient email budget',
       const overBudgetNew = await postSignup(cappedEmail, `QA Budget Over New ${stamp}`, budgetPoints + 2)
       expect(overBudgetNew.status()).toBe(202)
       expect(await overBudgetNew.json()).toEqual({ ok: true })
+      await drainIntegrationQueue(CUSTOMER_SIGNUP_EMAIL_QUEUE)
       await new Promise((resolve) => setTimeout(resolve, 1_000))
       expect(await readCapturedEmailsFor(cappedEmail)).toHaveLength(budgetPoints)
       expect(await findCustomerUserIdByEmail(request, adminToken, cappedEmail)).toBeNull()
@@ -126,6 +132,7 @@ test.describe('TC-CACC-14634: portal sign-up hourly per-recipient email budget',
       expect(await isolatedRes.json()).toEqual({ ok: true })
       isolatedUserId = await findCustomerUserIdByEmail(request, adminToken, isolatedEmail)
       expect(isolatedUserId, 'separate recipient should still be allowed to sign up').toBeTruthy()
+      await drainIntegrationQueue(CUSTOMER_SIGNUP_EMAIL_QUEUE)
       await expect
         .poll(async () => (await readCapturedEmailsFor(isolatedEmail)).length, {
           message: 'separate recipient should receive its verification email',

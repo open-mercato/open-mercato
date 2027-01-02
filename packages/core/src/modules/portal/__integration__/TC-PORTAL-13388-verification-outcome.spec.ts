@@ -13,6 +13,7 @@ import {
 } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { CUSTOMER_SIGNUP_EMAIL_QUEUE } from '@open-mercato/core/modules/customer_accounts/lib/signupEmailQueue'
 
 /**
  * TC-PORTAL-13388: Portal email verification reflects the server's passwordSet outcome (#13388)
@@ -230,6 +231,7 @@ test.describe('TC-PORTAL-13388: portal email verification password outcome', () 
       )
 
       await drainIntegrationQueue('events')
+      await drainIntegrationQueue(CUSTOMER_SIGNUP_EMAIL_QUEUE)
       const verificationUrl = await waitForVerificationLink(email)
       await page.goto(verificationUrl.pathname + verificationUrl.search)
       await page.locator('#reset-password').fill(chosenPassword)

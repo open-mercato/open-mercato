@@ -6,6 +6,7 @@ import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/help
 import { deleteCustomerUserFixture, uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { dismissNotificationIfExists, listNotifications } from '@open-mercato/core/helpers/integration/notificationsFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { CUSTOMER_SIGNUP_EMAIL_QUEUE } from '../lib/signupEmailQueue'
 
 export const integrationMeta = { dependsOnModules: ['customer_accounts', 'notifications', 'auth'] }
 
@@ -99,6 +100,7 @@ test.describe('TC-CACC-12644: self-signup staff notification waits for email ver
       )
       const pendingUserId = customerUserId
 
+      await drainIntegrationQueue(CUSTOMER_SIGNUP_EMAIL_QUEUE)
       const token = await waitForVerificationToken(email)
       await settleEventQueue()
       await new Promise((resolve) => setTimeout(resolve, 2_000))

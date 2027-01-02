@@ -21,18 +21,39 @@ export type CustomerTokenPurpose = 'email_verification' | 'magic_link' | 'passwo
 export class CustomerTokenService {
   constructor(private em: EntityManager) {}
 
-  async createEmailVerification(userId: string, tenantId: string, createdAt = new Date(), em = this.em): Promise<string> {
+  async createEmailVerification(
+    userId: string,
+    tenantId: string,
+    createdAt = new Date(),
+    em = this.em,
+    options?: { replaceUnused?: boolean },
+  ): Promise<string> {
     const rawToken = generateSecureToken()
     const tokenHashed = hashToken(rawToken)
     const expiresAt = new Date(createdAt.getTime() + EMAIL_VERIFICATION_TTL_MS)
-    const record = em.create(CustomerUserEmailVerification, {
-      user: userId as any,
-      token: tokenHashed,
-      purpose: 'email_verification',
-      expiresAt,
-      createdAt,
-    } as any)
-    await em.persist(record).flush()
+    const insertAndOptionallyRetire = async (tx: EntityManager) => {
+      const record = tx.create(CustomerUserEmailVerification, {
+        user: userId as any,
+        token: tokenHashed,
+        purpose: 'email_verification',
+        expiresAt,
+        createdAt,
+      } as any)
+      await tx.persist(record).flush()
+      if (options?.replaceUnused) {
+        await tx.nativeDelete(CustomerUserEmailVerification, {
+          user: userId,
+          purpose: 'email_verification',
+          usedAt: null,
+          id: { $ne: record.id },
+        })
+      }
+    }
+    if (options?.replaceUnused) {
+      await em.transactional(insertAndOptionallyRetire)
+    } else {
+      await insertAndOptionallyRetire(em)
+    }
     return rawToken
   }
 
@@ -103,10 +124,11 @@ export class CustomerTokenService {
     if (record.expiresAt.getTime() < Date.now()) return null
 
     const user = record.user as CustomerUser
-    if (tenantId && user?.tenantId !== tenantId) return null
-    if (purpose === 'magic_link' && !(await isCustomerTenantActive(em, user?.tenantId))) return null
+    if (!user || (tenantId && user.tenantId !== tenantId)) return null
+    if (purpose === 'magic_link' && !(await isCustomerTenantActive(em, user.tenantId))) return null
 
     await beforeConsume?.(user.tenantId)
+    if (purpose === 'email_verification' && !await lockCustomerForPasswordChange(em, user)) return null
 
     const db = getKysely(em)
     const updateResult = await db

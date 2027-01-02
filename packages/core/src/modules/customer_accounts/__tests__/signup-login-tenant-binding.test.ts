@@ -40,13 +40,10 @@ describe('customer_accounts signup — organization lookup must bind tenantId', 
   })
 
   test('existing-account email resolves slug from existing.organizationId, not attacker-supplied organizationId', () => {
-    const existingLookupPattern = /findOrganizationInTenant\s*\(\s*em\s*,\s*existing\.organizationId\s*,\s*tenantId\s*\)/
-    expect(signupSource).toMatch(existingLookupPattern)
-
-    const existingBranchMatch = signupSource.match(/if\s*\(\s*existing\s*\)\s*\{([\s\S]*?)\n\s{2}\}/)
-    expect(existingBranchMatch).not.toBeNull()
-    const existingBranch = existingBranchMatch?.[1] ?? ''
-    expect(existingBranch).not.toMatch(/resolvePortalLoginUrl\s*\(\s*baseUrl\s*,\s*orgRow\.slug/)
+    const signupEmailsSource = readSource('lib/signupEmails.ts')
+    expect(signupSource).toMatch(/organizationId:\s*existingUser\.organizationId/)
+    expect(signupSource).not.toMatch(/resolvePortalLoginUrl\s*\(\s*baseUrl\s*,\s*orgRow\.slug/)
+    expect(signupEmailsSource).toMatch(/findOrganizationInTenant\s*\(\s*input\.em\s*,\s*input\.organizationId\s*,\s*input\.tenantId\s*\)/)
   })
 
   test('new and existing account branches pay the same configured timing floor', () => {

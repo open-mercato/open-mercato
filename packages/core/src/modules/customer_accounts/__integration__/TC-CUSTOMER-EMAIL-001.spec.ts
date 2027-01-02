@@ -2,6 +2,8 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deleteCustomerUserFixture } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { CUSTOMER_SIGNUP_EMAIL_QUEUE } from '../lib/signupEmailQueue'
 import {
   clearCapturedSystemEmails,
   isChannelSeedingAvailable,
@@ -55,6 +57,7 @@ test.describe('TC-CUSTOMER-EMAIL-001: Customer signup email uses system channel'
         headers: { 'Content-Type': 'application/json' },
       })
       expect(freshSignup.status()).toBe(202)
+      await drainIntegrationQueue(CUSTOMER_SIGNUP_EMAIL_QUEUE)
       const verificationEmail = await waitForCapturedSystemEmail(
         request,
         adminToken,
@@ -86,6 +89,7 @@ test.describe('TC-CUSTOMER-EMAIL-001: Customer signup email uses system channel'
         headers: { 'Content-Type': 'application/json' },
       })
       expect(duplicateSignup.status()).toBe(202)
+      await drainIntegrationQueue(CUSTOMER_SIGNUP_EMAIL_QUEUE)
       const existingNotice = await waitForCapturedSystemEmail(
         request,
         adminToken,
