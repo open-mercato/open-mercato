@@ -100,6 +100,11 @@ test('recursive shared emission produces a complete hash-owned standalone harnes
     'scripts/evaluate-agent-harness.mjs',
     'scripts/framework-context.mjs',
     'scripts/check-lessons.mjs',
+    'scripts/check-pr-skill-trust.mjs',
+    '.ai/skills/om-auto-qa-pr/SKILL.md',
+    '.ai/skills/om-auto-continue-pr-loop/SKILL.md',
+    '.ai/skills/om-code-review/SKILL.md',
+    '.ai/skills/om-integration-tests/SKILL.md',
     'scripts/install-skills.sh',
     'scripts/install-skills.mjs',
     'scripts/prepare-agent-harness-fixture.mjs',
@@ -141,6 +146,13 @@ test('recursive shared emission produces a complete hash-owned standalone harnes
     false,
   )
   assert.equal(manifest.files.find((entry) => entry.path === 'scripts/check-lessons.mjs')?.userEditable, false)
+  assert.equal(manifest.files.find((entry) => entry.path === 'scripts/check-pr-skill-trust.mjs')?.userEditable, false)
+  for (const overrideSkill of ['om-auto-qa-pr', 'om-auto-continue-pr-loop', 'om-code-review', 'om-integration-tests']) {
+    assert.equal(
+      manifest.files.find((entry) => entry.path === `.ai/skills/${overrideSkill}/SKILL.md`)?.source,
+      'external-override',
+    )
+  }
   const lessonCheck = spawnSync(
     process.execPath,
     [join(targetDir, 'scripts', 'check-lessons.mjs'), '--root', targetDir],

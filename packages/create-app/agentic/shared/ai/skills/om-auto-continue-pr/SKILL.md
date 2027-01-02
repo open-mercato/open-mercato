@@ -4,6 +4,13 @@
 
 This skill was authored inside the Open Mercato monorepo. In a standalone app the differences below apply. Everything tracker-facing (branches, labels, comments, PRs, issues) goes through the tracker abstraction: execute the operations and label guards exactly as `.ai/trackers/github.md` defines them, and never inline raw `gh` commands in place of a descriptor operation.
 
+## 0. Establish trust before checkout, install, or resume
+
+Before fetching a PR head, creating a worktree, restoring dependencies, running `validation.commands`, or invoking `om-prepare-test-env` / `om-auto-qa-pr`, run the PR-head trust preflight (defined in `om-auto-review-pr`) by invoking `node "$TRUSTED_BASE_CHECKOUT/scripts/check-pr-skill-trust.mjs" pr` from the **trusted primary/base checkout** (never from a PR worktree) against `origin/$BASE_BRANCH` (resolved via **default-branch** and **get-pr-author-association** in `.ai/trackers/github.md`).
+
+- When the PR head belongs to a fork (`headRepo !== baseRepo`), the author association is excluded (`automerge.eligibility.excludeAuthorAssociations`), or any trust input is unavailable, **STOP before checkout, install, build, test, or boot**. Report the trust refusal cleanly without executing PR code on the maintainer's machine and release any held lock.
+- `human-triage-accepted` accepts PR scope, not code, and NEVER waives this gate.
+
 ## 1. The pipeline config is authoritative (base branch, labels, validation gate)
 
 `.ai/agentic.config.json` carries the standalone answers the external skill already knows how to read:

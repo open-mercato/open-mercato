@@ -17,9 +17,13 @@ const scaffolderSource = fs.readFileSync(
 const skillsShippingOverrideFolder = [
   'om-auto-create-pr',
   'om-auto-continue-pr',
+  'om-auto-continue-pr-loop',
   'om-auto-implement-spec',
   'om-auto-review-pr',
+  'om-auto-qa-pr',
   'om-auto-fix-issue',
+  'om-code-review',
+  'om-integration-tests',
 ]
 
 // Knowledge-only override folders: they configure an external skill with repo
@@ -154,9 +158,7 @@ test('the deleted duplicate full-copy skill folders are gone', () => {
   const shouldNotExist = [
     'om-auto-fix-github',
     'om-apply-upgrade-notes',
-    'om-code-review',
     'om-fix',
-    'om-integration-tests',
     'om-open-pr',
     'om-prepare-issue',
     'om-root-cause',
