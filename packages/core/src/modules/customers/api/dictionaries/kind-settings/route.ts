@@ -5,6 +5,7 @@ import { CustomerDictionaryKindSetting } from '../../../data/entities'
 import { assertCustomerDictionaryReadAccess, resolveDictionaryRouteContext } from '../context'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -68,7 +69,9 @@ export async function GET(req: Request) {
       CustomerDictionaryKindSetting,
       {
         tenantId: context.tenantId,
-        ...(context.organizationId ? { organizationId: context.organizationId } : {}),
+        ...(context.organizationId
+          ? { organizationId: context.organizationId }
+          : resolveOrganizationScopeFilter(context.ctx.organizationScope, context.auth).where),
       },
       { orderBy: { sortOrder: 'asc', kind: 'asc' } },
       { tenantId: context.tenantId, organizationId: context.organizationId ?? null },

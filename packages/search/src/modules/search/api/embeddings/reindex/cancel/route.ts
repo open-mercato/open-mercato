@@ -68,7 +68,7 @@ export async function POST(req: Request) {
         }
       }
       await cancelReindexProgress({
-        em: transaction, progressService, type: 'vector', tenantId, organizationId, userId: auth.sub ?? null,
+        em: transaction, progressService, type: 'vector', tenantId, organizationId, userId: auth.isApiKey ? auth.userId ?? null : auth.sub,
         progressJobId: progress?.id ?? null,
       })
       if (generation) await clearReindexLock(db, tenantId, 'vector', organizationId, generation)

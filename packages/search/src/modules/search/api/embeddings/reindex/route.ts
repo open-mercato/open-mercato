@@ -64,7 +64,7 @@ export async function POST(req: Request) {
     if (scope instanceof Response) return scope
     return await runVectorReindex(container, em, {
       tenantId: auth.tenantId, organizationId: scope.organizationId, organizationIds: scope.organizationIds,
-      userId: auth.sub, entityId, purgeFirst, t,
+      userId: auth.isApiKey ? auth.userId ?? null : auth.sub, entityId, purgeFirst, t,
     })
   } finally {
     await container.dispose?.()
@@ -78,7 +78,7 @@ async function runVectorReindex(
     tenantId: string
     organizationId: string | null
     organizationIds: string[] | null
-    userId: string
+    userId: string | null
     entityId?: string
     purgeFirst: boolean
     t: Awaited<ReturnType<typeof resolveTranslations>>['t']

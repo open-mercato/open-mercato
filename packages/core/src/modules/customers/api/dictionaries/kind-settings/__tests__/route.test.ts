@@ -227,4 +227,54 @@ describe('customer dictionary kind settings route', () => {
     })
     expect(em.find).not.toHaveBeenCalled()
   })
+
+  describe('GET organization scope for callers without an organization (#13950)', () => {
+    const otherOrganizationId = '55555555-5555-4555-8555-555555555555'
+
+    function mockOrgLessContext(organizationScope: Record<string, unknown>) {
+      const auth = { tenantId, sub: 'api_key:key-1', orgId: null, isApiKey: true }
+      ;(resolveDictionaryRouteContext as jest.Mock).mockResolvedValueOnce({
+        auth,
+        container: { resolve: containerResolve },
+        ctx: { container: { resolve: containerResolve }, auth, organizationScope, selectedOrganizationId: null },
+        translate: (_key: string, fallback?: string) => fallback ?? 'error',
+        em,
+        organizationId: null,
+        tenantId,
+        readableOrganizationIds: [],
+        cache: undefined,
+      })
+    }
+
+    it('limits an org-less API key to the organizations its role allows', async () => {
+      mockOrgLessContext({ selectedId: null, filterIds: [otherOrganizationId], allowedIds: [otherOrganizationId], tenantId })
+      em.find.mockResolvedValueOnce([])
+
+      const response = await GET(new Request('http://localhost/api/customers/dictionaries/kind-settings'))
+
+      expect(response.status).toBe(200)
+      expect(em.find).toHaveBeenCalledWith(
+        expect.anything(),
+        { tenantId, organizationId: { $in: [otherOrganizationId] } },
+        expect.anything(),
+      )
+    })
+
+    it('keeps tenant-wide settings for an org-less API key whose role covers all organizations', async () => {
+      mockOrgLessContext({ selectedId: null, filterIds: null, allowedIds: null, tenantId })
+      em.find.mockResolvedValueOnce([])
+
+      await GET(new Request('http://localhost/api/customers/dictionaries/kind-settings'))
+
+      expect(em.find).toHaveBeenCalledWith(expect.anything(), { tenantId }, expect.anything())
+    })
+
+    it('keeps a caller with an organization on that organization', async () => {
+      em.find.mockResolvedValueOnce([])
+
+      await GET(new Request('http://localhost/api/customers/dictionaries/kind-settings'))
+
+      expect(em.find).toHaveBeenCalledWith(expect.anything(), { tenantId, organizationId }, expect.anything())
+    })
+  })
 })
