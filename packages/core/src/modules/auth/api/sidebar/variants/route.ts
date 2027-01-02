@@ -1,10 +1,12 @@
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { SIDEBAR_PREFERENCES_VERSION } from '@open-mercato/shared/modules/navigation/sidebarPreferences'
 import {
   createSidebarVariant,
@@ -37,6 +39,33 @@ const variantCreateResponseSchema = z.object({
 
 const errorSchema = z.object({ error: z.string() })
 
+async function resolveSidebarOrganizationId(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
+  req: Request,
+): Promise<{ ok: true; organizationId: string | null } | { ok: false; response: NextResponse }> {
+  try {
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+    return { ok: true, organizationId }
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return {
+        ok: false,
+        response: NextResponse.json(err.body, {
+          status: err.status,
+          ...(err.headers ? { headers: err.headers } : {}),
+        }),
+      }
+    }
+    throw err
+  }
+}
+
 function serializeVariant(record: SidebarVariantRecord) {
   return {
     id: record.id,
@@ -61,14 +90,18 @@ export async function GET(req: Request) {
   const effectiveUserId = auth.isApiKey ? auth.userId : auth.sub
   if (!effectiveUserId) return NextResponse.json({ error: 'No user context' }, { status: 403 })
 
+  const container = await createRequestContainer()
+  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
+  if (!orgScope.ok) return orgScope.response
+  const organizationId = orgScope.organizationId
+
   const { locale } = await resolveTranslations()
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
+  const em = container.resolve('em') as EntityManager
 
   const variants = await listSidebarVariants(em, {
     userId: effectiveUserId,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
     locale,
   })
 
@@ -87,6 +120,11 @@ export async function POST(req: Request) {
   const effectiveUserId = auth.isApiKey ? auth.userId : auth.sub
   if (!effectiveUserId) return NextResponse.json({ error: 'No user context' }, { status: 403 })
 
+  const container = await createRequestContainer()
+  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
+  if (!orgScope.ok) return orgScope.response
+  const organizationId = orgScope.organizationId
+
   let parsedBody: unknown
   try {
     parsedBody = await req.json()
@@ -101,13 +139,12 @@ export async function POST(req: Request) {
 
   try {
     const { locale } = await resolveTranslations()
-    const { resolve } = await createRequestContainer()
-    const em = resolve('em') as EntityManager
+    const em = container.resolve('em') as EntityManager
 
     const variant = await createSidebarVariant(em, {
       userId: effectiveUserId,
       tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
+      organizationId,
       locale,
     }, {
       name: parsed.data.name ?? null,
@@ -121,7 +158,7 @@ export async function POST(req: Request) {
     })
   } catch (err) {
     // MikroORM throws UniqueConstraintViolationException for unique conflicts.
-    // The constraint name embeds the columns: (user_id, tenant_id, locale, name).
+    // `sidebar_variants_active_name_unique_idx` enforces (user_id, tenant_id, name) on live rows.
     if (err instanceof Error && err.constructor?.name === 'UniqueConstraintViolationException') {
       return NextResponse.json(
         { error: 'A variant with this name already exists. Choose a different name.', code: 'duplicate_name' },
@@ -143,10 +180,12 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List sidebar variants',
-      description: 'Returns the named sidebar variants saved by the current user for the current tenant + locale.',
+      description: 'Returns the named sidebar variants saved by the current user for the authorized tenant and organization.',
       responses: [
         { status: 200, description: 'Variant list', schema: variantListResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     POST: {
@@ -157,6 +196,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Variant created', schema: variantCreateResponseSchema },
         { status: 400, description: 'Invalid payload', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },

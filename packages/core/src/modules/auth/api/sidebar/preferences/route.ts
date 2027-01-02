@@ -22,6 +22,7 @@ import { SIDEBAR_PREFERENCES_VERSION } from '@open-mercato/shared/modules/naviga
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { Role, RoleSidebarPreference } from '../../../data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { z } from 'zod'
@@ -85,6 +86,33 @@ const sidebarErrorSchema = z.object({
 })
 
 const FEATURE_MANAGE = 'auth.sidebar.manage'
+
+async function resolveSidebarOrganizationId(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
+  req: Request,
+): Promise<{ ok: true; organizationId: string | null } | { ok: false; response: NextResponse }> {
+  try {
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+    return { ok: true, organizationId }
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return {
+        ok: false,
+        response: NextResponse.json(err.body, {
+          status: err.status,
+          ...(err.headers ? { headers: err.headers } : {}),
+        }),
+      }
+    }
+    throw err
+  }
+}
 
 type EmptySettings = {
   version: number
@@ -166,15 +194,19 @@ export async function GET(req: Request) {
   const url = new URL(req.url)
   const roleIdParam = url.searchParams.get('roleId')
 
+  const container = await createRequestContainer()
+  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
+  if (!orgScope.ok) return orgScope.response
+  const organizationId = orgScope.organizationId
+
   const { locale } = await resolveTranslations()
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
-  const rbac = resolve('rbacService') as any
+  const em = container.resolve('em') as EntityManager
+  const rbac = container.resolve('rbacService') as any
 
   const canApplyToRoles = await rbac.userHasAllFeatures?.(
     auth.sub,
     [FEATURE_MANAGE],
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId ?? null, organizationId },
   ) ?? false
 
   // Role-scoped read: requires `auth.sidebar.manage`.
@@ -223,7 +255,7 @@ export async function GET(req: Request) {
     ? await findSidebarPreference(em, {
         userId: effectiveUserId,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         locale,
       })
     : null
@@ -236,7 +268,7 @@ export async function GET(req: Request) {
     ? await loadSidebarPreferenceUpdatedAt(em, {
         userId: effectiveUserId,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         locale,
       })
     : null
@@ -269,6 +301,11 @@ export async function PUT(req: Request) {
   if (!effectiveUserId) {
     return NextResponse.json({ error: 'Cannot save preferences: no user associated with this API key' }, { status: 403 })
   }
+
+  const container = await createRequestContainer()
+  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
+  if (!orgScope.ok) return orgScope.response
+  const organizationId = orgScope.organizationId
 
   let parsedBody: unknown
   try {
@@ -342,7 +379,6 @@ export async function PUT(req: Request) {
   }
 
   const { locale } = await resolveTranslations()
-  const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const rbac = container.resolve('rbacService') as any
   const cache = container.resolve('cache') as SidebarCache | undefined
@@ -350,7 +386,7 @@ export async function PUT(req: Request) {
   const canApplyToRoles = await rbac.userHasAllFeatures?.(
     auth.sub,
     [FEATURE_MANAGE],
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId ?? null, organizationId },
   ) ?? false
 
   const scope = parsed.data.scope ?? { type: 'user' as const }
@@ -426,7 +462,7 @@ export async function PUT(req: Request) {
   const existingUserPref = await loadSidebarPreferenceUpdatedAt(em, {
     userId: effectiveUserId,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
     locale,
   })
   if (existingUserPref) {
@@ -446,7 +482,7 @@ export async function PUT(req: Request) {
   const settings = await saveSidebarPreference(em, {
     userId: effectiveUserId,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
     locale,
   }, payload)
 
@@ -504,9 +540,18 @@ export async function PUT(req: Request) {
     const role = roleMap.get(roleId)
     return role ? [`nav:sidebar:role:${role.name}`] : []
   })
-  await invalidateSidebarCache(cache, auth.tenantId ?? null, [
+  const userCacheTags = [
     `nav:sidebar:user:${auth.sub}`,
-    `nav:sidebar:scope:${auth.sub}:${auth.tenantId ?? 'null'}:${auth.orgId ?? 'null'}:${locale}`,
+    `nav:sidebar:scope:${auth.sub}:${auth.tenantId ?? 'null'}:${organizationId ?? 'null'}:${locale}`,
+  ]
+  if (effectiveUserId && effectiveUserId !== auth.sub) {
+    userCacheTags.push(
+      `nav:sidebar:user:${effectiveUserId}`,
+      `nav:sidebar:scope:${effectiveUserId}:${auth.tenantId ?? 'null'}:${organizationId ?? 'null'}:${locale}`,
+    )
+  }
+  await invalidateSidebarCache(cache, auth.tenantId ?? null, [
+    ...userCacheTags,
     ...roleTags,
   ])
 
@@ -527,7 +572,7 @@ export async function PUT(req: Request) {
   const savedUserVersion = await loadSidebarPreferenceUpdatedAt(em, {
     userId: effectiveUserId,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
     locale,
   })
 
@@ -554,6 +599,10 @@ export async function DELETE(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
+  if (!orgScope.ok) return orgScope.response
+  const organizationId = orgScope.organizationId
+
   const em = container.resolve('em') as EntityManager
   const rbac = container.resolve('rbacService') as any
   const cache = container.resolve('cache') as SidebarCache | undefined
@@ -561,7 +610,7 @@ export async function DELETE(req: Request) {
   const canApplyToRoles = await rbac.userHasAllFeatures?.(
     auth.sub,
     [FEATURE_MANAGE],
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId ?? null, organizationId },
   ) ?? false
   if (!canApplyToRoles) {
     return NextResponse.json({ error: 'Forbidden', requiredFeatures: [FEATURE_MANAGE] }, { status: 403 })
@@ -593,8 +642,9 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Current sidebar configuration', schema: sidebarPreferencesResponseSchema },
         { status: 401, description: 'Unauthorized', schema: sidebarErrorSchema },
-        { status: 403, description: 'Missing features for role-scope read', schema: sidebarErrorSchema },
+        { status: 403, description: 'Forbidden (empty organization scope or missing features for role-scope read)', schema: sidebarErrorSchema },
         { status: 404, description: 'Role not found in current tenant scope', schema: sidebarErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: sidebarErrorSchema },
       ],
     },
     PUT: {
@@ -608,8 +658,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Preferences saved', schema: sidebarPreferencesUpdateResponseSchema },
         { status: 400, description: 'Invalid payload', schema: sidebarErrorSchema },
         { status: 401, description: 'Unauthorized', schema: sidebarErrorSchema },
-        { status: 403, description: 'Missing features for role-wide updates', schema: sidebarErrorSchema },
+        { status: 403, description: 'Forbidden (empty organization scope or missing features for role-wide updates)', schema: sidebarErrorSchema },
         { status: 404, description: 'Role not found in current tenant scope', schema: sidebarErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: sidebarErrorSchema },
       ],
     },
     DELETE: {
@@ -619,8 +670,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Variant deleted (or never existed)', schema: sidebarPreferencesDeleteResponseSchema },
         { status: 400, description: 'Missing roleId query parameter', schema: sidebarErrorSchema },
         { status: 401, description: 'Unauthorized', schema: sidebarErrorSchema },
-        { status: 403, description: 'Missing features', schema: sidebarErrorSchema },
+        { status: 403, description: 'Forbidden (empty organization scope or missing features)', schema: sidebarErrorSchema },
         { status: 404, description: 'Role not found in current tenant scope', schema: sidebarErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: sidebarErrorSchema },
       ],
     },
   },

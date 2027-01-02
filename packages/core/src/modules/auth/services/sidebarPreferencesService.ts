@@ -316,12 +316,12 @@ export async function listSidebarVariants(
   em: EntityManager,
   scope: VariantScope,
 ): Promise<SidebarVariantRecord[]> {
-  // Cross-locale: variants are scoped per (user, tenant) only.
+  // Cross-locale: variants are scoped per (user, tenant, organization).
   const { userId, tenantId, organizationId } = normalizeVariantScope(scope)
   const variants = await findWithDecryption(
     em,
     SidebarVariant,
-    { user: userId, tenantId, deletedAt: null },
+    { user: userId, tenantId, organizationId, deletedAt: null },
     { orderBy: { createdAt: 'asc' } },
     { tenantId, organizationId },
   )
@@ -337,7 +337,7 @@ export async function loadSidebarVariant(
   const variant = await findOneWithDecryption(
     em,
     SidebarVariant,
-    { id: variantId, user: userId, tenantId, deletedAt: null },
+    { id: variantId, user: userId, tenantId, organizationId, deletedAt: null },
     undefined,
     { tenantId, organizationId },
   )
@@ -349,7 +349,17 @@ export async function nextVariantAutoName(
   scope: VariantScope,
   prefix = 'My preferences',
 ): Promise<string> {
-  const variants = await listSidebarVariants(em, scope)
+  // `sidebar_variants_active_name_unique_idx` enforces uniqueness across (user_id, tenant_id, name)
+  // for live rows, so check all live variants for this user + tenant to avoid 409 collisions when
+  // auto-naming in another organization.
+  const { userId, tenantId } = normalizeVariantScope(scope)
+  const variants = await findWithDecryption(
+    em,
+    SidebarVariant,
+    { user: userId, tenantId, deletedAt: null },
+    { orderBy: { createdAt: 'asc' } },
+    { tenantId, organizationId: null },
+  )
   // Match names like "My preferences", "My preferences 2", "My preferences 17"
   const usedNumbers = new Set<number>()
   for (const variant of variants) {
@@ -421,7 +431,7 @@ export async function updateSidebarVariant(
   const variant = await findOneWithDecryption(
     em,
     SidebarVariant,
-    { id: variantId, user: userId, tenantId, deletedAt: null },
+    { id: variantId, user: userId, tenantId, organizationId, deletedAt: null },
     undefined,
     { tenantId, organizationId },
   )
@@ -460,7 +470,7 @@ export async function deleteSidebarVariant(
   const variant = await findOneWithDecryption(
     em,
     SidebarVariant,
-    { id: variantId, user: userId, tenantId, deletedAt: null },
+    { id: variantId, user: userId, tenantId, organizationId, deletedAt: null },
     undefined,
     { tenantId, organizationId },
   )
@@ -476,10 +486,10 @@ async function deactivateAllVariants(
   scope: VariantScope,
   exceptId?: string,
 ): Promise<void> {
-  const { userId, tenantId } = normalizeVariantScope(scope)
+  const { userId, tenantId, organizationId } = normalizeVariantScope(scope)
   const where: FilterQuery<SidebarVariant> = exceptId
-    ? { user: userId, tenantId, isActive: true, deletedAt: null, id: { $ne: exceptId } }
-    : { user: userId, tenantId, isActive: true, deletedAt: null }
+    ? { user: userId, tenantId, organizationId, isActive: true, deletedAt: null, id: { $ne: exceptId } }
+    : { user: userId, tenantId, organizationId, isActive: true, deletedAt: null }
   await em.nativeUpdate(SidebarVariant, where, { isActive: false })
 }
 
