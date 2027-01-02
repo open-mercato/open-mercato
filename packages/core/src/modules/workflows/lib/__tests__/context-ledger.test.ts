@@ -794,7 +794,7 @@ describe('computeContextLedger', () => {
         transitions: [transition('start', 'agent'), transition('agent', 'end')],
       }
       const ledger = computeContextLedger(definition)
-      for (const path of ['agentId', 'agentProposalId', 'agent_agent', 'disposition', 'proposalId', 'proposalPayload']) {
+      for (const path of ['agentId', 'agentProposalId', 'agent_agent', 'disposition', 'proposalId', 'selectedOptionId', 'proposalPayload']) {
         expect(entryAt(ledger, 'end', path)).toMatchObject({ presence: 'maybe', source: { kind: 'invokeAgent' } })
       }
     })

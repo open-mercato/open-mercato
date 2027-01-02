@@ -3,6 +3,7 @@ import { z, type ZodTypeAny } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentProposal, AgentRun } from '../../data/entities'
+import { selectProposalPayloadOption } from '../../data/proposalEnvelope'
 import { listStaticAgents, resolveAgentRegistry } from '../sdk/agentRegistry'
 import { ExternalRuntimeNotDeferrableError } from './errors'
 import { createAgentExternalRunService, EXTERNAL_START_GRACE_MS } from './agentExternalRunService'
@@ -79,7 +80,7 @@ export type InvokeAgentForWorkflowArgs = {
 
 export type InvokeAgentForWorkflowOutcome =
   | { kind: 'research'; data: unknown }
-  | { kind: 'auto_approved'; proposalId: string; payload: unknown }
+  | { kind: 'auto_approved'; proposalId: string; payload: unknown; selectedOptionId?: string }
   | { kind: 'user_task'; proposalId: string }
   /**
    * The agent returned an EMPTY option set — it looked and had nothing to propose.
@@ -265,12 +266,18 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
     // `none_proposed` is stamped at creation for an empty option set, so the
     // lookup must accept it too: the run that proposed nothing is not a run whose
     // proposal went missing.
-    const proposal = await em.findOne(AgentProposal, {
-      runId: topLevelRunId,
-      disposition: { $in: ['pending', 'none_proposed'] },
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-    })
+    const proposal = await findOneWithDecryption(
+      em,
+      AgentProposal,
+      {
+        runId: topLevelRunId,
+        disposition: { $in: ['pending', 'none_proposed'] },
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+      },
+      undefined,
+      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    )
     if (!proposal) {
       throw new Error('[internal] agent proposal not found after run')
     }
@@ -285,7 +292,12 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
     })
 
     if (outcome.kind === 'auto_approved') {
-      return { kind: 'auto_approved', proposalId: outcome.proposalId, payload: proposal.payload }
+      return {
+        kind: 'auto_approved',
+        proposalId: outcome.proposalId,
+        selectedOptionId: outcome.selectedOptionId,
+        payload: selectProposalPayloadOption(proposal.payload, outcome.selectedOptionId, proposal.agentId),
+      }
     }
     if (outcome.kind === 'none_proposed') {
       return { kind: 'none_proposed', proposalId: outcome.proposalId, payload: proposal.payload }

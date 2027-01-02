@@ -341,6 +341,7 @@ describe('resolveServerOutputContract for INVOKE_AGENT', () => {
           { path: 'disposition', type: 'text' },
           { path: 'agentId', type: 'text' },
           { path: 'proposalId', type: 'text' },
+          { path: 'selectedOptionId', type: 'text' },
           { path: 'proposalPayload.score', type: 'number' },
           { path: 'proposalPayload.rationale', type: 'text' },
         ],

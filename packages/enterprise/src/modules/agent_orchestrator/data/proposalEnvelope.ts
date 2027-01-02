@@ -123,6 +123,64 @@ export function hasProposalOptions(raw: unknown): boolean {
   return source.kind === 'record' && Array.isArray(source.record.options)
 }
 
+type NormalizedOptionPair = {
+  normalized: ProposalOption
+  raw: Record<string, unknown>
+}
+
+function buildSuffixedOptionId(baseId: string, suffix: number): string {
+  const tag = `_${suffix}`
+  const maxBaseLength = Math.max(0, PROPOSAL_OPTION_ID_MAX - tag.length)
+  return `${baseId.slice(0, maxBaseLength)}${tag}`
+}
+
+/**
+ * Option ids are the disposition's addressing scheme, so two options may not share
+ * one — a duplicate would make `selectedOptionId` ambiguous and silently run the
+ * wrong plan. Later duplicates are suffixed rather than dropped, trimming the base
+ * id first so the numeric suffix fits inside `PROPOSAL_OPTION_ID_MAX`.
+ */
+function dedupeOptionIds(options: ProposalOption[]): ProposalOption[] {
+  const seen = new Set<string>()
+  return options.map((option) => {
+    const baseId = option.id.slice(0, PROPOSAL_OPTION_ID_MAX)
+    if (!seen.has(baseId)) {
+      seen.add(baseId)
+      return baseId === option.id ? option : { ...option, id: baseId }
+    }
+    let suffix = 2
+    let candidate = buildSuffixedOptionId(baseId, suffix)
+    while (seen.has(candidate)) {
+      suffix += 1
+      candidate = buildSuffixedOptionId(baseId, suffix)
+    }
+    seen.add(candidate)
+    return { ...option, id: candidate }
+  })
+}
+
+function extractNormalizedOptions(
+  record: Record<string, unknown>,
+  fallbackLabel?: string,
+): NormalizedOptionPair[] {
+  if (!Array.isArray(record.options)) return []
+  const label = clampText(fallbackLabel, PROPOSAL_OPTION_LABEL_MAX) ?? IMPLICIT_OPTION_LABEL
+  const pairs: NormalizedOptionPair[] = []
+  const slice = record.options.slice(0, PROPOSAL_OPTIONS_MAX)
+  for (let index = 0; index < slice.length; index += 1) {
+    const entry = slice[index]
+    const normalized = buildOption(entry, index, label)
+    if (normalized && isRecord(entry)) {
+      pairs.push({ normalized, raw: entry })
+    }
+  }
+  const deduped = dedupeOptionIds(pairs.map((pair) => pair.normalized))
+  return pairs.map((pair, idx) => ({
+    normalized: deduped[idx],
+    raw: pair.raw,
+  }))
+}
+
 /**
  * Coerce a proposal payload into the canonical envelope. A payload without an
  * `options` array has no options.
@@ -132,7 +190,6 @@ export function hasProposalOptions(raw: unknown): boolean {
  * validation error the operator can do nothing about.
  */
 export function normalizeProposalEnvelope(raw: unknown, fallbackLabel?: string): AgentProposalPayload {
-  const label = clampText(fallbackLabel, PROPOSAL_OPTION_LABEL_MAX) ?? IMPLICIT_OPTION_LABEL
   const source = proposalPayloadSource(raw)
   if (source.kind !== 'record') return { options: [] }
   const record = source.record
@@ -143,37 +200,54 @@ export function normalizeProposalEnvelope(raw: unknown, fallbackLabel?: string):
   })
 
   if (Array.isArray(record.options)) {
-    const options = record.options
-      .slice(0, PROPOSAL_OPTIONS_MAX)
-      .map((entry, index) => buildOption(entry, index, label))
-      .filter((option): option is ProposalOption => option !== null)
-    return withRationale(dedupeOptionIds(options))
+    return withRationale(extractNormalizedOptions(record, fallbackLabel).map((pair) => pair.normalized))
   }
 
   return withRationale([])
 }
 
 /**
- * Option ids are the disposition's addressing scheme, so two options may not share
- * one — a duplicate would make `selectedOptionId` ambiguous and silently run the
- * wrong plan. Later duplicates are suffixed rather than dropped.
+ * Narrow a proposal payload to the single option chosen by human or automatic
+ * disposition before handing it to a workflow.
+ *
+ * Copies the raw top-level record and replaces only `options` with the chosen
+ * option (merging raw option extras under the normalized id/actions/fields), so
+ * custom-agent top-level fields survive while `options.0` always addresses the
+ * approved/edited option and unchosen options cannot run. Uses the same option
+ * indexing and deduplication as `normalizeProposalEnvelope` so model-omitted ids
+ * (e.g. `primary_2`) match reliably. Fails closed (`options: []`) when a non-empty
+ * `selectedOptionId` does not match any option. Leaves `raw` untouched when
+ * `selectedOptionId` is absent (e.g. `rejected` or `none_proposed`).
  */
-function dedupeOptionIds(options: ProposalOption[]): ProposalOption[] {
-  const seen = new Set<string>()
-  return options.map((option) => {
-    if (!seen.has(option.id)) {
-      seen.add(option.id)
-      return option
-    }
-    let suffix = 2
-    let candidate = `${option.id}_${suffix}`
-    while (seen.has(candidate)) {
-      suffix += 1
-      candidate = `${option.id}_${suffix}`
-    }
-    seen.add(candidate)
-    return { ...option, id: candidate.slice(0, PROPOSAL_OPTION_ID_MAX) }
-  })
+export function selectProposalPayloadOption(
+  raw: unknown,
+  selectedOptionId?: string | null,
+  fallbackLabel?: string,
+): unknown {
+  if (!selectedOptionId) return raw
+  const source = proposalPayloadSource(raw)
+  if (source.kind !== 'record') return raw
+  const record = source.record
+  if (!Array.isArray(record.options)) return record
+
+  const match = extractNormalizedOptions(record, fallbackLabel).find(
+    (pair) => pair.normalized.id === selectedOptionId,
+  )
+  if (!match) {
+    return { ...record, options: [] }
+  }
+  const {
+    id: _rawId,
+    label: _rawLabel,
+    actions: _rawActions,
+    rationale: _rawRationale,
+    confidence: _rawConfidence,
+    ...rawExtras
+  } = match.raw
+  return {
+    ...record,
+    options: [{ ...rawExtras, ...match.normalized }],
+  }
 }
 
 /** Highest confidence first; an option that declared none ranks as 0. Stable for ties. */

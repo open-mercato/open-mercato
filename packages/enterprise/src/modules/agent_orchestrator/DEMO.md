@@ -110,7 +110,7 @@ start → assess (INVOKE_AGENT deals.health_check, onResult: auto-approve ≥ 0.
       → apply (UPDATE_ENTITY customers.deals.update → sets pipelineStage from the approved proposal)
       → end
 ```
-`assess` runs the agent + inline disposition: **confidence ≥ 0.8 → auto-approve and proceed**; **otherwise → park** for an operator. The approved (or operator-edited) stage flows to the effector via `context.proposalPayload`.
+`assess` runs the agent + inline disposition: **confidence ≥ 0.8 → auto-approve and proceed**; **otherwise → park** for an operator. When an option is approved, edited, or auto-approved, `context.proposalPayload.options.0` holds that chosen option (and `context.selectedOptionId` names its option id) while the database row retains all proposed options for audit.
 
 ### Enable the effector command (once per tenant)
 `UPDATE_ENTITY` only runs commands a tenant administrator has switched on, and `customers.deals.update` ships **off** — the demo seed deliberately does not enable it for you. Without this step every run that reaches `apply` fails with `UPDATE_ENTITY command is not enabled for this tenant`.

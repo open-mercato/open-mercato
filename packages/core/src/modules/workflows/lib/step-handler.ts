@@ -851,6 +851,7 @@ async function handleAutomatedStep(
           kind: out.kind,
           agentId: out.agentId,
           proposalId: out.proposalId,
+          selectedOptionId: out.selectedOptionId,
           proposalPayload: out.proposalPayload,
           data: out.data,
           artifacts: out.artifacts,
@@ -863,6 +864,7 @@ async function handleAutomatedStep(
           ? {
               disposition: 'auto_approved',
               agentProposalId: out.proposalId,
+              ...(out.selectedOptionId ? { selectedOptionId: out.selectedOptionId } : {}),
               proposalPayload: out.proposalPayload,
             }
           : out.kind === 'artifact'

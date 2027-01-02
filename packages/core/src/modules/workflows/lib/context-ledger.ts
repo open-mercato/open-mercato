@@ -99,7 +99,7 @@
  *   OUTCOME schema, `unknown` when the optional agent peer cannot type it);
  *   the legacy fixed keys `disposition`/`agentId`/`agentProposalId`/
  *   `proposalPayload`/`<stepId>_agent` when it is not; the human dispose path
- *   always merges `disposition`/`proposalId`/`stepId`/`proposalPayload`
+ *   always merges `disposition`/`proposalId`/`selectedOptionId`/`stepId`/`proposalPayload`
  *   regardless of mapping; and any parked resume goes through sendSignal,
  *   adding `signal_<name>_payload`/`signal_<name>_receivedAt` for the step's
  *   `signalConfig.signalName` (default `agent_orchestrator.proposal.ready`).
@@ -627,6 +627,7 @@ function invokeAgentContributions(
     // merges these regardless of any declared outputMapping.
     entries.push(makeEntry('disposition', 'text', 'maybe', source))
     entries.push(makeEntry('proposalId', 'text', 'maybe', source))
+    entries.push(makeEntry('selectedOptionId', 'text', 'maybe', source))
     entries.push(makeEntry('stepId', 'text', 'maybe', source))
     entries.push(makeEntry('proposalPayload', 'unknown', 'maybe', source))
 

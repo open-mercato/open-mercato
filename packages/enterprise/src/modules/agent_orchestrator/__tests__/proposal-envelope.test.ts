@@ -5,6 +5,7 @@ import { describe, test, expect } from '@jest/globals'
 import { agentProposalSchema, proposalOptionSchema } from '../data/validators'
 import {
   deriveEnvelopeConfidence,
+  findProposalOption,
   hasProposalOptions,
   leadProposalOption,
   listProposalOptionIds,
@@ -12,6 +13,7 @@ import {
   rankProposalOptions,
   readProposalActions,
   replaceOptionActions,
+  selectProposalPayloadOption,
 } from '../data/proposalEnvelope'
 import { shapeResult } from '../lib/runtime/persistence'
 import { AgentOutputInvalidError } from '../lib/runtime/errors'
@@ -95,6 +97,40 @@ describe('normalizeProposalEnvelope', () => {
       ],
     })
     expect(listProposalOptionIds(envelope)).toEqual(['a', 'a_2'])
+  })
+
+  test('duplicate option ids at the 100-char limit stay distinct and within the max length', () => {
+    const maxId = 'x'.repeat(100)
+    const envelope = normalizeProposalEnvelope({
+      options: [
+        { id: maxId, label: 'First', actions: [{ type: 'set_stage', payload: { stage: 'first' } }] },
+        { id: maxId, label: 'Second', actions: [{ type: 'set_stage', payload: { stage: 'second' } }] },
+        { id: maxId, label: 'Third', actions: [{ type: 'set_stage', payload: { stage: 'third' } }] },
+      ],
+    })
+    const ids = listProposalOptionIds(envelope)
+    expect(new Set(ids).size).toBe(3)
+    for (const id of ids) {
+      expect(id.length).toBeLessThanOrEqual(100)
+    }
+    expect(ids).toEqual([maxId, `${'x'.repeat(98)}_2`, `${'x'.repeat(98)}_3`])
+    expect(findProposalOption(envelope, ids[1])?.actions[0].payload).toEqual({ stage: 'second' })
+    expect(findProposalOption(envelope, ids[2])?.actions[0].payload).toEqual({ stage: 'third' })
+  })
+
+  test('duplicate 100-char ids avoid colliding with an existing suffixed id', () => {
+    const maxId = 'y'.repeat(100)
+    const existingSuffixed = `${'y'.repeat(98)}_2`
+    const envelope = normalizeProposalEnvelope({
+      options: [
+        { id: existingSuffixed, label: 'Existing', actions: [ACTION] },
+        { id: maxId, label: 'First', actions: [ACTION] },
+        { id: maxId, label: 'Second', actions: [ACTION] },
+      ],
+    })
+    const ids = listProposalOptionIds(envelope)
+    expect(new Set(ids).size).toBe(3)
+    expect(ids).toEqual([existingSuffixed, maxId, `${'y'.repeat(98)}_3`])
   })
 
   test('bounds are clamped, not rejected — a long rationale must not lose the whole proposal', () => {
@@ -186,6 +222,134 @@ describe('reading and editing one option', () => {
     expect(edited.options[0].confidence).toBe(0.9)
     expect(edited.options[1]).toEqual(envelope.options[1])
     expect(edited.rationale).toBe('set')
+  })
+})
+
+describe('selectProposalPayloadOption — workflow handoff narrowing', () => {
+  test('narrows options to the chosen option while preserving top-level custom fields and raw payload immutability', () => {
+    const raw = {
+      options: [
+        { id: 'advance', label: 'Advance', actions: [{ type: 'set_stage', payload: { stage: 'won' } }], confidence: 0.2 },
+        {
+          id: 'hold',
+          label: 'Hold',
+          actions: [{ type: 'set_stage', payload: { stage: 'on_hold' } }],
+          confidence: 0.9,
+          customMeta: 'keep-option-field',
+        },
+      ],
+      rationale: 'Keep deal in hold',
+      riskScore: 42,
+      customTag: 'from-custom-agent',
+    }
+
+    const narrowed = selectProposalPayloadOption(raw, 'hold') as Record<string, unknown>
+
+    expect(narrowed).toEqual({
+      options: [
+        {
+          id: 'hold',
+          label: 'Hold',
+          actions: [{ type: 'set_stage', payload: { stage: 'on_hold' } }],
+          confidence: 0.9,
+          customMeta: 'keep-option-field',
+        },
+      ],
+      rationale: 'Keep deal in hold',
+      riskScore: 42,
+      customTag: 'from-custom-agent',
+    })
+    // Original payload kept intact for DB audit row.
+    expect(raw.options).toHaveLength(2)
+  })
+
+  test('matches model-omitted option ids using the same primary_N numbering as normalizeProposalEnvelope', () => {
+    const raw = {
+      options: [
+        { actions: [{ type: 'set_stage', payload: { stage: 'first' } }], confidence: 0.1 },
+        { actions: [{ type: 'set_stage', payload: { stage: 'second' } }], confidence: 0.99 },
+      ],
+      customField: 'preserved',
+    }
+
+    const narrowed = selectProposalPayloadOption(raw, 'primary_2', 'custom.agent') as {
+      options: Array<{ id: string; label: string; actions: Array<{ payload: Record<string, unknown> }> }>
+      customField: string
+    }
+
+    expect(narrowed.customField).toBe('preserved')
+    expect(narrowed.options).toHaveLength(1)
+    expect(narrowed.options[0].id).toBe('primary_2')
+    expect(narrowed.options[0].label).toBe('custom.agent')
+    expect(narrowed.options[0].actions[0].payload).toEqual({ stage: 'second' })
+  })
+
+  test('matches deduplicated 100-char option ids and encrypted JSON string payloads', () => {
+    const maxId = 'z'.repeat(100)
+    const rawJson = JSON.stringify({
+      options: [
+        { id: maxId, label: 'First', actions: [{ type: 'set_stage', payload: { stage: 'first' } }] },
+        { id: maxId, label: 'Second', actions: [{ type: 'set_stage', payload: { stage: 'second' } }] },
+      ],
+      rationale: 'encrypted-roundtrip',
+    })
+
+    const secondId = `${'z'.repeat(98)}_2`
+    const narrowed = selectProposalPayloadOption(rawJson, secondId) as {
+      options: Array<{ id: string; actions: Array<{ payload: Record<string, unknown> }> }>
+      rationale: string
+    }
+
+    expect(narrowed.rationale).toBe('encrypted-roundtrip')
+    expect(narrowed.options).toHaveLength(1)
+    expect(narrowed.options[0].id).toBe(secondId)
+    expect(narrowed.options[0].actions[0].payload).toEqual({ stage: 'second' })
+  })
+
+  test('strips invalid raw rationale/confidence fields while keeping custom option extras', () => {
+    const raw = {
+      options: [
+        {
+          id: 'opt_1',
+          label: 'Option 1',
+          actions: [ACTION],
+          rationale: '   ',
+          confidence: 'not-a-number',
+          customFlag: true,
+        },
+      ],
+    }
+
+    const narrowed = selectProposalPayloadOption(raw, 'opt_1') as {
+      options: Array<Record<string, unknown>>
+    }
+
+    expect(narrowed.options).toHaveLength(1)
+    expect(narrowed.options[0]).toEqual({
+      id: 'opt_1',
+      label: 'Option 1',
+      actions: [ACTION],
+      customFlag: true,
+    })
+    expect(narrowed.options[0]).not.toHaveProperty('rationale')
+    expect(narrowed.options[0]).not.toHaveProperty('confidence')
+  })
+
+  test('leaves rejected/null selection untouched and fails closed when a non-empty selectedOptionId is missing', () => {
+    const raw = {
+      options: [
+        { id: 'advance', label: 'Advance', actions: [ACTION] },
+        { id: 'hold', label: 'Hold', actions: [{ type: 'notify', payload: {} }] },
+      ],
+      rationale: 'r',
+    }
+
+    expect(selectProposalPayloadOption(raw, null)).toBe(raw)
+    expect(selectProposalPayloadOption(raw, undefined)).toBe(raw)
+    expect(selectProposalPayloadOption(raw, 'nonexistent')).toEqual({
+      options: [],
+      rationale: 'r',
+    })
   })
 })
 

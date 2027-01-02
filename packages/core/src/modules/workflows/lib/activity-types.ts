@@ -169,6 +169,7 @@ const agentEnvelopeShape = {
   disposition: z.string(),
   agentId: z.string(),
   proposalId: z.string(),
+  selectedOptionId: z.string().optional(),
 }
 
 export function resolveInvokeAgentOutputContractWith(

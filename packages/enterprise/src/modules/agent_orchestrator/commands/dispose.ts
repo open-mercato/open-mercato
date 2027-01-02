@@ -19,7 +19,11 @@ import {
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { AgentProposal, type AgentProposalDisposition } from '../data/entities'
 import { PROPOSAL_OPTION_ID_MAX, disposeProposalSchema } from '../data/validators'
-import { deriveEnvelopeConfidence, listProposalOptionIds } from '../data/proposalEnvelope'
+import {
+  deriveEnvelopeConfidence,
+  listProposalOptionIds,
+  selectProposalPayloadOption,
+} from '../data/proposalEnvelope'
 import { emitAgentOrchestratorEvent } from '../events'
 import { resumeWorkflowForProposal } from '../lib/disposition/resume'
 import {
@@ -713,14 +717,28 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
     // area-02 executor proceeded inline without ever parking — no signal to send,
     // and no `proposal.ready` emitted. Human verdicts on a workflow-originated
     // proposal emit `proposal.ready` and deliver the resume signal.
+    // Use the already-unsealed payload held prior to flush rather than reading
+    // `proposal.payload` back after `withAtomicFlush`, where a transient
+    // `afterUpdate` decryption failure would leave sealed ciphertext in memory.
     if (!isAuto && !input.skipResume && proposal.workflowInstanceId) {
+      const selectedOptionId = proposal.selectedOptionId ?? null
+      const effectivePayload = input.disposition === 'edited' ? input.payload : originalProposalPayload
+      const effectiveReason =
+        input.disposition === 'edited' || input.disposition === 'rejected'
+          ? (input.reason ?? null)
+          : (proposal.dispositionReason ?? null)
       await resumeWorkflowForProposal(container, em, {
         proposalId: proposal.id,
         workflowInstanceId: proposal.workflowInstanceId,
         stepId: proposal.stepId ?? null,
         disposition: proposal.disposition,
-        proposalPayload: proposal.payload,
-        reason: proposal.dispositionReason ?? null,
+        selectedOptionId,
+        proposalPayload: selectProposalPayloadOption(
+          effectivePayload,
+          selectedOptionId,
+          proposal.agentId,
+        ),
+        reason: effectiveReason,
         tenantId: proposal.tenantId,
         organizationId: proposal.organizationId,
         userId: actorUserId,

@@ -1930,7 +1930,7 @@ type AgentWorkflowBridgeLike = {
     }
   }) => Promise<
     | { kind: 'research'; data: unknown }
-    | { kind: 'auto_approved'; proposalId: string; payload: unknown }
+    | { kind: 'auto_approved'; proposalId: string; payload: unknown; selectedOptionId?: string }
     | { kind: 'user_task'; proposalId: string }
     // The agent proposed nothing: terminal like `researcher`, never parked.
     | { kind: 'none_proposed'; proposalId: string; payload: unknown }
@@ -2059,7 +2059,15 @@ export async function executeInvokeAgent(
       return { kind: 'artifact', agentId, artifacts: outcome.artifacts, summary: outcome.summary }
     }
     if (outcome.kind === 'auto_approved' || outcome.kind === 'none_proposed') {
-      return { kind: outcome.kind, agentId, proposalId: outcome.proposalId, proposalPayload: outcome.payload }
+      return {
+        kind: outcome.kind,
+        agentId,
+        proposalId: outcome.proposalId,
+        ...(outcome.kind === 'auto_approved' && outcome.selectedOptionId
+          ? { selectedOptionId: outcome.selectedOptionId }
+          : {}),
+        proposalPayload: outcome.payload,
+      }
     }
     return {
       kind: 'user_task',

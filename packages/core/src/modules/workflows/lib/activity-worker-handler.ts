@@ -550,7 +550,7 @@ type AgentWorkflowBridgeLike = {
     }
   }) => Promise<
     | { kind: 'research'; data: unknown }
-    | { kind: 'auto_approved'; proposalId: string; payload: unknown }
+    | { kind: 'auto_approved'; proposalId: string; payload: unknown; selectedOptionId?: string }
     | { kind: 'user_task'; proposalId: string }
     // The agent proposed nothing: terminal like `research`, never parked.
     | { kind: 'none_proposed'; proposalId: string; payload: unknown }
@@ -924,11 +924,13 @@ export async function applyInvokeAgentOutcome(
   // rather than through a boolean, which the discriminated union does not follow.
   const proposalOutcome =
     outcome.kind === 'auto_approved' || outcome.kind === 'none_proposed' ? outcome : null
+  const selectedOptionId = outcome.kind === 'auto_approved' ? outcome.selectedOptionId : undefined
   const mappedPayload = mapAgentResultToContext(
     {
       kind: outcome.kind,
       agentId: payload.agentId,
       proposalId: proposalOutcome?.proposalId,
+      ...(selectedOptionId ? { selectedOptionId } : {}),
       proposalPayload: proposalOutcome?.payload,
       data: outcome.kind === 'research' ? outcome.data : undefined,
       artifacts: outcome.kind === 'artifact' ? outcome.artifacts : undefined,
@@ -942,6 +944,7 @@ export async function applyInvokeAgentOutcome(
           disposition: proposalOutcome.kind,
           agentId: payload.agentId,
           agentProposalId: proposalOutcome.proposalId,
+          ...(selectedOptionId ? { selectedOptionId } : {}),
           proposalPayload: proposalOutcome.payload,
         }
       : {

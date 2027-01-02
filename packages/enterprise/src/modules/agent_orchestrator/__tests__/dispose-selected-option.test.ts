@@ -25,12 +25,18 @@ jest.mock('../lib/disposition/resume', () => ({
 }))
 import { disposeProposalSchema } from '../data/validators'
 import { disposeProposalCommand } from '../commands/dispose'
+import { resumeWorkflowForProposal } from '../lib/disposition/resume'
+
+const resumeWorkflowForProposalMock = resumeWorkflowForProposal as jest.MockedFunction<
+  typeof resumeWorkflowForProposal
+>
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
 const USER = '33333333-3333-4333-8333-333333333333'
 const PROPOSAL_ID = '44444444-4444-4444-8444-444444444444'
 const RUN_ID = '55555555-5555-4555-8555-555555555555'
+const WORKFLOW_INSTANCE_ID = '66666666-6666-4666-8666-666666666666'
 
 const ACTION = { type: 'set_stage', payload: { stage: 'won' } }
 const PAYLOAD = {
@@ -304,5 +310,104 @@ describe('dispose command — the option must be one the agent offered', () => {
     )
 
     expect(storeFor(AgentProposal)[0].disposition).toBe('pending')
+  })
+
+  test('approving the second option hands only that option and selectedOptionId to the workflow while keeping all options in DB', async () => {
+    resumeWorkflowForProposalMock.mockClear()
+    const { em, storeFor } = createFakeEm()
+    const proposal = seed(storeFor)
+    proposal.workflowInstanceId = WORKFLOW_INSTANCE_ID
+    proposal.stepId = 'assess'
+    proposal.payload = {
+      ...PAYLOAD,
+      customField: 'preserve-me',
+    }
+
+    await disposeProposalCommand.execute(
+      {
+        proposalId: PROPOSAL_ID,
+        tenantId: TENANT,
+        organizationId: ORG,
+        userId: USER,
+        disposition: 'approved',
+        selectedOptionId: 'hold',
+      },
+      makeCtx(em),
+    )
+
+    expect(resumeWorkflowForProposalMock).toHaveBeenCalledTimes(1)
+    const resumeInput = resumeWorkflowForProposalMock.mock.calls[0][2]
+    expect(resumeInput.selectedOptionId).toBe('hold')
+    expect(resumeInput.proposalPayload).toEqual({
+      options: [{ id: 'hold', label: 'Hold', confidence: 0.3, actions: [{ type: 'notify', payload: {} }] }],
+      customField: 'preserve-me',
+    })
+    // Full proposal stays persisted in the database for audit.
+    expect((storeFor(AgentProposal)[0].payload as { options: unknown[] }).options).toHaveLength(2)
+  })
+
+  test('editing the second option hands only the edited second option and selectedOptionId to the workflow', async () => {
+    resumeWorkflowForProposalMock.mockClear()
+    const { em, storeFor } = createFakeEm()
+    const proposal = seed(storeFor)
+    proposal.workflowInstanceId = WORKFLOW_INSTANCE_ID
+    proposal.stepId = 'assess'
+
+    const editedActions = [{ type: 'notify', payload: { message: 'Edited hold reason' } }]
+    const editedPayload = {
+      options: [
+        { id: 'advance', label: 'Advance', confidence: 0.7, actions: [ACTION] },
+        { id: 'hold', label: 'Hold', confidence: 0.3, actions: editedActions },
+      ],
+      rationale: 'operator-override',
+    }
+
+    await disposeProposalCommand.execute(
+      {
+        proposalId: PROPOSAL_ID,
+        tenantId: TENANT,
+        organizationId: ORG,
+        userId: USER,
+        disposition: 'edited',
+        reason: 'Updated hold notification message',
+        payload: editedPayload,
+        selectedOptionId: 'hold',
+      },
+      makeCtx(em),
+    )
+
+    expect(resumeWorkflowForProposalMock).toHaveBeenCalledTimes(1)
+    const resumeInput = resumeWorkflowForProposalMock.mock.calls[0][2]
+    expect(resumeInput.selectedOptionId).toBe('hold')
+    expect(resumeInput.proposalPayload).toEqual({
+      options: [{ id: 'hold', label: 'Hold', confidence: 0.3, actions: editedActions }],
+      rationale: 'operator-override',
+    })
+    expect((storeFor(AgentProposal)[0].payload as { options: unknown[] }).options).toHaveLength(2)
+  })
+
+  test('rejecting keeps selectedOptionId null and passes the full payload untouched to resume', async () => {
+    resumeWorkflowForProposalMock.mockClear()
+    const { em, storeFor } = createFakeEm()
+    const proposal = seed(storeFor)
+    proposal.workflowInstanceId = WORKFLOW_INSTANCE_ID
+    proposal.stepId = 'assess'
+
+    await disposeProposalCommand.execute(
+      {
+        proposalId: PROPOSAL_ID,
+        tenantId: TENANT,
+        organizationId: ORG,
+        userId: USER,
+        disposition: 'rejected',
+        reason: 'Not applicable',
+      },
+      makeCtx(em),
+    )
+
+    expect(resumeWorkflowForProposalMock).toHaveBeenCalledTimes(1)
+    const resumeInput = resumeWorkflowForProposalMock.mock.calls[0][2]
+    expect(resumeInput.selectedOptionId).toBeNull()
+    expect(resumeInput.proposalPayload).toEqual(PAYLOAD)
   })
 })

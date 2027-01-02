@@ -18,7 +18,12 @@ import {
 } from '../../data/entities'
 import type { ClaimExternalAgentRunInput, ClaimExternalAgentRunResult } from '../../commands/runs'
 import type { AgentSettledResult, GuardResults } from '../../data/validators'
-import { deriveEnvelopeConfidence } from '../../data/proposalEnvelope'
+import {
+  deriveEnvelopeConfidence,
+  listProposalOptionIds,
+  proposalPayloadSource,
+  selectProposalPayloadOption,
+} from '../../data/proposalEnvelope'
 import { emitAgentOrchestratorEvent } from '../../events'
 import type { AgentRegistryEntry } from '../sdk/defineAgent'
 import { resolveAgentRegistry } from '../sdk/agentRegistry'
@@ -335,13 +340,37 @@ function proposalOutcomeFromDisposition(proposal: AgentProposal): DeferredInvoke
     return { kind: 'none_proposed', proposalId: proposal.id, payload: proposal.payload }
   }
   if (proposal.disposition === 'auto_approved') {
-    return { kind: 'auto_approved', proposalId: proposal.id, payload: proposal.payload }
+    const selectedOptionId = proposal.selectedOptionId ?? undefined
+    let payload: unknown
+    if (selectedOptionId) {
+      payload = selectProposalPayloadOption(proposal.payload, selectedOptionId, proposal.agentId)
+    } else if (listProposalOptionIds(proposal.payload).length > 1) {
+      // Fail closed on an ambiguous multi-option row missing selectedOptionId so
+      // an unapproved options[0] cannot execute on redelivery.
+      const source = proposalPayloadSource(proposal.payload)
+      payload = source.kind === 'record' ? { ...source.record, options: [] } : { options: [] }
+    } else {
+      payload = proposal.payload
+    }
+    return {
+      kind: 'auto_approved',
+      proposalId: proposal.id,
+      ...(selectedOptionId ? { selectedOptionId } : {}),
+      payload,
+    }
   }
   return { kind: 'user_task', proposalId: proposal.id }
 }
 
 function deferredResultOfDisposition(disposed: DispositionOutcome, proposal: AgentProposal): DeferredInvokeAgentResult {
-  if (disposed.kind === 'auto_approved') return { kind: 'auto_approved', proposalId: disposed.proposalId, payload: proposal.payload }
+  if (disposed.kind === 'auto_approved') {
+    return {
+      kind: 'auto_approved',
+      proposalId: disposed.proposalId,
+      selectedOptionId: disposed.selectedOptionId,
+      payload: selectProposalPayloadOption(proposal.payload, disposed.selectedOptionId, proposal.agentId),
+    }
+  }
   if (disposed.kind === 'none_proposed') return { kind: 'none_proposed', proposalId: disposed.proposalId, payload: proposal.payload }
   return { kind: 'user_task', proposalId: disposed.proposalId }
 }
@@ -455,11 +484,17 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
     if (result.kind === 'artifact') {
       return { kind: 'artifact', artifacts: result.artifacts, ...(result.summary ? { summary: result.summary } : {}) }
     }
-    const proposal = await this.fork().findOne(AgentProposal, {
-      runId: run.id,
-      tenantId: run.tenantId,
-      organizationId: run.organizationId,
-    })
+    const proposal = await findOneWithDecryption(
+      this.fork(),
+      AgentProposal,
+      {
+        runId: run.id,
+        tenantId: run.tenantId,
+        organizationId: run.organizationId,
+      },
+      undefined,
+      { tenantId: run.tenantId, organizationId: run.organizationId },
+    )
     if (!proposal) return { kind: 'error', code: 'agent_proposal_missing' }
     return proposalOutcomeFromDisposition(proposal)
   }
@@ -571,11 +606,17 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
     const result = outcome.result
     if (result.kind !== 'proposal') return this.describeWorkflowResult(run)
     const disposition = state?.external.disposition
-    const proposal = await this.fork().findOne(AgentProposal, {
-      runId: run.id,
-      tenantId: run.tenantId,
-      organizationId: run.organizationId,
-    })
+    const proposal = await findOneWithDecryption(
+      this.fork(),
+      AgentProposal,
+      {
+        runId: run.id,
+        tenantId: run.tenantId,
+        organizationId: run.organizationId,
+      },
+      undefined,
+      { tenantId: run.tenantId, organizationId: run.organizationId },
+    )
     if (!proposal) return { kind: 'error', code: 'agent_proposal_missing' }
     if (!disposition || !run.stepId) return proposalOutcomeFromDisposition(proposal)
     return this.disposeOrAskHuman(run, proposal, disposition.onResult, {
@@ -604,11 +645,17 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
       return deferredResultOfDisposition(await dispositionService.dispose(proposal, onResult, ctx), proposal)
     } catch (error) {
       reportFailure(error, 'agent_orchestrator.external_run_disposition_failed', run.id)
-      const current = await this.fork().findOne(AgentProposal, {
-        id: proposal.id,
-        tenantId: run.tenantId,
-        organizationId: run.organizationId,
-      })
+      const current = await findOneWithDecryption(
+        this.fork(),
+        AgentProposal,
+        {
+          id: proposal.id,
+          tenantId: run.tenantId,
+          organizationId: run.organizationId,
+        },
+        undefined,
+        { tenantId: run.tenantId, organizationId: run.organizationId },
+      )
       if (current && (current.disposition !== 'pending' || current.userTaskId)) return proposalOutcomeFromDisposition(current)
       const target = current ?? proposal
       return deferredResultOfDisposition(await dispositionService.dispose(target, { alwaysAsk: true }, ctx), target)

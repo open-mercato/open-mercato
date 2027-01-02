@@ -11,6 +11,7 @@ export type ResumeWorkflowForProposalInput = {
   workflowInstanceId: string
   stepId: string | null
   disposition: AgentProposalDisposition
+  selectedOptionId?: string | null
   proposalPayload?: unknown
   reason?: string | null
   tenantId: string
@@ -25,9 +26,11 @@ export type ResumeWorkflowForProposalInput = {
  * audit/broadcast event, then delivers the resume signal to the parked workflow
  * instance via the workflows module's `sendSignal`. Area 02's `WAIT_FOR_SIGNAL`
  * keys on `signalName = 'agent_orchestrator.proposal.ready'` and matches the
- * parked instance by `workflowInstanceId`; the merged `disposition`/`payload` lands in
- * `WorkflowInstance.context` so the downstream effector reads the approved
- * (possibly edited) payload. A `rejected` proposal resumes too — the workflow
+ * parked instance by `workflowInstanceId`; the merged `disposition`,
+ * `selectedOptionId` (when approved/edited), and narrowed `proposalPayload`
+ * (carrying only the chosen option at `options[0]`) land in
+ * `WorkflowInstance.context` so the downstream effector applies the approved
+ * (possibly edited) option. A `rejected` proposal resumes too — the workflow
  * definition's effector transition condition (`disposition ∈ {auto_approved,
  * approved, edited}`) skips the effector.
  *
@@ -66,6 +69,7 @@ export async function resumeWorkflowForProposal(
         proposalId: input.proposalId,
         stepId: input.stepId,
         disposition: input.disposition,
+        ...(input.selectedOptionId ? { selectedOptionId: input.selectedOptionId } : {}),
         proposalPayload: input.proposalPayload,
         ...(input.reason != null ? { reason: input.reason } : {}),
       },
