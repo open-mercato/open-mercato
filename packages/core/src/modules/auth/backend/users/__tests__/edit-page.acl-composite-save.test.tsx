@@ -47,6 +47,7 @@ type SubmittedUserValues = {
 }
 
 type CapturedCrudFormProps = {
+  isLoading?: boolean
   onSubmit?: (values: SubmittedUserValues) => Promise<void>
   groups?: CapturedCrudFormGroup[]
 }
@@ -114,10 +115,32 @@ import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optim
 
 const updateCrudMock = updateCrud as jest.Mock
 
-function mockUsersResponse(user: Record<string, unknown>) {
+function mockUsersResponse(
+  user: Record<string, unknown>,
+  options?: {
+    grantedFeatures?: string[]
+    featureCheckOk?: boolean
+    featureCheckRejects?: boolean
+  },
+) {
+  const grantedFeatures = options?.grantedFeatures ?? ['directory.organizations.view', 'auth.acl.manage']
+  const featureCheckOk = options?.featureCheckOk ?? (
+    grantedFeatures.includes('directory.organizations.view') && grantedFeatures.includes('auth.acl.manage')
+  )
   apiCallMock.mockImplementation(async (url: string) => {
     if (typeof url === 'string' && url.startsWith('/api/auth/users?')) {
       return { ok: true, status: 200, result: { items: [user], isSuperAdmin: false }, response: new Response() }
+    }
+    if (url === '/api/auth/feature-check') {
+      if (options?.featureCheckRejects) {
+        throw new Error('feature-check unavailable')
+      }
+      return {
+        ok: true,
+        status: 200,
+        result: { ok: featureCheckOk, granted: grantedFeatures },
+        response: new Response(),
+      }
     }
     return { ok: true, status: 200, result: {}, response: new Response() }
   })
@@ -286,5 +309,83 @@ describe('users edit page — composite user+ACL save', () => {
 
     expect(updateCrudMock.mock.calls.map((call) => call[0])).toEqual(['auth/users/acl', 'auth/users'])
     expect(scopedHeadersHistory[0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-01-02T00:00:00.000Z' })
+  })
+
+  it('omits the ACL group and saves user details without calling auth/users/acl when the actor lacks auth.acl.manage (#14996)', async () => {
+    mockUsersResponse(
+      { id: 'user-1', email: 'target@acme.com', name: 'Old Name', roles: [], roleIds: [], isConfirmed: true, updatedAt: '2026-01-01T00:00:00.000Z' },
+      { grantedFeatures: ['directory.organizations.view'], featureCheckOk: false },
+    )
+
+    renderWithProviders(<EditUserPage params={{ id: 'user-1' }} />)
+
+    await waitFor(() => expect(crudFormPropsCapture.current?.isLoading).toBe(false))
+
+    const groups = crudFormPropsCapture.current?.groups ?? []
+    expect(groups.find((group) => group.id === 'acl')).toBeUndefined()
+
+    updateCrudMock.mockResolvedValue({ ok: true })
+
+    await act(async () => {
+      await crudFormPropsCapture.current!.onSubmit({ ...baseValues, name: 'Updated Name' })
+    })
+
+    expect(updateCrudMock).toHaveBeenCalledTimes(1)
+    expect(updateCrudMock).toHaveBeenCalledWith(
+      'auth/users',
+      expect.objectContaining({ id: 'user-1', name: 'Updated Name' }),
+    )
+  })
+
+  it('renders the ACL group when auth.acl.manage is granted via wildcard', async () => {
+    mockUsersResponse(
+      { id: 'user-1', email: 'target@acme.com', roles: [], roleIds: [], isConfirmed: true, updatedAt: '2026-01-01T00:00:00.000Z' },
+      { grantedFeatures: ['auth.*'], featureCheckOk: false },
+    )
+
+    renderWithProviders(<EditUserPage params={{ id: 'user-1' }} />)
+
+    await waitFor(() => expect(crudFormPropsCapture.current?.isLoading).toBe(false))
+
+    const aclGroup = (crudFormPropsCapture.current?.groups ?? []).find((group) => group.id === 'acl')
+    expect(aclGroup).toBeDefined()
+    expect(getAclEditorElement()).toBeTruthy()
+  })
+
+  it('skips auth/users/acl when an ACL manager submits before the ACL baseline finishes loading', async () => {
+    renderWithProviders(<EditUserPage params={{ id: 'user-1' }} />)
+
+    await waitFor(() => expect(crudFormPropsCapture.current?.isLoading).toBe(false))
+
+    // Do NOT invoke onVersionChange/onChange — simulates submitting while AclEditor is still loading or failed to load.
+    updateCrudMock.mockResolvedValue({ ok: true })
+
+    await act(async () => {
+      await crudFormPropsCapture.current!.onSubmit({ ...baseValues, name: 'Fast Save' })
+    })
+
+    expect(updateCrudMock.mock.calls.map((call) => call[0])).toEqual(['auth/users'])
+  })
+
+  it('fails closed when /api/auth/feature-check rejects, omitting the ACL group and still saving user details', async () => {
+    mockUsersResponse(
+      { id: 'user-1', email: 'target@acme.com', roles: [], roleIds: [], isConfirmed: true, updatedAt: '2026-01-01T00:00:00.000Z' },
+      { featureCheckRejects: true },
+    )
+
+    renderWithProviders(<EditUserPage params={{ id: 'user-1' }} />)
+
+    await waitFor(() => expect(crudFormPropsCapture.current?.isLoading).toBe(false))
+
+    const groups = crudFormPropsCapture.current?.groups ?? []
+    expect(groups.find((group) => group.id === 'acl')).toBeUndefined()
+
+    updateCrudMock.mockResolvedValue({ ok: true })
+
+    await act(async () => {
+      await crudFormPropsCapture.current!.onSubmit({ ...baseValues, name: 'Fallback Save' })
+    })
+
+    expect(updateCrudMock.mock.calls.map((call) => call[0])).toEqual(['auth/users'])
   })
 })

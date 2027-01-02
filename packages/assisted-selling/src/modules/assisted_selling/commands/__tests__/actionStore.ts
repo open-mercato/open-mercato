@@ -22,6 +22,7 @@ export type ActionStoreSeed = {
   threads?: Row[]
   participants?: Row[]
   messages?: Row[]
+  proposals?: Row[]
   users?: Row[]
 }
 
@@ -35,7 +36,7 @@ export function createActionStore(seed: ActionStoreSeed = {}) {
     [AssistedSellingThread, (seed.threads ?? []).map((row) => ({ ...row }))],
     [AssistedSellingParticipant, (seed.participants ?? []).map((row) => ({ ...row }))],
     [AssistedSellingMessage, (seed.messages ?? []).map((row) => ({ ...row }))],
-    [AssistedSellingProposal, []],
+    [AssistedSellingProposal, (seed.proposals ?? []).map((row) => ({ ...row }))],
     [User, (seed.users ?? []).map((row) => ({ ...row }))],
   ])
   const table = (entity: unknown): Row[] => {
@@ -46,6 +47,9 @@ export function createActionStore(seed: ActionStoreSeed = {}) {
   const entityOf = new WeakMap<Row, unknown>()
   const pending: Row[] = []
   const flushErrors: unknown[] = []
+  const commitErrors: unknown[] = []
+  const nativeUpdateErrors: unknown[] = []
+  const beforeNativeUpdate: Array<() => void> = []
   const beforeLock: Array<() => void> = []
   const afterRollback: Array<() => void> = []
   let snapshot: Map<Row, Row> | null = null
@@ -86,6 +90,8 @@ export function createActionStore(seed: ActionStoreSeed = {}) {
     commit: jest.fn(async () => {
       inTransaction = false
       snapshot = null
+      const error = commitErrors.shift()
+      if (error) throw error
     }),
     rollback: jest.fn(async () => {
       inTransaction = false
@@ -100,6 +106,24 @@ export function createActionStore(seed: ActionStoreSeed = {}) {
       snapshot = null
       for (const hook of afterRollback.splice(0)) hook()
     }),
+    nativeUpdate: jest.fn(async (entity: unknown, where: Where, data: Row) => {
+      for (const hook of beforeNativeUpdate.splice(0)) hook()
+      const error = nativeUpdateErrors.shift()
+      if (error) throw error
+      const matched = table(entity).filter((row) => matches(row, where))
+      for (const row of matched) Object.assign(row, data)
+      return matched.length
+    }),
+    execute: jest.fn(async (sql: string, params: unknown[]) => {
+      if (!sql.includes('live_proposal_count')) throw new Error(`[internal] unexpected SQL ${sql}`)
+      const [delta, stampedAt, id, tenantId, organizationId] = params as [number, string, string, string, string]
+      const row = table(AssistedSellingThread).find((candidate) => matches(candidate, { id, tenantId, organizationId }))
+      if (!row) return []
+      row.liveProposalCount = Math.max(0, Number(row.liveProposalCount ?? 0) + delta)
+      const floor = (row.updatedAt as Date).getTime() + 1
+      row.updatedAt = new Date(Math.max(new Date(stampedAt).getTime(), floor))
+      return []
+    }),
     isInTransaction: jest.fn(() => inTransaction),
     fork: jest.fn(),
   }
@@ -109,8 +133,13 @@ export function createActionStore(seed: ActionStoreSeed = {}) {
     em,
     rows: (entity: unknown) => table(entity),
     failNextFlush: (error: unknown) => flushErrors.push(error),
+    /** The transaction commits, then its acknowledgement is lost and `commit` throws. */
+    failNextCommitAcknowledgement: (error: unknown) => commitErrors.push(error),
+    failNextNativeUpdate: (error: unknown) => nativeUpdateErrors.push(error),
+    beforeNextNativeUpdate: (hook: () => void) => beforeNativeUpdate.push(hook),
     beforeNextLock: (hook: () => void) => beforeLock.push(hook),
     afterNextRollback: (hook: () => void) => afterRollback.push(hook),
+    failNextFindOne: (error: unknown) => em.findOne.mockRejectedValueOnce(error),
     lockCalls: () =>
       em.findOne.mock.calls.filter((call) => (call[2] as FindOptions | undefined)?.lockMode === LockMode.PESSIMISTIC_WRITE),
   }
@@ -154,6 +183,23 @@ export function makeActionCtx(options: {
     organizationScope: null,
     request: options.request,
   } as unknown as CommandRuntimeContext
+}
+
+export const API_KEY_ID = '88888888-8888-4888-8888-888888888888'
+
+/** An API-key principal (D-AS3-2): `sub` is `api_key:<id>`, `userId` the user the key acts for. */
+export function withApiKeyAuth(ctx: CommandRuntimeContext, userId: string | null): CommandRuntimeContext {
+  return {
+    ...ctx,
+    auth: {
+      sub: `api_key:${API_KEY_ID}`,
+      tenantId: TENANT_A,
+      orgId: ORG_A,
+      isApiKey: true,
+      keyId: API_KEY_ID,
+      ...(userId ? { userId } : {}),
+    },
+  } as CommandRuntimeContext
 }
 
 export function participantUniqueViolation(): Error {

@@ -3,6 +3,9 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { hasActiveJobOfType } from '@open-mercato/core/modules/progress/lib/active-jobs'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -59,7 +62,8 @@ export const openApi = {
 }
 
 function resolveProgressService(container: Awaited<ReturnType<typeof createRequestContainer>>) {
-  return container.resolve<ProgressService | undefined>('progressService', { allowUnregistered: true })
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('progress')) return undefined
+  return tryResolve<ProgressService>(container, 'progressService')
 }
 
 export async function GET(req: Request) {
@@ -171,8 +175,7 @@ export async function POST(req: Request) {
   const withLock = createTillioLock(em, tillioPullLockKey(scope))
 
   return withLock(async () => {
-    const active = await progressService.getActiveJobs(progressContext)
-    if (active.some((job) => job.jobType === TILLIO_PULL_JOB_TYPE)) {
+    if (await hasActiveJobOfType(em, scope, TILLIO_PULL_JOB_TYPE)) {
       return NextResponse.json(
         { ok: false, code: 'pull_already_running', section: 'operator', message: 'A Tillio pull is already running.' },
         { status: 429 },

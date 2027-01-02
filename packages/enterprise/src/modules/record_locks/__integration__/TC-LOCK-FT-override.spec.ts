@@ -1,8 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import {
-  findFeatureToggleOverrideTarget,
-  getFeatureToggleOverrideUpdatedAt,
+  createFeatureToggleFixture,
+  deleteFeatureToggleIfExists,
+} from '@open-mercato/core/helpers/integration/featureTogglesFixtures';
+import {
   getRecordLockSettings,
   saveRecordLockSettings,
   setFeatureToggleOverride,
@@ -20,10 +24,8 @@ import {
  * row exists (the first set has no prior version). A stale overwrite 409s; a
  * fresh-version overwrite succeeds.
  *
- * Self-contained: requires at least one seeded toggle to override. Restores the
- * record-lock settings in `finally`. The override row itself is left in place
- * (overrides are an idempotent per-tenant config toggle, not a created record),
- * so the test does not assume a delete endpoint.
+ * Creates its own boolean toggle and deletes it in `finally`, together with its
+ * override, then restores the record-lock settings.
  */
 test.describe('TC-LOCK-FT-override: optimistic conflict on feature toggle override edit', () => {
   test.describe.configure({ timeout: 120_000 });
@@ -32,8 +34,20 @@ test.describe('TC-LOCK-FT-override: optimistic conflict on feature toggle overri
 
   test('a stale override edit 409s; a fresh-version edit succeeds', async ({ request }) => {
     const superadminToken = await getAuthToken(request, 'superadmin');
+    const identifier = `qa_record_lock_override_${randomUUID()}`;
 
     let previousSettings: RecordLockSettings | null = null;
+    let toggleId: string | null = null;
+
+    const readOverrideUpdatedAt = async () => {
+      const response = await apiRequest(request, 'GET',
+        `/api/feature_toggles/overrides?identifier=${encodeURIComponent(identifier)}&pageSize=1`,
+        { token: superadminToken },
+      );
+      expect(response.status()).toBe(200);
+      const payload = await readJsonSafe<{ items?: Array<{ toggleId: string; updatedAt: string | null }> }>(response);
+      return payload?.items?.find((row) => row.toggleId === toggleId)?.updatedAt ?? null;
+    };
 
     try {
       previousSettings = await getRecordLockSettings(request, superadminToken);
@@ -44,9 +58,12 @@ test.describe('TC-LOCK-FT-override: optimistic conflict on feature toggle overri
         enabledResources: ['feature_toggles.feature_toggle_override'],
       });
 
-      const target = await findFeatureToggleOverrideTarget(request, superadminToken);
-      test.skip(!target, 'No feature toggle available to override in this environment');
-      const toggleId = (target as { toggleId: string }).toggleId;
+      toggleId = await createFeatureToggleFixture(request, superadminToken, {
+        identifier,
+        name: 'QA record lock override',
+        type: 'boolean',
+        defaultValue: false,
+      });
 
       // First set — establishes (or refreshes) the override row so a version exists.
       const firstSet = await setFeatureToggleOverride(request, superadminToken, {
@@ -56,7 +73,7 @@ test.describe('TC-LOCK-FT-override: optimistic conflict on feature toggle overri
       });
       expect(firstSet.status).toBeLessThan(300);
 
-      const baseUpdatedAt = await getFeatureToggleOverrideUpdatedAt(request, superadminToken, toggleId);
+      const baseUpdatedAt = await readOverrideUpdatedAt();
       expect(baseUpdatedAt).toBeTruthy();
 
       // Incoming writer wins and advances the version.
@@ -78,7 +95,7 @@ test.describe('TC-LOCK-FT-override: optimistic conflict on feature toggle overri
       expect(stale.status).toBe(409);
       expect(CONFLICT_CODES).toContain(stale.body?.code as string);
 
-      const freshUpdatedAt = await getFeatureToggleOverrideUpdatedAt(request, superadminToken, toggleId);
+      const freshUpdatedAt = await readOverrideUpdatedAt();
       expect(freshUpdatedAt).toBeTruthy();
       expect(freshUpdatedAt).not.toBe(baseUpdatedAt);
 
@@ -90,8 +107,20 @@ test.describe('TC-LOCK-FT-override: optimistic conflict on feature toggle overri
       );
       expect(resaved.status).toBeLessThan(300);
     } finally {
-      if (previousSettings) {
-        await saveRecordLockSettings(request, superadminToken, previousSettings).catch(() => {});
+      try {
+        if (toggleId) {
+          await setFeatureToggleOverride(request, superadminToken, {
+            toggleId,
+            isOverride: false,
+            overrideValue: false,
+          });
+
+        }
+      } finally {
+        await deleteFeatureToggleIfExists(request, superadminToken, toggleId);
+        if (previousSettings) {
+          await saveRecordLockSettings(request, superadminToken, previousSettings).catch(() => {});
+        }
       }
     }
   });

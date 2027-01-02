@@ -168,6 +168,7 @@ export function createPostgresSearchTokenProvider(
 
     prepareReadContext: read.prepareReadContext,
     buildPositiveSubquery: read.buildPositiveSubquery,
+    buildMultiFieldPositiveSubquery: read.buildMultiFieldPositiveSubquery,
     buildPositivePredicate: read.buildPositivePredicate,
     buildExclusionPredicate: read.buildExclusionPredicate,
     findEntityIds: read.findEntityIds,

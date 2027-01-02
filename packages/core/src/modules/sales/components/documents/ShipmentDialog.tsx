@@ -12,7 +12,9 @@ import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { CrudForm, type CrudCustomFieldRenderProps, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { LookupSelect, type LookupSelectItem } from '@open-mercato/ui/backend/inputs'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
@@ -40,6 +42,7 @@ import { formatAddressString, type AddressFormatStrategy, type AddressValue } fr
 import { isActiveShipmentStatus } from '@open-mercato/core/modules/sales/lib/shipments/status'
 import { normalizeCustomFieldSubmitValue, extractCustomFieldValues } from './customFieldHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 
@@ -316,6 +319,9 @@ export function ShipmentDialog({
 }: ShipmentDialogProps) {
   const t = useT()
   const locale = useLocale()
+  const { state: chromePolicyState, features } = useBackendChromePolicy()
+  const canManageOrders = chromePolicyState === 'ready' && hasFeature(features, 'sales.orders.manage')
+  const canChangeOrderStatus = mode === 'create' && canManageOrders
   const [formResetKey, setFormResetKey] = React.useState(0)
   const [shippingMethods, setShippingMethods] = React.useState<ShippingMethodOption[]>([])
   const [shippingMethodLoading, setShippingMethodLoading] = React.useState(false)
@@ -919,28 +925,32 @@ export function ShipmentDialog({
     if (!shipmentStatuses.length) {
       void loadShipmentStatuses()
     }
-    if (!documentStatuses.length && mode === 'create') {
-      void loadDocumentStatuses()
-    }
-    if (!lineStatuses.length && mode === 'create') {
-      void loadLineStatuses()
-    }
   }, [
     baseAddressOptions,
-    documentStatuses.length,
     loadAddressOptions,
-    loadDocumentStatuses,
     loadShipmentStatuses,
-    loadLineStatuses,
     loadShippingMethods,
     mode,
     open,
     orderId,
     shipment?.id,
-    lineStatuses.length,
     shipmentStatuses.length,
     shippingMethods.length,
   ])
+
+  React.useEffect(() => {
+    if (!open || !canChangeOrderStatus) return
+    if (!documentStatuses.length) {
+      void loadDocumentStatuses()
+    }
+  }, [canChangeOrderStatus, documentStatuses.length, loadDocumentStatuses, open])
+
+  React.useEffect(() => {
+    if (!open || !canChangeOrderStatus) return
+    if (!lineStatuses.length) {
+      void loadLineStatuses()
+    }
+  }, [canChangeOrderStatus, lineStatuses.length, loadLineStatuses, open])
 
   React.useEffect(() => {
     if (shipment?.shippingMethodId) {
@@ -1091,51 +1101,191 @@ export function ShipmentDialog({
       let manualCharge: { net: Money; gross: Money; taxMetadata: Record<string, unknown> } | null = null
       if (mode === 'create' && values.addShippingAdjustment && selectedMethod?.currencyCode &&
         selectedMethod.currencyCode.trim().toUpperCase() !== currencyCode?.trim().toUpperCase()) {
-        const message = t('sales.documents.shipments.manualChargeRequired', 'Enter net and gross shipping charges in the document currency. The carrier quote is not converted automatically.')
+        const manualChargeRequiredMessage = t(
+          'sales.documents.shipments.manualChargeRequired',
+          'Enter net and gross shipping charges in the document currency. The carrier quote is not converted automatically.',
+        )
         const code = currencyCode?.trim().toUpperCase()
+        if (!code) {
+          throw createCrudFormError(manualChargeRequiredMessage)
+        }
+        if (!tenantId || !organizationId) {
+          throw createCrudFormError(
+            t(
+              'sales.documents.shipments.shippingAdjustmentScope',
+              'Organization and tenant are required to add a shipping adjustment.',
+            ),
+          )
+        }
+
+        const extractRawAmount = (value: unknown): string | null => {
+          if (typeof value !== 'object' || value === null || !('amount' in value) || typeof value.amount !== 'string') {
+            return null
+          }
+          return value.amount.trim()
+        }
         const normalizeCharge = (value: unknown) => {
-          if (typeof value !== 'object' || value === null || !('amount' in value) || typeof value.amount !== 'string') return value
-          return { ...value, amount: parseLocaleDecimal(value.amount, locale) ?? '' }
+          const rawAmount = extractRawAmount(value)
+          if (rawAmount === null) return value
+          return { ...(value as Record<string, unknown>), amount: parseLocaleDecimal(rawAmount, locale) ?? '' }
         }
-        const netInput = moneyInputSchema.safeParse(normalizeCharge(values.shippingChargeNet))
-        const grossInput = moneyInputSchema.safeParse(normalizeCharge(values.shippingChargeGross))
-        if (!code || !tenantId || !organizationId || !netInput.success || !grossInput.success ||
-          netInput.data.currencyCode !== code || grossInput.data.currencyCode !== code) {
-          throw createCrudFormError(message, { shippingChargeNet: message, shippingChargeGross: message })
+        const parseChargeField = (
+          fieldId: 'shippingChargeNet' | 'shippingChargeGross',
+          rawValue: unknown,
+        ) => {
+          const rawAmount = extractRawAmount(rawValue)
+          if (!rawAmount) {
+            const error = fieldId === 'shippingChargeNet'
+              ? t(
+                  'sales.documents.shipments.manualChargeNetRequired',
+                  'Enter the net shipping charge in {{currency}}.',
+                  { currency: code },
+                )
+              : t(
+                  'sales.documents.shipments.manualChargeGrossRequired',
+                  'Enter the gross shipping charge in {{currency}}.',
+                  { currency: code },
+                )
+            return { ok: false as const, missing: true, error }
+          }
+          const parsed = moneyInputSchema.safeParse(normalizeCharge(rawValue))
+          if (!parsed.success) {
+            return {
+              ok: false as const,
+              missing: false,
+              error: t(
+                'sales.documents.shipments.manualChargeInvalid',
+                'Enter a valid shipping charge in {{currency}}.',
+                { currency: code },
+              ),
+            }
+          }
+          if (parsed.data.currencyCode !== code) {
+            return {
+              ok: false as const,
+              missing: false,
+              error: t(
+                'sales.documents.shipments.manualChargeCurrencyMismatch',
+                'Enter the shipping charge in {{currency}}.',
+                { currency: code },
+              ),
+            }
+          }
+          return { ok: true as const, data: parsed.data }
         }
+
+        const netParsed = parseChargeField('shippingChargeNet', values.shippingChargeNet)
+        const grossParsed = parseChargeField('shippingChargeGross', values.shippingChargeGross)
+        if (!netParsed.ok || !grossParsed.ok) {
+          const fieldErrors: Record<string, string> = {}
+          if (!netParsed.ok) fieldErrors.shippingChargeNet = netParsed.error
+          if (!grossParsed.ok) fieldErrors.shippingChargeGross = grossParsed.error
+          const bothMissing = !netParsed.ok && netParsed.missing && !grossParsed.ok && grossParsed.missing
+          const summary = bothMissing ? manualChargeRequiredMessage : Object.values(fieldErrors)[0]
+          throw createCrudFormError(summary, fieldErrors)
+        }
+
+        const scope = { tenantId, organizationId }
+        let net: Money
+        let gross: Money
         try {
-          const scope = { tenantId, organizationId }
           const decimalPlaces = await loadCurrencyDecimalPlaces(code, scope)
           const precisionService = {
             getDecimalPlaces: async (lookup: { code: string; tenantId: string; organizationId?: string | null }) =>
               lookup.code === code && lookup.tenantId === tenantId && lookup.organizationId === organizationId ? decimalPlaces : null,
           }
           const container = { resolve: <T,>() => precisionService as T }
-          const net = await resolveMoney(container, scope, netInput.data)
-          const gross = await resolveMoney(container, scope, grossInput.data)
-          if (isNegativeMoney(net) || isNegativeMoney(gross) || !fitsCurrencyPrecision(net) || !fitsCurrencyPrecision(gross)) {
-            throw createCrudFormError(message)
-          }
-          const taxMetadata: Record<string, unknown> = {}
-          const taxRateId = typeof values.shippingChargeTaxRateId === 'string' ? values.shippingChargeTaxRateId : ''
-          if (taxRateId) {
+          net = await resolveMoney(container, scope, netParsed.data)
+          gross = await resolveMoney(container, scope, grossParsed.data)
+        } catch (err) {
+          reportTelemetryError(err, { module: 'sales', code: 'sales.shipment_currency_precision_failed' })
+          const unavailableMessage = t(
+            'sales.documents.shipments.manualChargePrecisionUnavailable',
+            'Could not verify currency precision for {{currency}}. Try again or contact an administrator.',
+            { currency: code },
+          )
+          throw createCrudFormError(unavailableMessage, {
+            shippingChargeNet: unavailableMessage,
+            shippingChargeGross: unavailableMessage,
+          })
+        }
+
+        const amountErrors: Record<string, string> = {}
+        const negativeMessage = t(
+          'sales.documents.shipments.manualChargeNegative',
+          'Shipping charge cannot be negative.',
+        )
+        const precisionMessage = t(
+          'sales.documents.shipments.manualChargePrecision',
+          'Too many decimal places for {{currency}} (max {{decimalPlaces}}).',
+          { decimalPlaces: net.currency.decimalPlaces, currency: code },
+        )
+        if (isNegativeMoney(net)) {
+          amountErrors.shippingChargeNet = negativeMessage
+        } else if (!fitsCurrencyPrecision(net)) {
+          amountErrors.shippingChargeNet = precisionMessage
+        }
+        if (isNegativeMoney(gross)) {
+          amountErrors.shippingChargeGross = negativeMessage
+        } else if (!fitsCurrencyPrecision(gross)) {
+          amountErrors.shippingChargeGross = precisionMessage
+        }
+        if (Object.keys(amountErrors).length > 0) {
+          throw createCrudFormError(Object.values(amountErrors)[0], amountErrors)
+        }
+
+        const taxMetadata: Record<string, unknown> = {}
+        const taxRateId = typeof values.shippingChargeTaxRateId === 'string'
+          ? values.shippingChargeTaxRateId.trim()
+          : ''
+        if (taxRateId) {
+          let selectedTax: Record<string, unknown> | null = null
+          let taxLookupFailed = false
+          try {
             const response = await apiCall<{ items?: Array<Record<string, unknown>> }>(
               `/api/sales/tax-rates?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
             )
-            const selectedTax = response.ok ? response.result?.items?.find((item) => item.id === taxRateId) : null
-            const rate = selectedTax && (typeof selectedTax.rate === 'string' || typeof selectedTax.rate === 'number') ? Number(selectedTax.rate) : NaN
-            if (!selectedTax || selectedTax.organizationId !== organizationId || selectedTax.tenantId !== tenantId || !Number.isFinite(rate)) {
-              throw createCrudFormError(message)
+            if (!response.ok) {
+              taxLookupFailed = true
+            } else {
+              selectedTax = response.result?.items?.find((item) => item.id === taxRateId) ?? null
             }
-            taxMetadata.taxRateId = taxRateId
-            taxMetadata.taxRate = rate
-          } else if (compareDecimals(net.amount, gross.amount) !== 0) {
-            throw createCrudFormError(message)
+          } catch (err) {
+            reportTelemetryError(err, { module: 'sales', code: 'sales.shipment_tax_rate_lookup_failed' })
+            taxLookupFailed = true
           }
-          manualCharge = { net, gross, taxMetadata }
-        } catch {
-          throw createCrudFormError(message, { shippingChargeNet: message, shippingChargeGross: message })
+          if (taxLookupFailed) {
+            const taxUnavailableMessage = t(
+              'sales.documents.shipments.manualChargeTaxClassUnavailable',
+              'Could not verify the selected tax class. Try again or contact an administrator.',
+            )
+            throw createCrudFormError(taxUnavailableMessage, { shippingChargeTaxRateId: taxUnavailableMessage })
+          }
+          const rawRate = selectedTax?.rate
+          const rate =
+            typeof rawRate === 'number'
+              ? rawRate
+              : typeof rawRate === 'string' && rawRate.trim().length > 0
+                ? Number(rawRate)
+                : NaN
+          if (!selectedTax || selectedTax.organizationId !== organizationId || selectedTax.tenantId !== tenantId || !Number.isFinite(rate)) {
+            const taxInvalidMessage = t(
+              'sales.documents.shipments.manualChargeTaxClassInvalid',
+              'Select a valid tax class for this organization.',
+            )
+            throw createCrudFormError(taxInvalidMessage, { shippingChargeTaxRateId: taxInvalidMessage })
+          }
+          taxMetadata.taxRateId = taxRateId
+          taxMetadata.taxRate = rate
+        } else if (compareDecimals(net.amount, gross.amount) !== 0) {
+          const taxRequiredMessage = t(
+            'sales.documents.shipments.manualChargeTaxClassRequired',
+            'Select a tax class when net and gross shipping charges differ.',
+          )
+          throw createCrudFormError(taxRequiredMessage, { shippingChargeTaxRateId: taxRequiredMessage })
         }
+
+        manualCharge = { net, gross, taxMetadata }
       }
       if (mode === 'create' && values.addShippingAdjustment) {
         const response = await apiCall<{ items?: Array<Record<string, unknown>> }>(
@@ -1215,7 +1365,7 @@ export function ShipmentDialog({
       if (Object.keys(customFields).length) {
         payload.customFields = customFields
       }
-      if (mode === 'create') {
+      if (canChangeOrderStatus) {
         const documentStatusEntryId =
           typeof values.documentStatusEntryId === 'string' && values.documentStatusEntryId.trim().length
             ? values.documentStatusEntryId
@@ -1377,6 +1527,7 @@ export function ShipmentDialog({
       }
     },
     [
+      canChangeOrderStatus,
       currencyCode,
       documentUpdatedAt,
       lines,
@@ -1605,7 +1756,7 @@ export function ShipmentDialog({
           )
         },
       },
-      ...(mode === 'create'
+      ...(canChangeOrderStatus
         ? ([
             {
               id: 'documentStatusEntryId',
@@ -1728,7 +1879,7 @@ export function ShipmentDialog({
         id,
         label: '',
         type: 'custom',
-        component: ({ value, setValue, values }) => {
+        component: ({ value, setValue, values, error }) => {
           const method = shippingMethods.find((entry) => entry.id === values?.shippingMethodId)
           const code = currencyCode?.trim().toUpperCase()
           if (mode !== 'create' || !values?.addShippingAdjustment || !code || !method?.currencyCode || method.currencyCode.trim().toUpperCase() === code) return null
@@ -1737,6 +1888,7 @@ export function ShipmentDialog({
             <Label htmlFor={id}>{t(id === 'shippingChargeNet' ? 'sales.documents.shipments.manualChargeNet' : 'sales.documents.shipments.manualChargeGross', id === 'shippingChargeNet' ? 'Shipping charge (net, document currency)' : 'Shipping charge (gross, document currency)')}</Label>
             <AmountInput
               id={id}
+              aria-invalid={error ? true : undefined}
               value={{ amount: typeof value === 'object' && value !== null && 'amount' in value && typeof value.amount === 'string' ? value.amount : '', currency: code }}
               currencies={[{ code, symbol: code, label: code }]}
               showCurrency={false}
@@ -1790,6 +1942,7 @@ export function ShipmentDialog({
     addressError,
     addressLoading,
     addressOptions,
+    canChangeOrderStatus,
     computeAvailable,
     documentStatusLoading,
     fetchAddressItems,
@@ -1800,12 +1953,14 @@ export function ShipmentDialog({
     lineStatusLoading,
     lines,
     mode,
+    organizationId,
     registerItemErrors,
     shipment?.id,
     shipmentStatusLoading,
     shippingMethods,
     currencyCode,
     t,
+    tenantId,
   ])
 
   const groups = React.useMemo<CrudFormGroup[]>(
@@ -1820,7 +1975,7 @@ export function ShipmentDialog({
           fields: ['shipmentNumber', 'carrierName', 'shippingMethodId', 'statusEntryId', 'shipmentAddressId'],
         },
       ]
-      if (mode === 'create') {
+      if (canChangeOrderStatus) {
         base.push({
           id: 'statusChanges',
           title: t('sales.documents.status.sectionTitle', 'Status changes'),
@@ -1849,7 +2004,7 @@ export function ShipmentDialog({
       )
       return base
     },
-    [mode, t],
+    [canChangeOrderStatus, mode, t],
   )
 
   return (

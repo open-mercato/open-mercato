@@ -5,7 +5,7 @@ import {
   resolveTrustedRedirectBase,
 } from '@open-mercato/core/modules/auth/lib/requestRedirect'
 
-const ENV_KEYS = ['APP_URL', 'NEXT_PUBLIC_APP_URL', 'APP_ALLOWED_ORIGINS', 'NODE_ENV'] as const
+const ENV_KEYS = ['APP_URL', 'NEXT_PUBLIC_APP_URL', 'APP_ALLOWED_ORIGINS', 'NODE_ENV', 'OM_BASE_PATH', 'NEXT_PUBLIC_OM_BASE_PATH'] as const
 const original: Record<string, string | undefined> = {}
 
 beforeEach(() => {
@@ -13,6 +13,8 @@ beforeEach(() => {
   delete process.env.APP_URL
   delete process.env.NEXT_PUBLIC_APP_URL
   delete process.env.APP_ALLOWED_ORIGINS
+  delete process.env.OM_BASE_PATH
+  delete process.env.NEXT_PUBLIC_OM_BASE_PATH
 })
 
 afterEach(() => {
@@ -90,5 +92,14 @@ describe('buildSafeRedirectResponse', () => {
     const res = buildSafeRedirectResponse(req, '/login')
     expect(res.status).toBe(307)
     expect(res.headers.get('location')).toBe('https://app.example.com/login')
+  })
+
+  it('prefixes the Location with the configured base path exactly once', () => {
+    process.env.APP_URL = 'https://app.example.com'
+    process.env.OM_BASE_PATH = '/app'
+    const req = new Request('https://app.example.com/app/api/auth/logout', { method: 'POST' })
+
+    expect(buildSafeRedirectResponse(req, '/login').headers.get('location')).toBe('https://app.example.com/app/login')
+    expect(buildSafeRedirectResponse(req, '/app/backend').headers.get('location')).toBe('https://app.example.com/app/backend')
   })
 })

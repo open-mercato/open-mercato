@@ -8,12 +8,14 @@ import { userWidgetSettingsSchema } from '@open-mercato/core/modules/dashboards/
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
 import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
 import {
+  type WidgetAssignmentRbacService,
+  canAssignWidgetsInScope,
   resolveWidgetAssignmentReadScope,
   resolveWidgetAssignmentRecordScope,
   resolveWidgetAssignmentTargetAccess,
 } from '@open-mercato/core/modules/dashboards/lib/widgetAssignmentScope'
+import { resolveDashboardOrganization } from '@open-mercato/core/modules/dashboards/lib/layoutScope'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -58,12 +60,22 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const em = container.resolve('em') as any
-  const rbac = container.resolve('rbacService') as any
-  const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
-  if (!authorizeFeatures([FEATURE], {
-    grantedFeatures: acl.features ?? [],
-    unrestricted: !!acl.isSuperAdmin,
-  })) {
+  const rbac = container.resolve('rbacService') as WidgetAssignmentRbacService
+  const authorizedOrganizationId = await resolveDashboardOrganization(req, container, auth)
+  if (authorizedOrganizationId instanceof Response) return authorizedOrganizationId
+
+  const requestScope = { tenantId: auth.tenantId ?? null, organizationId: authorizedOrganizationId }
+  const acl = typeof rbac.loadAcl === 'function'
+    ? await rbac.loadAcl(auth.sub, requestScope)
+    : { isSuperAdmin: false, features: [] }
+  const canAssign = await canAssignWidgetsInScope({
+    rbac,
+    userId: String(auth.sub),
+    feature: FEATURE,
+    scope: requestScope,
+    acl,
+  })
+  if (!canAssign) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -72,6 +84,7 @@ export async function GET(req: Request) {
     isSuperAdmin: !!acl.isSuperAdmin,
     queryTenantId: url.searchParams.get('tenantId'),
     queryOrganizationId: url.searchParams.get('organizationId'),
+    authorizedOrganizationId,
   })
 
   const targetUserForRead = await em.findOne(User, { id: userId, deletedAt: null })
@@ -89,13 +102,21 @@ export async function GET(req: Request) {
   }
 
   const { tenantId, organizationId } = resolveWidgetAssignmentRecordScope(targetUserForRead)
-  if (!(await rbac.userHasAllFeatures(String(auth.sub), [FEATURE], { tenantId, organizationId }))) {
+  if (!(await canAssignWidgetsInScope({
+    rbac,
+    userId: String(auth.sub),
+    feature: FEATURE,
+    scope: { tenantId, organizationId },
+    isSuperAdmin: !!acl.isSuperAdmin,
+  }))) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('dashboards.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
 
   const widgets = await loadAllWidgets()
-  const targetAcl = await rbac.loadAcl(userId, { tenantId, organizationId })
+  const targetAcl = typeof rbac.loadAcl === 'function'
+    ? await rbac.loadAcl(userId, { tenantId, organizationId })
+    : { isSuperAdmin: false, features: [] }
   const allowed = await resolveAllowedWidgetIds(
     em,
     {
@@ -144,12 +165,22 @@ export async function PUT(req: Request) {
   const container = await createRequestContainer()
   const { resolve } = container
   const em = resolve('em') as any
-  const rbac = resolve('rbacService') as any
-  const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
-  if (!authorizeFeatures([FEATURE], {
-    grantedFeatures: acl.features ?? [],
-    unrestricted: !!acl.isSuperAdmin,
-  })) {
+  const rbac = resolve('rbacService') as WidgetAssignmentRbacService
+  const authorizedOrganizationId = await resolveDashboardOrganization(req, container, auth)
+  if (authorizedOrganizationId instanceof Response) return authorizedOrganizationId
+
+  const requestScope = { tenantId: auth.tenantId ?? null, organizationId: authorizedOrganizationId }
+  const acl = typeof rbac.loadAcl === 'function'
+    ? await rbac.loadAcl(auth.sub, requestScope)
+    : { isSuperAdmin: false, features: [] }
+  const canAssign = await canAssignWidgetsInScope({
+    rbac,
+    userId: String(auth.sub),
+    feature: FEATURE,
+    scope: requestScope,
+    acl,
+  })
+  if (!canAssign) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -173,7 +204,13 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'User not found' }, { status: 404 })
   }
   const recordScope = resolveWidgetAssignmentRecordScope(targetUser)
-  if (!(await rbac.userHasAllFeatures(String(auth.sub), [FEATURE], recordScope))) {
+  if (!(await canAssignWidgetsInScope({
+    rbac,
+    userId: String(auth.sub),
+    feature: FEATURE,
+    scope: recordScope,
+    isSuperAdmin: !!acl.isSuperAdmin,
+  }))) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('dashboards.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
@@ -266,6 +303,7 @@ const userWidgetsGetDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Insufficient permissions to manage user widgets, the target user\'s organization is outside your organization visibility, or you lack the widget-assignment feature in that organization', schema: dashboardsErrorSchema },
     { status: 404, description: 'User not found', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
   ],
 }
 
@@ -286,6 +324,7 @@ const userWidgetsPutDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Insufficient permissions to manage user widgets, the target user\'s organization is outside your organization visibility, or you lack the widget-assignment feature in that organization', schema: dashboardsErrorSchema },
     { status: 404, description: 'User not found', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
   ],
 }
 

@@ -136,6 +136,12 @@ export type StartArgs = Scope & {
    * absent / empty ⇒ the initial revision payload stays `{}` as before.
    */
   prefill?: Record<string, unknown> | null
+  /**
+   * Optional sign-in distribution ID resolved at portal start. Persisted in
+   * server-owned `submitMetadata.distributionId` so final submit reserves the
+   * response slot and checks `allowMultipleSubmissions` on the same link.
+   */
+  distributionId?: string | null
 }
 
 export type SaveArgs = Scope & {
@@ -169,7 +175,7 @@ export type SubmitOptions = {
    * submitted and flushed. Throwing here rolls back the transaction (for
    * example, atomic distribution response-cap enforcement).
    */
-  beforeCommit?: (trx: EntityManager) => Promise<void>
+  beforeCommit?: (trx: EntityManager, submission: FormSubmission) => Promise<void>
 }
 
 export type ReopenArgs = Scope & {
@@ -448,6 +454,7 @@ export class SubmissionService {
         subjectId: args.subjectId,
         status: 'draft',
         startedBy: args.startedBy,
+        ...(args.distributionId ? { submitMetadata: { distributionId: args.distributionId } } : {}),
         firstSavedAt: now,
         createdAt: now,
         updatedAt: now,
@@ -826,11 +833,22 @@ export class SubmissionService {
           currentRevisionId: submission.currentRevisionId,
         })
       }
-      await options?.beforeCommit?.(trx)
+      await options?.beforeCommit?.(trx, submission)
       submission.status = 'submitted'
       submission.submittedAt = this.now()
       submission.submittedBy = args.submittedBy
-      if (args.submitMetadata) submission.submitMetadata = args.submitMetadata
+      if (args.submitMetadata) {
+        const existingDistributionId =
+          submission.submitMetadata && typeof submission.submitMetadata.distributionId === 'string'
+            ? submission.submitMetadata.distributionId
+            : undefined
+        const nextMetadata = { ...args.submitMetadata }
+        delete nextMetadata.distributionId
+        delete nextMetadata.distribution_id
+        submission.submitMetadata = existingDistributionId
+          ? { ...nextMetadata, distributionId: existingDistributionId }
+          : nextMetadata
+      }
       await trx.flush()
       return submission
     }, { clear: true })

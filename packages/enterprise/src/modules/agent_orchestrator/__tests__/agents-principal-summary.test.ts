@@ -35,6 +35,7 @@ jest.mock('../lib/settings/agentSettings', () => ({
 }))
 
 jest.mock('../lib/sdk/defineAgent', () => ({
+  resolveAgentEffectiveTools: (entry: { tools?: string[] }) => entry.tools ?? [],
   ensureAgentsLoaded: jest.fn(async () => {}),
   listAgentEntries: (...args: unknown[]) => listAgentEntries(...args),
   getAgentEntry: (...args: unknown[]) => getAgentEntry(...args),

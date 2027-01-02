@@ -15,7 +15,7 @@ import { isTwoPersonErasureApprovalRequired } from './erasureApprovalPolicy'
 import { requiredFeaturesForErasureMode } from './erasureFeatures'
 import { findRun, findRunByOriginKey } from './runStore'
 import { createDataExitSubjectErasureService, type DataExitSubjectErasureServiceDeps } from './subjectErasureService'
-import { assertActorScope } from './subjectService'
+import { assertActorScope, subjectRunState } from './subjectService'
 import { decodePlanHashToken } from './subjectErasurePlanner'
 import { DataExitError } from './tableJsonExporter'
 
@@ -93,12 +93,8 @@ function erasureModeForRun(run: DataExitRun): 'hard_delete' | 'anonymize' {
 
 function summarize(run: DataExitRun): DataExitSubjectRunSummary {
   return {
-    runId: run.id,
+    ...subjectRunState(run),
     kind: run.kind,
-    action: erasureModeForRun(run),
-    status: run.status,
-    tenantId: run.tenantId,
-    organizationId: run.organizationId ?? null,
     originKey: run.originKey ?? null,
     progressJobId: run.progressJobId ?? null,
     requiresIndependentApproval: run.status === 'pending_approval',
@@ -108,7 +104,6 @@ function summarize(run: DataExitRun): DataExitSubjectRunSummary {
     createdAt: run.createdAt.toISOString(),
     finishedAt: run.finishedAt?.toISOString() ?? null,
     errorCode: run.errorCode ?? null,
-    retryable: run.status === 'incomplete' || run.status === 'failed',
   }
 }
 
@@ -425,6 +420,9 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
         }
         if (error instanceof DataExitError && error.code === 'blocked') {
           throw new DataExitSubjectError('plan_blocked', error.message)
+        }
+        if (error instanceof DataExitError && error.code === 'already_in_progress') {
+          throw new DataExitSubjectError('run_limit')
         }
         if (error instanceof DataExitError && error.code === 'not_retryable') {
           throw new DataExitSubjectError('retry_unavailable')

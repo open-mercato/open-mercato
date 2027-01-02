@@ -982,6 +982,17 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       expect(auth).toMatchObject({ isApiKey: true, isSuperAdmin: false })
     })
 
+    it('withholds it when the granting role ACL has an empty deny-all organization list', async () => {
+      const auth = await resolveWithSuperAdminRole({
+        secret: 'super-empty-orgs',
+        keyId: 'key-super-empty-orgs',
+        keyOrganizationId: null,
+        aclOrganizations: [],
+      })
+
+      expect(auth).toMatchObject({ isApiKey: true, isSuperAdmin: false })
+    })
+
     it('grants it for an unbound key with an unrestricted role grant', async () => {
       const auth = await resolveWithSuperAdminRole({
         secret: 'super-global',

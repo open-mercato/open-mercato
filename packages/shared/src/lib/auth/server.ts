@@ -26,12 +26,13 @@ import {
   readUniqueSessionCookieFromStore,
 } from './cookies'
 import { isSuperAdminAuth } from './superAdmin'
+import { stripBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 export { isSuperAdminAuth }
 
 function readRequestPathname(req: Request): string | null {
   try {
-    return new URL(req.url).pathname
+    return stripBasePath(new URL(req.url).pathname)
   } catch {
     return null
   }
@@ -203,10 +204,10 @@ function applySuperAdminScope(
   return next
 }
 
-async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
+async function resolveApiKeyAuth(secret: string, container?: AppContainer): Promise<AuthContext> {
   return runWithDatabaseExecutionContext(
     { kind: 'identity', tenantId: null, source: 'identity', operation: 'api-key-authentication' },
-    () => resolveApiKeyIdentity(secret),
+    () => resolveApiKeyIdentity(secret, container),
   )
 }
 
@@ -214,7 +215,7 @@ function isKeyStoreUnavailableError(err: unknown): boolean {
   return isEncryptionUnavailableError(err) || (isKmsDriverError(err) && err.code === 'unavailable')
 }
 
-async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
+async function resolveApiKeyIdentity(secret: string, providedContainer?: AppContainer): Promise<AuthContext> {
   if (!secret) return null
   const cache = getSharedApiKeyAuthCache()
   const cached = cache.get(secret)
@@ -226,8 +227,7 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
     ? cached as Exclude<AuthContext, null>
     : null
   try {
-    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-    const container = await createRequestContainer()
+    const container = providedContainer ?? await (await import('@open-mercato/shared/lib/di/container')).createRequestContainer()
     const em = (container.resolve('em') as EntityManager)
     const { Organization, Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
     const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
@@ -322,8 +322,8 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
         const organizations = Array.isArray((acl as { organizationsJson?: string[] | null }).organizationsJson)
           ? (acl as { organizationsJson?: string[] | null }).organizationsJson as string[]
           : null
-        // An empty list means "inherit the key's own binding"; with no binding that is tenant-wide.
-        return !organizations || organizations.length === 0 || organizations.includes('__all__')
+        // An empty allowlist is deny-all; only null or '__all__' is unrestricted.
+        return !organizations || organizations.includes('__all__')
       })
     }
 
@@ -521,7 +521,7 @@ export async function getAuthFromCookies(container?: AppContainer): Promise<Auth
   return (await resolveAuthFromCookiesDetailed(container)).auth
 }
 
-export async function resolveAuthFromRequestDetailed(req: Request): Promise<AuthResolution> {
+export async function resolveAuthFromRequestDetailed(req: Request, container?: AppContainer): Promise<AuthResolution> {
   // Deliberately ahead of the MFA-pending gate below: the envelope carries a context that was
   // already gated by its producer (see `attachTrustedAuthContext`), not raw request credentials.
   const trusted = readTrustedAuthContext(req)
@@ -560,7 +560,7 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
         }
       }
       if (payload) {
-        const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, token)
+        const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, token, container)
         if (canonicalAuth) {
           return {
             auth: applySuperAdminScope(canonicalAuth, tenantCookie, orgCookie),
@@ -587,7 +587,7 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
   }
   let apiAuth: AuthContext
   try {
-    apiAuth = await resolveApiKeyAuth(apiKey)
+    apiAuth = await resolveApiKeyAuth(apiKey, container)
   } catch (err) {
     if (err instanceof ApiKeyVerificationRateLimitError) {
       return { auth: null, status: 'error', retryAfterMs: err.retryAfterMs }

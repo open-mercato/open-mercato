@@ -111,6 +111,8 @@
   "onboarding.verify.goToLogin": "Ir al inicio de sesión",
   "onboarding.verify.invalidTitle": "Enlace de verificación no disponible",
   "onboarding.verify.loading": "Activando espacio de trabajo...",
+  "onboarding.verify.processing": "La configuración ya está en curso. Vuelve a comprobar el estado en unos segundos.",
+  "onboarding.verify.retry": "Volver a comprobar",
   "onboarding.verify.submit": "Activar espacio de trabajo",
   "onboarding.verify.subtitle": "Confirme sus datos y elija una contraseña para activar su cuenta.",
   "onboarding.verify.title": "Termine de configurar su espacio de trabajo",

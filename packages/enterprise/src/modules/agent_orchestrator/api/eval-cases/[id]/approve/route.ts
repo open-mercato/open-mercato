@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -7,6 +8,9 @@ import { resolveRequestOrganizationId } from '../../../../lib/requestOrganizatio
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { AgentEvalCase } from '../../../../data/entities'
+import { findEvalSetOverflow } from '../../../../lib/eval/evalSetOverflow'
 import type {
   ApproveEvalCaseCommandInput,
   ApproveEvalCaseCommandResult,
@@ -26,6 +30,7 @@ const resultSchema = z.object({
   evalCaseId: z.string().uuid(),
   status: z.string(),
   updatedAt: z.string(),
+  evalSetOverflow: z.object({ bytes: z.number().int(), maxBytes: z.number().int() }).optional(),
 })
 const optimisticLockConflictSchema = z.object({
   error: z.string(),
@@ -76,7 +81,11 @@ export async function POST(req: Request, ctx: RouteContext) {
         ctx: commandCtx,
       },
     )
-    return NextResponse.json(result)
+    const em = (container.resolve('em') as EntityManager).fork()
+    const scope = { tenantId: auth.tenantId, organizationId }
+    const approved = await findOneWithDecryption(em, AgentEvalCase, { id, ...scope }, undefined, scope)
+    const evalSetOverflow = approved ? await findEvalSetOverflow(em, scope, approved.agentDefinitionId) : null
+    return NextResponse.json(evalSetOverflow ? { ...result, evalSetOverflow } : result)
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
@@ -94,7 +103,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Approve a drafted eval case so it joins the exported regression set',
       description:
-        'Flips a draft AgentEvalCase to approved. Enforces an optimistic lock on updatedAt (stale write → 409 surfaced via surfaceRecordConflict). Gated by agent_orchestrator.eval.manage.',
+        'Flips a draft AgentEvalCase to approved. Enforces an optimistic lock on updatedAt (stale write → 409 surfaced via surfaceRecordConflict). When the approved cases of the agent no longer fit `OM_AGENT_EVAL_SET_MAX_BYTES`, the response carries `evalSetOverflow` and database runs fail until the set is reduced. Gated by agent_orchestrator.eval.manage.',
       responses: [{ status: 200, description: 'The approved eval case', schema: resultSchema }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },

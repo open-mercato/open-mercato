@@ -29,7 +29,12 @@
 
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -75,11 +80,19 @@ import {
   ensureTenantScope,
   explicitStaffCommandScope,
   extractUndoPayload,
+  isStaffReplaySystemActor,
   lockLiveProjectForWrite,
+  normalizeStaffReplayId,
+  resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
+  resolveStaffReplayInputRecord,
+  resolveStaffReplayProjectAccess,
+  resolveStaffReplayScope,
   scopeForDecryption,
   scopedStaffSnapshotWhere,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
+  throwStaffReplayForbidden,
   type StaffCommandScope,
   type StaffSnapshotScope,
 } from './shared'
@@ -493,8 +506,97 @@ async function assertTaskProjectWriteAccess(
   }
 }
 
+function isTaskSnapshot(value: unknown): value is TaskSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string'
+    && typeof record.tenantId === 'string'
+    && typeof record.organizationId === 'string'
+    && typeof record.timeProjectId === 'string'
+  )
+}
+
+async function evaluateTaskReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em } = params
+  if (isStaffReplaySystemActor(ctx)) return true
+  const userId = normalizeStaffReplayId(ctx.auth?.sub)
+  if (!userId) return false
+
+  const payload = extractUndoPayload<TaskUndoPayload>(logEntry)
+  const before = payload?.before
+    ?? (isTaskSnapshot(logEntry.snapshotBefore) ? logEntry.snapshotBefore : null)
+  const after = payload?.after
+    ?? (isTaskSnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null)
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
+
+  const scope = resolveStaffReplayScope(
+    ctx,
+    before?.tenantId ?? after?.tenantId ?? logEntry.tenantId ?? inputRecord?.tenantId ?? ctx.auth?.tenantId,
+    before?.organizationId ?? after?.organizationId ?? logEntry.organizationId ?? inputRecord?.organizationId,
+  )
+  if (!scope) return false
+
+  const replayEm = resolveStaffReplayEm(ctx, em)
+  const taskIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [before?.id, after?.id, logEntry.resourceId],
+  })
+  if (!taskIdResult.ok) return false
+  const taskId = taskIdResult.id
+  const liveTask = taskId
+    ? await replayEm.findOne(StaffTimeTask, {
+        id: taskId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+    : null
+
+  const projectIds = new Set<string>()
+  if (liveTask?.timeProjectId) projectIds.add(liveTask.timeProjectId)
+  if (before?.timeProjectId) projectIds.add(before.timeProjectId)
+  if (after?.timeProjectId) projectIds.add(after.timeProjectId)
+  if (operation === 'redo') {
+    const inputProjectId = normalizeStaffReplayId(inputRecord?.timeProjectId)
+    if (inputProjectId) projectIds.add(inputProjectId)
+  }
+
+  // Fail closed when no project can be resolved.
+  if (projectIds.size === 0) return false
+
+  const access = await resolveStaffReplayProjectAccess(ctx, scope, replayEm)
+  for (const timeProjectId of projectIds) {
+    if (!assertProjectAccess(access, timeProjectId)) return false
+  }
+  return true
+}
+
+
+const taskReplayAuthorization = {
+  features: ['staff.timesheets.tasks.manage'] as const,
+}
+
+const authorizeTaskReplay = async (params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+}): Promise<void> => {
+  const allowed = await evaluateTaskReplayAccess(params)
+  if (!allowed) await throwStaffReplayForbidden()
+}
+
 const createTaskCommand: CommandHandler<StaffTimeTaskCreateInput, { taskId: string }> = {
   id: staffTimeTaskCommandIds.create,
+  replayAuthorization: taskReplayAuthorization,
+  authorizeReplay: authorizeTaskReplay,
   async execute(rawInput, ctx) {
     const parsed = staffTimeTaskCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -674,6 +776,8 @@ export function emitTaskAssigneeChanged(
 
 const updateTaskCommand: CommandHandler<StaffTimeTaskUpdateInput, { taskId: string }> = {
   id: staffTimeTaskCommandIds.update,
+  replayAuthorization: taskReplayAuthorization,
+  authorizeReplay: authorizeTaskReplay,
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTaskUpdateSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -836,6 +940,8 @@ export type StaffTimeTaskDeleteResult = {
 
 const deleteTaskCommand: CommandHandler<{ id?: string }, StaffTimeTaskDeleteResult> = {
   id: staffTimeTaskCommandIds.delete,
+  replayAuthorization: taskReplayAuthorization,
+  authorizeReplay: authorizeTaskReplay,
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) return {}
@@ -1072,6 +1178,8 @@ const statusChangeTaskCommand: CommandHandler<
   StaffTimeTaskStatusChangeResult
 > = {
   id: staffTimeTaskCommandIds.statusChange,
+  replayAuthorization: taskReplayAuthorization,
+  authorizeReplay: authorizeTaskReplay,
   async prepare(rawInput, ctx) {
     const parsed = statusChangeInputSchema.safeParse(rawInput)
     if (!parsed.success) return {}

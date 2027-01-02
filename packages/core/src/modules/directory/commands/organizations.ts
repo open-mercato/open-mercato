@@ -1,6 +1,14 @@
-import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandReplayScope,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { conflict, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
@@ -201,7 +209,7 @@ async function narrowAllowedIdsByManageFeature(
 }
 
 async function resolveOrganizationActorScope(ctx: CommandRuntimeContext): Promise<OrganizationActorScope> {
-  if (ctx.systemActor === true) return { isUnrestricted: true, tenantId: null, allowedOrganizationIds: null }
+  if (ctx.systemActor === true && !ctx.auth) return { isUnrestricted: true, tenantId: null, allowedOrganizationIds: null }
   const tenantId = normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null
   const isSuperAdmin = await resolveIsSuperAdmin(ctx)
   if (isSuperAdmin) return { isUnrestricted: true, tenantId, allowedOrganizationIds: null }
@@ -263,17 +271,25 @@ async function resolveLockedOrganizationActorScope(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   targetTenantId: string,
+  options?: { readOnly?: boolean },
 ): Promise<OrganizationActorScope> {
-  if (ctx.systemActor === true) return { isUnrestricted: true, tenantId: null, allowedOrganizationIds: null }
+  if (ctx.systemActor === true && !ctx.auth) return { isUnrestricted: true, tenantId: null, allowedOrganizationIds: null }
   const tenantId = normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null
   if (!ctx.auth?.sub) throw notFound()
 
-  const scopedEm = em.fork({ keepTransactionContext: true })
+  const scopedEm = !options?.readOnly && typeof (em as { fork?: unknown }).fork === 'function'
+    ? em.fork({ keepTransactionContext: true })
+    : em
   const rbac = ctx.container.resolve<RbacService>('rbacService')
-  const acl = await rbac.loadAclWithEntityManager(scopedEm, ctx.auth.sub, {
-    tenantId,
-    organizationId: ctx.auth.orgId ?? null,
-  })
+  const acl = typeof rbac.loadAclWithEntityManager === 'function'
+    ? await rbac.loadAclWithEntityManager(scopedEm, ctx.auth.sub, {
+        tenantId,
+        organizationId: ctx.auth.orgId ?? null,
+      })
+    : await rbac.loadAcl(ctx.auth.sub, {
+        tenantId,
+        organizationId: ctx.auth.orgId ?? null,
+      })
   if (acl?.isSuperAdmin === true) return { isUnrestricted: true, tenantId, allowedOrganizationIds: null }
   if (tenantId !== targetTenantId || !acl) throw notFound()
   if (acl.organizations === null ? acl.features.length === 0 : !Array.isArray(acl.organizations)) {
@@ -401,19 +417,30 @@ async function assertOrganizationReplayTargetInScope(
   tenantId: string,
   targetId: string,
   recordedParentId: string | null,
+  allowDeleted = true,
 ): Promise<void> {
   if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
   if (scope.allowedOrganizationIds.includes(targetId)) return
+  if (!allowDeleted) throw notFound()
   const target = await findOneWithDecryption(em, Organization, {
     id: targetId,
     tenant: tenantId,
   } as FilterQuery<Organization>, { refresh: true }, { tenantId, organizationId: targetId })
   if (!target || !target.deletedAt) throw notFound()
-  if (recordedParentId && scope.allowedOrganizationIds.includes(recordedParentId)) return
+  const ancestorIds = Array.isArray(target.ancestorIds) ? target.ancestorIds : []
+  const canUseRecordedParent = Boolean(
+    recordedParentId
+    && scope.allowedOrganizationIds.includes(recordedParentId)
+    && (ancestorIds.length === 0 || ancestorIds.includes(recordedParentId)),
+  )
   if (scope.canManageDeletedTarget) {
-    if (scope.canManageDeletedTarget({ id: targetId, ancestorIds: target.ancestorIds })) return
+    const effectiveAncestorIds = ancestorIds.length > 0
+      ? ancestorIds
+      : (canUseRecordedParent && recordedParentId ? [recordedParentId] : [])
+    if (scope.canManageDeletedTarget({ id: targetId, ancestorIds: effectiveAncestorIds })) return
     throw notFound()
   }
+  if (canUseRecordedParent) return
   if (scope.directlyGrantedOrganizationIds?.includes(targetId)) return
   throw notFound()
 }
@@ -426,10 +453,12 @@ async function assertOrganizationReplayAccess(
   parentId: string | null,
   childParents: ChildParentSnapshot[],
   removingTarget = false,
+  resolvedScope?: OrganizationActorScope,
+  allowDeleted = true,
 ): Promise<void> {
-  const scope = await resolveLockedOrganizationActorScope(em, ctx, tenantId)
+  const scope = resolvedScope ?? await resolveLockedOrganizationActorScope(em, ctx, tenantId)
   if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
-  await assertOrganizationReplayTargetInScope(em, scope, tenantId, snapshot.id, parentId)
+  await assertOrganizationReplayTargetInScope(em, scope, tenantId, snapshot.id, parentId, allowDeleted)
   const replayTargetIds = new Set<string>([snapshot.id])
   const current = await findOneWithDecryption(em, Organization,
     buildOrganizationUndoTargetFilter(snapshot.id, tenantId), { refresh: true }, { tenantId, organizationId: snapshot.id })
@@ -441,6 +470,352 @@ async function assertOrganizationReplayAccess(
     const children = await findWithDecryption(em, Organization,
       { tenant: tenantId, parentId: snapshot.id, deletedAt: null }, undefined, { tenantId, organizationId: snapshot.id })
     assertOrganizationIdsInScope(scope, children.map((child) => String(child.id)))
+  }
+}
+
+type OrganizationReplayCommandKind = 'create' | 'update' | 'delete'
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function resolveReplayInputRecord(
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): Record<string, unknown> | null {
+  const direct = asRecord(input)
+  if (direct) {
+    if ('__redoInput' in direct) {
+      const nested = asRecord(direct.__redoInput)
+      if (nested) return nested
+    }
+    if (Object.keys(direct).length > 0) return direct
+  }
+  const payload = asRecord(logEntry.commandPayload)
+  if (payload && '__redoInput' in payload) {
+    const stored = asRecord(payload.__redoInput)
+    if (stored) return stored
+  }
+  return direct
+}
+
+function readSnapshotStringField(snapshot: unknown, field: string): string | null {
+  const record = asRecord(snapshot)
+  if (!record) return null
+  return toOptionalString(record[field])
+}
+
+function resolveOptionalCommandEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
+  if (explicitEm && typeof (explicitEm as Partial<EntityManager>).findOne === 'function') {
+    return explicitEm as EntityManager
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  const resolved = tryResolve<EntityManager>(ctx.container, 'em')
+  return resolved && typeof resolved.findOne === 'function' ? resolved : null
+}
+
+async function resolveOrganizationReplayScope(
+  commandKind: OrganizationReplayCommandKind,
+  params: {
+    operation: CommandReplayOperation
+    ctx: CommandRuntimeContext
+    logEntry: CommandUndoLogEntry
+    em: unknown
+  },
+): Promise<CommandReplayScope> {
+  const { operation, ctx, logEntry, em } = params
+  const payload = extractUndoPayload<OrganizationUndoPayload>(logEntry)
+  const before = payload?.before ?? null
+  const after = payload?.after ?? null
+  const primarySnapshot = commandKind === 'create'
+    ? (after ?? logEntry.snapshotAfter ?? before ?? logEntry.snapshotBefore)
+    : operation === 'undo'
+      ? (before ?? logEntry.snapshotBefore ?? after ?? logEntry.snapshotAfter)
+      : (after ?? before ?? logEntry.snapshotAfter ?? logEntry.snapshotBefore)
+  const fallbackSnapshot = before ?? after ?? logEntry.snapshotBefore ?? logEntry.snapshotAfter
+
+  const targetOrganizationId = readSnapshotStringField(primarySnapshot, 'id')
+    ?? readSnapshotStringField(fallbackSnapshot, 'id')
+    ?? toOptionalString(logEntry.resourceId)
+  const logEntryTenantId = logEntry.tenantId === undefined
+    ? normalizeTenantId(ctx.auth?.tenantId ?? null)
+    : normalizeTenantId(logEntry.tenantId)
+  const candidateTenantId = readSnapshotStringField(primarySnapshot, 'tenantId')
+    ?? readSnapshotStringField(fallbackSnapshot, 'tenantId')
+    ?? logEntryTenantId
+    ?? null
+
+  const actorTenantId = normalizeTenantId(ctx.auth?.tenantId ?? null)
+  const canLookupLiveRow = !ctx.auth
+    || Boolean(actorTenantId && candidateTenantId && candidateTenantId === actorTenantId)
+    || (await resolveIsSuperAdmin(ctx))
+
+  const resolvedEm = resolveOptionalCommandEm(ctx, em)
+  let liveRow: Organization | null = null
+  if (resolvedEm && targetOrganizationId && canLookupLiveRow) {
+    const filter: FilterQuery<Organization> = candidateTenantId
+      ? { id: targetOrganizationId, tenant: candidateTenantId } as FilterQuery<Organization>
+      : { id: targetOrganizationId } as FilterQuery<Organization>
+    liveRow = await findOneWithDecryption(
+      resolvedEm,
+      Organization,
+      filter,
+      undefined,
+      { tenantId: candidateTenantId, organizationId: targetOrganizationId },
+    )
+  }
+
+  const readExplicitNullableStringField = (
+    value: unknown,
+    field: string,
+  ): { present: true; value: string | null } | { present: false } => {
+    const rec = asRecord(value)
+    if (!rec || !Object.prototype.hasOwnProperty.call(rec, field)) {
+      return { present: false }
+    }
+    const raw = rec[field]
+    if (raw === null) return { present: true, value: null }
+    return { present: true, value: toOptionalString(raw) ?? null }
+  }
+
+  const tenantId = (liveRow ? resolveTenantIdFromEntity(liveRow) : null) ?? candidateTenantId
+  const parentCandidates = [
+    primarySnapshot,
+    before,
+    after,
+    logEntry.snapshotBefore,
+    logEntry.snapshotAfter,
+  ]
+  let snapshotParentResult: { present: true; value: string | null } | { present: false } = { present: false }
+  for (const candidate of parentCandidates) {
+    const res = readExplicitNullableStringField(candidate, 'parentId')
+    if (res.present) {
+      snapshotParentResult = res
+      break
+    }
+  }
+  const isRestoringOperation = (commandKind === 'delete' && operation === 'undo')
+    || (commandKind === 'create' && operation === 'redo')
+  const rawRecordedParentOrganizationId = snapshotParentResult.present
+    ? snapshotParentResult.value
+    : (toOptionalString(liveRow?.parentId) ?? null)
+  const targetDeleted = liveRow
+    ? liveRow.deletedAt != null
+    : Boolean(resolvedEm && targetOrganizationId && canLookupLiveRow)
+
+  if (commandKind === 'create' && rawRecordedParentOrganizationId === null) {
+    return {
+      tenantId,
+      organizationId: null,
+      tenantWide: true,
+      includeDeletedOrganization: true,
+      targetDeleted,
+    }
+  }
+
+  const liveAncestorIds = Array.isArray(liveRow?.ancestorIds) ? liveRow.ancestorIds : []
+  const recordedParentOrganizationId = (
+    isRestoringOperation
+    && rawRecordedParentOrganizationId
+    && targetDeleted
+    && (!liveRow || liveAncestorIds.length === 0 || liveAncestorIds.includes(rawRecordedParentOrganizationId))
+  )
+    ? rawRecordedParentOrganizationId
+    : null
+
+  return {
+    tenantId,
+    organizationId: targetOrganizationId,
+    includeDeletedOrganization: true,
+    recordedParentOrganizationId,
+    targetDeleted,
+  }
+}
+
+function organizationUpdateUndoChanges(
+  before: OrganizationUndoSnapshot,
+  after: OrganizationUndoSnapshot | null | undefined,
+) {
+  const expectedParents = after?.childParents && new Map(after.childParents.map(({ childId, parentId }) => [childId, parentId]))
+  const childSnapshots = (before.childParents ?? []).filter(({ childId, parentId }) =>
+    !expectedParents || (expectedParents.has(childId) && expectedParents.get(childId) !== parentId),
+  )
+  const fields = ['name', 'slug', 'logoUrl', 'logoPreserveAspectRatio', 'isActive', 'parentId'] as const
+  const changedFields = fields.filter((field) => before[field] !== undefined && before[field] !== after?.[field])
+  return { expectedParents, childSnapshots, changedFields }
+}
+
+async function verifyOrganizationReplayAccess(
+  commandKind: OrganizationReplayCommandKind,
+  params: {
+    operation: CommandReplayOperation
+    input: unknown
+    ctx: CommandRuntimeContext
+    logEntry: CommandUndoLogEntry
+    em?: unknown
+    readOnly?: boolean
+  },
+): Promise<void> {
+  const { operation, input, ctx, logEntry, em, readOnly } = params
+  if (ctx.systemActor === true && !ctx.auth) return
+  if (!ctx.auth?.sub) throw forbidden('Forbidden')
+
+  const effectiveEm = resolveOptionalCommandEm(ctx, em)
+  if (!effectiveEm) throw forbidden('Forbidden')
+
+  const payload = extractUndoPayload<OrganizationUndoPayload>(logEntry)
+  if (commandKind === 'create') {
+    const after = payload?.after ?? (operation === 'redo' ? resolveRedoSnapshot<OrganizationUndoSnapshot>(logEntry) : null)
+    const childrenBefore = payload?.childrenBefore ?? []
+    const tenantId = after?.tenantId ?? normalizeTenantId(logEntry.tenantId ?? null) ?? null
+    if (!tenantId) throw forbidden('Forbidden')
+    const scope = await resolveLockedOrganizationActorScope(effectiveEm, ctx, tenantId, { readOnly })
+    if (!after) {
+      if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
+      throw forbidden('Forbidden')
+    }
+    assertOrganizationCreateRootAccess(scope, after.parentId)
+    if (operation === 'undo') {
+      await assertOrganizationReplayAccess(effectiveEm, ctx, after, tenantId, null, childrenBefore, true, scope)
+    } else {
+      const childParents = Array.isArray(after.childParents) ? after.childParents : []
+      await assertOrganizationReplayAccess(
+        effectiveEm,
+        ctx,
+        after,
+        tenantId,
+        after.parentId,
+        childParents.map((entry) => ({ ...entry, parentId: after.id })),
+        false,
+        scope,
+      )
+    }
+    return
+  }
+
+  if (commandKind === 'update') {
+    const before = payload?.before ?? null
+    const after = payload?.after ?? null
+    const snapshot = operation === 'undo' ? before : (after ?? before)
+    const tenantId = snapshot?.tenantId
+      ?? after?.tenantId
+      ?? before?.tenantId
+      ?? normalizeTenantId(logEntry.tenantId ?? null)
+      ?? null
+    if (!tenantId) throw forbidden('Forbidden')
+    const scope = await resolveLockedOrganizationActorScope(effectiveEm, ctx, tenantId, { readOnly })
+    if (!snapshot) {
+      if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
+      throw forbidden('Forbidden')
+    }
+    if (operation === 'undo') {
+      const { childSnapshots, changedFields } = organizationUpdateUndoChanges(snapshot, after)
+      if (!changedFields.includes('parentId')) {
+        // A later move must not make a rename depend on access to either parent.
+        await assertOrganizationReplayTargetInScope(effectiveEm, scope, tenantId, snapshot.id, null, false)
+        await assertHierarchyAssignmentsInScope(effectiveEm, scope, tenantId, childSnapshots, new Set([snapshot.id]))
+        return
+      }
+      await assertOrganizationReplayAccess(
+        effectiveEm,
+        ctx,
+        snapshot,
+        tenantId,
+        snapshot.parentId,
+        childSnapshots,
+        false,
+        scope,
+        false,
+      )
+      return
+    }
+    if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
+    const inputRecord = resolveReplayInputRecord(input, logEntry)
+    await assertOrganizationReplayTargetInScope(effectiveEm, scope, tenantId, snapshot.id, snapshot.parentId, false)
+    const explicitInputId = inputRecord ? toOptionalString(inputRecord.id) : null
+    if (explicitInputId && explicitInputId !== snapshot.id) {
+      assertOrganizationIdsInScope(scope, [explicitInputId])
+    }
+    const targetId = explicitInputId ?? snapshot.id
+    const parentProvided = inputRecord !== null && inputRecord.parentId !== undefined
+    const explicitParentId = parentProvided ? toOptionalString(inputRecord.parentId) : null
+    if (parentProvided) {
+      const current = await findOneWithDecryption(
+        effectiveEm,
+        Organization,
+        buildOrganizationUndoTargetFilter(targetId, tenantId),
+        { refresh: true },
+        { tenantId, organizationId: targetId },
+      )
+      assertOrganizationIdsInScope(scope, [current?.parentId ?? null, explicitParentId])
+    }
+    if (inputRecord !== null && inputRecord.childIds !== undefined) {
+      const rawChildIds = Array.isArray(inputRecord.childIds)
+        ? inputRecord.childIds.map((entry) => toOptionalString(entry)).filter((entry): entry is string => entry !== null)
+        : []
+      const normalizedChildIds = normalizeChildIds(rawChildIds, [targetId, parentProvided ? explicitParentId ?? '' : ''])
+      const currentChildren = await findWithDecryption(
+        effectiveEm,
+        Organization,
+        { tenant: tenantId, parentId: targetId, deletedAt: null },
+        undefined,
+        { tenantId, organizationId: targetId },
+      )
+      const desiredChildren = new Set(normalizedChildIds)
+      await assertHierarchyAssignmentsInScope(
+        effectiveEm,
+        scope,
+        tenantId,
+        [
+          ...normalizedChildIds.map((childId) => ({ childId, parentId: targetId })),
+          ...currentChildren
+            .filter((child) => !desiredChildren.has(String(child.id)))
+            .map((child) => ({ childId: String(child.id), parentId: null })),
+        ],
+        new Set<string>([targetId]),
+      )
+    }
+    return
+  }
+
+  const before = payload?.before ?? null
+  const tenantId = before?.tenantId ?? normalizeTenantId(logEntry.tenantId ?? null) ?? null
+  if (!tenantId) throw forbidden('Forbidden')
+  const scope = await resolveLockedOrganizationActorScope(effectiveEm, ctx, tenantId, { readOnly })
+  if (!before) {
+    if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
+    throw forbidden('Forbidden')
+  }
+  await assertOrganizationReplayAccess(
+    effectiveEm,
+    ctx,
+    before,
+    tenantId,
+    operation === 'redo' ? null : before.parentId,
+    operation === 'redo' ? [] : (before.childParents ?? []),
+    operation === 'redo',
+    scope,
+  )
+}
+
+async function authorizeOrganizationReplay(
+  commandKind: OrganizationReplayCommandKind,
+  params: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> {
+  try {
+    await verifyOrganizationReplayAccess(commandKind, {
+      operation: params.operation,
+      input: params.input,
+      ctx: params.ctx,
+      logEntry: params.logEntry,
+      em: params.ctx.transactionalEm,
+    })
+  } catch (err) {
+    if (err instanceof CrudHttpError && (err.status === 403 || err.status === 404)) {
+      throw forbidden('Forbidden')
+    }
+    throw err
   }
 }
 
@@ -680,6 +1055,11 @@ async function surfaceOrganizationSlugConflict(error: unknown): Promise<never> {
 
 const createOrganizationCommand: CommandHandler<Record<string, unknown>, Organization> = {
   id: 'directory.organizations.create',
+  replayAuthorization: {
+    features: [MANAGE_ORGANIZATIONS_FEATURE],
+    resolveScope: (params) => resolveOrganizationReplayScope('create', params),
+  },
+  authorizeReplay: (params) => authorizeOrganizationReplay('create', params),
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(organizationCreateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -948,6 +1328,11 @@ const createOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
 
 const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organization> = {
   id: 'directory.organizations.update',
+  replayAuthorization: {
+    features: [MANAGE_ORGANIZATIONS_FEATURE],
+    resolveScope: (params) => resolveOrganizationReplayScope('update', params),
+  },
+  authorizeReplay: (params) => authorizeOrganizationReplay('update', params),
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(organizationUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -962,7 +1347,7 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
       }
     }
     const combinedChildIds = new Set<string>([...currentChildIds.map(String), ...requestedChildIds.map(String)])
-    const childParentsBefore = tenantId
+    const childParentsBefore = tenantId && parsed.childIds !== undefined
       ? await loadChildParentSnapshots(em, tenantId, combinedChildIds)
       : []
     const custom = await loadCustomFieldSnapshot(em, {
@@ -1045,7 +1430,11 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
           ...normalizedChildIds.map(String),
           ...(Array.isArray(existing.childIds) ? existing.childIds.map(String) : []),
         ])
-        const childParentsBefore = await loadChildParentSnapshots(em, tenantId, combinedChildIds)
+        const childParentsBefore = childrenProvided ? await loadChildParentSnapshots(em, tenantId, combinedChildIds) : []
+        const customScope = { entityId: E.directory.organization, recordId: parsed.id, tenantId, organizationId: parsed.id }
+        const editsCustomFields = Object.keys(custom).length > 0
+        const updateBefore = captureOrganizationSnapshots(existing, childParentsBefore,
+          editsCustomFields ? await loadCustomFieldSnapshot(em, customScope) : undefined)
 
         let resolvedSlug: string | null | undefined
         if (parsed.slug !== undefined) {
@@ -1073,8 +1462,7 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
           await clearRemovedChildren(em, tenantId, recordId, desiredChildIds)
           await assignChildren(em, tenantId, recordId, desiredChildIds)
         }
-        const childParentsAfter = await loadChildParentSnapshots(em, tenantId, combinedChildIds)
-        setUndoMeta(organization, { childParentsBefore, childParentsAfter })
+        const childParentsAfter = childrenProvided ? await loadChildParentSnapshots(em, tenantId, combinedChildIds) : []
 
         await setCustomFieldsIfAny({
           dataEngine: de,
@@ -1084,6 +1472,9 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
           organizationId: recordId,
           values: custom,
         })
+        const updateAfter = captureOrganizationSnapshots(organization, childParentsAfter,
+          editsCustomFields ? await loadCustomFieldSnapshot(em, customScope) : undefined)
+        setUndoMeta(organization, { updateBefore, updateAfter })
 
         await rebuildHierarchyForTenant(em, tenantId)
         resolvedOrganization = organization
@@ -1115,20 +1506,14 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
     })
     return serializeOrganization(result, custom)
   },
-  buildLog: async ({ snapshots, result, ctx }) => {
+  buildLog: async ({ snapshots, result }) => {
     const { translate } = await resolveTranslations()
     const meta = getUndoMeta(result)
-    const beforeSnapshots = snapshots.before as OrganizationSnapshots | undefined
+    const beforeSnapshots = meta.updateBefore ?? snapshots.before as OrganizationSnapshots | undefined
     const beforeRecord = beforeSnapshots?.view ?? null
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tenantId = resolveTenantIdFromEntity(result)
-    const custom = await loadCustomFieldSnapshot(em, {
-      entityId: E.directory.organization,
-      recordId: String(result.id),
-      tenantId,
-      organizationId: String(result.id),
-    })
-    const after = serializeOrganization(result, custom)
+    const afterSnapshots = meta.updateAfter ?? captureOrganizationSnapshots(result, [], (snapshots.after as SerializedOrganization | undefined)?.custom)
+    const after = afterSnapshots.view
+    const custom = after.custom
     const changes = buildChanges(beforeRecord, after as Record<string, unknown>, ['name', 'slug', 'logoUrl', 'logoPreserveAspectRatio', 'isActive', 'parentId'])
     const customDiff = diffCustomFieldChanges(beforeRecord?.custom, custom)
     for (const [key, diff] of Object.entries(customDiff)) {
@@ -1143,7 +1528,7 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
       payload: {
         undo: {
           before: beforeSnapshots?.undo ?? null,
-          after: captureOrganizationSnapshots(result, meta.childParentsAfter ?? [], custom).undo,
+          after: afterSnapshots.undo,
         },
       },
     }
@@ -1161,23 +1546,46 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
     let updated: Organization | null = null
     await withAtomicFlush(em, [
       async () => {
-        await lockOrganizationHierarchyForTenant(em, tenantId)
-        await assertOrganizationReplayAccess(em, ctx, before, tenantId, before.parentId, before.childParents)
+        const locked = await lockOrganizationHierarchyForTenant(em, tenantId)
+        const { expectedParents, childSnapshots, changedFields } = organizationUpdateUndoChanges(before, after)
+        const currentRow = locked.find((organization) => organization.id === before.id)
+        const targetParentId = changedFields.includes('parentId') ? before.parentId : (currentRow ? currentRow.parentId ?? null : before.parentId)
+        await assertOrganizationReplayAccess(
+          em, ctx, before, tenantId, targetParentId, childSnapshots, false, undefined, false,
+        )
+        const { translate } = await resolveTranslations()
+        const stale = () => conflict(translate('directory.organizations.errors.replayStale'))
+        const reset = buildCustomFieldResetMap(before.custom, after?.custom)
+        if (after && Object.keys(reset).length) {
+          const changed = diffCustomFieldChanges(before.custom, after.custom)
+          for (const key of Object.keys(reset)) {
+            if (!Object.hasOwn(changed, key)) delete reset[key]
+          }
+          if (Object.keys(reset).length) {
+            const current = await loadCustomFieldSnapshot(em, {
+              entityId: E.directory.organization, recordId: before.id, tenantId, organizationId: before.id,
+            })
+            const later = diffCustomFieldChanges(after.custom, current)
+            if (Object.keys(reset).some((key) => Object.hasOwn(later, key))) throw stale()
+          }
+        }
         updated = await de.updateOrmEntity({
           entity: Organization,
-          where: buildOrganizationUndoTargetFilter(before.id, tenantId),
+          where: buildOrganizationMutationFilter(before.id, tenantId),
           apply: (entity) => {
-            entity.name = before.name
-            if (before.slug !== undefined) entity.slug = before.slug
-            if (before.logoUrl !== undefined) entity.logoUrl = before.logoUrl ?? null
-            if (before.logoPreserveAspectRatio !== undefined) entity.logoPreserveAspectRatio = !!before.logoPreserveAspectRatio
-            entity.isActive = before.isActive
-            entity.parentId = before.parentId
+            if (entity.deletedAt) throw notFound()
+            if (expectedParents && childSnapshots.length) {
+              const current = new Map(locked.map((child) => [child.id, child.parentId]))
+              if (childSnapshots.some(({ childId }) => current.get(childId) !== expectedParents.get(childId))) throw stale()
+            }
+            if (after && changedFields.some((field) => after[field] !== undefined && (entity[field] ?? null) !== after[field])) {
+              throw stale()
+            }
+            Object.assign(entity, Object.fromEntries(changedFields.map((field) => [field, before[field]])))
           },
         })
-        if (!updated) throw new CrudHttpError(404, { error: 'Not found' })
+        if (!updated) throw notFound()
         setInternalTenantId(updated, tenantId)
-        const reset = buildCustomFieldResetMap(before.custom, after?.custom)
         if (Object.keys(reset).length) {
           const resetValues = reset as Parameters<DataEngine['setCustomFields']>[0]['values']
           await de.setCustomFields({
@@ -1189,7 +1597,6 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
             notify: false,
           })
         }
-        const childSnapshots = before.childParents
         await restoreChildParents(em, tenantId, childSnapshots)
         await assertReplayKeepsHierarchyAcyclic(em, tenantId, [
           before.id,
@@ -1216,6 +1623,11 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
 
 const deleteOrganizationCommand: CommandHandler<{ body: any; query: Record<string, string> }, Organization> = {
   id: 'directory.organizations.delete',
+  replayAuthorization: {
+    features: [MANAGE_ORGANIZATIONS_FEATURE],
+    resolveScope: (params) => resolveOrganizationReplayScope('delete', params),
+  },
+  authorizeReplay: (params) => authorizeOrganizationReplay('delete', params),
   async prepare(input, ctx) {
     const id = requireId(input, 'Organization id required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1406,6 +1818,8 @@ type OrganizationUndoPayload = {
 }
 
 type OrganizationUndoMeta = {
+  updateBefore?: OrganizationSnapshots
+  updateAfter?: OrganizationSnapshots
   childParentsBefore?: ChildParentSnapshot[]
   childParentsAfter?: ChildParentSnapshot[]
 }

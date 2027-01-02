@@ -244,6 +244,39 @@ function assertDeterministicPaginationCalls(
 }
 
 describe('SearchIndexer deterministic id pagination across reindex paths (#9070)', () => {
+  it('keeps the existing tenant-wide index if the first query fails', async () => {
+    const { queryEngine, query } = createPlanShiftingQueryEngine(buildFixtures(1))
+    jest.mocked(query).mockRejectedValueOnce(new Error('read unavailable'))
+    const { driver } = createFulltextDriverHarness()
+    const strategy = new FullTextSearchStrategy(driver)
+    const recreate = jest.spyOn(strategy, 'recreateIndex')
+    const indexer = new SearchIndexer(new SearchService({ strategies: [strategy] }), moduleConfigs, { queryEngine })
+    const result = await indexer.reindexAllToFulltext({ tenantId: TENANT_ID })
+    expect(result.success).toBe(false)
+    expect(recreate).not.toHaveBeenCalled()
+  })
+
+  it.each(['first read', 'direct write', 'second enqueue', 'empty source'])('reports %s accurately across the aggregate rebuild', async (scenario) => {
+    const { queryEngine, query } = createPlanShiftingQueryEngine(buildFixtures(scenario === 'empty source' ? 0 : 201))
+    const { driver } = createFulltextDriverHarness()
+    const purge = jest.spyOn(driver, 'purge')
+    const { queue } = createRecordingQueue<FulltextIndexJobPayload>('fulltext-indexing')
+    const failure = new Error('forced failure')
+    if (scenario === 'first read') jest.mocked(query).mockRejectedValueOnce(failure)
+    if (scenario === 'direct write') jest.spyOn(driver, 'bulkIndex').mockRejectedValueOnce(failure)
+    if (scenario === 'second enqueue') jest.spyOn(queue, 'enqueue').mockResolvedValueOnce('first').mockRejectedValueOnce(failure)
+    const indexer = new SearchIndexer(new SearchService({ strategies: [new FullTextSearchStrategy(driver)] }), moduleConfigs, {
+      queryEngine, fulltextQueue: queue, encryptedCustomFieldKeysResolver: async () => new Set<string>(),
+    })
+    const result = await indexer.reindexAllToFulltext({
+      tenantId: TENANT_ID, organizationId: ORG_ID, useQueue: scenario === 'second enqueue',
+    })
+    expect(result.success).toBe(scenario === 'empty source')
+    expect(result.errors).toHaveLength(scenario === 'empty source' ? 0 : 1)
+    if (scenario === 'first read') expect(purge).not.toHaveBeenCalled()
+    if (scenario === 'second enqueue') expect(result).toMatchObject({ jobsEnqueued: 1, recordsIndexed: 200 })
+  })
+
   it.each([
     { label: 'direct fulltext reindex', useQueue: false },
     { label: 'queued fulltext reindex through fulltext-index worker', useQueue: true },
@@ -409,5 +442,32 @@ describe('SearchIndexer deterministic id pagination across reindex paths (#9070)
       expect(indexedIds).toHaveLength(scopedCount)
       expect(new Set(records.keys())).toEqual(expectedIds)
     }
+  })
+
+  it('tracks the published batch once when a keyset page repeats', async () => {
+    const fixtures = buildFixtures(200, 0)
+    const { queryEngine, query } = createPlanShiftingQueryEngine(fixtures)
+    const repeatedPage = { items: fixtures, total: fixtures.length } as QueryResult
+    jest.mocked(query).mockResolvedValueOnce(repeatedPage).mockResolvedValueOnce(repeatedPage)
+    const { driver } = createFulltextDriverHarness()
+    const { queue, jobs } = createRecordingQueue<FulltextIndexJobPayload>('fulltext-indexing')
+    const indexer = new SearchIndexer(new SearchService({ strategies: [new FullTextSearchStrategy(driver)] }), moduleConfigs, {
+      queryEngine, fulltextQueue: queue, encryptedCustomFieldKeysResolver: async () => new Set<string>(),
+    })
+    const result = await indexer.reindexAllToFulltext({
+      tenantId: TENANT_ID, organizationId: ORG_ID, useQueue: true,
+      run: {
+        generation: 'run-1',
+        isActive: async () => true,
+        enqueue: async (publish) => {
+          await publish(7)
+          return true
+        },
+      },
+    })
+    expect(query).toHaveBeenCalledTimes(2)
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0]).toMatchObject({ reindexGeneration: 'run-1', batchIndex: 7 })
+    expect(result).toMatchObject({ success: true, recordsIndexed: 200, jobsEnqueued: 1, errors: [] })
   })
 })

@@ -42,7 +42,7 @@ import {
   ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY,
   actionLogBelongsToSubject,
   canonicalizeActorSubject,
-} from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
+} from '@open-mercato/shared/lib/commands/actor-subject'
 import {
   type ActionLogPruneClassification,
   isEncryptedActionLogEnvelope,
@@ -763,8 +763,17 @@ export class ActionLogService {
     if (parsed.after) query = query.where('action_logs.created_at', '>', parsed.after)
 
     const fieldNames = this.resolveFieldNames(parsed)
-    if (fieldNames.length === 1) query = query.where('action_logs.primary_changed_field', '=', fieldNames[0])
-    if (fieldNames.length > 1) query = query.where('action_logs.primary_changed_field', 'in', fieldNames)
+    if (fieldNames.length) {
+      const requestedFields = sql`array[${sql.join(fieldNames)}]::text[]`
+      query = query.where(sql<boolean>`(
+        action_logs.changed_fields && ${requestedFields}
+        or (action_logs.changed_fields is null and (
+          action_logs.primary_changed_field = any(${requestedFields})
+          or (jsonb_typeof(action_logs.changes_json) = 'object'
+            and jsonb_exists_any(action_logs.changes_json, ${requestedFields}))
+        ))
+      )`)
+    }
 
     const correlationKeys = Array.from(new Set(parsed.correlationKeys ?? []))
     if (correlationKeys.length > 0) {

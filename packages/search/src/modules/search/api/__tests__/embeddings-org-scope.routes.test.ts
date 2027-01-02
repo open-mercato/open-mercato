@@ -7,11 +7,13 @@ const ORG_B = '33333333-3333-4333-8333-333333333333'
 const mockGetAuthFromRequest = jest.fn()
 const mockCreateRequestContainer = jest.fn()
 const mockLoadAcl = jest.fn()
+let activeGeneration: string
 const mockAcquireReindexLock = jest.fn()
 const mockClearReindexLock = jest.fn()
 const mockGetReindexLockStatus = jest.fn()
 const mockReindexAll = jest.fn()
 const mockCancelReindexProgress = jest.fn()
+const mockRemoveQueuedJobsByScope = jest.fn()
 const mockVectorCount = jest.fn()
 const mockSaveEmbeddingSettings = jest.fn()
 const mockResolveFeatureOrganizationAccess = jest.fn()
@@ -31,6 +33,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 jest.mock('../../lib/reindex-lock', () => ({
+  ...jest.requireActual('../../lib/reindex-lock'),
+  withReindexTransaction: async (em, _tenantId, _type, callback) => callback(em),
+  getActiveReindexLock: async () => activeGeneration,
   acquireReindexLock: (...args: unknown[]) => mockAcquireReindexLock(...args),
   clearReindexLock: (...args: unknown[]) => mockClearReindexLock(...args),
   getReindexLockStatus: (...args: unknown[]) => mockGetReindexLockStatus(...args),
@@ -49,14 +54,10 @@ jest.mock('../../lib/auto-indexing', () => ({
   envDisablesAutoIndexing: jest.fn(() => false),
   resolveAutoIndexingEnabled: jest.fn(async () => true),
 }))
-jest.mock('../../lib/reindex-scope', () => ({
-  resolveReindexOrganizationScope: jest.fn(async () => ({ ok: true, organizationIds: [ORG_B], organizationId: ORG_B })),
-  canReadReindexProgress: jest.fn(() => true),
-}))
 jest.mock('../../lib/reindex-progress', () => ({
   ...jest.requireActual('../../lib/reindex-progress'),
   resolveOptionalProgressService: jest.fn(() => null),
-  ensureReindexProgressJob: jest.fn(async () => null),
+  startReindexProgressJob: jest.fn(async () => null),
   completeReindexProgress: jest.fn(async () => undefined),
   failReindexProgress: jest.fn(async () => undefined),
   cancelReindexProgress: (...args: unknown[]) => mockCancelReindexProgress(...args),
@@ -73,14 +74,19 @@ import { DELETE as purgeSearchIndex } from '../index/route'
 describe('Search embeddings org isolation (#13899: home org A, limited role on org B)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    mockAcquireReindexLock.mockResolvedValue({ acquired: true })
+    activeGeneration = 'reindexing:active'
+    mockAcquireReindexLock.mockImplementation(async (_db, { generation }) => {
+      activeGeneration = generation
+      return { acquired: true }
+    })
     mockClearReindexLock.mockResolvedValue(undefined)
     mockGetReindexLockStatus.mockResolvedValue(null)
-    mockReindexAll.mockResolvedValue({ entitiesProcessed: 1, recordsIndexed: 0, jobsEnqueued: 0, errors: [] })
+    mockReindexAll.mockResolvedValue({ success: true, entitiesProcessed: 1, recordsIndexed: 0, jobsEnqueued: 0, errors: [] })
     mockCancelReindexProgress.mockResolvedValue(undefined)
+    mockRemoveQueuedJobsByScope.mockResolvedValue({ removed: 0 })
     mockVectorCount.mockResolvedValue(7)
     mockSaveEmbeddingSettings.mockResolvedValue(null)
-    mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false })
+    mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false, filterOrganizationIds: () => [ORG_B] })
     mockPurgeEntity.mockResolvedValue(undefined)
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-a-limited-to-b',
@@ -109,6 +115,7 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
     mockCreateRequestContainer.mockResolvedValue({
       resolve: (name: string) => {
         if (name === 'em') return em
+        if (name === 'vectorIndexQueue') return { removeQueuedJobsByScope: mockRemoveQueuedJobsByScope }
         if (name === 'rbacService') {
           return {
             loadAcl: mockLoadAcl,
@@ -166,7 +173,7 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
       }),
     )
     expect(okRes.status).toBe(200)
-    expect(mockClearReindexLock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, 'vector', ORG_B)
+    expect(mockClearReindexLock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, 'vector', ORG_B, activeGeneration)
     expect(mockCancelReindexProgress).toHaveBeenCalledWith(
       expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_B }),
     )
@@ -179,6 +186,21 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
     )
     expect(rejectedRes.status).toBe(422)
     expect(mockClearReindexLock).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects an inaccessible selection without cancelling work in an authorized home organization', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-b', tenantId: TENANT_ID, orgId: ORG_B })
+    const response = await cancelReindexPost(
+      new Request('http://localhost/api/search/embeddings/reindex/cancel', {
+        method: 'POST',
+        headers: { Cookie: `om_selected_org=${ORG_A}` },
+      }),
+    )
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(mockRemoveQueuedJobsByScope).not.toHaveBeenCalled()
+    expect(mockCancelReindexProgress).not.toHaveBeenCalled()
+    expect(mockClearReindexLock).not.toHaveBeenCalled()
   })
 
   it('rejects selecting unauthorized home org A with 422 on reindex', async () => {
@@ -245,6 +267,8 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
       isSuperAdmin: true,
     }
     mockGetAuthFromRequest.mockResolvedValue(superadminAuth)
+    mockLoadAcl.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+    mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true })
 
     const getRes = await getEmbeddingsSettings(new Request('http://localhost/api/search/embeddings'))
     expect(getRes.status).toBe(200)
@@ -267,7 +291,7 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
       new Request('http://localhost/api/search/embeddings/reindex/cancel', { method: 'POST' }),
     )
     expect(cancelRes.status).toBe(200)
-    expect(mockClearReindexLock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, 'vector', null)
+    expect(mockClearReindexLock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, 'vector', null, activeGeneration)
   })
 
   it('DELETE /api/search/index rejects unauthorized home org A with 422 without purging fallback org B', async () => {

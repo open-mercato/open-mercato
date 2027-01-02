@@ -41,16 +41,18 @@ describe('messages commands — tenant-scoped recipient validation (#14638)', ()
   const senderUserId = '44444444-4444-4444-8444-444444444444'
   const sameTenantUserId = '55555555-5555-4555-8555-555555555555'
   const deletedSameTenantUserId = '66666666-6666-4666-8666-666666666666'
+  const deactivatedSameTenantUserId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
   const foreignUserId = '77777777-7777-4777-8777-777777777777'
   const unknownUserId = '88888888-8888-4888-8888-888888888888'
   const existingMessageId = '99999999-9999-4999-8999-999999999999'
   const createdMessageId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 
   const directory = [
-    { id: senderUserId, tenantId, deletedAt: null },
-    { id: sameTenantUserId, tenantId, deletedAt: null },
-    { id: deletedSameTenantUserId, tenantId, deletedAt: new Date('2026-01-01T00:00:00Z') },
-    { id: foreignUserId, tenantId: foreignTenantId, deletedAt: null },
+    { id: senderUserId, tenantId, deletedAt: null, isConfirmed: true },
+    { id: sameTenantUserId, tenantId, deletedAt: null, isConfirmed: true },
+    { id: deactivatedSameTenantUserId, tenantId, deletedAt: null, isConfirmed: false },
+    { id: deletedSameTenantUserId, tenantId, deletedAt: new Date('2026-01-01T00:00:00Z'), isConfirmed: true },
+    { id: foreignUserId, tenantId: foreignTenantId, deletedAt: null, isConfirmed: true },
   ]
 
   function queryUsers(where: Record<string, unknown>) {
@@ -59,6 +61,7 @@ describe('messages commands — tenant-scoped recipient validation (#14638)', ()
       if (!ids.includes(user.id)) return false
       if (where.tenantId !== undefined && user.tenantId !== where.tenantId) return false
       if ('deletedAt' in where && where.deletedAt === null && user.deletedAt !== null) return false
+      if ('isConfirmed' in where && where.isConfirmed === true && user.isConfirmed !== true) return false
       return true
     })
   }
@@ -120,6 +123,15 @@ describe('messages commands — tenant-scoped recipient validation (#14638)', ()
       }),
       persist: jest.fn(),
       findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === User) {
+          return directory.find((user) => {
+            if (user.id !== where.id) return false
+            if (where.tenantId !== undefined && user.tenantId !== where.tenantId) return false
+            if ('deletedAt' in where && where.deletedAt === null && user.deletedAt !== null) return false
+            if ('isConfirmed' in where && user.isConfirmed !== where.isConfirmed) return false
+            return true
+          }) ?? null
+        }
         if (entity === Message && storedMessage && where.id === storedMessage.id) return storedMessage
         if (entity === MessageRecipient) {
           return storedRecipients.find((r) => r.messageId === where.messageId && r.recipientUserId === where.recipientUserId) ?? null
@@ -363,5 +375,154 @@ describe('messages commands — tenant-scoped recipient validation (#14638)', ()
     await expect(
       forward.execute({ ...baseInput, recipients: [{ userId: sameTenantUserId, type: 'to' }] }, ctx),
     ).resolves.toMatchObject({ id: createdMessageId, recipientUserIds: [sameTenantUserId] })
+  })
+
+  it('rejects deactivated staff accounts on compose, draft send, explicit reply, forward, and scheduled release, excludes them from replyAll, and still allows inboundFromChannel (#14968)', async () => {
+    const compose = commandRegistry.get('messages.messages.compose')!
+    const updateDraft = commandRegistry.get('messages.messages.update_draft')!
+    const reply = commandRegistry.get('messages.messages.reply')!
+    const forward = commandRegistry.get('messages.messages.forward')!
+    const release = commandRegistry.get('messages.messages.release_scheduled')!
+
+    const { emFork, ctx } = makeHarness({
+      storedMessage: { isDraft: false, status: 'sent' },
+      storedRecipients: [
+        { messageId: existingMessageId, recipientUserId: sameTenantUserId, recipientType: 'to', deletedAt: null },
+        { messageId: existingMessageId, recipientUserId: deactivatedSameTenantUserId, recipientType: 'cc', deletedAt: null },
+        { messageId: existingMessageId, recipientUserId: deletedSameTenantUserId, recipientType: 'cc', deletedAt: null },
+      ],
+    })
+
+    const composeBase = {
+      type: 'default',
+      visibility: 'internal' as const,
+      subject: 'Hello',
+      body: 'World',
+      bodyFormat: 'text' as const,
+      priority: 'normal' as const,
+      sendViaEmail: false,
+      isDraft: false,
+      tenantId,
+      organizationId,
+      userId: senderUserId,
+    }
+
+    await expectIdentical400(
+      () => compose.execute({ ...composeBase, recipients: [{ userId: deactivatedSameTenantUserId, type: 'to' }] }, ctx),
+      () => compose.execute({ ...composeBase, recipients: [{ userId: unknownUserId, type: 'to' }] }, ctx),
+    )
+
+    // Inbound channel ingest still records incoming customer mail for a deactivated same-tenant assignee
+    await expect(
+      compose.execute({
+        ...composeBase,
+        visibility: 'public',
+        externalEmail: 'customer@example.com',
+        inboundFromChannel: true,
+        recipients: [{ userId: deactivatedSameTenantUserId, type: 'to' }],
+      }, ctx),
+    ).resolves.toMatchObject({ id: createdMessageId })
+
+    // Explicit reply and forward reject deactivated user
+    await expectIdentical400(
+      () => reply.execute({
+        messageId: existingMessageId,
+        body: 'Reply body',
+        bodyFormat: 'text',
+        sendViaEmail: false,
+        tenantId,
+        organizationId,
+        userId: senderUserId,
+        recipients: [{ userId: deactivatedSameTenantUserId, type: 'to' }],
+      }, ctx),
+      () => reply.execute({
+        messageId: existingMessageId,
+        body: 'Reply body',
+        bodyFormat: 'text',
+        sendViaEmail: false,
+        tenantId,
+        organizationId,
+        userId: senderUserId,
+        recipients: [{ userId: unknownUserId, type: 'to' }],
+      }, ctx),
+    )
+
+    await expectIdentical400(
+      () => forward.execute({
+        messageId: existingMessageId,
+        body: 'Forward body',
+        includeAttachments: false,
+        sendViaEmail: false,
+        tenantId,
+        organizationId,
+        userId: senderUserId,
+        recipients: [{ userId: deactivatedSameTenantUserId, type: 'to' }],
+      }, ctx),
+      () => forward.execute({
+        messageId: existingMessageId,
+        body: 'Forward body',
+        includeAttachments: false,
+        sendViaEmail: false,
+        tenantId,
+        organizationId,
+        userId: senderUserId,
+        recipients: [{ userId: unknownUserId, type: 'to' }],
+      }, ctx),
+    )
+
+    // Reply-all in a thread with active, deactivated, and deleted colleagues delivers only to active
+    const replyAllResult = await reply.execute({
+      messageId: existingMessageId,
+      body: 'Reply all body',
+      bodyFormat: 'text',
+      sendViaEmail: true,
+      replyAll: true,
+      tenantId,
+      organizationId,
+      userId: senderUserId,
+    }, ctx) as { recipientUserIds: string[] }
+    expect(replyAllResult.recipientUserIds).toEqual([sameTenantUserId])
+    expect(replyAllResult.recipientUserIds).not.toContain(deactivatedSameTenantUserId)
+    expect(replyAllResult.recipientUserIds).not.toContain(deletedSameTenantUserId)
+
+    // Draft holding a deactivated recipient cannot be sent
+    const draftHarness = makeHarness({
+      storedMessage: { isDraft: true, status: 'draft', sentAt: null },
+      storedRecipients: [
+        { messageId: existingMessageId, recipientUserId: deactivatedSameTenantUserId, recipientType: 'to', deletedAt: null },
+      ],
+    })
+    await expect(
+      updateDraft.execute({
+        messageId: existingMessageId,
+        tenantId,
+        organizationId,
+        userId: senderUserId,
+        isDraft: false,
+      }, draftHarness.ctx),
+    ).rejects.toMatchObject({ status: 400 })
+
+    // Scheduled message whose recipient was deactivated before release returns to draft
+    const scheduledAt = new Date('2026-02-01T10:00:00Z')
+    const scheduledHarness = makeHarness({
+      storedMessage: {
+        isDraft: true,
+        status: 'releasing',
+        sentAt: null,
+        scheduledAt,
+        scheduledReleaseAttempts: 1,
+      },
+      storedRecipients: [
+        { messageId: existingMessageId, recipientUserId: deactivatedSameTenantUserId, recipientType: 'to', deletedAt: null },
+      ],
+    })
+    scheduledHarness.emFork.nativeUpdate.mockResolvedValue(1)
+    scheduledHarness.emFork.transactional.mockImplementation(async (cb: (t: unknown) => Promise<unknown>) => cb(scheduledHarness.emFork))
+    claimDueScheduledMessagesMock.mockResolvedValueOnce([
+      { id: existingMessageId, attempts: 1, scheduledAt },
+    ])
+    const releaseResult = await release.execute({ tenantId, organizationId }, scheduledHarness.ctx)
+    expect(releaseResult).toEqual({ released: [], reverted: [], returnedToDraft: [existingMessageId] })
+    expect(emFork.transactional).toHaveBeenCalledTimes(2)
   })
 })

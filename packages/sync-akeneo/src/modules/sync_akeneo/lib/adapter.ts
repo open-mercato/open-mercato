@@ -202,9 +202,10 @@ export const akeneoDataSyncAdapter: DataSyncAdapter = {
     let batchIndex = 0
     const currentCursor = parseCursor(input.cursor)
     let nextUrl = currentCursor?.nextUrl ?? null
-    let updatedAfter = currentCursor?.updatedAfter ?? null
+    const updatedAfter = currentCursor?.updatedAfter ?? null
     let maxUpdatedAt = currentCursor?.maxUpdatedAt ?? updatedAfter
-    const safeFullSync = !input.cursor
+    const safeFullSync = !input.cursor || (currentCursor?.kind === 'products' && !nextUrl && !updatedAfter)
+    let hasFailures = false
     const seenProductExternalIds = new Set<string>()
     const seenVariantExternalIds = new Set<string>()
     const reconciliation = mapping.settings?.products?.reconciliation ?? buildDefaultReconciliationSettings()
@@ -230,6 +231,7 @@ export const akeneoDataSyncAdapter: DataSyncAdapter = {
             items.push(item)
           }
         } catch (error) {
+          hasFailures = true
           const message = error instanceof Error ? error.message : 'Akeneo product import failed'
           items.push({
             externalId: product.parent ? `${product.parent}:${product.uuid}` : product.uuid,
@@ -249,17 +251,15 @@ export const akeneoDataSyncAdapter: DataSyncAdapter = {
       }
 
       nextUrl = page.nextUrl
-      const nextCursor = nextUrl
-        ? buildProductResumeCursor({
-            updatedAfter,
-            nextUrl,
-            maxUpdatedAt,
-          })
-        : buildProductResumeCursor({
-            updatedAfter: maxUpdatedAt ?? updatedAfter,
-            nextUrl: null,
-            maxUpdatedAt: null,
-          })
+      if (input.signal?.aborted) return
+      if (!nextUrl) await importer.resolvePendingAssociations(input.signal)
+      if (input.signal?.aborted) return
+      const needsReplay = hasFailures || (nextUrl && importer.hasPendingAssociations())
+      const nextCursor = needsReplay
+        ? buildProductResumeCursor({ updatedAfter })
+        : nextUrl
+          ? buildProductResumeCursor({ updatedAfter, nextUrl, maxUpdatedAt })
+          : buildProductResumeCursor({ updatedAfter: maxUpdatedAt })
 
       yield {
         items,
@@ -274,13 +274,9 @@ export const akeneoDataSyncAdapter: DataSyncAdapter = {
         batchIndex,
       }
       batchIndex += 1
-
-      if (!nextUrl && maxUpdatedAt) {
-        updatedAfter = maxUpdatedAt
-      }
     } while (nextUrl)
 
-    if (safeFullSync) {
+    if (safeFullSync && !hasFailures && !input.signal?.aborted) {
       yield {
         items: [],
         cursor: buildProductResumeCursor({
@@ -294,6 +290,7 @@ export const akeneoDataSyncAdapter: DataSyncAdapter = {
         message: 'Reconciling imported Akeneo products after the final batch',
         batchIndex,
       }
+      if (input.signal?.aborted) return
       await importer.reconcileMappedCustomFieldFieldsets(mapping)
       await importer.reconcileProducts(seenProductExternalIds, seenVariantExternalIds, reconciliation)
     }

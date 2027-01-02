@@ -18,6 +18,7 @@ let mockAuth: { tenantId?: string | null; orgId?: string | null; sub?: string | 
 
 const resolveAuthorizedOrganizationIdMock = jest.fn<Promise<string | null>, [unknown]>(async () => authorizedOrgId)
 const findAkeneoImportedProductIdsMock = jest.fn<Promise<string[]>, [unknown, unknown]>(async () => ['prod-1'])
+const hasPendingCleanupMock = jest.fn(async (_em: unknown, _scope: unknown) => false)
 const createJobMock = jest.fn(async () => ({ id: jobId }))
 const enqueueMock = jest.fn(async () => undefined)
 const getSyncQueueMock = jest.fn(() => ({ enqueue: enqueueMock }))
@@ -47,6 +48,7 @@ jest.mock('@open-mercato/core/modules/data_sync/lib/queue', () => ({
 jest.mock('../lib/delete-imported-products', () => ({
   ...jest.requireActual('../lib/delete-imported-products'),
   findAkeneoImportedProductIds: (em: unknown, scope: unknown) => findAkeneoImportedProductIdsMock(em, scope),
+  hasPendingAkeneoProductCleanup: (em: unknown, scope: unknown) => hasPendingCleanupMock(em, scope),
 }))
 
 function createDeleteRequest(body: unknown = { confirm: true }): Request {
@@ -120,6 +122,17 @@ describe('POST /api/sync_akeneo/delete-products (#13900)', () => {
     )
     expect(createJobMock).not.toHaveBeenCalled()
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('enqueues a cleanup retry after the final product disappeared but mappings remain', async () => {
+    findAkeneoImportedProductIdsMock.mockResolvedValueOnce([])
+    hasPendingCleanupMock.mockResolvedValueOnce(true)
+    const response = await POST(createDeleteRequest())
+    expect(response.status).toBe(202)
+    const scope = { organizationId: authorizedOrgId, tenantId, userId }
+    expect(hasPendingCleanupMock).toHaveBeenCalledWith({ kind: 'mock-em' }, scope)
+    expect(createJobMock).toHaveBeenCalledWith(expect.objectContaining({ totalCount: undefined }), scope)
+    expect(enqueueMock).toHaveBeenCalledWith({ progressJobId: jobId, scope })
   })
 
   it('returns 401 when auth or tenantId is missing', async () => {

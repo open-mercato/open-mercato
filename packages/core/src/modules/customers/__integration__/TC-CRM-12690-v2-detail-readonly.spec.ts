@@ -155,8 +155,7 @@ test('person v2 detail page enforces read-only UI with zero 403s for view-only u
     await page.goto(path)
 
     await expect(page.getByRole('heading', { name: personName, exact: true })).toBeVisible()
-    await expect(page.getByRole('tab', { name: 'Emails' })).toHaveAttribute('aria-selected', 'true')
-    await expect(page.getByRole('tab', { name: /^(Activities|Deals|Companies|Tasks|Files|Addresses|Change log)(?:\s|$)/ })).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: /^(Activities|Emails|Deals|Companies|Tasks|Files|Addresses|Change log)(?:\s|$)/ })).toHaveCount(0)
 
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0)
@@ -172,6 +171,7 @@ test('person v2 detail page enforces read-only UI with zero 403s for view-only u
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Edit tags', exact: true })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Activities' })).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Emails' })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Companies' })).toBeVisible()
   } finally {
     await deleteEntityIfExists(request, adminToken, '/api/customers/people', personId)
