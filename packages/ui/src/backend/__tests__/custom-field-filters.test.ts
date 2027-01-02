@@ -83,5 +83,6 @@ describe('buildFilterDefsFromCustomFields', () => {
     expect(labels.type).toBe('tags')
     if (labels.type !== 'tags') throw new Error('expected tags')
     expect((labels.options || []).map((o) => o.value)).toEqual(['bug','feature'])
+    expect(labels.allowCustomValues).toBe(true)
   })
 })
