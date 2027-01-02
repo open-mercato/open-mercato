@@ -4,6 +4,10 @@ Collaborative internal documents for Open Mercato: a tenant/organization-scoped 
 
 Spec: [Documents collaborative editor](../../.ai/specs/2026-07-08-documents-collaborative-editor.md).
 
+## Shared PDF renderer
+
+Server-side modules can import `resolveChromiumExecutablePath` alongside `renderPdfWithChromium` from `@open-mercato/documents/modules/documents/lib/pdfRenderer`. The resolver returns the trimmed `DOCUMENTS_PDF_CHROMIUM_PATH`, then the trimmed `PUPPETEER_EXECUTABLE_PATH`, then the first existing common Chrome/Chromium path on macOS or Linux. It returns `null` when no path is available. Configured paths are returned without a filesystem check, matching document export behavior. Pass the resolved path as the renderer's required `executablePath` and handle `null` before rendering.
+
 ## Realtime collaboration sidecar (M2)
 
 Real-time editing is served by a **Hocuspocus WebSocket sidecar** — a separate long-lived Node process, **not** a Next.js route (App Router route handlers can't hold long-lived sockets). Entry: [`server/documents-collab-server.ts`](server/documents-collab-server.ts).
