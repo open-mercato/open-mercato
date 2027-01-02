@@ -931,6 +931,16 @@ test.describe('TC-CRM-028: Example customer sync', () => {
       });
       expect(forgedProbeResponse.status()).toBe(403);
 
+      const forgedActorProbeResponse = await apiRequest(request, 'POST', '/api/example/assignees', {
+        token: adminToken,
+        data: {
+          eventId: 'example.todo.deleted',
+          organizationId: adminScope.organizationId,
+          payload: { actorUserId: adminScope.userId },
+        },
+      });
+      expect(forgedActorProbeResponse.status()).toBe(403);
+
       const scopedProbeResponse = await apiRequest(request, 'POST', '/api/example/assignees', {
         token: adminToken,
         data: {

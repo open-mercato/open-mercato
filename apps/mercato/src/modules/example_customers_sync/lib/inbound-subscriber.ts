@@ -13,10 +13,12 @@ type InboundPayload = {
   tenantId?: string | null
   organizationId?: string | null
   syncOrigin?: string | null
+  actorUserId?: string | null
 }
 
 export function createInboundSubscriber(eventName: string) {
   return async function handle(payload: InboundPayload, ctx: ResolverContext): Promise<void> {
+    const actorUserId = typeof payload.actorUserId === 'string' ? payload.actorUserId : null
     if (!shouldEnqueueInboundSync(payload)) return
     if (typeof ctx.tenantId !== 'string' || typeof ctx.organizationId !== 'string') return
     if (payload.tenantId !== ctx.tenantId || payload.organizationId !== ctx.organizationId) return
@@ -28,6 +30,7 @@ export function createInboundSubscriber(eventName: string) {
       todoId: payload.id,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
+      actorUserId,
     })
   }
 }

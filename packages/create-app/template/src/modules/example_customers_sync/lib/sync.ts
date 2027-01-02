@@ -46,7 +46,18 @@ export type ExampleCustomersSyncOutboundJobPayload = ExampleCustomersSyncScope &
 export type ExampleCustomersSyncInboundJobPayload = ExampleCustomersSyncScope & {
   eventId: string
   todoId: string
+  actorUserId?: string | null
 }
+
+type FeatureChecker = {
+  userHasAllFeatures: (
+    userId: string,
+    required: string[],
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<boolean>
+}
+
+const INBOUND_SYNC_REQUIRED_FEATURES = ['customers.interactions.manage']
 
 export type ExampleCustomersSyncReconcileJobPayload = ExampleCustomersSyncScope & {
   limit?: number
@@ -542,6 +553,7 @@ export async function syncExampleTodoToCanonicalInteraction(
   if (!flags.enabled || !flags.bidirectional) return
   const reader = resolveCustomerInteractionReader(container)
   if (!reader) return
+  if (!(await canActorManageInteractions(container, scope, payload.actorUserId))) return
 
   // Inbound sync never hit the outbound duplicate-key bug (it creates/updates
   // canonical interactions, not same-id Todos), so it keeps the original
@@ -681,6 +693,22 @@ export async function syncExampleTodoToCanonicalInteraction(
     })
     throw error
   }
+}
+
+async function canActorManageInteractions(
+  container: ContainerLike,
+  scope: ExampleCustomersSyncScope,
+  actorUserId: string | null | undefined,
+): Promise<boolean> {
+  if (typeof actorUserId !== 'string' || actorUserId.length === 0) return false
+  let rbac: FeatureChecker | null = null
+  try {
+    rbac = container.resolve('rbacService') as FeatureChecker
+  } catch {
+    rbac = null
+  }
+  if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return false
+  return rbac.userHasAllFeatures(actorUserId, INBOUND_SYNC_REQUIRED_FEATURES, scope)
 }
 
 function encodeCursor(payload: CursorPayload): string {
