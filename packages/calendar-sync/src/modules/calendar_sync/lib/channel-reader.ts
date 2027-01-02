@@ -108,6 +108,27 @@ export async function readChannelRowsByIds(
 
 export const readChannelsByIds = readChannelRowsByIds
 
+export async function findDisallowedChannelIdsForUser(
+  em: EntityManager,
+  params: {
+    tenantId: string
+    userId: string
+    allowedOrganizationIds: readonly string[]
+  },
+): Promise<string[]> {
+  if (!params.tenantId || !params.userId) return []
+  const rows = await em.find(
+    CommunicationChannel,
+    {
+      tenantId: params.tenantId,
+      userId: params.userId,
+      organizationId: { $ne: null, $nin: [...params.allowedOrganizationIds] },
+    },
+    { fields: ['id'] },
+  )
+  return rows.map((row) => row.id)
+}
+
 export async function resolveUserHomeOrganizationId(
   em: EntityManager,
   userId: string,

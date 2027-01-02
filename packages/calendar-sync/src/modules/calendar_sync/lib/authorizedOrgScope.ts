@@ -394,19 +394,6 @@ export function assertExplicitBodyScopeAllowed(
   return { requestedOrganizationId: seenOrgId }
 }
 
-export function readExplicitBodyOrganizationId(rawBody: unknown): string | undefined {
-  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) return undefined
-  const record = rawBody as Record<string, unknown>
-  for (const key of ['organizationId', 'organization_id'] as const) {
-    if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined && record[key] !== null) {
-      if (typeof record[key] !== 'string') return undefined
-      const trimmed = record[key].trim()
-      if (trimmed.length > 0) return trimmed
-    }
-  }
-  return undefined
-}
-
 export async function resolveAuthorizedSingleOrgScope(input: {
   container?: AwilixContainer
   scope: OrganizationScope | null | undefined
@@ -427,7 +414,8 @@ export async function resolveAuthorizedSingleOrgScope(input: {
     organizationForbiddenError,
     translate,
   } = input
-  if (!auth || !normalizeScopeId(auth.sub)) {
+  const userId = normalizeScopeId(auth?.sub)
+  if (!auth || !userId) {
     throw new CrudHttpError(401, {
       error: translate('calendar_sync.errors.unauthorized', 'Unauthorized'),
     })
@@ -464,7 +452,7 @@ export async function resolveAuthorizedSingleOrgScope(input: {
     return {
       tenantId,
       organizationId: selectedId,
-      scopedAuth: { ...auth, tenantId, orgId: selectedId },
+      scopedAuth: { ...auth, sub: userId, tenantId, orgId: selectedId },
       organizationScope: scope,
       organizationIds,
     }
@@ -485,7 +473,7 @@ export async function resolveAuthorizedSingleOrgScope(input: {
       return {
         tenantId,
         organizationId: superAdminDefault.organizationId,
-        scopedAuth: { ...auth, tenantId, orgId: superAdminDefault.organizationId },
+        scopedAuth: { ...auth, sub: userId, tenantId, orgId: superAdminDefault.organizationId },
         organizationScope: superAdminDefault.organizationScope,
         organizationIds,
       }
@@ -502,7 +490,8 @@ export function resolveAuthorizedMultiOrgScope(input: {
   emptyScopeBehavior?: 'empty' | 'forbid'
 }): AuthorizedMultiOrgScope {
   const { scope, auth, request, translate, emptyScopeBehavior = 'empty' } = input
-  if (!auth || !normalizeScopeId(auth.sub)) {
+  const userId = normalizeScopeId(auth?.sub)
+  if (!auth || !userId) {
     throw new CrudHttpError(401, {
       error: translate('calendar_sync.errors.unauthorized', 'Unauthorized'),
     })
@@ -518,7 +507,7 @@ export function resolveAuthorizedMultiOrgScope(input: {
         tenantId,
         selectedOrganizationId: null,
         organizationIds: [],
-        scopedAuth: { ...auth, tenantId, orgId: null },
+        scopedAuth: { ...auth, sub: userId, tenantId, orgId: null },
         organizationScope: scope,
         isEmpty: true,
       }
@@ -541,7 +530,7 @@ export function resolveAuthorizedMultiOrgScope(input: {
           tenantId,
           selectedOrganizationId: null,
           organizationIds: [],
-          scopedAuth: { ...auth, tenantId, orgId: null },
+          scopedAuth: { ...auth, sub: userId, tenantId, orgId: null },
           organizationScope: scope,
           isEmpty: true,
         }
@@ -552,7 +541,7 @@ export function resolveAuthorizedMultiOrgScope(input: {
       tenantId,
       selectedOrganizationId: selectedId,
       organizationIds: effectiveIds,
-      scopedAuth: { ...auth, tenantId, orgId: selectedId },
+      scopedAuth: { ...auth, sub: userId, tenantId, orgId: selectedId },
       organizationScope: scope,
       isEmpty: false,
     }
@@ -562,7 +551,7 @@ export function resolveAuthorizedMultiOrgScope(input: {
       tenantId,
       selectedOrganizationId: null,
       organizationIds: null,
-      scopedAuth: { ...auth, tenantId, orgId: null },
+      scopedAuth: { ...auth, sub: userId, tenantId, orgId: null },
       organizationScope: scope,
       isEmpty: false,
     }
@@ -574,7 +563,7 @@ export function resolveAuthorizedMultiOrgScope(input: {
         tenantId,
         selectedOrganizationId: null,
         organizationIds: [],
-        scopedAuth: { ...auth, tenantId, orgId: null },
+        scopedAuth: { ...auth, sub: userId, tenantId, orgId: null },
         organizationScope: scope,
         isEmpty: true,
       }
@@ -585,7 +574,7 @@ export function resolveAuthorizedMultiOrgScope(input: {
     tenantId,
     selectedOrganizationId: null,
     organizationIds: effectiveIds,
-    scopedAuth: { ...auth, tenantId, orgId: null },
+    scopedAuth: { ...auth, sub: userId, tenantId, orgId: null },
     organizationScope: scope,
     isEmpty: false,
   }

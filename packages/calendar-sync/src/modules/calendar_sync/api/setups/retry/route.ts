@@ -8,7 +8,6 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
-import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
@@ -21,10 +20,9 @@ import {
   buildCrudErrorResponse,
   createScopeTranslate,
   isOrganizationAllowedByScope,
+  isUnresolvedScopeSentinel,
   normalizeScopeId,
-  organizationScopeRequiredError,
-  throwIfSelectionRejected,
-  type ScopeTranslateFn,
+  resolveAuthorizedMultiOrgScope,
 } from '../../../lib/authorizedOrgScope'
 import { CalendarChannelSetup, CalendarConnection } from '../../../data/entities'
 import { calendarSetupRetrySchema } from '../../../data/validators'
@@ -41,17 +39,6 @@ const retryRateLimit = readEndpointRateLimitConfig('CALENDAR_SYNC_SETUP_RETRY', 
   points: 1, duration: 60, keyPrefix: 'calendar_sync_setup_retry',
 })
 
-function normalizeIdList(ids: readonly string[] | null | undefined): string[] | null {
-  if (!Array.isArray(ids)) return null
-  return Array.from(
-    new Set(
-      ids
-        .map((id) => normalizeScopeId(id))
-        .filter((id): id is string => id !== null),
-    ),
-  )
-}
-
 function isOrganizationAllowed(
   organizationId: string | null | undefined,
   scopedOrganizationIds: readonly string[] | null,
@@ -60,77 +47,6 @@ function isOrganizationAllowed(
   if (normalized === null) return true
   if (scopedOrganizationIds === null) return true
   return scopedOrganizationIds.includes(normalized)
-}
-
-function resolveRetryOrganizationScope(params: {
-  scope: OrganizationScope
-  auth: AuthContext
-  request: Request
-  translate: ScopeTranslateFn
-}): {
-  tenantId: string
-  effectiveOrganizationId: string | null
-  scopedOrganizationIds: string[] | null
-} {
-  const { scope, auth, request, translate } = params
-  const superAdmin = isSuperAdminAuth(auth)
-  const scopeTenantId = normalizeScopeId(scope.tenantId)
-  const authTenantId = normalizeScopeId(auth?.tenantId)
-  const allowedIds = normalizeIdList(scope.allowedIds)
-  let tenantId: string
-  if (superAdmin) {
-    const candidateTenantId = scopeTenantId ?? authTenantId
-    if (!candidateTenantId) {
-      throw organizationScopeRequiredError(translate)
-    }
-    tenantId = candidateTenantId
-  } else {
-    if (!authTenantId || scopeTenantId !== authTenantId) {
-      throw forbidden()
-    }
-    tenantId = authTenantId
-  }
-  if (allowedIds !== null && allowedIds.length === 0) {
-    throw forbidden()
-  }
-
-  throwIfSelectionRejected(scope, request, translate)
-
-  if (isExplicitlyEmptyOrganizationScope(scope)) {
-    throw forbidden()
-  }
-
-  const filterIds = normalizeIdList(scope.filterIds)
-  const selectedOrganizationId = normalizeScopeId(scope.selectedId)
-  if (
-    selectedOrganizationId !== null
-    && (
-      (allowedIds !== null && !allowedIds.includes(selectedOrganizationId))
-      || (filterIds !== null && !filterIds.includes(selectedOrganizationId))
-    )
-  ) {
-    throw forbidden()
-  }
-
-  const allowedSet = allowedIds !== null ? new Set(allowedIds) : null
-  const rawScopedOrganizationIds = filterIds !== null
-    ? filterIds
-    : selectedOrganizationId !== null
-      ? [selectedOrganizationId]
-      : allowedIds
-  const scopedOrganizationIds = rawScopedOrganizationIds !== null
-    ? (allowedSet
-        ? rawScopedOrganizationIds.filter((id) => allowedSet.has(id))
-        : rawScopedOrganizationIds)
-    : null
-  if (scopedOrganizationIds !== null && scopedOrganizationIds.length === 0) {
-    throw forbidden()
-  }
-
-  const effectiveOrganizationId = selectedOrganizationId
-    ?? (scopedOrganizationIds && scopedOrganizationIds.length === 1 ? scopedOrganizationIds[0] : null)
-
-  return { tenantId, effectiveOrganizationId, scopedOrganizationIds }
 }
 
 export async function POST(req: Request, context?: { auth?: AuthContext }) {
@@ -152,14 +68,21 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
     }
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const resolvedRetry = resolveRetryOrganizationScope({
+    if (!isSuperAdminAuth(auth) && (!scope || isUnresolvedScopeSentinel(scope))) {
+      throw forbidden()
+    }
+    const resolvedRetry = resolveAuthorizedMultiOrgScope({
       scope,
       auth,
       request: req,
       translate,
+      emptyScopeBehavior: 'forbid',
     })
     const { tenantId } = resolvedRetry
-    let { effectiveOrganizationId, scopedOrganizationIds } = resolvedRetry
+    let scopedOrganizationIds = resolvedRetry.organizationIds
+    let effectiveOrganizationId = resolvedRetry.selectedOrganizationId
+      ?? (scopedOrganizationIds && scopedOrganizationIds.length === 1 ? scopedOrganizationIds[0] : null)
+    let guardOrganizationScope: OrganizationScope = scope
     const { requestedOrganizationId } = assertExplicitBodyScopeAllowed(
       rawBody,
       {
@@ -170,8 +93,9 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       translate,
     )
     if (requestedOrganizationId !== null) {
+      let validatedBodyScope: OrganizationScope | null = null
       if (scopedOrganizationIds === null) {
-        const validatedBodyScope = await resolveOrganizationScopeForRequest({
+        validatedBodyScope = await resolveOrganizationScopeForRequest({
           container,
           auth,
           request: req,
@@ -190,6 +114,13 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       }
       effectiveOrganizationId = requestedOrganizationId
       scopedOrganizationIds = [requestedOrganizationId]
+      guardOrganizationScope = {
+        ...(validatedBodyScope ?? scope),
+        tenantId,
+        selectedId: requestedOrganizationId,
+        filterIds: [requestedOrganizationId],
+        allowedIds: [requestedOrganizationId],
+      }
     }
     const parsed = calendarSetupRetrySchema.parse(rawBody)
 
@@ -248,7 +179,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
         userId,
         tenantId,
         organizationId: guardOrganizationId,
-        organizationScope: scope,
+        organizationScope: guardOrganizationScope,
       },
       input: {
         resourceKind: 'calendar_sync.channel_setup',

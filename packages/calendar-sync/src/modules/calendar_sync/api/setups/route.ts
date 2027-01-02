@@ -18,7 +18,7 @@ import {
 } from '../../lib/authorizedOrgScope'
 import { CalendarChannelSetup, CalendarConnection } from '../../data/entities'
 import { calendarSetupsQuerySchema } from '../../data/validators'
-import { readChannelRowsByIds } from '../../lib/channel-reader'
+import { findDisallowedChannelIdsForUser, readChannelRowsByIds } from '../../lib/channel-reader'
 import { deriveSetupState } from '../../lib/lifecycle'
 import { getCalendarProviderAdapter } from '../../lib/provider'
 import { isCalendarProviderAvailable } from '../../lib/provider-catalog'
@@ -95,88 +95,80 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       resolvedOrgId = resolveSuperAdminHomeOrgForTenant(auth, tenantId)
     }
     const em = (container.resolve('em') as EntityManager).fork()
+    const disallowedChannelIds = organizationIds !== null
+      ? await findDisallowedChannelIdsForUser(em, {
+          tenantId,
+          userId,
+          allowedOrganizationIds: organizationIds,
+        })
+      : []
 
-    const MAX_SETUP_FILTER_PAGES = 10
-    const buildSetupWhere = (pageCursor: { createdAt: Date; channelId: string } | null): Record<string, unknown> => {
-      const setupWhere: Record<string, unknown> = {
-        tenantId,
-        userId,
-      }
-      const setupAndConditions: Record<string, unknown>[] = []
-      if (organizationIds !== null) {
-        setupAndConditions.push({
-          $or: [
-            { organizationId: null },
-            { organizationId: { $in: organizationIds } },
-          ],
-        })
-      }
-      if (pageCursor) {
-        setupAndConditions.push({
-          $or: [
-            { createdAt: { $gt: pageCursor.createdAt } },
-            { createdAt: pageCursor.createdAt, channelId: { $gt: pageCursor.channelId } },
-          ],
-        })
-      }
-      if (setupAndConditions.length > 0) {
-        setupWhere.$and = setupAndConditions
-      }
-      return setupWhere
+    const setupWhere: Record<string, unknown> = {
+      tenantId,
+      userId,
+    }
+    const setupAndConditions: Record<string, unknown>[] = []
+    if (organizationIds !== null) {
+      setupAndConditions.push({
+        $or: [
+          { organizationId: null },
+          { organizationId: { $in: organizationIds } },
+        ],
+      })
+    }
+    if (disallowedChannelIds.length > 0) {
+      setupAndConditions.push({
+        channelId: { $nin: disallowedChannelIds },
+      })
+    }
+    if (cursor) {
+      setupAndConditions.push({
+        $or: [
+          { createdAt: { $gt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, channelId: { $gt: cursor.channelId } },
+        ],
+      })
+    }
+    if (setupAndConditions.length > 0) {
+      setupWhere.$and = setupAndConditions
     }
 
-    const orgLessConnectionsPromise = em.find(
-      CalendarConnection,
-      {
-        tenantId,
-        userId,
-        organizationId: null,
-        deletedAt: null,
-      },
-      { orderBy: { createdAt: 'ASC' } },
-    )
+    const orgLessWhere: Record<string, unknown> = {
+      tenantId,
+      userId,
+      organizationId: null,
+      deletedAt: null,
+    }
+    if (disallowedChannelIds.length > 0) {
+      orgLessWhere.channelId = { $nin: disallowedChannelIds }
+    }
 
-    const collectedVisible: Array<{ setup: CalendarChannelSetup; channel: Awaited<ReturnType<typeof readChannelRowsByIds>> extends Map<string, infer V> ? V | null : null }> = []
-    let batchCursor = cursor
-    let dbExhausted = false
-    for (let pageAttempt = 0; pageAttempt < MAX_SETUP_FILTER_PAGES; pageAttempt += 1) {
-      const batchRows = await em.find(CalendarChannelSetup, buildSetupWhere(batchCursor), {
+    const [setupRows, orgLessConnections] = await Promise.all([
+      em.find(CalendarChannelSetup, setupWhere, {
         orderBy: { createdAt: 'ASC', channelId: 'ASC' },
         limit: query.limit + 1,
-      })
-      if (batchRows.length === 0) {
-        dbExhausted = true
-        break
-      }
-      const batchHasMore = batchRows.length > query.limit
-      const batchChannels = await readChannelRowsByIds(
-        em,
-        batchRows.map((s) => s.channelId),
-        tenantId,
-      )
-      for (const setup of batchRows) {
-        const channel = batchChannels.get(setup.channelId) ?? null
-        if (
-          isChannelOrganizationAllowed(setup.organizationId, organizationIds)
-          && isChannelOrganizationAllowed(channel?.organizationId, organizationIds)
-        ) {
-          collectedVisible.push({ setup, channel })
-          if (collectedVisible.length > query.limit) {
-            break
-          }
-        }
-      }
-      if (collectedVisible.length > query.limit || !batchHasMore) {
-        if (!batchHasMore) dbExhausted = true
-        break
-      }
-      const lastFetched = batchRows[batchRows.length - 1]
-      batchCursor = { createdAt: lastFetched.createdAt, channelId: lastFetched.channelId }
-    }
+      }),
+      em.find(
+        CalendarConnection,
+        orgLessWhere,
+        { orderBy: { createdAt: 'ASC' } },
+      ),
+    ])
 
-    const orgLessConnections = await orgLessConnectionsPromise
-    const hasMore = collectedVisible.length > query.limit || !dbExhausted
-    const visiblePage = collectedVisible.slice(0, query.limit)
+    const hasMore = setupRows.length > query.limit
+    const pageSetups = hasMore ? setupRows.slice(0, query.limit) : setupRows
+    const channels = await readChannelRowsByIds(
+      em,
+      pageSetups.map((s) => s.channelId),
+      tenantId,
+    )
+
+    const visiblePage = pageSetups
+      .map((setup) => ({ setup, channel: channels.get(setup.channelId) ?? null }))
+      .filter(({ setup, channel }) =>
+        isChannelOrganizationAllowed(setup.organizationId, organizationIds)
+        && isChannelOrganizationAllowed(channel?.organizationId, organizationIds),
+      )
 
     const availability = new Map<string, Promise<boolean>>()
     function providerAvailableFor(providerKey: string, organizationId: string | null) {
@@ -229,7 +221,7 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       const adapter = getCalendarProviderAdapter(conn.providerKey)
       const channel = orgRequiredChannels.get(conn.channelId) ?? null
       const providerLabelKey = adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`
-      const providerAvailable = await providerAvailableFor(conn.providerKey, resolvedOrgId)
+      const providerAvailable = await providerAvailableFor(conn.providerKey, channel?.organizationId ?? resolvedOrgId)
       return {
         id: conn.id,
         channelId: conn.channelId,

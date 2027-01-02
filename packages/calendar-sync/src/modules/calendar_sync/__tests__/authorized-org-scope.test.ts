@@ -53,6 +53,7 @@ const mockExecute = jest.fn()
 const mockDescribeForUser = jest.fn()
 const mockReadChannelRow = jest.fn()
 const mockReadChannelRowsByIds = jest.fn()
+const mockFindDisallowedChannelIdsForUser = jest.fn()
 const mockReadConnectionCounts = jest.fn()
 const mockEnqueueInboundSync = jest.fn()
 const mockEnqueueLifecycleReconcile = jest.fn()
@@ -100,6 +101,7 @@ jest.mock('@open-mercato/core/modules/communication_channels/lib/automatic-sync'
 jest.mock('../lib/channel-reader', () => ({
   readChannelRow: (...args: unknown[]) => mockReadChannelRow(...args),
   readChannelRowsByIds: (...args: unknown[]) => mockReadChannelRowsByIds(...args),
+  findDisallowedChannelIdsForUser: (...args: unknown[]) => mockFindDisallowedChannelIdsForUser(...args),
 }))
 
 jest.mock('../lib/connection-counts', () => ({
@@ -193,6 +195,7 @@ describe('calendar_sync authorized organization scope helpers and routes', () =>
     mockFindOneWithDecryption.mockResolvedValue(null)
     mockReadChannelRow.mockResolvedValue(null)
     mockReadChannelRowsByIds.mockResolvedValue(new Map())
+    mockFindDisallowedChannelIdsForUser.mockResolvedValue([])
     mockReadConnectionCounts.mockResolvedValue({ failures: new Map(), privacy: new Map() })
     mockDescribeForUser.mockResolvedValue({ visible: true, baseKind: 'meeting' })
     mockIsEnabled.mockResolvedValue(true)
@@ -832,7 +835,6 @@ describe('calendar_sync authorized organization scope helpers and routes', () =>
     it('filters out setups backed by out-of-scope channels in GET /setups and rejects forged body orgId on POST /setups/retry', async () => {
       const outOfScopeChannelId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
       mockFind
-        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([
           {
             channelId: CHANNEL_ID,
@@ -847,6 +849,7 @@ describe('calendar_sync authorized organization scope helpers and routes', () =>
             createdAt: new Date('2026-01-01T00:01:00.000Z'),
           },
         ])
+        .mockResolvedValueOnce([])
       mockReadChannelRowsByIds.mockResolvedValue(
         new Map([
           [CHANNEL_ID, { id: CHANNEL_ID, organizationId: ORG_B, providerKey: 'google_calendar', externalIdentifier: 'b@example.test' }],
@@ -870,11 +873,11 @@ describe('calendar_sync authorized organization scope helpers and routes', () =>
       expect(forgedRetry.status).toBe(403)
     })
 
-    it('never leaks out-of-scope channelId in GET /setups nextCursor and avoids phantom pages', async () => {
+    it('excludes disallowed channels at query time in GET /setups so limit=1 never leaks out-of-scope channelId or truncates pages', async () => {
       const visibleChannelId = CHANNEL_ID
-      const outOfScopeChannelId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      const disallowedIds = Array.from({ length: 25 }, (_, i) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(i + 1).padStart(12, '0')}`)
+      mockFindDisallowedChannelIdsForUser.mockResolvedValueOnce(disallowedIds)
       mockFind
-        .mockResolvedValueOnce([]) // orgLessConnections
         .mockResolvedValueOnce([
           {
             channelId: visibleChannelId,
@@ -882,28 +885,97 @@ describe('calendar_sync authorized organization scope helpers and routes', () =>
             attempts: 1,
             createdAt: new Date('2026-01-01T00:00:00.000Z'),
           },
-          {
-            channelId: outOfScopeChannelId,
-            organizationId: null,
-            attempts: 1,
-            createdAt: new Date('2026-01-01T00:01:00.000Z'),
-          },
         ])
-        .mockResolvedValueOnce([]) // next batch empty
-      mockReadChannelRowsByIds
-        .mockResolvedValueOnce(
-          new Map([
-            [visibleChannelId, { id: visibleChannelId, organizationId: ORG_B, providerKey: 'google_calendar', externalIdentifier: 'b@example.test' }],
-            [outOfScopeChannelId, { id: outOfScopeChannelId, organizationId: ORG_A, providerKey: 'google_calendar', externalIdentifier: 'a@example.test' }],
-          ]),
-        )
-        .mockResolvedValueOnce(new Map())
+        .mockResolvedValueOnce([])
+      mockReadChannelRowsByIds.mockResolvedValueOnce(
+        new Map([
+          [visibleChannelId, { id: visibleChannelId, organizationId: ORG_B, providerKey: 'google_calendar', externalIdentifier: 'b@example.test' }],
+        ]),
+      )
 
       const setupsRes = await listSetups(makeReq('/api/calendar_sync/setups?limit=1', { cookie: `om_selected_org=${ORG_B}` }))
       expect(setupsRes.status).toBe(200)
       const body = await setupsRes.json()
       expect(body.setups.map((s: { channelId: string }) => s.channelId)).toEqual([visibleChannelId])
       expect(body.nextCursor).toBeUndefined()
+      expect(mockFindDisallowedChannelIdsForUser).toHaveBeenCalledWith(mockEm, {
+        tenantId: TENANT_ID,
+        userId: USER_ID,
+        allowedOrganizationIds: [ORG_B],
+      })
+      expect(mockFind).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({
+          $and: expect.arrayContaining([
+            { channelId: { $nin: disallowedIds } },
+          ]),
+        }),
+        expect.objectContaining({ limit: 2 }),
+      )
+    })
+
+    it('rejects unresolved sentinel on superadmin, __all__ selectedId, and narrows multi-org body organizationId on POST /setups/retry', async () => {
+      // Unresolved scope sentinel (tenantId: null) on superadmin with auth.tenantId set -> 400
+      mockGetAuthFromRequest.mockResolvedValueOnce({
+        sub: USER_ID,
+        tenantId: TENANT_ID,
+        orgId: ORG_A,
+        isSuperAdmin: true,
+      })
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        tenantId: null,
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      })
+      const unresolvedRes = await retrySetup(
+        makeReq('/api/calendar_sync/setups/retry', {
+          method: 'POST',
+          body: { channelId: CHANNEL_ID },
+        }),
+      )
+      expect(unresolvedRes.status).toBe(400)
+      expect(await unresolvedRes.json()).toMatchObject({ code: 'organization_scope_required' })
+
+      // Synthetic __all__ selectedId -> 403
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        tenantId: TENANT_ID,
+        selectedId: '__all__',
+        filterIds: null,
+        allowedIds: null,
+      })
+      const allSelectedRes = await retrySetup(
+        makeReq('/api/calendar_sync/setups/retry', {
+          method: 'POST',
+          body: { channelId: CHANNEL_ID },
+        }),
+      )
+      expect(allSelectedRes.status).toBe(403)
+
+      // Multi-org [ORG_A, ORG_B] under __all__ with explicit body organizationId: ORG_B masks channel in ORG_A with 404
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        tenantId: TENANT_ID,
+        selectedId: null,
+        filterIds: [ORG_A, ORG_B],
+        allowedIds: [ORG_A, ORG_B],
+      })
+      mockReadChannelRow.mockResolvedValueOnce({
+        id: CHANNEL_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_A,
+        userId: USER_ID,
+        providerKey: 'google_calendar',
+        status: 'connected',
+        deletedAt: null,
+      })
+      const crossOrgBodyRes = await retrySetup(
+        makeReq('/api/calendar_sync/setups/retry', {
+          method: 'POST',
+          cookie: 'om_selected_org=__all__',
+          body: { channelId: CHANNEL_ID, organizationId: ORG_B },
+        }),
+      )
+      expect(crossOrgBodyRes.status).toBe(404)
     })
   })
 
