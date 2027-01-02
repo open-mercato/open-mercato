@@ -21,6 +21,14 @@ function makeCtx(data: FakeEntityData, calls: string[]): CrudCtx {
   return {
     container: { resolve: (token: string) => (token === 'em' ? em : null) },
     auth: { tenantId: 'ten-1', orgId: 'org-1' },
+    selectedOrganizationId: 'org-1',
+    organizationIds: ['org-1'],
+    organizationScope: {
+      tenantId: 'ten-1',
+      selectedId: 'org-1',
+      filterIds: ['org-1'],
+      allowedIds: ['org-1'],
+    },
   } as unknown as CrudCtx
 }
 
