@@ -70,6 +70,7 @@ test.describe('TC-SALES-13924: Sales provider secret stripping and redaction', (
     let paymentMethodId: string | null = null
     let shippingMethodId: string | null = null
     let quoteId: string | null = null
+    let unconvertedQuoteId: string | null = null
     let orderId: string | null = null
     let convertedOrderId: string | null = null
     let legacyLogId: string | null = null
@@ -253,6 +254,23 @@ test.describe('TC-SALES-13924: Sales provider secret stripping and redaction', (
       const orderCreateBody = await readJsonSafe<{ id?: string; orderId?: string }>(orderCreateRes)
       orderId = expectId(orderCreateBody?.id ?? orderCreateBody?.orderId, 'order id')
 
+      // Separate unconverted quote used to verify legacy snapshot redaction on quote reads and full exports (#14637)
+      const unconvertedQuoteCreateRes = await apiRequest(request, 'POST', '/api/sales/quotes', {
+        token: salesAdminToken,
+        data: {
+          currencyCode: 'USD',
+          paymentMethodId,
+          shippingMethodId,
+          lines: [lineItem],
+        },
+      })
+      expect(unconvertedQuoteCreateRes.status(), 'POST /api/sales/quotes (unconverted) should succeed').toBe(201)
+      const unconvertedQuoteCreateBody = await readJsonSafe<{ id?: string; quoteId?: string }>(unconvertedQuoteCreateRes)
+      unconvertedQuoteId = expectId(
+        unconvertedQuoteCreateBody?.id ?? unconvertedQuoteCreateBody?.quoteId,
+        'unconverted quote id',
+      )
+
       // View-only user control checks: payment-methods and shipping-methods must return 403
       const viewerPmControl = await apiRequest(request, 'GET', '/api/sales/payment-methods', {
         token: orderViewerToken,
@@ -374,8 +392,9 @@ test.describe('TC-SALES-13924: Sales provider secret stripping and redaction', (
         )
         await client.query(
           `update "sales_orders"
-           set "payment_method_snapshot" = $1::jsonb
-           where "id" = $2`,
+           set "payment_method_snapshot" = $1::jsonb,
+               "shipping_method_snapshot" = $2::jsonb
+           where "id" = $3`,
           [
             JSON.stringify({
               id: paymentMethodId,
@@ -388,7 +407,49 @@ test.describe('TC-SALES-13924: Sales provider secret stripping and redaction', (
                 },
               },
             }),
+            JSON.stringify({
+              id: shippingMethodId,
+              code: `flat-13924-${stamp}`,
+              providerKey: 'flat-rate',
+              metadata: {
+                providerSettings: {
+                  apiToken: FAKE_SHIPPING_TOKEN,
+                  applyBaseRate: true,
+                },
+              },
+            }),
             orderId,
+          ],
+        )
+        await client.query(
+          `update "sales_quotes"
+           set "payment_method_snapshot" = $1::jsonb,
+               "shipping_method_snapshot" = $2::jsonb
+           where "id" = $3`,
+          [
+            JSON.stringify({
+              id: paymentMethodId,
+              code: `stripe-13924-${stamp}`,
+              providerKey: 'stripe',
+              metadata: {
+                providerSettings: {
+                  secretKey: FAKE_LEGACY_DB_SECRET,
+                  applicationFeePercent: 2.9,
+                },
+              },
+            }),
+            JSON.stringify({
+              id: shippingMethodId,
+              code: `flat-13924-${stamp}`,
+              providerKey: 'flat-rate',
+              metadata: {
+                providerSettings: {
+                  apiToken: FAKE_SHIPPING_TOKEN,
+                  applyBaseRate: true,
+                },
+              },
+            }),
+            unconvertedQuoteId,
           ],
         )
         await client.query(
@@ -447,6 +508,74 @@ test.describe('TC-SALES-13924: Sales provider secret stripping and redaction', (
       expect(preCleanupOrderRes.status()).toBe(200)
       assertNoSecrets(await readJsonSafe(preCleanupOrderRes), 'pre-cleanup orders GET')
 
+      const preCleanupQuoteRes = await apiRequest(
+        request,
+        'GET',
+        `/api/sales/quotes?id=${encodeURIComponent(unconvertedQuoteId)}`,
+        { token: orderViewerToken },
+      )
+      expect(preCleanupQuoteRes.status()).toBe(200)
+      assertNoSecrets(await readJsonSafe(preCleanupQuoteRes), 'pre-cleanup quotes GET')
+
+      // Full exports (JSON & CSV, real id & random UUID id) must also redact legacy snapshots (#14637)
+      for (const target of [
+        { resource: 'orders', id: orderId },
+        { resource: 'quotes', id: unconvertedQuoteId },
+      ]) {
+        for (const queryId of [target.id, randomUUID()]) {
+          const fullJsonRes = await apiRequest(
+            request,
+            'GET',
+            `/api/sales/${target.resource}?id=${encodeURIComponent(queryId)}&format=json&exportScope=full`,
+            { token: orderViewerToken },
+          )
+          expect(fullJsonRes.status(), `pre-cleanup ${target.resource} full JSON export (${queryId})`).toBe(200)
+          const fullJsonRows = (await readJsonSafe<Array<Record<string, unknown>>>(fullJsonRes)) ?? []
+          expect(Array.isArray(fullJsonRows)).toBe(true)
+          assertNoSecrets(fullJsonRows, `pre-cleanup ${target.resource} full JSON export (${queryId})`)
+          const exportedRow = fullJsonRows.find((row) => (row.Id ?? row.id) === target.id)
+          expect(exportedRow, `${target.resource} full JSON export must contain ${target.id}`).toBeTruthy()
+          const paymentSnapshot = (exportedRow?.['Payment Method Snapshot'] ??
+            exportedRow?.payment_method_snapshot) as Record<string, unknown> | undefined
+          expect(paymentSnapshot?.metadata).toBeUndefined()
+          expect(paymentSnapshot?.providerSettings).toMatchObject({ applicationFeePercent: 2.9 })
+          const shippingSnapshot = (exportedRow?.['Shipping Method Snapshot'] ??
+            exportedRow?.shipping_method_snapshot) as Record<string, unknown> | undefined
+          expect(shippingSnapshot?.metadata).toBeUndefined()
+          expect(shippingSnapshot?.providerSettings).toMatchObject({ applyBaseRate: true })
+        }
+
+        const fullCsvRes = await apiRequest(
+          request,
+          'GET',
+          `/api/sales/${target.resource}?id=${encodeURIComponent(target.id)}&format=csv&exportScope=full`,
+          { token: orderViewerToken },
+        )
+        expect(fullCsvRes.status(), `pre-cleanup ${target.resource} full CSV export`).toBe(200)
+        const fullCsvText = await fullCsvRes.text()
+        expect(fullCsvText, `${target.resource} full CSV export must not leak legacy DB secret`).not.toContain(
+          FAKE_LEGACY_DB_SECRET,
+        )
+        expect(fullCsvText, `${target.resource} full CSV export must not leak secretKey value`).not.toContain(
+          FAKE_SECRET_KEY,
+        )
+        expect(fullCsvText, `${target.resource} full CSV export must not leak webhookSecret value`).not.toContain(
+          FAKE_WEBHOOK_SECRET,
+        )
+        expect(fullCsvText, `${target.resource} full CSV export must not leak shipping secret token`).not.toContain(
+          FAKE_SHIPPING_TOKEN,
+        )
+        expect(fullCsvText, `${target.resource} full CSV export must not contain secretKey`).not.toContain('secretKey')
+        expect(fullCsvText, `${target.resource} full CSV export must not contain webhookSecret`).not.toContain(
+          'webhookSecret',
+        )
+        expect(fullCsvText, `${target.resource} full CSV export must not contain apiToken`).not.toContain('apiToken')
+        expect(fullCsvText, `${target.resource} full CSV export must preserve applicationFeePercent`).toContain(
+          'applicationFeePercent',
+        )
+        expect(fullCsvText, `${target.resource} full CSV export must preserve applyBaseRate`).toContain('applyBaseRate')
+      }
+
       const preCleanupAdjRes = await apiRequest(
         request,
         'GET',
@@ -471,6 +600,7 @@ test.describe('TC-SALES-13924: Sales provider secret stripping and redaction', (
         const firstPass = await stripSalesProviderSecrets(exec, { tenantId: tenantId!, batchSize: 50 })
         expect(firstPass.paymentMethodsUpdated).toBe(1)
         expect(firstPass.ordersUpdated).toBe(1)
+        expect(firstPass.quotesUpdated).toBe(1)
         expect(firstPass.orderAdjustmentsUpdated).toBe(1)
         expect(firstPass.auditLogsUpdated).toBeGreaterThanOrEqual(1)
 
