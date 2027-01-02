@@ -38,6 +38,16 @@ test.describe('TC-PORTAL-13668: portal logout independent cookie and JWT session
       const sessionA = await portalLogin(request, { email: user.email, password: user.password, tenantId })
       const sessionB = await portalLogin(request, { email: user.email, password: user.password, tenantId })
 
+      const profileABefore = await request.get('/api/customer_accounts/portal/profile', {
+        headers: portalCookieHeaders(sessionA),
+      })
+      expect(profileABefore.status(), 'session A authenticates before logout').toBe(200)
+
+      const profileBBefore = await request.get('/api/customer_accounts/portal/profile', {
+        headers: { Authorization: `Bearer ${sessionB.authToken}` },
+      })
+      expect(profileBBefore.status(), 'session B authenticates before logout').toBe(200)
+
       const detailBeforeRes = await apiRequest(request, 'GET', `/api/customer_accounts/admin/users/${user.id}`, {
         token: adminToken,
       })
@@ -102,6 +112,16 @@ test.describe('TC-PORTAL-13668: portal logout independent cookie and JWT session
       const sessionA = await portalLogin(request, { email: user.email, password: user.password, tenantId })
       const sessionB = await portalLogin(request, { email: user.email, password: user.password, tenantId })
 
+      const profileABefore = await request.get('/api/customer_accounts/portal/profile', {
+        headers: portalCookieHeaders(sessionA),
+      })
+      expect(profileABefore.status(), 'session A authenticates before logout').toBe(200)
+
+      const profileBBefore = await request.get('/api/customer_accounts/portal/profile', {
+        headers: portalCookieHeaders(sessionB),
+      })
+      expect(profileBBefore.status(), 'session B authenticates before logout').toBe(200)
+
       const logoutRes = await request.post('/api/customer_accounts/portal/logout', {
         headers: {
           Cookie: `customer_session_token=${sessionA.sessionToken}; customer_auth_token=${sessionB.authToken}`,
@@ -141,6 +161,11 @@ test.describe('TC-PORTAL-13668: portal logout independent cookie and JWT session
       userId = user.id
 
       const sessionUnknown = await portalLogin(request, { email: user.email, password: user.password, tenantId })
+      const profileUnknownBefore = await request.get('/api/customer_accounts/portal/profile', {
+        headers: { Authorization: `Bearer ${sessionUnknown.authToken}` },
+      })
+      expect(profileUnknownBefore.status(), 'session authenticates before logout with unknown cookie').toBe(200)
+
       const logoutUnknownRes = await request.post('/api/customer_accounts/portal/logout', {
         headers: {
           Cookie: 'customer_session_token=nonexistent-session-token',
@@ -155,6 +180,11 @@ test.describe('TC-PORTAL-13668: portal logout independent cookie and JWT session
       expect(profileUnknownAfter.status(), 'JWT session is revoked even when session cookie is unknown').toBe(401)
 
       const sessionDup = await portalLogin(request, { email: user.email, password: user.password, tenantId })
+      const profileDupBefore = await request.get('/api/customer_accounts/portal/profile', {
+        headers: { Authorization: `Bearer ${sessionDup.authToken}` },
+      })
+      expect(profileDupBefore.status(), 'session authenticates before logout with duplicated cookies').toBe(200)
+
       const logoutDupRes = await request.post('/api/customer_accounts/portal/logout', {
         headers: {
           Cookie: 'customer_session_token=token-one; customer_session_token=token-two',

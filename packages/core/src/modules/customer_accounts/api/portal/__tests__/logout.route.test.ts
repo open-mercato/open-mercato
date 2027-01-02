@@ -193,6 +193,53 @@ describe('portal /api/customer_accounts/portal/logout — session revocation', (
     expectClearedPortalCookies(res)
   })
 
+  it('still revokes the same session via JWT when cookie-path revokeSession throws', async () => {
+    const revokeFailure = new Error('transient same-session revoke failure')
+    mockFindByToken.mockResolvedValue({ id: cookieSessionId })
+    mockRevokeSession
+      .mockRejectedValueOnce(revokeFailure)
+      .mockResolvedValueOnce(undefined)
+    mockGetCustomerAuth.mockResolvedValue({ sub: userId, sid: cookieSessionId, tenantId, orgId })
+
+    const res = await POST(
+      makeRequest({
+        cookie: 'customer_session_token=raw-session-token',
+        authorization: 'Bearer some.customer.jwt',
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(mockRevokeSession).toHaveBeenCalledTimes(2)
+    expect(mockRevokeSession).toHaveBeenNthCalledWith(1, cookieSessionId)
+    expect(mockRevokeSession).toHaveBeenNthCalledWith(2, cookieSessionId)
+    expect(mockReportError).toHaveBeenCalledWith(revokeFailure, {
+      module: 'customer_accounts',
+      code: 'customer_accounts.portal_logout_cookie_revoke_failed',
+    })
+    expectClearedPortalCookies(res)
+  })
+
+  it('still revokes the JWT session when telemetry reporting throws during cookie-path failure', async () => {
+    const cookieFailure = new Error('cookie lookup failed')
+    mockFindByToken.mockRejectedValue(cookieFailure)
+    mockReportError.mockImplementationOnce(() => {
+      throw new Error('telemetry sink failure')
+    })
+    mockGetCustomerAuth.mockResolvedValue({ sub: userId, sid: jwtSessionId, tenantId, orgId })
+
+    const res = await POST(
+      makeRequest({
+        cookie: 'customer_session_token=raw-session-token',
+        authorization: 'Bearer some.customer.jwt',
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(mockRevokeSession).toHaveBeenCalledTimes(1)
+    expect(mockRevokeSession).toHaveBeenCalledWith(jwtSessionId)
+    expectClearedPortalCookies(res)
+  })
+
   it('still clears cookies and reports telemetry when JWT-path auth or revoke throws', async () => {
     const jwtFailure = new Error('jwt auth failure')
     mockFindByToken.mockResolvedValue({ id: cookieSessionId })
