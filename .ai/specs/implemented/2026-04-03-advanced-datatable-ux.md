@@ -714,3 +714,4 @@ No other new dependencies. All other features built on existing TanStack React T
 | 2026-04-04 | Phase 5: useAutoDiscoveredFields hook, auto mode props, $or query engine support, customer pages migrated to auto mode |
 | 2026-04-04 | Phase 6: UX bug fixes — sticky column, bulk action visibility, column chooser dedup, filter UX, page size dropdown, DnD persistence, hydration fix |
 | 2026-11-07 | Checkbox column pinned alongside the sticky first data column (#8961) — F6, Step 3.4 and Step 6.1 updated |
+| 2026-12-25 | F8: opt-in `fillViewport` prop sizes the table to the full available viewport height, also when one page of rows is shorter; enabled on the people, companies and deals lists. |

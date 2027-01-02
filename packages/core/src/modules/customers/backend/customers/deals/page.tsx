@@ -1528,6 +1528,7 @@ export default function CustomersDealsPage() {
             />
           )}
           virtualized
+          fillViewport
         />
         <AdvancedFilterPanel
           fields={advancedFilterFields}
