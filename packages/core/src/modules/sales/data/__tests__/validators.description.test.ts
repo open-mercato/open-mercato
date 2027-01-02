@@ -91,3 +91,37 @@ describe.each([
     },
   )
 })
+
+describe.each([
+  ['tag create', salesTagCreateSchema, { ...scope, slug: 'promo', label: 'Promo' }],
+  ['tag update', salesTagUpdateSchema, { id: recordId }],
+] as const)('%s color', (_label, schema, input) => {
+  it.each([null, '', '   ', '  #ff0000  ', 'x'.repeat(30)])(
+    'accepts a nullable color and preserves string normalization (case %#)',
+    (color) => {
+      const result = schema.parse({ ...input, color })
+
+      expect(result.color).toBe(color === null ? null : color.trim())
+    },
+  )
+
+  it('keeps an omitted color distinct from null', () => {
+    const result = schema.parse(input)
+
+    expect(result).not.toHaveProperty('color')
+  })
+
+  it.each([42, false, {}, [], 'x'.repeat(31)])(
+    'rejects invalid colors (case %#)',
+    (color) => {
+      const result = schema.safeParse({ ...input, color })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.issues).toEqual(
+          expect.arrayContaining([expect.objectContaining({ path: ['color'] })]),
+        )
+      }
+    },
+  )
+})
