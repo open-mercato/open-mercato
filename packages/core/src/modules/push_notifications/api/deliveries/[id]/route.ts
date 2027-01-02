@@ -67,7 +67,6 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       auth,
       request: req,
       translate,
-      emptyScopeBehavior: 'forbid',
     })
     const parsedParams = paramsSchema.safeParse({ id: params.id })
     if (!parsedParams.success) {
@@ -102,13 +101,13 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     })
     return NextResponse.json({ item })
   } catch (err) {
-    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, undefined, translate)
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     logger.error('push_notifications.deliveries.GET failed', { err })
     return NextResponse.json({ error: translate('push_notifications.errors.server_error', 'Something went wrong') }, { status: 500 })
   }
 }
 
-const errorResponseSchema = z.object({ error: z.string() })
+const errorResponseSchema = z.object({ error: z.string(), code: z.string().optional() })
 const detailResponseSchema = z.object({ item: deliveryDetailItemSchema })
 
 export const openApi: OpenApiRouteDoc = {

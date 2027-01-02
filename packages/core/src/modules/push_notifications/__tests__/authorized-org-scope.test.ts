@@ -35,6 +35,7 @@ import {
   CLEAR_SELECTED_ORG_COOKIE,
   buildCrudErrorResponse,
   isOrganizationRecordReadable,
+  isUnresolvedScopeSentinel,
   resolveAuthorizedMultiOrgScope,
   resolveAuthorizedSingleOrgScope,
   throwIfSelectionRejected,
@@ -48,12 +49,12 @@ const ORG_B = '22222222-2222-4222-8222-222222222222'
 const USER_ID = '33333333-3333-4333-8333-333333333333'
 const DELIVERY_ID = '44444444-4444-4444-8444-444444444444'
 
-const translate = (_key: string, fallback?: string) => fallback ?? _key
+const translate = (key: string, fallback?: string) => `t:${key}:${fallback ?? key}`
 
-function makeRequest(method: 'GET' | 'POST', cookie?: string): Request {
+function makeRequest(method: 'GET' | 'POST', headers?: Record<string, string>): Request {
   return new Request(`http://localhost/api/push_notifications/deliveries/${DELIVERY_ID}`, {
     method,
-    headers: cookie ? { cookie } : {},
+    headers: headers ?? {},
   })
 }
 
@@ -74,6 +75,16 @@ describe('push_notifications authorizedOrgScope helpers', () => {
     resolveAuthorizedOrganizationIdForRequestMock.mockResolvedValue(ORG_A)
   })
 
+  describe('isUnresolvedScopeSentinel', () => {
+    it('treats null, undefined, tenantId: null, and blank tenantId as unresolved sentinels', () => {
+      expect(isUnresolvedScopeSentinel(null)).toBe(true)
+      expect(isUnresolvedScopeSentinel(undefined)).toBe(true)
+      expect(isUnresolvedScopeSentinel({ selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A], tenantId: null })).toBe(true)
+      expect(isUnresolvedScopeSentinel({ selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A], tenantId: '   ' })).toBe(true)
+      expect(isUnresolvedScopeSentinel({ selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A], tenantId: TENANT_A })).toBe(false)
+    })
+  })
+
   describe('throwIfSelectionRejected', () => {
     it('throws 422 with Set-Cookie clear header on GET', () => {
       const scope: OrganizationScope = {
@@ -85,7 +96,7 @@ describe('push_notifications authorizedOrgScope helpers', () => {
       }
       let caught: unknown
       try {
-        throwIfSelectionRejected(scope, makeRequest('GET', 'om_selected_org=stale'), translate)
+        throwIfSelectionRejected(scope, makeRequest('GET', { cookie: 'om_selected_org=stale' }), translate)
       } catch (err) {
         caught = err
       }
@@ -106,7 +117,7 @@ describe('push_notifications authorizedOrgScope helpers', () => {
       }
       let caught: unknown
       try {
-        throwIfSelectionRejected(scope, makeRequest('POST', 'om_selected_org=stale'), translate)
+        throwIfSelectionRejected(scope, makeRequest('POST', { cookie: 'om_selected_org=stale' }), translate)
       } catch (err) {
         caught = err
       }
@@ -117,7 +128,7 @@ describe('push_notifications authorizedOrgScope helpers', () => {
       expect(httpErr.headers).toBeUndefined()
     })
 
-    it('throws 403 when selection was rejected by feature scope or empty allowedIds', () => {
+    it('throws translated 403 when selection was rejected by feature scope or empty allowedIds', () => {
       isSelectionRejectedByFeatureScopeMock.mockReturnValue(true)
       const scope: OrganizationScope = {
         tenantId: TENANT_A,
@@ -126,12 +137,15 @@ describe('push_notifications authorizedOrgScope helpers', () => {
         allowedIds: [ORG_B],
         selectionRejected: true,
       }
-      expect(() => throwIfSelectionRejected(scope, makeRequest('GET'), translate)).toThrow(CrudHttpError)
+      let caught: unknown
       try {
         throwIfSelectionRejected(scope, makeRequest('GET'), translate)
       } catch (err) {
-        expect((err as CrudHttpError).status).toBe(403)
+        caught = err
       }
+      expect(caught).toBeInstanceOf(CrudHttpError)
+      expect((caught as CrudHttpError).status).toBe(403)
+      expect((caught as CrudHttpError).body).toEqual({ error: 't:api.errors.forbidden:Forbidden' })
     })
   })
 
@@ -140,7 +154,7 @@ describe('push_notifications authorizedOrgScope helpers', () => {
       const resolved = await resolveAuthorizedSingleOrgScope({
         scope: { tenantId: TENANT_A, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B] },
         auth: makeAuth({ orgId: ORG_A }),
-        request: makeRequest('POST', `om_selected_org=${ORG_B}`),
+        request: makeRequest('POST', { cookie: `om_selected_org=${ORG_B}` }),
         translate,
       })
       expect(resolved.tenantId).toBe(TENANT_A)
@@ -154,13 +168,13 @@ describe('push_notifications authorizedOrgScope helpers', () => {
         resolveAuthorizedSingleOrgScope({
           scope: { tenantId: TENANT_A, selectedId: null, filterIds: null, allowedIds: null },
           auth: makeAuth({ orgId: ORG_A, isSuperAdmin: true }),
-          request: makeRequest('POST', 'om_selected_org=__all__'),
+          request: makeRequest('POST', { cookie: 'om_selected_org=__all__' }),
           translate,
         }),
       ).rejects.toMatchObject({ status: 400, body: { code: 'organization_scope_required' } })
     })
 
-    it('fails closed with 400 when scope is unresolved (null or missing tenantId)', async () => {
+    it('fails closed with 400 when scope is unresolved (null or tenantId: null)', async () => {
       await expect(
         resolveAuthorizedSingleOrgScope({
           scope: null,
@@ -169,9 +183,18 @@ describe('push_notifications authorizedOrgScope helpers', () => {
           translate,
         }),
       ).rejects.toMatchObject({ status: 400, body: { code: 'organization_scope_required' } })
+
+      await expect(
+        resolveAuthorizedSingleOrgScope({
+          scope: { selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A], tenantId: null },
+          auth: makeAuth({ orgId: ORG_A }),
+          request: makeRequest('POST'),
+          translate,
+        }),
+      ).rejects.toMatchObject({ status: 400, body: { code: 'organization_scope_required' } })
     })
 
-    it('fails closed with 403 when scope is explicitly empty', async () => {
+    it('fails closed with translated 403 when scope is explicitly empty', async () => {
       await expect(
         resolveAuthorizedSingleOrgScope({
           scope: { tenantId: TENANT_A, selectedId: null, filterIds: [], allowedIds: [] },
@@ -179,7 +202,7 @@ describe('push_notifications authorizedOrgScope helpers', () => {
           request: makeRequest('POST'),
           translate,
         }),
-      ).rejects.toMatchObject({ status: 403 })
+      ).rejects.toMatchObject({ status: 403, body: { error: 't:api.errors.forbidden:Forbidden' } })
     })
 
     it('fails closed with 403 when non-superadmin scope tenant mismatches auth.tenantId', async () => {
@@ -213,18 +236,34 @@ describe('push_notifications authorizedOrgScope helpers', () => {
 
       expect(resolved.organizationId).toBe(ORG_A)
       expect(resolved.tenantId).toBe(TENANT_A)
+      expect(resolveOrganizationScopeForRequestMock).toHaveBeenCalledWith(expect.objectContaining({
+        selectedId: ORG_A,
+        tenantId: TENANT_A,
+      }))
+    })
+
+    it('fails closed with 400 when superadmin switched to a foreign tenant without selecting an org', async () => {
+      const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+      await expect(
+        resolveAuthorizedSingleOrgScope({
+          container,
+          scope: { tenantId: TENANT_B, selectedId: null, filterIds: null, allowedIds: null },
+          auth: makeAuth({ isSuperAdmin: true, tenantId: TENANT_B, actorTenantId: TENANT_A, orgId: ORG_A }),
+          request: makeRequest('POST'),
+          translate,
+        }),
+      ).rejects.toMatchObject({ status: 400, body: { code: 'organization_scope_required' } })
     })
   })
 
   describe('resolveAuthorizedMultiOrgScope and isOrganizationRecordReadable', () => {
     it('narrows restricted multi-org scope to allowed orgs and denies null-org rows', () => {
-      const request = makeRequest('GET', 'om_selected_org=__all__')
+      const request = makeRequest('GET', { cookie: 'om_selected_org=__all__' })
       const resolved = resolveAuthorizedMultiOrgScope({
         scope: { tenantId: TENANT_A, selectedId: null, filterIds: [ORG_B], allowedIds: [ORG_B] },
         auth: makeAuth({ orgId: ORG_A }),
         request,
         translate,
-        emptyScopeBehavior: 'forbid',
       })
       expect(resolved.organizationIds).toEqual([ORG_B])
       expect(isOrganizationRecordReadable(resolved, ORG_B, request)).toBe(true)
@@ -232,44 +271,49 @@ describe('push_notifications authorizedOrgScope helpers', () => {
       expect(isOrganizationRecordReadable(resolved, null, request)).toBe(false)
     })
 
-    it('allows unrestricted admin without org cookie to read null-org rows, but denies when org cookie narrows scope', () => {
-      const noCookieReq = makeRequest('GET')
+    it('allows unrestricted admin without org selection to read null-org rows, but denies when cookie or header narrows scope', () => {
+      const noSelectionReq = makeRequest('GET')
       const scope: OrganizationScope = { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null }
-      const resolvedNoCookie = resolveAuthorizedMultiOrgScope({
+      const resolvedNoSelection = resolveAuthorizedMultiOrgScope({
         scope,
         auth: makeAuth({ orgId: ORG_A }),
-        request: noCookieReq,
+        request: noSelectionReq,
         translate,
-        emptyScopeBehavior: 'forbid',
       })
-      expect(isOrganizationRecordReadable(resolvedNoCookie, ORG_A, noCookieReq)).toBe(true)
-      expect(isOrganizationRecordReadable(resolvedNoCookie, null, noCookieReq)).toBe(true)
-      expect(isOrganizationRecordReadable(resolvedNoCookie, ORG_B, noCookieReq)).toBe(false)
+      expect(isOrganizationRecordReadable(resolvedNoSelection, ORG_A, noSelectionReq)).toBe(true)
+      expect(isOrganizationRecordReadable(resolvedNoSelection, null, noSelectionReq)).toBe(true)
+      expect(isOrganizationRecordReadable(resolvedNoSelection, ORG_B, noSelectionReq)).toBe(false)
 
-      const selectedCookieReq = makeRequest('GET', `om_selected_org=${ORG_B}`)
+      const selectedCookieReq = makeRequest('GET', { cookie: `om_selected_org=${ORG_B}` })
       const selectedScope: OrganizationScope = { tenantId: TENANT_A, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: null }
       const resolvedSelected = resolveAuthorizedMultiOrgScope({
         scope: selectedScope,
         auth: makeAuth({ orgId: ORG_A }),
         request: selectedCookieReq,
         translate,
-        emptyScopeBehavior: 'forbid',
       })
       expect(isOrganizationRecordReadable(resolvedSelected, ORG_B, selectedCookieReq)).toBe(true)
       expect(isOrganizationRecordReadable(resolvedSelected, ORG_A, selectedCookieReq)).toBe(false)
       expect(isOrganizationRecordReadable(resolvedSelected, null, selectedCookieReq)).toBe(false)
+
+      const headerNarrowedReq = makeRequest('GET', { 'x-om-effective-organization': ORG_B })
+      expect(isOrganizationRecordReadable(resolvedSelected, ORG_B, headerNarrowedReq)).toBe(true)
+      expect(isOrganizationRecordReadable(resolvedSelected, null, headerNarrowedReq)).toBe(false)
     })
 
-    it('preserves headers in buildCrudErrorResponse', async () => {
+    it('preserves headers and translates body in buildCrudErrorResponse', async () => {
       const err = new CrudHttpError(
         422,
-        { error: 'Invalid selection', code: 'organization_selection_invalid' },
+        { error: 'api.errors.organizationSelectionInvalid', code: 'organization_selection_invalid' },
         { headers: { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE } },
       )
-      const res = buildCrudErrorResponse(err, undefined, translate)
+      const res = buildCrudErrorResponse(err, translate)
       expect(res.status).toBe(422)
       expect(res.headers.get('set-cookie')).toBe(CLEAR_SELECTED_ORG_COOKIE)
-      await expect(res.json()).resolves.toEqual({ error: 'Invalid selection', code: 'organization_selection_invalid' })
+      await expect(res.json()).resolves.toEqual({
+        error: 't:api.errors.organizationSelectionInvalid:api.errors.organizationSelectionInvalid',
+        code: 'organization_selection_invalid',
+      })
     })
   })
 })
@@ -313,7 +357,7 @@ describe('GET /api/push_notifications/deliveries/[id] authorized org scope', () 
       delivery: { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: ORG_A, status: 'sent', attempts: 1 },
     })
 
-    const res = await getDeliveryById(makeRequest('GET', 'om_selected_org=stale-org'), { params: { id: DELIVERY_ID } })
+    const res = await getDeliveryById(makeRequest('GET', { cookie: 'om_selected_org=stale-org' }), { params: { id: DELIVERY_ID } })
 
     expect(res.status).toBe(422)
     expect(await res.json()).toMatchObject({ code: 'organization_selection_invalid' })
@@ -348,9 +392,9 @@ describe('GET /api/push_notifications/deliveries/[id] authorized org scope', () 
     expect(findOneMock).not.toHaveBeenCalled()
   })
 
-  it('allows authorized org B user to read org B delivery and denies org A and null-org deliveries', async () => {
+  it('allows authorized org B user to read org B delivery, audits with resolved scope, and denies org A and null-org deliveries', async () => {
     const scopeB: OrganizationScope = { tenantId: TENANT_A, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B] }
-    const reqB = makeRequest('GET', `om_selected_org=${ORG_B}`)
+    const reqB = makeRequest('GET', { cookie: `om_selected_org=${ORG_B}` })
 
     setupRoute({
       auth: makeAuth({ orgId: ORG_A }),
@@ -358,6 +402,13 @@ describe('GET /api/push_notifications/deliveries/[id] authorized org scope', () 
       delivery: { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: ORG_B, status: 'sent', attempts: 1 },
     })
     expect((await getDeliveryById(reqB, { params: { id: DELIVERY_ID } })).status).toBe(200)
+    expect(logManyMock).toHaveBeenCalledWith(expect.arrayContaining([
+      expect.objectContaining({
+        tenantId: TENANT_A,
+        organizationId: ORG_B,
+        resourceId: DELIVERY_ID,
+      }),
+    ]))
 
     setupRoute({
       auth: makeAuth({ orgId: ORG_A }),
@@ -372,6 +423,19 @@ describe('GET /api/push_notifications/deliveries/[id] authorized org scope', () 
       delivery: { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: null, status: 'sent', attempts: 1 },
     })
     expect((await getDeliveryById(reqB, { params: { id: DELIVERY_ID } })).status).toBe(403)
+  })
+
+  it('allows superadmin with auth.tenantId=null to read a delivery in the switched scope tenant', async () => {
+    setupRoute({
+      auth: makeAuth({ isSuperAdmin: true, tenantId: null, orgId: null }),
+      scope: { tenantId: TENANT_B, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: null },
+      delivery: { id: DELIVERY_ID, tenantId: TENANT_B, organizationId: ORG_B, status: 'sent', attempts: 1 },
+    })
+
+    const res = await getDeliveryById(makeRequest('GET', { cookie: `om_selected_org=${ORG_B}` }), { params: { id: DELIVERY_ID } })
+
+    expect(res.status).toBe(200)
+    expect(findOneMock).toHaveBeenCalledWith(expect.anything(), { id: DELIVERY_ID, tenantId: TENANT_B })
   })
 
   it('denies cross-tenant scope mismatch for non-superadmin BEFORE querying DB', async () => {

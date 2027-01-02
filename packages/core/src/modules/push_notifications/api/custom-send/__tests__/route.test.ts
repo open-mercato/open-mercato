@@ -12,6 +12,8 @@ const getAuthFromRequestMock = jest.fn()
 const resolveOrganizationScopeForRequestMock = jest.fn()
 const resolveAuthorizedOrganizationIdForRequestMock = jest.fn()
 const isSelectionRejectedByFeatureScopeMock = jest.fn()
+const bridgeLegacyGuardMock = jest.fn(() => null)
+const runMutationGuardsMock = jest.fn(async () => ({ ok: true, afterSuccessCallbacks: [] }))
 
 const container = {
   resolve: jest.fn((name: string) => {
@@ -37,8 +39,8 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/mutation-guard-registry', () => ({
-  bridgeLegacyGuard: jest.fn(() => null),
-  runMutationGuards: jest.fn(async () => ({ ok: true, afterSuccessCallbacks: [] })),
+  bridgeLegacyGuard: (...args: unknown[]) => bridgeLegacyGuardMock(...args),
+  runMutationGuards: (...args: unknown[]) => runMutationGuardsMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -66,6 +68,8 @@ describe('push_notifications custom-send route', () => {
     jest.clearAllMocks()
     isSelectionRejectedByFeatureScopeMock.mockReturnValue(false)
     resolveAuthorizedOrganizationIdForRequestMock.mockResolvedValue(orgB)
+    bridgeLegacyGuardMock.mockReturnValue(null)
+    runMutationGuardsMock.mockResolvedValue({ ok: true, afterSuccessCallbacks: [] })
     getAuthFromRequestMock.mockResolvedValue({
       sub: userId,
       tenantId,
@@ -131,16 +135,41 @@ describe('push_notifications custom-send route', () => {
     expect(payload.message).toBeUndefined()
   })
 
-  it('uses the authorized selected org (orgB) rather than home auth.orgId (orgA)', async () => {
+  it('uses authorized selected org (orgB) for mutation guards and push service rather than home auth.orgId (orgA)', async () => {
     sendCustomPushMock.mockResolvedValue({ matched: 1, enqueued: 1, failed: 0 })
 
     const response = await post({ recipientUserId, title: 'Scoped send' }, { cookie: `om_selected_org=${orgB}` })
 
     expect(response.status).toBe(201)
+    expect(bridgeLegacyGuardMock).toHaveBeenCalledWith(
+      container,
+      expect.objectContaining({ tenantId, selectedId: orgB, filterIds: [orgB], allowedIds: [orgB] }),
+      undefined,
+      undefined,
+    )
+    expect(runMutationGuardsMock).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({
+        tenantId,
+        organizationId: orgB,
+        userId,
+      }),
+      expect.any(Object),
+    )
     expect(sendCustomPushMock).toHaveBeenCalledWith(expect.objectContaining({
       tenantId,
       organizationId: orgB,
     }))
+  })
+
+  it('rejects body smuggling of organizationId or tenantId with 400 without calling sendCustomPush', async () => {
+    const resOrg = await post({ recipientUserId, title: 'Smuggle org', organizationId: orgA })
+    expect(resOrg.status).toBe(400)
+    expect(sendCustomPushMock).not.toHaveBeenCalled()
+
+    const resTenant = await post({ recipientUserId, title: 'Smuggle tenant', tenantId: otherTenantId })
+    expect(resTenant.status).toBe(400)
+    expect(sendCustomPushMock).not.toHaveBeenCalled()
   })
 
   it('returns 422 organization_selection_invalid without clearing cookie on rejected POST selection', async () => {
@@ -227,5 +256,51 @@ describe('push_notifications custom-send route', () => {
 
     expect(response.status).toBe(403)
     expect(sendCustomPushMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 400 organization_scope_required for a superadmin switched to a foreign tenant with no org cookie', async () => {
+    getAuthFromRequestMock.mockResolvedValue({
+      sub: userId,
+      tenantId: otherTenantId,
+      actorTenantId: tenantId,
+      orgId: orgA,
+      isSuperAdmin: true,
+    })
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: otherTenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })
+
+    const response = await post({ recipientUserId, title: 'Foreign tenant no cookie' })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: 'organization_scope_required' })
+    expect(sendCustomPushMock).not.toHaveBeenCalled()
+  })
+
+  it('allows superadmin with auth.tenantId=null when scope resolves a valid switched tenant and org', async () => {
+    sendCustomPushMock.mockResolvedValue({ matched: 1, enqueued: 1, failed: 0 })
+    getAuthFromRequestMock.mockResolvedValue({
+      sub: userId,
+      tenantId: null,
+      orgId: null,
+      isSuperAdmin: true,
+    })
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: otherTenantId,
+      selectedId: orgB,
+      filterIds: [orgB],
+      allowedIds: null,
+    })
+
+    const response = await post({ recipientUserId, title: 'Superadmin switched tenant' }, { cookie: `om_selected_org=${orgB}` })
+
+    expect(response.status).toBe(201)
+    expect(sendCustomPushMock).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: otherTenantId,
+      organizationId: orgB,
+    }))
   })
 })

@@ -6,6 +6,7 @@ import {
   ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
   isExplicitlyEmptyOrganizationScope,
 } from '@open-mercato/shared/lib/auth/organizationScope'
+import { parseEffectiveOrganizationHeader } from '@open-mercato/shared/lib/access/effectiveOrganization'
 import {
   SELECTED_ORGANIZATION_COOKIE,
   isAllOrganizationsSelection,
@@ -29,6 +30,8 @@ const DEFAULT_SELECTION_INVALID_MESSAGE =
   'Your selected organization is no longer available. Please re-select an organization and try again.'
 const ORGANIZATION_REQUIRED_KEY = 'api.errors.organizationRequired'
 const DEFAULT_ORGANIZATION_REQUIRED_MESSAGE = 'Organization context is required'
+const FORBIDDEN_KEY = 'api.errors.forbidden'
+const DEFAULT_FORBIDDEN_MESSAGE = 'Forbidden'
 
 export type ScopeTranslateFn = (key: string, fallback?: string) => string
 
@@ -46,7 +49,6 @@ export type AuthorizedMultiOrgScope = {
   organizationIds: string[] | null
   scopedAuth: NonNullable<AuthContext>
   organizationScope: OrganizationScope
-  isEmpty: boolean
 }
 
 type CookieCapableRequest = Request & {
@@ -127,6 +129,11 @@ export function hasSelectedOrganizationCookie(request?: Request): boolean {
   return Boolean(readSelectedOrganizationCookie(request))
 }
 
+function hasExplicitOrganizationSelection(request?: Request): boolean {
+  if (hasSelectedOrganizationCookie(request)) return true
+  return Boolean(request && parseEffectiveOrganizationHeader(request.headers))
+}
+
 export function isAllOrganizationsCookieSelected(request?: Request): boolean {
   const value = readSelectedOrganizationCookie(request)
   return Boolean(value && isAllOrganizationsSelection(value))
@@ -135,6 +142,10 @@ export function isAllOrganizationsCookieSelected(request?: Request): boolean {
 function isFeatureRejectedSelection(scope: OrganizationScope): boolean {
   return (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0)
     || (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope))
+}
+
+function forbiddenError(translate?: ScopeTranslateFn): CrudHttpError {
+  return forbidden(translate ? translate(FORBIDDEN_KEY, DEFAULT_FORBIDDEN_MESSAGE) : DEFAULT_FORBIDDEN_MESSAGE)
 }
 
 export function organizationScopeRequiredError(translate?: ScopeTranslateFn): CrudHttpError {
@@ -153,7 +164,7 @@ export function throwIfSelectionRejected(
 ): void {
   if (scope?.selectionRejected !== true) return
   if (isFeatureRejectedSelection(scope)) {
-    throw forbidden()
+    throw forbiddenError(translate)
   }
   const headers = request?.method?.toUpperCase() === 'GET'
     ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
@@ -181,12 +192,12 @@ export function assertAuthorizedTenantId(
   if (auth && !superAdmin) {
     if (!authTenantId) {
       if (scopeTenantId) {
-        throw forbidden()
+        throw forbiddenError(translate)
       }
       throw organizationScopeRequiredError(translate)
     }
     if (scopeTenantId && scopeTenantId !== authTenantId) {
-      throw forbidden()
+      throw forbiddenError(translate)
     }
     return authTenantId
   }
@@ -206,7 +217,7 @@ async function resolveSuperAdminDefaultScope(
 ): Promise<{ organizationId: string; organizationScope: OrganizationScope } | null> {
   if (!container || !request || !isSuperAdminAuth(auth)) return null
   if (!isUnrestrictedAllOrganizationsScope(scope)) return null
-  if (hasSelectedOrganizationCookie(request)) return null
+  if (hasExplicitOrganizationSelection(request)) return null
   const actorTenantId = auth.actorTenantId === undefined
     ? normalizeScopeId(auth.tenantId)
     : normalizeScopeId(auth.actorTenantId)
@@ -220,6 +231,7 @@ async function resolveSuperAdminDefaultScope(
     auth,
     request,
     selectedId: candidateOrgId,
+    tenantId,
   })
   if (
     !homeScope
@@ -236,6 +248,7 @@ async function resolveSuperAdminDefaultScope(
 function resolveAuthorizedOrganizationIdsForSelected(
   scope: OrganizationScope,
   selectedId: string,
+  translate?: ScopeTranslateFn,
 ): string[] {
   const filterIds = normalizeScopeIds(scope.filterIds)
   const allowedIds = normalizeScopeIds(scope.allowedIds)
@@ -243,7 +256,7 @@ function resolveAuthorizedOrganizationIdsForSelected(
     ? (intersectOrganizationIds(filterIds, allowedIds) ?? [])
     : [selectedId]
   if (effectiveIds.length === 0 || !effectiveIds.includes(selectedId)) {
-    throw forbidden()
+    throw forbiddenError(translate)
   }
   return effectiveIds
 }
@@ -253,83 +266,59 @@ export async function resolveAuthorizedSingleOrgScope(input: {
   scope: OrganizationScope | null | undefined
   auth: AuthContext | null | undefined
   request?: Request
-  requestedOrganizationId?: string | null
-  rejectedBodyOrganizationStatus?: 'forbid' | 'invalid_selection'
-  organizationForbiddenError?: () => CrudHttpError
   translate: ScopeTranslateFn
 }): Promise<AuthorizedSingleOrgScope> {
-  const {
-    container,
-    scope,
-    auth,
-    request,
-    requestedOrganizationId,
-    rejectedBodyOrganizationStatus = 'forbid',
-    organizationForbiddenError,
-    translate,
-  } = input
+  const { container, scope, auth, request, translate } = input
   if (!auth || !normalizeScopeId(auth.sub)) {
     throw new CrudHttpError(401, {
       error: translate('push_notifications.errors.unauthorized', 'Unauthorized'),
     })
   }
-  if (!scope || isUnresolvedScopeSentinel(scope)) {
+  if (isUnresolvedScopeSentinel(scope)) {
     throw organizationScopeRequiredError(translate)
   }
-  const tenantId = assertAuthorizedTenantId(scope, auth, translate)
-  const normalizedRequestedId = normalizeScopeId(requestedOrganizationId)
-  if (normalizedRequestedId && scope.selectionRejected === true && rejectedBodyOrganizationStatus === 'forbid') {
-    throw organizationForbiddenError ? organizationForbiddenError() : forbidden()
+  const activeScope = scope as OrganizationScope
+  const tenantId = assertAuthorizedTenantId(activeScope, auth, translate)
+  throwIfSelectionRejected(activeScope, request, translate)
+  if (isExplicitlyEmptyOrganizationScope(activeScope)) {
+    throw forbiddenError(translate)
   }
-  throwIfSelectionRejected(scope, request, translate)
-  if (isExplicitlyEmptyOrganizationScope(scope)) {
-    throw forbidden()
-  }
-  if (!normalizedRequestedId && isAllOrganizationsCookieSelected(request)) {
+  if (isAllOrganizationsCookieSelected(request)) {
     throw organizationScopeRequiredError(translate)
   }
-  const selectedId = normalizeScopeId(scope.selectedId)
-  if (normalizedRequestedId) {
-    if (isAllOrganizationsSelection(normalizedRequestedId)) {
-      throw organizationScopeRequiredError(translate)
-    }
-    if (selectedId !== normalizedRequestedId) {
-      throw organizationForbiddenError ? organizationForbiddenError() : forbidden()
-    }
-  }
+  const selectedId = normalizeScopeId(activeScope.selectedId)
   if (selectedId) {
-    if (!isOrganizationAllowedByScope(scope, selectedId)) {
-      throw forbidden()
+    if (!isOrganizationAllowedByScope(activeScope, selectedId)) {
+      throw forbiddenError(translate)
     }
-    const organizationIds = resolveAuthorizedOrganizationIdsForSelected(scope, selectedId)
+    const organizationIds = resolveAuthorizedOrganizationIdsForSelected(activeScope, selectedId, translate)
     return {
       tenantId,
       organizationId: selectedId,
       scopedAuth: { ...auth, tenantId, orgId: selectedId },
-      organizationScope: scope,
+      organizationScope: activeScope,
       organizationIds,
     }
   }
-  if (!normalizedRequestedId) {
-    const superAdminDefault = await resolveSuperAdminDefaultScope(
-      scope,
-      auth,
-      tenantId,
-      container,
-      request,
+  const superAdminDefault = await resolveSuperAdminDefaultScope(
+    activeScope,
+    auth,
+    tenantId,
+    container,
+    request,
+  )
+  if (superAdminDefault) {
+    const organizationIds = resolveAuthorizedOrganizationIdsForSelected(
+      superAdminDefault.organizationScope,
+      superAdminDefault.organizationId,
+      translate,
     )
-    if (superAdminDefault) {
-      const organizationIds = resolveAuthorizedOrganizationIdsForSelected(
-        superAdminDefault.organizationScope,
-        superAdminDefault.organizationId,
-      )
-      return {
-        tenantId,
-        organizationId: superAdminDefault.organizationId,
-        scopedAuth: { ...auth, tenantId, orgId: superAdminDefault.organizationId },
-        organizationScope: superAdminDefault.organizationScope,
-        organizationIds,
-      }
+    return {
+      tenantId,
+      organizationId: superAdminDefault.organizationId,
+      scopedAuth: { ...auth, tenantId, orgId: superAdminDefault.organizationId },
+      organizationScope: superAdminDefault.organizationScope,
+      organizationIds,
     }
   }
   throw organizationScopeRequiredError(translate)
@@ -340,95 +329,62 @@ export function resolveAuthorizedMultiOrgScope(input: {
   auth: AuthContext | null | undefined
   request?: Request
   translate: ScopeTranslateFn
-  emptyScopeBehavior?: 'empty' | 'forbid'
 }): AuthorizedMultiOrgScope {
-  const { scope, auth, request, translate, emptyScopeBehavior = 'empty' } = input
+  const { scope, auth, request, translate } = input
   if (!auth || !normalizeScopeId(auth.sub)) {
     throw new CrudHttpError(401, {
       error: translate('push_notifications.errors.unauthorized', 'Unauthorized'),
     })
   }
-  if (!scope || isUnresolvedScopeSentinel(scope)) {
+  if (isUnresolvedScopeSentinel(scope)) {
     throw organizationScopeRequiredError(translate)
   }
-  const tenantId = assertAuthorizedTenantId(scope, auth, translate)
-  throwIfSelectionRejected(scope, request, translate)
-  if (isExplicitlyEmptyOrganizationScope(scope)) {
-    if (emptyScopeBehavior === 'empty') {
-      return {
-        tenantId,
-        selectedOrganizationId: null,
-        organizationIds: [],
-        scopedAuth: { ...auth, tenantId, orgId: null },
-        organizationScope: scope,
-        isEmpty: true,
-      }
-    }
-    throw forbidden()
+  const activeScope = scope as OrganizationScope
+  const tenantId = assertAuthorizedTenantId(activeScope, auth, translate)
+  throwIfSelectionRejected(activeScope, request, translate)
+  if (isExplicitlyEmptyOrganizationScope(activeScope)) {
+    throw forbiddenError(translate)
   }
-  const selectedId = normalizeScopeId(scope.selectedId)
-  const filterIds = normalizeScopeIds(scope.filterIds)
-  const allowedIds = normalizeScopeIds(scope.allowedIds)
+  const selectedId = normalizeScopeId(activeScope.selectedId)
+  const filterIds = normalizeScopeIds(activeScope.filterIds)
+  const allowedIds = normalizeScopeIds(activeScope.allowedIds)
   if (selectedId) {
-    if (!isOrganizationAllowedByScope(scope, selectedId)) {
-      throw forbidden()
+    if (!isOrganizationAllowedByScope(activeScope, selectedId)) {
+      throw forbiddenError(translate)
     }
     const effectiveIds = filterIds !== null
       ? (intersectOrganizationIds(filterIds, allowedIds) ?? [])
       : [selectedId]
     if (effectiveIds.length === 0) {
-      if (emptyScopeBehavior === 'empty') {
-        return {
-          tenantId,
-          selectedOrganizationId: null,
-          organizationIds: [],
-          scopedAuth: { ...auth, tenantId, orgId: null },
-          organizationScope: scope,
-          isEmpty: true,
-        }
-      }
-      throw forbidden()
+      throw forbiddenError(translate)
     }
     return {
       tenantId,
       selectedOrganizationId: selectedId,
       organizationIds: effectiveIds,
       scopedAuth: { ...auth, tenantId, orgId: selectedId },
-      organizationScope: scope,
-      isEmpty: false,
+      organizationScope: activeScope,
     }
   }
-  if (isUnrestrictedAllOrganizationsScope(scope)) {
+  if (isUnrestrictedAllOrganizationsScope(activeScope)) {
     return {
       tenantId,
       selectedOrganizationId: null,
       organizationIds: null,
       scopedAuth: { ...auth, tenantId, orgId: null },
-      organizationScope: scope,
-      isEmpty: false,
+      organizationScope: activeScope,
     }
   }
   const effectiveIds = intersectOrganizationIds(filterIds, allowedIds)
   if (!effectiveIds || effectiveIds.length === 0) {
-    if (emptyScopeBehavior === 'empty') {
-      return {
-        tenantId,
-        selectedOrganizationId: null,
-        organizationIds: [],
-        scopedAuth: { ...auth, tenantId, orgId: null },
-        organizationScope: scope,
-        isEmpty: true,
-      }
-    }
-    throw forbidden()
+    throw forbiddenError(translate)
   }
   return {
     tenantId,
     selectedOrganizationId: null,
     organizationIds: effectiveIds,
     scopedAuth: { ...auth, tenantId, orgId: null },
-    organizationScope: scope,
-    isEmpty: false,
+    organizationScope: activeScope,
   }
 }
 
@@ -437,11 +393,10 @@ export function isOrganizationRecordReadable(
   recordOrganizationId: string | null | undefined,
   request?: Request,
 ): boolean {
-  if (resolved.isEmpty) return false
   const normalizedRecordOrgId = normalizeScopeId(recordOrganizationId)
   if (normalizedRecordOrgId === null) {
     if (resolved.organizationScope.allowedIds !== null) return false
-    return resolved.organizationIds === null || !hasSelectedOrganizationCookie(request)
+    return resolved.organizationIds === null || !hasExplicitOrganizationSelection(request)
   }
   if (resolved.organizationIds === null) return true
   return resolved.organizationIds.includes(normalizedRecordOrgId)
@@ -449,10 +404,9 @@ export function isOrganizationRecordReadable(
 
 export function buildCrudErrorResponse(
   err: CrudHttpError,
-  extraHeaders?: HeadersInit,
   translate?: ScopeTranslateFn,
 ): NextResponse {
-  const headers = new Headers(extraHeaders)
+  const headers = new Headers()
   if (err.headers) {
     new Headers(err.headers).forEach((value, key) => {
       if (key.toLowerCase() === 'set-cookie') {

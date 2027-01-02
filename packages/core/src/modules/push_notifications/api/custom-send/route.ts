@@ -28,7 +28,7 @@ const logger = createLogger('push_notifications')
 
 const RESOURCE_KIND = 'push_notifications.push_notification_delivery'
 
-const errorResponseSchema = z.object({ error: z.string() })
+const errorResponseSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['push_notifications.send_custom'] },
@@ -65,6 +65,7 @@ export async function POST(req: Request) {
       auth: {
         tenantId: resolved.tenantId,
         organizationId: resolved.organizationId,
+        organizationScope: resolved.organizationScope,
         userId: resolved.scopedAuth.sub,
       },
       input: {
@@ -115,7 +116,7 @@ export async function POST(req: Request) {
     }
     return NextResponse.json(responseBody, { status: enqueued === 0 ? 200 : 201 })
   } catch (err) {
-    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, undefined, translate)
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     if (err instanceof z.ZodError) {
       return NextResponse.json(
         { error: translate('push_notifications.errors.invalid_payload', 'Invalid request'), details: err.flatten() },
