@@ -166,7 +166,7 @@ export async function GET(req: Request) {
     }
     throw err
   }
-  const { readScope, scopedAuth, tenantId: effectiveTenantId } = authorizedScope
+  const { readScope, scopedAuth, tenantId: effectiveTenantId, authorizedOrganizationId } = authorizedScope
   const rbac = container.resolve('rbacService') as RbacService
   const actionLogs = container.resolve('actionLogService') as ActionLogService
   const em = container.resolve('em') as EntityManager
@@ -233,7 +233,7 @@ export async function GET(req: Request) {
     entries = await redactActionLogEntries(
       container,
       em,
-      { tenantId: effectiveTenantId ?? '', organizationId: organizationId ?? null },
+      { tenantId: effectiveTenantId ?? '', organizationId: authorizedOrganizationId },
       scopedAuth.sub,
       entriesResult.items,
     )
@@ -317,7 +317,7 @@ export async function GET(req: Request) {
     container,
     auth: scopedAuth,
     tenantId: effectiveTenantId,
-    organizationId: organizationId ?? null,
+    organizationId: authorizedOrganizationId,
     actorUserId: canonicalAuthSubject.subject,
     resourceKind: 'audit_logs:action_log',
     actionLabel: translate(DATA_EXPORT_ACTION_LABEL_KEY, DATA_EXPORT_ACTION_LABEL_FALLBACK),

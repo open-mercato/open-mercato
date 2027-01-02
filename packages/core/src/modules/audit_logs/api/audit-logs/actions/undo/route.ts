@@ -260,7 +260,7 @@ export async function POST(req: Request) {
   }
 
   const lookupActorId = canUndoTenant
-    ? (targetActorSubject ?? (isLegacyApiKeyOwner ? authSubject.subject : auth.sub))
+    ? (targetActorSubject ?? (isLegacyApiKeyOwner ? authSubject.subject : scopedAuth.sub))
     : authSubject.subject
   // Scope the latest-undoable re-lookup to the target row's own organization, not
   // the caller's currently-resolved org. The actor/tenant/org guards above already
@@ -310,6 +310,7 @@ export async function POST(req: Request) {
         auth: scopedAuth,
         organizationId,
         selectedOrganizationId,
+        allOrganizationsSelected,
         selfFeature: 'audit_logs.undo_self',
         tenantFeature: 'audit_logs.undo_tenant',
         unavailableMessage,
@@ -369,7 +370,7 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 422,
           description:
-            'Undo deliberately blocked by a beforeUndo command interceptor. The interceptor chooses the status (any 4xx/5xx) and may replace the body.',
+            'Selected organization is no longer available (`organization_selection_invalid`), or undo was deliberately blocked by a beforeUndo command interceptor.',
           schema: errorSchema,
         },
       ],

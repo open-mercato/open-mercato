@@ -214,7 +214,7 @@ export async function GET(req: Request) {
     }
     throw err
   }
-  const { readScope, scopedAuth, tenantId: effectiveTenantId } = authorizedScope
+  const { readScope, scopedAuth, tenantId: effectiveTenantId, authorizedOrganizationId } = authorizedScope
 
   const rbac = (container.resolve('rbacService') as RbacService)
   const actionLogs = (container.resolve('actionLogService') as ActionLogService)
@@ -299,7 +299,7 @@ export async function GET(req: Request) {
     redactedItems = await redactActionLogEntries(
       container,
       em,
-      { tenantId: effectiveTenantId ?? '', organizationId: organizationId ?? null },
+      { tenantId: effectiveTenantId ?? '', organizationId: authorizedOrganizationId },
       scopedAuth.sub,
       list.items,
     )
@@ -348,7 +348,7 @@ export async function GET(req: Request) {
     container,
     userId: scopedAuth.sub,
     tenantId: effectiveTenantId,
-    organizationId: organizationId ?? null,
+    organizationId: authorizedOrganizationId,
   })
 
   return NextResponse.json({

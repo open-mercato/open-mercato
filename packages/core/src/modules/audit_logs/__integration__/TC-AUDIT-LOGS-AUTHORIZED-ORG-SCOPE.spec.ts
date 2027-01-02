@@ -16,11 +16,14 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import {
-  deleteEntityByPathIfExists,
   expectId,
   getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  expectOperation,
+  skipIfUndoTestsDisabled,
+} from '@open-mercato/core/helpers/integration/undoHarness'
 
 export const integrationMeta = {
   dependsOnModules: ['auth', 'directory', 'dictionaries', 'audit_logs'],
@@ -51,7 +54,7 @@ function getSetCookieHeaders(response: APIResponse): string[] {
 
 function hasExpiredSelectedOrgCookie(response: APIResponse): boolean {
   return getSetCookieHeaders(response).some(
-    (value) => value.includes('om_selected_org=;') && value.includes('Max-Age=0'),
+    (value) => /(?:^|;\s*)om_selected_org=;/i.test(value) && /max-age=0/i.test(value),
   )
 }
 
@@ -80,13 +83,27 @@ async function deleteAccessLogsByIds(ids: string[]): Promise<void> {
   }).catch(() => undefined)
 }
 
-async function createOrgAuditableEntry(
+/**
+ * Creates a dictionary + entry, then updates the entry's label via PATCH so
+ * `dictionaries.entries.update` records a real diff in `changesJson` (surfaced
+ * by `GET /actions/export`) and issues a fresh undoable/redoable operation.
+ * Registers the dictionary in `cleanup` immediately after creation so partial
+ * setup failures never leak fixtures.
+ */
+async function createOrgAuditableUpdate(
   request: APIRequestContext,
   token: string,
   organizationId: string,
   stamp: string,
   tag: string,
-): Promise<{ dictionaryId: string; entryId: string; entryValue: string; actionLogId: string; undoToken: string }> {
+  cleanup: CleanupState,
+): Promise<{
+  dictionaryId: string
+  entryId: string
+  updatedLabel: string
+  actionLogId: string
+  undoToken: string
+}> {
   const dictRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/dictionaries', {
     token,
     selectedOrgId: organizationId,
@@ -98,8 +115,8 @@ async function createOrgAuditableEntry(
   expect(dictRes.status(), `create dictionary in ${tag}`).toBe(201)
   const dictBody = await readJsonSafe<{ id?: string }>(dictRes)
   const dictionaryId = expectId(dictBody?.id, `dictionary id in ${tag}`)
+  cleanup.dictionaryIds.push({ id: dictionaryId, organizationId })
 
-  const entryValue = `qa_audit_scope_val_${tag}_${stamp}`
   const entryRes = await apiRequestWithSelectedOrg(
     request,
     'POST',
@@ -108,8 +125,8 @@ async function createOrgAuditableEntry(
       token,
       selectedOrgId: organizationId,
       data: {
-        value: entryValue,
-        label: `QA AuditScope Entry ${tag} ${stamp}`,
+        value: `qa_audit_scope_val_${tag}_${stamp}`,
+        label: `QA AuditScope Initial ${tag} ${stamp}`,
       },
     },
   )
@@ -117,24 +134,26 @@ async function createOrgAuditableEntry(
   const entryBody = await readJsonSafe<{ id?: string }>(entryRes)
   const entryId = expectId(entryBody?.id, `entry id in ${tag}`)
 
-  const logsRes = await apiRequestWithSelectedOrg(
+  const updatedLabel = `qa_audit_scope_updated_${tag}_${stamp}`
+  const patchRes = await apiRequestWithSelectedOrg(
     request,
-    'GET',
-    `${ACTIONS_PATH}?resourceId=${encodeURIComponent(entryId)}&pageSize=20`,
-    { token, selectedOrgId: organizationId },
+    'PATCH',
+    `/api/dictionaries/${encodeURIComponent(dictionaryId)}/entries/${encodeURIComponent(entryId)}`,
+    {
+      token,
+      selectedOrgId: organizationId,
+      data: { label: updatedLabel },
+    },
   )
-  expect(logsRes.status(), `fetch action log in ${tag}`).toBe(200)
-  const logsBody = await readJsonSafe<{
-    items?: Array<{ id?: string; undoToken?: string | null; organizationId?: string | null; executionState?: string }>
-  }>(logsRes)
-  const match = logsBody?.items?.find((item) => item.organizationId === organizationId && item.undoToken)
-  expect(match, `expected action log with undoToken in ${tag}`).toBeDefined()
+  expect(patchRes.status(), `update dictionary entry in ${tag}`).toBe(200)
+  const op = expectOperation(patchRes, `update dictionary entry in ${tag}`)
+
   return {
     dictionaryId,
     entryId,
-    entryValue,
-    actionLogId: expectId(match?.id, `action log id in ${tag}`),
-    undoToken: expectId(match?.undoToken, `undoToken in ${tag}`),
+    updatedLabel,
+    actionLogId: expectId(op.logId, `update action log id in ${tag}`),
+    undoToken: expectId(op.undoToken, `update undoToken in ${tag}`),
   }
 }
 
@@ -148,11 +167,6 @@ async function cleanupFixtures(request: APIRequestContext, state: CleanupState):
       `/api/dictionaries/${encodeURIComponent(dict.id)}`,
       { token: state.superadminToken, selectedOrgId: dict.organizationId },
     ).catch(() => undefined)
-    await deleteEntityByPathIfExists(
-      request,
-      state.superadminToken,
-      `/api/dictionaries/${encodeURIComponent(dict.id)}`,
-    )
   }
   for (const userId of [...state.userIds].reverse()) {
     await deleteUserIfExists(request, state.superadminToken, userId)
@@ -166,7 +180,9 @@ async function cleanupFixtures(request: APIRequestContext, state: CleanupState):
 }
 
 test.describe('TC-AUDIT-LOGS-AUTHORIZED-ORG-SCOPE: Audit Logs Authorized Organization Scope', () => {
-  test('enforces cross-org isolation, 422 stale selection cookie clear, empty-scope deny, and Org B read/export/undo/redo', async ({
+  test.beforeAll(skipIfUndoTestsDisabled)
+
+  test('enforces cross-org isolation, 422 stale selection cookie clear, empty-scope deny, superadmin behavior, and Org B read/export/undo/redo', async ({
     request,
   }) => {
     const stamp = `${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`
@@ -202,18 +218,18 @@ test.describe('TC-AUDIT-LOGS-AUTHORIZED-ORG-SCOPE: Audit Logs Authorized Organiz
       })
       cleanup.organizationIds.push(orgC)
 
-      // Seed real auditable actions in Org A and Org B, plus access log rows in Org A and Org B.
-      const entryA = await createOrgAuditableEntry(request, superadminToken, orgA, stamp, 'orga')
-      cleanup.dictionaryIds.push({ id: entryA.dictionaryId, organizationId: orgA })
-      const entryB = await createOrgAuditableEntry(request, superadminToken, orgB, stamp, 'orgb')
-      cleanup.dictionaryIds.push({ id: entryB.dictionaryId, organizationId: orgB })
+      // Seed real auditable update actions (with changesJson + undoToken) in Org A and Org B,
+      // plus a second live action in Org A for unconsumed undo checks, plus access log rows.
+      const entryA = await createOrgAuditableUpdate(request, superadminToken, orgA, stamp, 'orga', cleanup)
+      const entryA2 = await createOrgAuditableUpdate(request, superadminToken, orgA, stamp, 'orga2', cleanup)
+      const entryB = await createOrgAuditableUpdate(request, superadminToken, orgB, stamp, 'orgb', cleanup)
 
       const accessResourceA = randomUUID()
       const accessResourceB = randomUUID()
-      cleanup.accessLogIds.push(
-        await seedAccessLog({ tenantId, organizationId: orgA, actorUserId: superadminUserId, resourceId: accessResourceA }),
-        await seedAccessLog({ tenantId, organizationId: orgB, actorUserId: superadminUserId, resourceId: accessResourceB }),
-      )
+      const accessLogAId = await seedAccessLog({ tenantId, organizationId: orgA, actorUserId: superadminUserId, resourceId: accessResourceA })
+      cleanup.accessLogIds.push(accessLogAId)
+      const accessLogBId = await seedAccessLog({ tenantId, organizationId: orgB, actorUserId: superadminUserId, resourceId: accessResourceB })
+      cleanup.accessLogIds.push(accessLogBId)
 
       const auditFeatures = [
         'audit_logs.view_self',
@@ -272,6 +288,7 @@ test.describe('TC-AUDIT-LOGS-AUTHORIZED-ORG-SCOPE: Audit Logs Authorized Organiz
       const actionIdsOrgB = (actionsOrgBBody?.items ?? []).map((item) => item.id)
       expect(actionIdsOrgB, 'Org B action log must be visible').toContain(entryB.actionLogId)
       expect(actionIdsOrgB, 'Home Org A action log must NOT leak when ?organizationId=orgA is passed').not.toContain(entryA.actionLogId)
+      expect((actionsOrgBBody?.items ?? []).length).toBeGreaterThan(0)
       expect((actionsOrgBBody?.items ?? []).every((item) => item.organizationId === orgB)).toBe(true)
 
       const exportOrgB = await apiRequestWithSelectedOrg(
@@ -282,8 +299,8 @@ test.describe('TC-AUDIT-LOGS-AUTHORIZED-ORG-SCOPE: Audit Logs Authorized Organiz
       )
       expect(exportOrgB.status(), 'GET /actions/export with authorized Org B must return 200').toBe(200)
       const exportCsv = await exportOrgB.text()
-      expect(exportCsv, 'CSV export must contain Org B entry').toContain(entryB.entryValue)
-      expect(exportCsv, 'CSV export must NOT leak home Org A entry').not.toContain(entryA.entryValue)
+      expect(exportCsv, 'CSV export must contain Org B updated label').toContain(entryB.updatedLabel)
+      expect(exportCsv, 'CSV export must NOT leak home Org A updated label').not.toContain(entryA.updatedLabel)
 
       const accessOrgB = await apiRequestWithSelectedOrg(
         request,
@@ -297,7 +314,7 @@ test.describe('TC-AUDIT-LOGS-AUTHORIZED-ORG-SCOPE: Audit Logs Authorized Organiz
       expect(accessResourceIds, 'Org B access log must be visible').toContain(accessResourceB)
       expect(accessResourceIds, 'Home Org A access log must NOT leak').not.toContain(accessResourceA)
 
-      // Cross-org undo attempt: Org B user cannot undo home Org A's undoToken.
+      // Cross-org undo attempt: Org B user cannot undo home Org A's live undoToken.
       const crossOrgUndo = await apiRequestWithSelectedOrg(request, 'POST', UNDO_PATH, {
         token: userOrgBWithHomeRole.token,
         selectedOrgId: orgB,
@@ -313,7 +330,7 @@ test.describe('TC-AUDIT-LOGS-AUTHORIZED-ORG-SCOPE: Audit Logs Authorized Organiz
       })
       expect(validUndoB.status(), 'authorized undo in Org B must return 200').toBe(200)
 
-      // Undo Org A as superadmin so Org A has an undone log ready to test cross-org redo denial.
+      // Undo entryA as superadmin so entryA is in `undone` state while entryA2 stays `done`.
       const superadminUndoA = await apiRequestWithSelectedOrg(request, 'POST', UNDO_PATH, {
         token: superadminToken,
         selectedOrgId: orgA,
@@ -329,28 +346,33 @@ test.describe('TC-AUDIT-LOGS-AUTHORIZED-ORG-SCOPE: Audit Logs Authorized Organiz
       })
       expect(crossOrgRedo.status(), 'cross-org redo of home Org A log must fail closed').toBe(400)
 
-      // Authorized redo in Org B succeeds.
+      // Authorized redo in Org B succeeds and yields a fresh unconsumed undoToken for subsequent checks.
       const validRedoB = await apiRequestWithSelectedOrg(request, 'POST', REDO_PATH, {
         token: userOrgBWithHomeRole.token,
         selectedOrgId: orgB,
         data: { logId: entryB.actionLogId },
       })
       expect(validRedoB.status(), 'authorized redo in Org B must return 200').toBe(200)
+      const validRedoBBody = await readJsonSafe<{ logId?: string | null; undoToken?: string | null }>(validRedoB)
+      const freshOrgBUndoToken = expectId(validRedoBBody?.undoToken, 'fresh Org B undoToken after redo')
+      const freshOrgBLogId = expectId(validRedoBBody?.logId, 'fresh Org B logId after redo')
 
-      // 2. Selecting unauthorized home orgA fails closed (403/422) on all 5 routes.
+      // 2. Selecting unauthorized home orgA fails closed with strict 403 and no cookie clear on all 5 routes
+      //    (using live unconsumed tokens/logs).
       for (const [label, method, path, data] of [
         ['GET /actions', 'GET', ACTIONS_PATH, undefined],
         ['GET /actions/export', 'GET', EXPORT_PATH, undefined],
         ['GET /access', 'GET', ACCESS_PATH, undefined],
-        ['POST /actions/undo', 'POST', UNDO_PATH, { undoToken: entryB.undoToken }],
-        ['POST /actions/redo', 'POST', REDO_PATH, { logId: entryB.actionLogId }],
+        ['POST /actions/undo', 'POST', UNDO_PATH, { undoToken: freshOrgBUndoToken }],
+        ['POST /actions/redo', 'POST', REDO_PATH, { logId: entryA.actionLogId }],
       ] as const) {
         const res = await apiRequestWithSelectedOrg(request, method, path, {
           token: userOrgBWithHomeRole.token,
           selectedOrgId: orgA,
           ...(data ? { data } : {}),
         })
-        expect([403, 422], `${label} selecting unauthorized home orgA must fail closed`).toContain(res.status())
+        expect(res.status(), `${label} selecting unauthorized home orgA must return 403`).toBe(403)
+        expect(hasExpiredSelectedOrgCookie(res), `${label} feature-rejected 403 must NOT clear cookie`).toBe(false)
       }
 
       // 3. Stale / unauthorized selected org returns 422 organization_selection_invalid
@@ -373,8 +395,8 @@ test.describe('TC-AUDIT-LOGS-AUTHORIZED-ORG-SCOPE: Audit Logs Authorized Organiz
         }
 
         for (const [label, path, data] of [
-          ['POST /actions/undo', UNDO_PATH, { undoToken: 'non-existent-token' }],
-          ['POST /actions/redo', REDO_PATH, { logId: randomUUID() }],
+          ['POST /actions/undo', UNDO_PATH, { undoToken: freshOrgBUndoToken }],
+          ['POST /actions/redo', REDO_PATH, { logId: entryA.actionLogId }],
         ] as const) {
           const res = await apiRequestWithSelectedOrg(request, 'POST', path, {
             token: userOrgBNoHomeRole.token,
@@ -393,7 +415,7 @@ test.describe('TC-AUDIT-LOGS-AUTHORIZED-ORG-SCOPE: Audit Logs Authorized Organiz
         ['GET /actions', 'GET', ACTIONS_PATH, undefined],
         ['GET /actions/export', 'GET', EXPORT_PATH, undefined],
         ['GET /access', 'GET', ACCESS_PATH, undefined],
-        ['POST /actions/undo', 'POST', UNDO_PATH, { undoToken: entryA.undoToken }],
+        ['POST /actions/undo', 'POST', UNDO_PATH, { undoToken: entryA2.undoToken }],
         ['POST /actions/redo', 'POST', REDO_PATH, { logId: entryA.actionLogId }],
       ] as const) {
         const res = await apiRequestWithSelectedOrg(request, method, path, {
@@ -409,15 +431,47 @@ test.describe('TC-AUDIT-LOGS-AUTHORIZED-ORG-SCOPE: Audit Logs Authorized Organiz
         selectedOrgId: ALL_ORGS,
       })
       expect(actionsAllOrgBOnly.status()).toBe(200)
-      const allOrgBItems = (await readJsonSafe<{ items?: Array<{ organizationId?: string | null }> }>(actionsAllOrgBOnly))?.items ?? []
+      const allOrgBItems = (await readJsonSafe<{ items?: Array<{ id?: string; organizationId?: string | null }> }>(actionsAllOrgBOnly))?.items ?? []
+      expect(allOrgBItems.length, 'Org B user under __all__ must see Org B logs').toBeGreaterThan(0)
+      expect(allOrgBItems.map((item) => item.id)).toContain(freshOrgBLogId)
+      expect(allOrgBItems.map((item) => item.id)).not.toContain(entryA2.actionLogId)
       expect(allOrgBItems.every((item) => item.organizationId === orgB)).toBe(true)
+
+      // Under __all__, userOrgBNoHomeRole cannot undo/redo home Org A, but can undo/redo authorized Org B.
+      const allOrgsCrossUndo = await apiRequestWithSelectedOrg(request, 'POST', UNDO_PATH, {
+        token: userOrgBNoHomeRole.token,
+        selectedOrgId: ALL_ORGS,
+        data: { undoToken: entryA2.undoToken },
+      })
+      expect(allOrgsCrossUndo.status(), 'Org B user under __all__ must NOT undo home Org A').toBe(400)
+
+      const allOrgsCrossRedo = await apiRequestWithSelectedOrg(request, 'POST', REDO_PATH, {
+        token: userOrgBNoHomeRole.token,
+        selectedOrgId: ALL_ORGS,
+        data: { logId: entryA.actionLogId },
+      })
+      expect(allOrgsCrossRedo.status(), 'Org B user under __all__ must NOT redo home Org A').toBe(400)
+
+      const allOrgsValidUndoB = await apiRequestWithSelectedOrg(request, 'POST', UNDO_PATH, {
+        token: userOrgBNoHomeRole.token,
+        selectedOrgId: ALL_ORGS,
+        data: { undoToken: freshOrgBUndoToken },
+      })
+      expect(allOrgsValidUndoB.status(), 'Org B user under __all__ should undo Org B').toBe(200)
+
+      const allOrgsValidRedoB = await apiRequestWithSelectedOrg(request, 'POST', REDO_PATH, {
+        token: userOrgBNoHomeRole.token,
+        selectedOrgId: ALL_ORGS,
+        data: { logId: freshOrgBLogId },
+      })
+      expect(allOrgsValidRedoB.status(), 'Org B user under __all__ should redo Org B').toBe(200)
 
       // 5. Explicitly empty organization scope (organizations: []) fails closed with 403 on all 5 routes.
       for (const [label, method, path, data] of [
         ['GET /actions', 'GET', ACTIONS_PATH, undefined],
         ['GET /actions/export', 'GET', EXPORT_PATH, undefined],
         ['GET /access', 'GET', ACCESS_PATH, undefined],
-        ['POST /actions/undo', 'POST', UNDO_PATH, { undoToken: entryA.undoToken }],
+        ['POST /actions/undo', 'POST', UNDO_PATH, { undoToken: entryA2.undoToken }],
         ['POST /actions/redo', 'POST', REDO_PATH, { logId: entryA.actionLogId }],
       ] as const) {
         const res = await apiRequestWithSelectedOrg(request, method, path, {
@@ -427,6 +481,28 @@ test.describe('TC-AUDIT-LOGS-AUTHORIZED-ORG-SCOPE: Audit Logs Authorized Organiz
         })
         expect(res.status(), `${label} with empty org scope must return 403`).toBe(403)
       }
+
+      // 6. Superadmin preserves authorized Org B + __all__ reads and still fails closed with 422 on stale selection.
+      const superadminAllActions = await apiRequestWithSelectedOrg(request, 'GET', `${ACTIONS_PATH}?pageSize=100`, {
+        token: superadminToken,
+        selectedOrgId: ALL_ORGS,
+      })
+      expect(superadminAllActions.status(), 'superadmin GET /actions under __all__ must succeed').toBe(200)
+
+      const superadminStaleGet = await apiRequestWithSelectedOrg(request, 'GET', ACTIONS_PATH, {
+        token: superadminToken,
+        selectedOrgId: staleOrgId,
+      })
+      expect(superadminStaleGet.status(), 'superadmin stale org GET /actions must return 422').toBe(422)
+      expect(hasExpiredSelectedOrgCookie(superadminStaleGet), 'superadmin stale GET 422 must clear cookie').toBe(true)
+
+      const superadminStalePost = await apiRequestWithSelectedOrg(request, 'POST', UNDO_PATH, {
+        token: superadminToken,
+        selectedOrgId: staleOrgId,
+        data: { undoToken: entryA2.undoToken },
+      })
+      expect(superadminStalePost.status(), 'superadmin stale org POST /undo must return 422').toBe(422)
+      expect(hasExpiredSelectedOrgCookie(superadminStalePost), 'superadmin stale POST 422 must NOT clear cookie').toBe(false)
     } finally {
       await cleanupFixtures(request, cleanup)
     }

@@ -5,7 +5,10 @@ import {
   ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
   isExplicitlyEmptyOrganizationScope,
 } from '@open-mercato/shared/lib/auth/organizationScope'
-import type { ReadScope } from '@open-mercato/shared/lib/auth/readScope'
+import {
+  normalizeReadScopeData,
+  type ReadScope,
+} from '@open-mercato/shared/lib/auth/readScope'
 import {
   SELECTED_ORGANIZATION_COOKIE,
   isAllOrganizationsSelection,
@@ -41,6 +44,7 @@ type CookieCapableRequest = Request & {
 export type AuthorizedAuditReadScope = {
   tenantId: string | null
   organizationId: string | null
+  authorizedOrganizationId: string | null
   scopedAuth: NonNullable<AuthContext>
   readScope: ReadScope
   organizationScope: OrganizationScope
@@ -256,20 +260,28 @@ export function resolveAuthorizedAuditReadScope(input: {
     throw organizationScopeRequiredError(translate)
   }
   const activeScope = scope as OrganizationScope
-  const tenantId = assertAuthorizedTenantId(activeScope, auth, {
+  const authorizedTenantId = assertAuthorizedTenantId(activeScope, auth, {
     allowTenantlessSuperAdmin: true,
     translate,
   })
   throwIfSelectionRejected(activeScope, request, translate)
+
+  const readScopeData = normalizeReadScopeData(readScope)
+  // Keep downstream tenant scope aligned with the exact tenant predicate queried by `readScope`
+  // so superadmin tenant switches cannot split-brain query vs RBAC/redaction/export-audit.
+  const effectiveTenantId = readScopeData.kind === 'tenant'
+    ? readScopeData.tenantId
+    : (readScopeData.kind === 'allTenants' ? null : authorizedTenantId)
 
   if (isExplicitlyEmptyOrganizationScope(activeScope)) {
     if (emptyScopeBehavior === 'forbid') {
       throw forbiddenError(translate)
     }
     return {
-      tenantId,
+      tenantId: effectiveTenantId,
       organizationId,
-      scopedAuth: { ...auth, tenantId, orgId: null },
+      authorizedOrganizationId: null,
+      scopedAuth: { ...auth, tenantId: effectiveTenantId, orgId: null },
       readScope,
       organizationScope: activeScope,
     }
@@ -280,15 +292,23 @@ export function resolveAuthorizedAuditReadScope(input: {
     throw forbiddenError(translate)
   }
 
+  // On read routes, `?organizationId=` may switch to any organization inside `allowedIds`
+  // (matching `deriveReadScope`), so validate the effective read org against `allowedIds`
+  // and force `null` whenever the read scope itself collapsed to `none`.
   const normalizedOrgId = normalizeScopeId(organizationId)
-  const scopedOrgId = normalizedOrgId && isOrganizationAllowedByScope(activeScope, normalizedOrgId, sentinelOpts)
-    ? normalizedOrgId
-    : null
+  const visibleAllowedIds = normalizeScopeIds(activeScope.allowedIds)
+  const orgAllowedForRead = Boolean(
+    normalizedOrgId
+    && readScopeData.kind !== 'none'
+    && (visibleAllowedIds === null || visibleAllowedIds.includes(normalizedOrgId)),
+  )
+  const authorizedOrganizationId = orgAllowedForRead ? normalizedOrgId : null
 
   return {
-    tenantId,
+    tenantId: effectiveTenantId,
     organizationId,
-    scopedAuth: { ...auth, tenantId, orgId: scopedOrgId },
+    authorizedOrganizationId,
+    scopedAuth: { ...auth, tenantId: effectiveTenantId, orgId: authorizedOrganizationId },
     readScope,
     organizationScope: activeScope,
   }
@@ -427,9 +447,14 @@ export function buildCrudErrorResponse(
 ): NextResponse {
   const headers = new Headers()
   if (err.headers) {
-    new Headers(err.headers).forEach((value, key) => {
+    const source = new Headers(err.headers)
+    const setCookies = typeof source.getSetCookie === 'function' ? source.getSetCookie() : []
+    for (const cookie of setCookies) {
+      headers.append('set-cookie', cookie)
+    }
+    source.forEach((value, key) => {
       if (key.toLowerCase() === 'set-cookie') {
-        headers.append(key, value)
+        if (setCookies.length === 0) headers.append(key, value)
       } else {
         headers.set(key, value)
       }

@@ -256,7 +256,7 @@ export async function POST(req: Request) {
   }
 
   const lookupActorId = canRedoTenant
-    ? (logActorSubject ?? (isLegacyApiKeyOwner ? authSubject.subject : auth.sub))
+    ? (logActorSubject ?? (isLegacyApiKeyOwner ? authSubject.subject : scopedAuth.sub))
     : authSubject.subject
   const latestUndoneTenantId = log.tenantId ?? null
   const latestUndoneOrganizationId = log.organizationId ?? null
@@ -284,6 +284,7 @@ export async function POST(req: Request) {
         auth: scopedAuth,
         organizationId,
         selectedOrganizationId,
+        allOrganizationsSelected,
         selfFeature: 'audit_logs.redo_self',
         tenantFeature: 'audit_logs.redo_tenant',
         unavailableMessage: 'Redo target not available',
@@ -312,7 +313,7 @@ export async function POST(req: Request) {
     const metadata: CommandLogMetadata = {
       tenantId: log.tenantId,
       organizationId: log.organizationId,
-      actorUserId: auth.sub,
+      actorUserId: scopedAuth.sub,
       actionLabel: log.actionLabel,
       resourceKind: log.resourceKind,
       resourceId: log.resourceId,
