@@ -1,5 +1,8 @@
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
 
+const CHECKOUT_LINK_CLIENT_PAYLOAD_FIELDS = ['id', 'organizationId', 'tenantId'] as const
+const CHECKOUT_TRANSACTION_CLIENT_PAYLOAD_FIELDS = ['transactionId', 'linkId', 'organizationId', 'tenantId'] as const
+
 const events = [
   { id: 'checkout.template.created', label: 'Template Created', entity: 'template', category: 'crud' },
   { id: 'checkout.template.updated', label: 'Template Updated', entity: 'template', category: 'crud' },
@@ -7,16 +10,51 @@ const events = [
   { id: 'checkout.link.created', label: 'Link Created', entity: 'link', category: 'crud' },
   { id: 'checkout.link.updated', label: 'Link Updated', entity: 'link', category: 'crud' },
   { id: 'checkout.link.deleted', label: 'Link Deleted', entity: 'link', category: 'crud' },
-  { id: 'checkout.link.published', label: 'Link Published', entity: 'link', category: 'lifecycle', clientBroadcast: true },
-  { id: 'checkout.link.locked', label: 'Link Locked', entity: 'link', category: 'lifecycle', clientBroadcast: true },
+  {
+    id: 'checkout.link.published',
+    label: 'Link Published',
+    entity: 'link',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: CHECKOUT_LINK_CLIENT_PAYLOAD_FIELDS,
+  },
+  {
+    id: 'checkout.link.locked',
+    label: 'Link Locked',
+    entity: 'link',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: CHECKOUT_LINK_CLIENT_PAYLOAD_FIELDS,
+  },
   { id: 'checkout.transaction.created', label: 'Transaction Created', entity: 'transaction', category: 'crud' },
   { id: 'checkout.transaction.customerDataCaptured', label: 'Customer Data Captured', entity: 'transaction', category: 'lifecycle' },
   { id: 'checkout.transaction.sessionStarted', label: 'Payment Session Started', entity: 'transaction', category: 'lifecycle' },
-  { id: 'checkout.transaction.completed', label: 'Transaction Completed', entity: 'transaction', category: 'lifecycle', clientBroadcast: true },
-  { id: 'checkout.transaction.failed', label: 'Transaction Failed', entity: 'transaction', category: 'lifecycle', clientBroadcast: true },
+  {
+    id: 'checkout.transaction.completed',
+    label: 'Transaction Completed',
+    entity: 'transaction',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: CHECKOUT_TRANSACTION_CLIENT_PAYLOAD_FIELDS,
+  },
+  {
+    id: 'checkout.transaction.failed',
+    label: 'Transaction Failed',
+    entity: 'transaction',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: CHECKOUT_TRANSACTION_CLIENT_PAYLOAD_FIELDS,
+  },
   { id: 'checkout.transaction.cancelled', label: 'Transaction Cancelled', entity: 'transaction', category: 'lifecycle' },
   { id: 'checkout.transaction.expired', label: 'Transaction Expired', entity: 'transaction', category: 'lifecycle' },
-  { id: 'checkout.link.usageLimitReached', label: 'Usage Limit Reached', entity: 'link', category: 'lifecycle', clientBroadcast: true },
+  {
+    id: 'checkout.link.usageLimitReached',
+    label: 'Usage Limit Reached',
+    entity: 'link',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: CHECKOUT_LINK_CLIENT_PAYLOAD_FIELDS,
+  },
   { id: 'checkout.session.created', label: 'Checkout Session Created', entity: 'session', category: 'lifecycle' },
   { id: 'checkout.session.stepChanged', label: 'Checkout Session Step Changed', entity: 'session', category: 'lifecycle' },
   { id: 'checkout.session.submitted', label: 'Checkout Session Submitted', entity: 'session', category: 'lifecycle' },

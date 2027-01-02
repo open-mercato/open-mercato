@@ -1,5 +1,7 @@
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
 
+const WARRANTY_CLAIM_CLIENT_PAYLOAD_FIELDS = ['id', 'claimId', 'organizationId', 'tenantId'] as const
+
 const events = [
   { id: 'warranty_claims.claim.created', label: 'Warranty Claim Created', entity: 'claim', category: 'crud' },
   { id: 'warranty_claims.claim.updated', label: 'Warranty Claim Updated', entity: 'claim', category: 'crud' },
@@ -11,6 +13,7 @@ const events = [
     entity: 'claim',
     category: 'lifecycle',
     clientBroadcast: true,
+    clientPayloadFields: WARRANTY_CLAIM_CLIENT_PAYLOAD_FIELDS,
   },
   {
     id: 'warranty_claims.claim.portal_status_changed',
@@ -34,6 +37,7 @@ const events = [
     entity: 'claim',
     category: 'lifecycle',
     clientBroadcast: true,
+    clientPayloadFields: WARRANTY_CLAIM_CLIENT_PAYLOAD_FIELDS,
   },
   {
     id: 'warranty_claims.claim.sla_breached',
@@ -41,6 +45,7 @@ const events = [
     entity: 'claim',
     category: 'lifecycle',
     clientBroadcast: true,
+    clientPayloadFields: WARRANTY_CLAIM_CLIENT_PAYLOAD_FIELDS,
   },
   {
     id: 'warranty_claims.claim.escalated',
@@ -48,6 +53,7 @@ const events = [
     entity: 'claim',
     category: 'lifecycle',
     clientBroadcast: true,
+    clientPayloadFields: WARRANTY_CLAIM_CLIENT_PAYLOAD_FIELDS,
   },
   {
     id: 'warranty_claims.registration.created',

@@ -591,3 +591,10 @@ The throttle integration case runs with real counters when the isolated runner r
 - Validate parent-order customer ownership on claim and line writes even without a header order; rejected writes preserve the aggregate.
 - Clear imported references on customer/order changes while preserving manual-line fields and the documented missing-reference edit path.
 - Extend TC-WC-038 to cover all four claim/line create/update boundaries and add customer-observer and historical-reference regressions.
+
+## Migration & Backward Compatibility for Browser SSE Event Projection (#14954)
+
+- **Contract surface**: `warranty_claims.claim.{status_changed,sla_at_risk,sla_breached,escalated}` browser SSE payloads over `/api/events/stream` (`BACKWARD_COMPATIBILITY.md` §5, FROZEN).
+- **Why no deprecation bridge is safe**: `/api/events/stream` scopes delivery by tenant and organization rather than RBAC feature permissions, so keeping unprojected claim payloads (`claimNumber`, `externalRef`, `customerId`, `status`, `fromStatus`, `toStatus`, `claimType`, SLA progress/due timestamps, escalation target) on the browser stream during a bridge release leaves cross-permission disclosure directly exploitable by staff without `warranty_claims.claim.view`.
+- **Change**: All four `clientBroadcast: true` events declare `clientPayloadFields: ['id', 'claimId', 'organizationId', 'tenantId']`. Server-side subscribers and notifications retain the full server payload unchanged, and `portalBroadcast` events (`portal_status_changed`, `comment_added`) are unaffected.
+- **Migration**: Built-in backoffice pages (`/backend/warranty_claims` and `/backend/warranty_claims/[id]`) only refresh or compare `payload.claimId` and require no changes. Custom browser `useAppEvent('warranty_claims.claim.*', ...)` listeners that previously read omitted fields from SSE frames must refetch the claim via authorized `/api/warranty_claims` endpoints. See `upgrade-notes/unreleased/2026-12-30-warranty-claims-and-checkout-browser-event-scoping.md` and `upgrade-notes/security-exceptions/2026-12-30-warranty-claims-and-checkout-browser-event-scoping.md`.
