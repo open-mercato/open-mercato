@@ -1,10 +1,12 @@
 ---
+pr: 15228
 surface: "Portal event stream delivery (FROZEN §5), workflow definition, encryption map, custom entity, login token, raw storage, portal warranty claim, public form submission and sales payment routes (STABLE §7), search_get tool output"
 classification: FROZEN, STABLE
+waiver_by: pending
 spec: .ai/specs/2027-01-02-record-access-and-authority-boundaries.md
 ---
 
-## Record access and authority boundaries (2027-01-02)
+## Record access and authority boundaries (2027-01-02, #15228)
 
 **Acknowledgment by a named core-team member is pending.** It must be given as that member's own comment or review on the pull request.
 

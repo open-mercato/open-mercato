@@ -1,8 +1,9 @@
 ---
+pr: 15228
 spec: .ai/specs/2027-01-02-record-access-and-authority-boundaries.md
 ---
 
-## Record access and authority boundaries
+## Record access and authority boundaries (#15228)
 
 One database migration adds an index to `attachments`. It is built concurrently, so uploads continue while it runs. After the upgrade, run `yarn generate` in apps that build from source.
 
