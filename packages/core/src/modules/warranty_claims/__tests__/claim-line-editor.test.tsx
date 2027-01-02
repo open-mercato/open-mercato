@@ -26,6 +26,41 @@ jest.mock('@open-mercato/shared/modules/widgets/injection-loader', () => ({
   loadInjectionDataWidgetsForSpot: jest.fn(async () => []),
 }))
 
+jest.mock('@open-mercato/ui/primitives/date-picker', () => ({
+  DatePicker: ({
+    id,
+    value,
+    onChange,
+    disabled,
+  }: {
+    id?: string
+    value?: Date | null
+    onChange: (value: Date | null) => void
+    disabled?: boolean
+  }) => {
+    const formatted = value instanceof Date && !Number.isNaN(value.getTime())
+      ? `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+      : ''
+    return (
+      <input
+        id={id}
+        type="date"
+        value={formatted}
+        disabled={disabled}
+        onChange={(event) => {
+          const raw = event.target.value
+          if (!raw) {
+            onChange(null)
+            return
+          }
+          const [year, month, day] = raw.split('-').map(Number)
+          onChange(new Date(year, month - 1, day))
+        }}
+      />
+    )
+  },
+}))
+
 import { LineItemsEditor } from '../backend/warranty_claims/create/page'
 
 type EditorProps = React.ComponentProps<typeof LineItemsEditor>
@@ -63,12 +98,22 @@ function buildLines(count: number): EditorLine[] {
 
 // The editor is controlled by CrudForm in production; this stand-in keeps the same
 // contract so search and paging are exercised against real state transitions.
-function EditorHost({ initialLines }: { initialLines: EditorLine[] }) {
+function EditorHost({
+  initialLines,
+  onLinesChange,
+}: {
+  initialLines: EditorLine[]
+  onLinesChange?: (lines: EditorLine[]) => void
+}) {
   const [lines, setLines] = React.useState(initialLines)
+  const handleSetLines = React.useCallback((next: EditorLine[]) => {
+    setLines(next)
+    onLinesChange?.(next)
+  }, [onLinesChange])
   return (
     <LineItemsEditor
       value={lines}
-      setLines={setLines}
+      setLines={handleSetLines}
       orderId={null}
       defaultWarrantyMonths={null}
       faultCodeOptions={[]}
@@ -80,12 +125,12 @@ function EditorHost({ initialLines }: { initialLines: EditorLine[] }) {
 
 let queryClient: QueryClient | null = null
 
-async function renderEditor(lineCount: number) {
+async function renderEditor(lineCount: number, onLinesChange?: (lines: EditorLine[]) => void) {
   queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
   const view = render(
     <QueryClientProvider client={queryClient}>
       <I18nProvider locale="en" dict={{}}>
-        <EditorHost initialLines={buildLines(lineCount)} />
+        <EditorHost initialLines={buildLines(lineCount)} onLinesChange={onLinesChange} />
       </I18nProvider>
     </QueryClientProvider>,
   )
@@ -193,5 +238,57 @@ describe('LineItemsEditor', () => {
 
     await waitFor(() => expect(renderedProductNames(container)).toHaveLength(20))
     expect(screen.getByText('Showing 1 to 20 of 20 results')).toBeTruthy()
+  })
+
+  it('uses explicit warrantyExpiresAt first in the create-line dialog entitlement preview and persists it on Save (#15053)', async () => {
+    let latestLines: EditorLine[] = []
+    const { container } = await renderEditor(1, (next) => { latestLines = next })
+    const actionsTrigger = within(container.querySelector('tbody tr') as HTMLElement).getByRole('button')
+    fireEvent.click(actionsTrigger)
+    fireEvent.click(await screen.findByText('Edit line'))
+
+    const dialog = await screen.findByRole('dialog')
+    const purchaseInput = within(dialog).getByLabelText('warranty_claims.form.purchaseDate') as HTMLInputElement
+    const monthsInput = within(dialog).getByLabelText('warranty_claims.form.warrantyMonths') as HTMLInputElement
+    const expiresInput = within(dialog).getByLabelText('warranty_claims.form.warrantyExpiresAt') as HTMLInputElement
+
+    const futureDate = new Date(Date.now() + 180 * 86_400_000).toISOString().slice(0, 10)
+    const pastDate = new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10)
+    const oldPurchaseDate = new Date(Date.now() - 800 * 86_400_000).toISOString().slice(0, 10)
+    const recentPurchaseDate = new Date(Date.now() - 15 * 86_400_000).toISOString().slice(0, 10)
+
+    // Expired explicit date overrides future purchaseDate + warrantyMonths
+    fireEvent.change(purchaseInput, { target: { value: recentPurchaseDate } })
+    fireEvent.change(monthsInput, { target: { value: '12' } })
+    expect(within(dialog).getByText('warranty_claims.form.entitlement.inWarranty')).toBeInTheDocument()
+
+    fireEvent.change(expiresInput, { target: { value: pastDate } })
+    expect(within(dialog).getByText('warranty_claims.form.entitlement.outOfWarranty')).toBeInTheDocument()
+
+    // Future explicit date overrides expired purchaseDate + warrantyMonths
+    fireEvent.change(purchaseInput, { target: { value: oldPurchaseDate } })
+    fireEvent.change(monthsInput, { target: { value: '12' } })
+    fireEvent.change(expiresInput, { target: { value: futureDate } })
+    expect(within(dialog).getByText('warranty_claims.form.entitlement.inWarranty')).toBeInTheDocument()
+
+    // Save persists warrantyExpiresAt on the line state
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(latestLines[0]?.warrantyExpiresAt).toBe(futureDate)
+
+    // Reopen and clear explicit expiry -> preview falls back to purchaseDate + warrantyMonths
+    const reopenTrigger = within(container.querySelector('tbody tr') as HTMLElement).getByRole('button')
+    fireEvent.click(reopenTrigger)
+    fireEvent.click(await screen.findByText('Edit line'))
+    const reopenedDialog = await screen.findByRole('dialog')
+    const reopenedExpires = within(reopenedDialog).getByLabelText('warranty_claims.form.warrantyExpiresAt') as HTMLInputElement
+    expect(reopenedExpires.value).toBe(futureDate)
+    fireEvent.change(reopenedExpires, { target: { value: '' } })
+    expect(within(reopenedDialog).getByText('warranty_claims.form.entitlement.outOfWarranty')).toBeInTheDocument()
+
+    // Escape already handled by a nested DatePicker popover (defaultPrevented) must not discard the line dialog
+    const nestedPopoverEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    nestedPopoverEscape.preventDefault()
+    fireEvent(reopenedExpires, nestedPopoverEscape)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 })

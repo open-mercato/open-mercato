@@ -14,7 +14,9 @@ import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/ap
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
+import { DatePicker } from '@open-mercato/ui/primitives/date-picker'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
+import { useDialogKeyHandler } from '@open-mercato/ui/hooks/useDialogKeyHandler'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
@@ -33,6 +35,9 @@ import {
   ClaimLineProductPicker,
   EntitlementChip,
   computeEntitlementPreview,
+  formatDatePickerValue,
+  parseDatePickerValue,
+  toDateOnlyInput,
   type ClaimProductPick,
 } from '../../components/productLookup'
 import { CustomerOrderPicker } from '../../components/CustomerOrderPicker'
@@ -57,6 +62,7 @@ type ClaimCreateLineValues = {
   serialNumber?: string | null
   purchaseDate?: string | null
   warrantyMonths?: number | string | null
+  warrantyExpiresAt?: string | null
   faultCode?: string | null
   faultDescription?: string | null
   qtyClaimed?: number | string | null
@@ -295,9 +301,7 @@ function stringifyFieldValue(value: unknown): string {
 }
 
 function dateInputValue(value: unknown): string {
-  if (typeof value !== 'string') return ''
-  const trimmed = value.trim()
-  return trimmed.length >= 10 ? trimmed.slice(0, 10) : trimmed
+  return toDateOnlyInput(value)
 }
 
 function dateFromInputValue(value: unknown): Date | null {
@@ -397,6 +401,7 @@ function createDefaultLine(): ClaimCreateLineValues {
     serialNumber: '',
     purchaseDate: '',
     warrantyMonths: '',
+    warrantyExpiresAt: '',
     faultCode: null,
     faultDescription: '',
     qtyClaimed: 1,
@@ -414,6 +419,7 @@ function normalizeLineValue(value: unknown): ClaimCreateLineValues {
     serialNumber: stringifyFieldValue(value.serialNumber),
     purchaseDate: dateInputValue(value.purchaseDate),
     warrantyMonths: typeof value.warrantyMonths === 'number' || typeof value.warrantyMonths === 'string' ? value.warrantyMonths : '',
+    warrantyExpiresAt: dateInputValue(value.warrantyExpiresAt),
     faultCode: nullableText(value.faultCode),
     faultDescription: stringifyFieldValue(value.faultDescription),
     qtyClaimed: typeof value.qtyClaimed === 'number' || typeof value.qtyClaimed === 'string' ? value.qtyClaimed : '',
@@ -441,6 +447,7 @@ function lineHasContentBeyondQuantity(line: ClaimCreateLineValues): boolean {
     nullableText(line.serialNumber) ||
     normalizeDateOnly(line.purchaseDate) ||
     parseWarrantyMonths(line.warrantyMonths) !== null ||
+    normalizeDateOnly(line.warrantyExpiresAt) ||
     nullableText(line.faultCode) ||
     nullableText(line.faultDescription),
   )
@@ -456,6 +463,7 @@ function lineHasContent(line: ClaimCreateLineValues): boolean {
     nullableText(line.serialNumber) ||
     normalizeDateOnly(line.purchaseDate) ||
     parseWarrantyMonths(line.warrantyMonths) !== null ||
+    normalizeDateOnly(line.warrantyExpiresAt) ||
     nullableText(line.faultCode) ||
     nullableText(line.faultDescription) ||
     parsePositiveNumber(line.qtyClaimed) !== null,
@@ -478,6 +486,8 @@ function normalizeLinePayload(line: ClaimCreateLineValues): Record<string, unkno
   if (purchaseDate) payload.purchaseDate = purchaseDate
   const warrantyMonths = parseWarrantyMonths(line.warrantyMonths)
   if (warrantyMonths !== null) payload.warrantyMonths = warrantyMonths
+  const warrantyExpiresAt = normalizeDateOnly(line.warrantyExpiresAt)
+  if (warrantyExpiresAt) payload.warrantyExpiresAt = warrantyExpiresAt
   return payload
 }
 
@@ -693,6 +703,15 @@ export function LineItemsEditor({
     revealLastPage(nextLines.length)
   }, [lineDialog, lineDraft, lines, revealLastPage, setLines])
 
+  const closeLineDialog = React.useCallback(() => {
+    setLineDialog(null)
+  }, [])
+
+  const handleLineDialogKeyDown = useDialogKeyHandler({
+    onConfirm: submitLineDialog,
+    onCancel: closeLineDialog,
+  })
+
   const removeLine = React.useCallback((index: number) => {
     if (lines.length <= 1) return
     setLines(lines.filter((_, lineIndex) => lineIndex !== index))
@@ -838,10 +857,11 @@ export function LineItemsEditor({
     })
   }, [])
 
-  const draftWarrantyStatus = computeEntitlementPreview(
-    dateFromInputValue(lineDraft.purchaseDate),
-    parseWarrantyMonths(lineDraft.warrantyMonths),
-  )
+  const draftWarrantyStatus = computeEntitlementPreview({
+    purchaseDate: dateFromInputValue(lineDraft.purchaseDate),
+    warrantyMonths: parseWarrantyMonths(lineDraft.warrantyMonths),
+    warrantyExpiresAt: dateFromInputValue(lineDraft.warrantyExpiresAt),
+  })
   const draftDialogId = 'warranty-claim-line-draft'
 
   return (
@@ -909,15 +929,7 @@ export function LineItemsEditor({
       <Dialog open={lineDialog !== null} onOpenChange={(open) => { if (!open) setLineDialog(null) }}>
         <DialogContent
           className="sm:max-w-3xl"
-          onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-              event.preventDefault()
-              submitLineDialog()
-            }
-            if (event.key === 'Escape') {
-              setLineDialog(null)
-            }
-          }}
+          onKeyDown={handleLineDialogKeyDown}
         >
           <DialogHeader>
             <DialogTitle>
@@ -981,25 +993,36 @@ export function LineItemsEditor({
             </div>
             <div className="space-y-2">
               <Label htmlFor={`${draftDialogId}-purchaseDate`}>{t('warranty_claims.form.purchaseDate')}</Label>
-              <Input
+              <DatePicker
                 id={`${draftDialogId}-purchaseDate`}
-                type="date"
-                value={dateInputValue(lineDraft.purchaseDate)}
-                onChange={(event) => updateDraftPurchaseDate(event.target.value)}
+                value={parseDatePickerValue(lineDraft.purchaseDate)}
+                onChange={(date) => updateDraftPurchaseDate(formatDatePickerValue(date))}
+                footer="today-clear"
               />
             </div>
             <div className="space-y-2">
               <Label htmlFor={`${draftDialogId}-warrantyMonths`}>{t('warranty_claims.form.warrantyMonths')}</Label>
+              <Input
+                id={`${draftDialogId}-warrantyMonths`}
+                type="number"
+                min={0}
+                step="1"
+                value={stringifyFieldValue(lineDraft.warrantyMonths)}
+                onChange={(event) => updateDraft({ warrantyMonths: event.target.value })}
+              />
+            </div>
+            <div className="space-y-2 md:col-span-2">
+              <Label htmlFor={`${draftDialogId}-warrantyExpiresAt`}>{t('warranty_claims.form.warrantyExpiresAt')}</Label>
               <div className="flex flex-wrap items-center gap-2">
-                <Input
-                  id={`${draftDialogId}-warrantyMonths`}
-                  type="number"
-                  min={0}
-                  step="1"
-                  value={stringifyFieldValue(lineDraft.warrantyMonths)}
-                  onChange={(event) => updateDraft({ warrantyMonths: event.target.value })}
-                  className="min-w-28 flex-1"
-                />
+                <div className="min-w-44 flex-1">
+                  <DatePicker
+                    id={`${draftDialogId}-warrantyExpiresAt`}
+                    value={parseDatePickerValue(lineDraft.warrantyExpiresAt)}
+                    onChange={(date) => updateDraft({ warrantyExpiresAt: formatDatePickerValue(date) })}
+                    footer="today-clear"
+                    showTodayButton={false}
+                  />
+                </div>
                 <EntitlementChip status={draftWarrantyStatus} t={t} />
                 <EntitlementLookupBadge
                   claim={{ orderId }}

@@ -9,7 +9,9 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { computeWarrantyEntitlementPreview, type WarrantyEntitlementPreview } from '../../lib/warrantyPreview'
+import { toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
+import { resolveWarrantyCoverageDecision, type WarrantyCoverageFacts } from '../../lib/coverage'
+import type { WarrantyEntitlementPreview } from '../../lib/warrantyPreview'
 
 export type ClaimProductPick = {
   productId: string
@@ -192,12 +194,74 @@ function createPick(product: ProductOption, variant: VariantOption | null): Clai
   }
 }
 
+export function formatDatePickerValue(date: Date | null): string {
+  if (!date || Number.isNaN(date.getTime())) return ''
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+export function toDateOnlyInput(value: unknown): string {
+  if (value instanceof Date) return formatDatePickerValue(value)
+  if (typeof value !== 'string') return ''
+  return toUtcDateInputValue(value) ?? ''
+}
+
+export function parseDatePickerValue(value: unknown): Date | null {
+  const dateOnly = toDateOnlyInput(value)
+  if (!dateOnly) return null
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateOnly)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const date = new Date(year, month - 1, day)
+  if (
+    Number.isNaN(date.getTime())
+    || date.getFullYear() !== year
+    || date.getMonth() !== month - 1
+    || date.getDate() !== day
+  ) {
+    return null
+  }
+  return date
+}
+
+export function computeEntitlementPreview(
+  facts: WarrantyCoverageFacts,
+  now?: Date,
+): WarrantyEntitlementPreview
 export function computeEntitlementPreview(
   purchaseDate: Date | null,
   warrantyMonths: number | null,
+  now?: Date,
+  warrantyExpiresAt?: Date | string | null,
+): WarrantyEntitlementPreview
+export function computeEntitlementPreview(
+  purchaseDateOrFacts: Date | null | WarrantyCoverageFacts,
+  warrantyMonthsOrNow?: number | null | Date,
   now: Date = new Date(),
+  warrantyExpiresAt?: Date | string | null,
 ): WarrantyEntitlementPreview {
-  return computeWarrantyEntitlementPreview(purchaseDate, warrantyMonths, now)
+  if (
+    purchaseDateOrFacts !== null
+    && typeof purchaseDateOrFacts === 'object'
+    && !(purchaseDateOrFacts instanceof Date)
+  ) {
+    const evaluatedAt = warrantyMonthsOrNow instanceof Date ? warrantyMonthsOrNow : new Date()
+    if (Number.isNaN(evaluatedAt.getTime())) return 'unknown'
+    return resolveWarrantyCoverageDecision(purchaseDateOrFacts, evaluatedAt).status
+  }
+  if (Number.isNaN(now.getTime())) return 'unknown'
+  return resolveWarrantyCoverageDecision(
+    {
+      purchaseDate: purchaseDateOrFacts,
+      warrantyMonths: typeof warrantyMonthsOrNow === 'number' ? warrantyMonthsOrNow : null,
+      warrantyExpiresAt: warrantyExpiresAt ?? null,
+    },
+    now,
+  ).status
 }
 
 export function EntitlementChip(props: {

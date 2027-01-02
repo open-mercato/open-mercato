@@ -13,8 +13,15 @@ export function computeWarrantyEntitlementPreview(
   purchaseDate: Date | null,
   warrantyMonths: number | null,
   at: Date = new Date(),
+  warrantyExpiresAt?: Date | null,
 ): WarrantyEntitlementPreview {
+  if (Number.isNaN(at.getTime())) return 'unknown'
+  if (warrantyExpiresAt && !Number.isNaN(warrantyExpiresAt.getTime())) {
+    return warrantyExpiresAt.getTime() >= at.getTime() ? 'in_warranty' : 'out_of_warranty'
+  }
   if (!purchaseDate || Number.isNaN(purchaseDate.getTime())) return 'unknown'
-  if (warrantyMonths === null || !Number.isFinite(warrantyMonths)) return 'unknown'
-  return addWarrantyMonths(purchaseDate, warrantyMonths).getTime() >= at.getTime() ? 'in_warranty' : 'out_of_warranty'
+  if (warrantyMonths === null || !Number.isInteger(warrantyMonths) || warrantyMonths < 0) return 'unknown'
+  const derivedExpiry = addWarrantyMonths(purchaseDate, warrantyMonths)
+  if (Number.isNaN(derivedExpiry.getTime())) return 'unknown'
+  return derivedExpiry.getTime() >= at.getTime() ? 'in_warranty' : 'out_of_warranty'
 }

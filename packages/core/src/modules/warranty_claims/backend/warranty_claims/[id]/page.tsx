@@ -19,6 +19,7 @@ import { ActionsDropdown } from '@open-mercato/ui/backend/forms/ActionsDropdown'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { CrudForm, type CrudField, type CrudFieldOption, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { DatePicker } from '@open-mercato/ui/primitives/date-picker'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -64,8 +65,12 @@ import {
   ClaimLineProductPicker,
   EntitlementChip,
   computeEntitlementPreview,
+  formatDatePickerValue,
+  parseDatePickerValue,
+  toDateOnlyInput,
   type ClaimProductPick,
 } from '../../components/productLookup'
+import { computeWarrantySnapshot } from '../../../lib/coverage'
 import {
   AiAssessButtons,
   hasSavedLineAssessment,
@@ -187,6 +192,8 @@ type ClaimLine = {
   serialNumber: string | null
   purchaseDate: string | null
   warrantyMonths: number | null
+  warrantyExpiresAt?: string | null
+  warrantyStatus?: string | null
   faultCode: string | null
   faultDescription: string | null
   qtyClaimed: string | null
@@ -327,6 +334,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function toStringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length ? value.trim() : null
+}
+
+type ClaimWarrantyStatus = 'in_warranty' | 'out_of_warranty' | 'unknown'
+
+function isWarrantyStatusValue(value: string | null | undefined): value is ClaimWarrantyStatus {
+  return value === 'in_warranty' || value === 'out_of_warranty' || value === 'unknown'
+}
+
+function parseWarrantyMonthsInput(value: unknown): number | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'string' && !value.trim()) return null
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null
 }
 
 function toNumberOrNull(value: unknown): number | null {
@@ -578,6 +598,8 @@ function normalizeLine(value: unknown): ClaimLine | null {
     serialNumber: toStringOrNull(value.serialNumber),
     purchaseDate: toStringOrNull(value.purchaseDate),
     warrantyMonths: toNumberOrNull(value.warrantyMonths),
+    warrantyExpiresAt: toStringOrNull(value.warrantyExpiresAt),
+    warrantyStatus: toStringOrNull(value.warrantyStatus),
     faultCode: toStringOrNull(value.faultCode),
     faultDescription: toStringOrNull(value.faultDescription),
     qtyClaimed: toStringOrNull(value.qtyClaimed),
@@ -1210,7 +1232,8 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
     () => resolveClaimTypeUiConfig(claim?.claimType).allowedDispositions,
     [claim?.claimType],
   )
-  const currentLineDisposition = lineDialog?.mode === 'edit' ? lineDialog.line.disposition : null
+  const editingLine = lineDialog?.mode === 'edit' ? lineDialog.line : null
+  const currentLineDisposition = editingLine ? editingLine.disposition : null
   const riskSignals = riskAssessment.signals
   const assigneeDisplayName = claim?.assigneeUserId
     ? claim.assigneeName ?? userNames[claim.assigneeUserId] ?? t('warranty_claims.detail.unknownUser')
@@ -1798,16 +1821,70 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
     { id: 'purchaseDate', label: t('warranty_claims.form.purchaseDate'), type: 'date', layout: 'half' },
     { id: 'warrantyMonths', label: t('warranty_claims.form.warrantyMonths'), type: 'number', layout: 'half' },
     {
+      id: 'warrantyExpiresAt',
+      label: t('warranty_claims.form.warrantyExpiresAt'),
+      type: 'custom',
+      layout: 'half',
+      component: ({ id: fieldId, value, setValue, disabled }) => (
+        <DatePicker
+          id={fieldId}
+          aria-label={t('warranty_claims.form.warrantyExpiresAt')}
+          value={parseDatePickerValue(value)}
+          onChange={(date) => setValue(formatDatePickerValue(date))}
+          footer="today-clear"
+          showTodayButton={false}
+          disabled={disabled}
+        />
+      ),
+    },
+    {
       id: 'entitlementPreview',
       label: t('warranty_claims.form.entitlement'),
       type: 'custom',
       layout: 'half',
       component: ({ values }) => {
-        const purchaseDateText = nullableText(values?.purchaseDate)
-        const purchaseDate = purchaseDateText ? new Date(purchaseDateText) : null
-        const monthsValue = Number(values?.warrantyMonths)
-        const months = Number.isFinite(monthsValue) && String(values?.warrantyMonths ?? '').trim() !== '' ? monthsValue : null
-        return <EntitlementChip status={computeEntitlementPreview(purchaseDate, months)} t={t} />
+        const initialPurchaseDate = editingLine ? toDateOnlyInput(editingLine.purchaseDate) : ''
+        const initialWarrantyExpiresAt = editingLine ? toDateOnlyInput(editingLine.warrantyExpiresAt) : ''
+        const initialWarrantyMonths = editingLine?.warrantyMonths ?? null
+        const currentPurchaseDate = toDateOnlyInput(values?.purchaseDate)
+        const currentWarrantyExpiresAt = toDateOnlyInput(values?.warrantyExpiresAt)
+        const months = parseWarrantyMonthsInput(values?.warrantyMonths)
+        const expiryUntouched = Boolean(editingLine && currentWarrantyExpiresAt === initialWarrantyExpiresAt)
+        const termChanged = Boolean(
+          editingLine && (currentPurchaseDate !== initialPurchaseDate || months !== initialWarrantyMonths),
+        )
+        const prevDerivedExpiry = editingLine
+          ? computeWarrantySnapshot({
+              purchaseDate: editingLine.purchaseDate,
+              warrantyMonths: initialWarrantyMonths,
+            }).warrantyExpiresAt
+          : null
+        const prevExpiresAtDate = editingLine?.warrantyExpiresAt ? new Date(editingLine.warrantyExpiresAt) : null
+        const prevExpiresAtWasDerived = !prevExpiresAtDate
+          || Number.isNaN(prevExpiresAtDate.getTime())
+          || (prevDerivedExpiry !== null && prevExpiresAtDate.getTime() === prevDerivedExpiry.getTime())
+        const effectivePurchaseDate = editingLine && currentPurchaseDate === initialPurchaseDate
+          ? editingLine.purchaseDate
+          : (currentPurchaseDate || null)
+        const effectiveWarrantyExpiresAt = editingLine && expiryUntouched
+          ? (termChanged && prevExpiresAtWasDerived ? null : editingLine.warrantyExpiresAt)
+          : (currentWarrantyExpiresAt || null)
+        const datesUnchanged = Boolean(editingLine && !termChanged && expiryUntouched)
+        const fallbackStatus = (datesUnchanged || (expiryUntouched && !editingLine?.warrantyExpiresAt))
+          && isWarrantyStatusValue(editingLine?.warrantyStatus)
+          ? editingLine.warrantyStatus
+          : null
+        return (
+          <EntitlementChip
+            status={computeEntitlementPreview({
+              purchaseDate: effectivePurchaseDate,
+              warrantyMonths: months,
+              warrantyExpiresAt: effectiveWarrantyExpiresAt,
+              warrantyStatus: fallbackStatus,
+            })}
+            t={t}
+          />
+        )
       },
     },
     {
@@ -1841,7 +1918,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
     { id: 'coreCreditAmount', label: t('warranty_claims.form.coreCreditAmount'), type: 'decimal', layout: 'third' },
     { id: 'conditionOnReceipt', label: t('warranty_claims.form.conditionOnReceipt'), type: 'textarea', rows: 3, layout: 'full' },
     { id: 'inspectionNotes', label: t('warranty_claims.form.inspectionNotes'), type: 'textarea', rows: 3, layout: 'full' },
-  ], [allowedDispositions, currentLineDisposition, loadDictionaryOptions, t])
+  ], [allowedDispositions, currentLineDisposition, editingLine, loadDictionaryOptions, t])
 
   const lineGroups = React.useMemo<CrudFormGroup[]>(() => [
     {
@@ -1854,6 +1931,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
         'serialNumber',
         'purchaseDate',
         'warrantyMonths',
+        'warrantyExpiresAt',
         'entitlementPreview',
         'faultCode',
         'faultDescription',
@@ -1916,15 +1994,17 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
     {
       id: 'entitlement',
       header: t('warranty_claims.detail.lines.column.entitlement'),
-      cell: ({ row }) => {
-        const purchaseDate = row.original.purchaseDate ? new Date(row.original.purchaseDate) : null
-        return (
-          <EntitlementChip
-            status={computeEntitlementPreview(purchaseDate, row.original.warrantyMonths)}
-            t={t}
-          />
-        )
-      },
+      cell: ({ row }) => (
+        <EntitlementChip
+          status={computeEntitlementPreview({
+            purchaseDate: row.original.purchaseDate,
+            warrantyMonths: row.original.warrantyMonths,
+            warrantyExpiresAt: row.original.warrantyExpiresAt,
+            warrantyStatus: isWarrantyStatusValue(row.original.warrantyStatus) ? row.original.warrantyStatus : null,
+          })}
+          t={t}
+        />
+      ),
     },
     {
       accessorKey: 'qtyClaimed',
@@ -2697,6 +2777,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
           </DialogHeader>
           <CrudForm<ClaimLineFormValues>
             embedded
+            optimisticLockUpdatedAt={lineDialog?.mode === 'edit' ? lineDialog.line.updatedAt : claim.updatedAt}
             title={lineDialog?.mode === 'edit' ? t('warranty_claims.detail.lines.edit') : t('warranty_claims.detail.lines.add')}
             fields={lineDialog?.mode === 'edit' ? lineFields : lineFields.filter((field) => field.id !== 'lineStatus')}
             groups={lineDialog?.mode === 'edit'
@@ -2705,6 +2786,8 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
             initialValues={lineDialog?.mode === 'edit'
               ? {
                   ...lineDialog.line,
+                  purchaseDate: toDateOnlyInput(lineDialog.line.purchaseDate),
+                  warrantyExpiresAt: toDateOnlyInput(lineDialog.line.warrantyExpiresAt),
                   qtyClaimed: quantityInputValue(lineDialog.line.qtyClaimed),
                   qtyApproved: quantityInputValue(lineDialog.line.qtyApproved),
                   qtyReceived: quantityInputValue(lineDialog.line.qtyReceived),
@@ -2712,6 +2795,10 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
               : { claimId: claim.id, qtyClaimed: '1', lineStatus: 'pending', warrantyMonths: defaultWarrantyMonths ?? undefined }}
             submitLabel={t('warranty_claims.form.submit')}
             onSubmit={async (values) => {
+              const initialPurchaseDate = lineDialog?.mode === 'edit' ? toDateOnlyInput(lineDialog.line.purchaseDate) : ''
+              const nextPurchaseDate = toDateOnlyInput(values.purchaseDate)
+              const initialWarrantyExpiresAt = lineDialog?.mode === 'edit' ? toDateOnlyInput(lineDialog.line.warrantyExpiresAt) : ''
+              const nextWarrantyExpiresAt = toDateOnlyInput(values.warrantyExpiresAt)
               const payload: Record<string, unknown> = {
                 claimId: claim.id,
                 productId: nullableText(values.productId),
@@ -2719,7 +2806,6 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
                 productName: nullableText(values.productName),
                 sku: nullableText(values.sku),
                 serialNumber: nullableText(values.serialNumber),
-                purchaseDate: nullableText(values.purchaseDate),
                 warrantyMonths: values.warrantyMonths === null || values.warrantyMonths === undefined || String(values.warrantyMonths).trim() === ''
                   ? null
                   : Number(values.warrantyMonths),
@@ -2737,7 +2823,18 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
                 inspectionNotes: nullableText(values.inspectionNotes),
               }
               if (lineDialog?.mode === 'edit') {
+                if (nextPurchaseDate !== initialPurchaseDate) {
+                  payload.purchaseDate = nextPurchaseDate || null
+                }
+                if (nextWarrantyExpiresAt !== initialWarrantyExpiresAt) {
+                  payload.warrantyExpiresAt = nextWarrantyExpiresAt || null
+                }
                 payload.lineStatus = nullableText(values.lineStatus) ?? 'pending'
+              } else {
+                payload.purchaseDate = nextPurchaseDate || null
+                if (nextWarrantyExpiresAt) {
+                  payload.warrantyExpiresAt = nextWarrantyExpiresAt
+                }
               }
               if (lineDialog?.mode === 'edit') {
                 await updateCrud('warranty_claims/lines', { id: lineDialog.line.id, ...payload }, {
