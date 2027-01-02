@@ -101,7 +101,6 @@ export async function GET(req: Request) {
     })
     const superAdmin = isSuperAdminAuth(resolved.scopedAuth)
     const rbacOrganizationId = resolved.selectedOrganizationId
-      ?? (resolved.organizationIds === null && !superAdmin ? normalizeScopeId(auth.orgId) : null)
 
     const rbac = container.resolve('rbacService') as RbacService
     const hasAccess = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, [requiredFeature], {
@@ -136,13 +135,18 @@ export async function GET(req: Request) {
       throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
     }
     const documentOrganizationId = normalizeScopeId(document.organizationId)
-    if (!superAdmin && documentOrganizationId && documentOrganizationId !== rbacOrganizationId) {
-      const hasDocumentOrgAccess = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, [requiredFeature], {
-        tenantId: resolved.tenantId,
-        organizationId: documentOrganizationId,
-      })
-      if (!hasDocumentOrgAccess) {
+    if (!superAdmin) {
+      if (!documentOrganizationId) {
         throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
+      }
+      if (documentOrganizationId !== rbacOrganizationId) {
+        const hasDocumentOrgAccess = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, [requiredFeature], {
+          tenantId: resolved.tenantId,
+          organizationId: documentOrganizationId,
+        })
+        if (!hasDocumentOrgAccess) {
+          throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
+        }
       }
     }
     const recordAccess = resolveRouteRecordReadGuard(container, {
