@@ -3,7 +3,6 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 
 import { createCartCommand } from '../../commands/cart'
@@ -20,6 +19,7 @@ import {
 } from '../../lib/currentCartRoute'
 import { buildCartResponseEnvelope } from '../../lib/cartView'
 import { enforceCartRateLimit } from '../../lib/rateLimit'
+import { readCartRequestJson } from '../../lib/requestBody'
 
 // Step 4.7 — `POST /current` (cart.create) and `GET /current` (cart.get), the two
 // entry points named in the task. Both are anonymous/storefront routes (§6a.1a);
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
     const limited = await enforceCartRateLimit(container, request, 'create', null, resolved.routeContext.storeId)
     if (limited) return limited
 
-    const rawBody = (await readJsonSafe<Record<string, unknown>>(request, {})) ?? {}
+    const rawBody = await readCartRequestJson(request)
     try {
       cartCurrentCreateRequestSchema.parse(rawBody)
     } catch (err) {
@@ -149,6 +149,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 201, description: 'Cart created' }],
       errors: [
         { status: 400, description: 'Invalid request body' },
+        { status: 413, description: 'Request body larger than 1 MiB (cart_payload_too_large)' },
         { status: 429, description: 'Rate limited' },
         { status: 503, description: 'No store context resolvable for this request (§6a.1a)' },
       ],

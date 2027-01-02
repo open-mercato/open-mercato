@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-18-cart-unbounded-request-body",
+  "title": "Public cart endpoints buffer unbounded request bodies",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/cart-unbounded-request-body",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T21:58:24.693Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/cart && npx jest src/modules/cart/api/current/__tests__/request-body-limit.test.ts",
+    "red": {
+      "state": "7e628befd25a",
+      "code": 1,
+      "at": "2026-12-18T21:57:32.445Z"
+    },
+    "green": {
+      "state": "f67b3fe4be9c",
+      "at": "2026-12-18T21:59:09.708Z"
+    }
+  },
+  "gate": {
+    "state": "8c8706e5c5f8",
+    "at": "2026-12-18T22:00:40.420Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 13
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 14
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 46
+      }
+    ],
+    "complete": false
+  }
+}

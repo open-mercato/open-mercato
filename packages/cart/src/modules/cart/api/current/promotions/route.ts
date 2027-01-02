@@ -4,7 +4,6 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
@@ -25,6 +24,7 @@ import type { CartViewWarning } from '../../../lib/cartView'
 import { resolveCartWarningMessage } from '../../../lib/warningMessages'
 import { enforceCartRateLimit } from '../../../lib/rateLimit'
 import { reserveCartPromotionAttempt } from '../../../lib/promotionRateLimit'
+import { readCartRequestJson } from '../../../lib/requestBody'
 
 // Step 7.2 — `POST /current/promotions` -> `cart.promotions.apply` (§10 "Apply code").
 //
@@ -59,7 +59,7 @@ export async function POST(request: Request) {
     if (!resolvedCart) return notFoundCartResponse()
     const { cart } = resolvedCart
 
-    const rawBody = (await readJsonSafe<Record<string, unknown>>(request, {})) ?? {}
+    const rawBody = await readCartRequestJson(request)
     let body: z.infer<typeof cartPromotionApplyRequestSchema>
     try {
       body = cartPromotionApplyRequestSchema.parse(rawBody)
@@ -148,6 +148,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, or the cart is identified and the request lacks that buyer\'s own customer session (cookie or Bearer customer JWT, §8.4)' },
         { status: 409, description: 'Optimistic-lock conflict, `code_reservation_unavailable` (§15a; missing customer identification adds reason `code_requires_identified_customer` and a localized message), or `cart_not_active` when the cart stopped being active (for example a checkout lock that took the cart lock first); no promotion or price change was written and a reservation this request took is released' },
         { status: 423, description: '`cart_locked`: the cart is locked for checkout' },
+        { status: 413, description: 'Request body larger than 1 MiB (cart_payload_too_large)' },
         { status: 429, description: 'Rate limited' },
         { status: 503, description: 'Store context or promotion rate limiter unavailable, or cart_busy after 15 seconds waiting for the cart lock. The locked promotion write and re-price phases did not run; earlier activity/context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
       ],
