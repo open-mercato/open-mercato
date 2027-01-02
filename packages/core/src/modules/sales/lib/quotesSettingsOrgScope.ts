@@ -388,6 +388,16 @@ export async function resolveAuthorizedSingleOrgScope(input: {
     }
   }
 
+  const homeOrgId = normalizeScopeId(auth.orgId)
+  if (
+    !isSuperAdminAuth(auth)
+    && !hasSelectedOrganizationCookie(request)
+    && homeOrgId
+    && !isOrganizationAllowedByScope(scope, homeOrgId)
+  ) {
+    throw forbidden()
+  }
+
   const superAdminDefault = await resolveSuperAdminDefaultScope(
     scope,
     auth,

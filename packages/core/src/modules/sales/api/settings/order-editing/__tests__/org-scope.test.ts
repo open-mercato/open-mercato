@@ -219,7 +219,7 @@ describe('/api/sales/settings/order-editing authorized organization scope', () =
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 
-  it('returns 400 organization_scope_required instead of falling back to home auth.orgId when selectedId is null for non-superadmin', async () => {
+  it('returns 403 instead of falling back to home auth.orgId when unselected home org is outside allowed org scope (#13898)', async () => {
     jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
       selectedId: null,
       filterIds: [SELECTED_ORG_ID],
@@ -229,6 +229,47 @@ describe('/api/sales/settings/order-editing authorized organization scope', () =
 
     const getRes = await GET(makeGetRequest())
     const putRes = await PUT(makePutRequest())
+
+    expect(getRes.status).toBe(403)
+    expect(putRes.status).toBe(403)
+    expect(loadSalesSettings).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('returns 400 organization_scope_required when selectedId is null and home org is missing for non-superadmin', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+    })
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: null,
+      filterIds: [SELECTED_ORG_ID],
+      allowedIds: [SELECTED_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+
+    const getRes = await GET(makeGetRequest())
+    const putRes = await PUT(makePutRequest())
+
+    expect(getRes.status).toBe(400)
+    await expect(getRes.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+    expect(putRes.status).toBe(400)
+    await expect(putRes.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+    expect(loadSalesSettings).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('returns 400 organization_scope_required on __all__ cookie for non-superadmin whose home org is outside allowed scope', async () => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: null,
+      filterIds: [SELECTED_ORG_ID],
+      allowedIds: [SELECTED_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+
+    const getRes = await GET(makeGetRequest('om_selected_org=__all__'))
+    const putRes = await PUT(makePutRequest({}, 'om_selected_org=__all__'))
 
     expect(getRes.status).toBe(400)
     await expect(getRes.json()).resolves.toMatchObject({ code: 'organization_scope_required' })

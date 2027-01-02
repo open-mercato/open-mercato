@@ -232,7 +232,7 @@ describe('/api/sales/quotes/send authorized organization scope', () => {
     expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
-  it('returns 400 organization_scope_required instead of falling back to home auth.orgId when selectedId is null for non-superadmin', async () => {
+  it('returns 403 instead of falling back to home auth.orgId when unselected home org is outside allowed org scope (#13898)', async () => {
     jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
       selectedId: null,
       filterIds: [SELECTED_ORG_ID],
@@ -241,6 +241,40 @@ describe('/api/sales/quotes/send authorized organization scope', () => {
     })
 
     const response = await POST(makePostRequest())
+
+    expect(response.status).toBe(403)
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('returns 400 organization_scope_required when selectedId is null and home org is missing for non-superadmin', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+    })
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: null,
+      filterIds: [SELECTED_ORG_ID],
+      allowedIds: [SELECTED_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+
+    const response = await POST(makePostRequest())
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('returns 400 organization_scope_required on __all__ cookie for non-superadmin whose home org is outside allowed scope', async () => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: null,
+      filterIds: [SELECTED_ORG_ID],
+      allowedIds: [SELECTED_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+
+    const response = await POST(makePostRequest({}, 'om_selected_org=__all__'))
 
     expect(response.status).toBe(400)
     await expect(response.json()).resolves.toMatchObject({ code: 'organization_scope_required' })

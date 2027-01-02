@@ -376,6 +376,43 @@ test.describe('TC-SALES-QUOTES-SEND-SETTINGS-HISTORY-ORG-SCOPE: Sales authorized
       })
       expect(putForgedSnakeOrg.status(), 'Forged body organization_id on settings/order-editing PUT must be 403').toBe(403)
 
+      // 2d. Unselected request where home orgA is outside allowed org scope [orgB] must return 403 (#13898),
+      // while explicit __all__ on single-org routes still returns 400 organization_scope_required.
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const unselectedGetEditing = await apiRequest(isolated, 'GET', '/api/sales/settings/order-editing', {
+          token: orgBOnlyToken,
+        })
+        expect(unselectedGetEditing.status(), 'Unselected GET settings/order-editing with home orgA outside [orgB] must be 403').toBe(403)
+
+        const unselectedPutEditing = await apiRequest(isolated, 'PUT', '/api/sales/settings/order-editing', {
+          token: orgBOnlyToken,
+          data: { orderCustomerEditableStatuses: ['tampered'] },
+        })
+        expect(unselectedPutEditing.status(), 'Unselected PUT settings/order-editing with home orgA outside [orgB] must be 403').toBe(403)
+
+        const unselectedQuoteSend = await apiRequest(isolated, 'POST', '/api/sales/quotes/send', {
+          token: orgBOnlyToken,
+          data: { quoteId: quoteAId, validForDays: 14 },
+        })
+        expect(unselectedQuoteSend.status(), 'Unselected POST quotes/send with home orgA outside [orgB] must be 403').toBe(403)
+      })
+      expect(await readQuoteStatus(request, superadminToken, orgA, quoteAId)).not.toBe('sent')
+
+      const orgBOnlyAllGetEditing = await apiRequestWithSelectedOrg(request, 'GET', '/api/sales/settings/order-editing', {
+        token: orgBOnlyToken,
+        selectedOrgId: ALL_ORGS,
+      })
+      expect(orgBOnlyAllGetEditing.status()).toBe(400)
+      expect((await readJsonSafe<{ code?: string }>(orgBOnlyAllGetEditing))?.code).toBe('organization_scope_required')
+
+      const orgBOnlyAllSend = await apiRequestWithSelectedOrg(request, 'POST', '/api/sales/quotes/send', {
+        token: orgBOnlyToken,
+        selectedOrgId: ALL_ORGS,
+        data: { quoteId: quoteBId, validForDays: 14 },
+      })
+      expect(orgBOnlyAllSend.status()).toBe(400)
+      expect((await readJsonSafe<{ code?: string }>(orgBOnlyAllSend))?.code).toBe('organization_scope_required')
+
       // 3. Authorized orgB succeeds across all 3 routes.
       const getEditingOrgB = await apiRequestWithSelectedOrg(request, 'GET', '/api/sales/settings/order-editing', {
         token: orgBOnlyToken,
