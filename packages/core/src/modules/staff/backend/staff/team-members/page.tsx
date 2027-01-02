@@ -145,16 +145,17 @@ export default function StaffTeamMembersPage() {
     },
   }), [t])
 
-  const groupedSortingFn = React.useCallback((field: GroupedSortField): SortFn<LegacyFeatures, TeamMemberRow> => {
-    return (rowA, rowB) => compareGroupedRows(field, labels.groups, rowA.original, rowB.original)
-  }, [labels.groups])
+  const sortDescending = sorting[0]?.desc === true
+  const groupedSortFn = React.useCallback((field: GroupedSortField): SortFn<LegacyFeatures, TeamMemberRow> => {
+    return (rowA, rowB) => compareGroupedRows(field, sortDescending, labels.groups, rowA.original, rowB.original)
+  }, [labels.groups, sortDescending])
 
   const columns = React.useMemo<ColumnDef<TeamMemberRow>[]>(() => [
     {
       accessorKey: 'displayName',
       header: labels.table.name,
       meta: { priority: 1, sticky: true },
-      sortingFn: groupedSortingFn('displayName'),
+      sortFn: groupedSortFn('displayName'),
       cell: ({ row }) => (
         row.original.kind === 'team'
           ? (
@@ -193,7 +194,7 @@ export default function StaffTeamMembersPage() {
       accessorKey: 'userEmail',
       header: labels.table.user,
       meta: { priority: 2 },
-      sortingFn: groupedSortingFn('userEmail'),
+      sortFn: groupedSortFn('userEmail'),
       cell: ({ row }) => row.original.kind === 'member' && row.original.userEmail
         ? <span className="text-sm">{row.original.userEmail}</span>
         : <span className="text-xs text-muted-foreground">-</span>,
@@ -202,7 +203,7 @@ export default function StaffTeamMembersPage() {
       accessorKey: 'roleNames',
       header: labels.table.roles,
       meta: { priority: 3 },
-      sortingFn: groupedSortingFn('roleNames'),
+      sortFn: groupedSortFn('roleNames'),
       cell: ({ row }) => row.original.kind === 'member'
         ? renderLabelPills(row.original.roleNames)
         : <span className="text-xs text-muted-foreground">-</span>,
@@ -211,7 +212,7 @@ export default function StaffTeamMembersPage() {
       accessorKey: 'tags',
       header: labels.table.tags,
       meta: { priority: 4 },
-      sortingFn: groupedSortingFn('tags'),
+      sortFn: groupedSortFn('tags'),
       cell: ({ row }) => row.original.kind === 'member'
         ? renderLabelPills(row.original.tags)
         : <span className="text-xs text-muted-foreground">-</span>,
@@ -220,7 +221,7 @@ export default function StaffTeamMembersPage() {
       accessorKey: 'isActive',
       header: labels.table.active,
       meta: { priority: 5 },
-      sortingFn: groupedSortingFn('isActive'),
+      sortFn: groupedSortFn('isActive'),
       cell: ({ row }) => row.original.kind === 'member'
         ? <BooleanIcon value={row.original.isActive} />
         : <span className="text-xs text-muted-foreground">-</span>,
@@ -229,12 +230,12 @@ export default function StaffTeamMembersPage() {
       accessorKey: 'updatedAt',
       header: labels.table.updatedAt,
       meta: { priority: 6 },
-      sortingFn: groupedSortingFn('updatedAt'),
+      sortFn: groupedSortFn('updatedAt'),
       cell: ({ row }) => row.original.kind === 'member' && row.original.updatedAt
         ? <span className="text-xs text-muted-foreground">{formatDisplayDateTime(row.original.updatedAt)}</span>
         : <span className="text-xs text-muted-foreground">-</span>,
     },
-  ], [groupedSortingFn, labels.table.active, labels.table.name, labels.table.roles, labels.table.tags, labels.table.updatedAt, labels.table.user])
+  ], [groupedSortFn, labels.table.active, labels.table.name, labels.table.roles, labels.table.tags, labels.table.updatedAt, labels.table.user])
 
   const loadTeamMembers = React.useCallback(async () => {
     setIsLoading(true)
@@ -546,15 +547,18 @@ function mapApiTeamMember(item: Record<string, unknown>): TeamMemberApiRow {
 
 function compareGroupedRows(
   field: GroupedSortField,
+  sortDescending: boolean,
   labels: { unassignedTeam: string },
   left: TeamMemberRow,
   right: TeamMemberRow,
 ): number {
   const leftTeam = (left.teamName ?? labels.unassignedTeam).toLocaleLowerCase()
   const rightTeam = (right.teamName ?? labels.unassignedTeam).toLocaleLowerCase()
-  const teamComparison = leftTeam.localeCompare(rightTeam)
-  if (teamComparison !== 0) return teamComparison
-  if (left.kind !== right.kind) return left.kind === 'team' ? -1 : 1
+  // The table negates the result for a descending sort, so the group order is negated up front to stay fixed.
+  const groupDirection = sortDescending ? -1 : 1
+  const teamComparison = leftTeam.localeCompare(rightTeam) || (left.teamId ?? '').localeCompare(right.teamId ?? '')
+  if (teamComparison !== 0) return teamComparison * groupDirection
+  if (left.kind !== right.kind) return (left.kind === 'team' ? -1 : 1) * groupDirection
   if (left.kind === 'team' && right.kind === 'team') return 0
   switch (field) {
     case 'displayName':
