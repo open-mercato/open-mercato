@@ -65,6 +65,8 @@ export const openApi = buildSecurityOpenApi({
       ],
       errors: [
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
     POST: {
@@ -79,7 +81,8 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid payload', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
-        { status: 403, description: 'Sudo required', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden or sudo required', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
   },

@@ -51,7 +51,9 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid method id', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden or sudo required', schema: securityErrorSchema },
         { status: 404, description: 'Method not found', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
   },

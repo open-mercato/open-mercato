@@ -73,8 +73,14 @@ function buildHarness() {
   const service = new MfaService(em as never, registry, defaultSecurityModuleConfig)
   mockContainer = {
     resolve: (name: string) => {
+      if (name === 'em') return { ...em, find: async () => [] }
       if (name === 'mfaService') return service
-      if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+      if (name === 'rbacService') {
+        return {
+          userHasAllFeatures: async () => true,
+          loadAcl: async () => ({ isSuperAdmin: false, organizations: null }),
+        }
+      }
       if (name === 'mfaEnforcementService') return { checkUserCompliance: async () => ({ enforced: false, compliant: true }) }
       if (name === 'sudoChallengeService') return { isProtected: async () => ({ protected: false }) }
       return {}

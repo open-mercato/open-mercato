@@ -44,7 +44,7 @@ test.each([PUT, DELETE])('%p forwards the version after sudo validation and pres
   const conflict = buildOptimisticLockConflictBody(currentUpdatedAt, expectedUpdatedAt)
   execute.mockRejectedValueOnce(new CrudHttpError(409, conflict))
   const response = await route(request(route.name, expectedUpdatedAt), params)
-  expect(requireSudo).toHaveBeenCalledWith(expect.any(Request), 'security.sudo.manage')
+  expect(requireSudo).toHaveBeenCalledWith(expect.any(Request), 'security.sudo.manage', expect.any(Object))
   expect(execute).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
     input: expect.objectContaining({ id, expectedUpdatedAt }),
   }))

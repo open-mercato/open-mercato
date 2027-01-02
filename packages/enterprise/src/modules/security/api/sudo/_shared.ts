@@ -3,12 +3,13 @@ import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@ope
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
+import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { buildSudoAuthScopeFromAuth } from '../../commands/sudoConfig.shared'
 import type { SudoChallengeConfig } from '../../data/entities'
 import { resolveAllowedFeatureOrganizationIds } from '../../lib/feature-organization-scope'
@@ -17,6 +18,7 @@ import { isSudoRequiredError, requireSudo } from '../../lib/sudo-middleware'
 import type { SudoChallengeService, SudoChallengeServiceError } from '../../services/SudoChallengeService'
 import { attachTenantAndOrganizationNames } from '../_scopeNames'
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
+import { resolveProfileOrganizationScope } from '../profile/_shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('security').child({ component: 'sudo' })
@@ -26,10 +28,16 @@ type Auth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
 
 export type SudoRequestContext = {
   auth: Auth
+  organizationId: string | null
+  organizationScope: OrganizationScope | null
   container: RequestContainer
   commandContext: CommandRuntimeContext
   sudoChallengeService: SudoChallengeService
   scope: SudoAuthScope
+}
+
+export type ResolveSudoContextOptions = {
+  validateSuperAdminSelection?: boolean
 }
 
 const SUDO_VIEW_FEATURE_SETS = [['security.sudo.view']] as const
@@ -105,24 +113,40 @@ export async function attachSudoConfigScopeNames(
   return attachTenantAndOrganizationNames(container, configs.map(toSudoConfigResponse))
 }
 
-export async function resolveSudoContext(req: Request): Promise<SudoRequestContext | NextResponse> {
+export async function resolveSudoContext(
+  req: Request,
+  options?: ResolveSudoContextOptions,
+): Promise<SudoRequestContext | NextResponse> {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub) {
     return securityApiError(401, 'Unauthorized')
   }
 
   const container = await createRequestContainer()
-  const scope = buildSudoAuthScope(auth)
-  const organizationId = scope.organizationId ?? null
+  let resolvedScope: Awaited<ReturnType<typeof resolveProfileOrganizationScope>>
+  try {
+    resolvedScope = await resolveProfileOrganizationScope(container, auth, req, {
+      validateSuperAdminSelection: options?.validateSuperAdminSelection,
+    })
+  } catch (error) {
+    return await mapSudoError(error)
+  }
+
+  const scope = buildSudoAuthScope(resolvedScope.scopedAuth)
+  const organizationIds = resolvedScope.organizationId
+    ? [resolvedScope.organizationId]
+    : (resolvedScope.organizationScope.filterIds ?? null)
   return {
-    auth,
+    auth: resolvedScope.scopedAuth,
+    organizationId: resolvedScope.organizationId,
+    organizationScope: resolvedScope.organizationScope,
     container,
     commandContext: {
       container,
-      auth,
-      organizationScope: null,
-      selectedOrganizationId: organizationId,
-      organizationIds: organizationId ? [organizationId] : null,
+      auth: resolvedScope.scopedAuth,
+      organizationScope: resolvedScope.organizationScope,
+      selectedOrganizationId: resolvedScope.organizationId,
+      organizationIds,
       request: req,
     },
     sudoChallengeService: container.resolve<SudoChallengeService>('sudoChallengeService'),
@@ -143,7 +167,7 @@ export async function executeSudoConfigMutation(
   status: 200 | 201 = 200,
 ): Promise<NextResponse> {
   try {
-    await requireSudo(req, 'security.sudo.manage')
+    await requireSudo(req, 'security.sudo.manage', context.commandContext)
     const operation = commandId === 'security.sudo.config.create' ? 'create'
       : commandId === 'security.sudo.config.update' ? 'update' : 'delete'
     const expectedUpdatedAt = readSudoConfigExpectedVersion(req, operation)
@@ -157,9 +181,12 @@ export async function executeSudoConfigMutation(
 }
 
 export async function mapSudoError(error: unknown): Promise<NextResponse> {
-  if (error instanceof CrudHttpError) {
+  if (isCrudHttpError(error)) {
     const body = error.body.code === OPTIMISTIC_LOCK_CONFLICT_CODE ? error.body : await localizeSecurityApiBody(error.body)
-    return NextResponse.json(body, { status: error.status })
+    return NextResponse.json(body, {
+      status: error.status,
+      ...(error.headers ? { headers: error.headers } : {}),
+    })
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {

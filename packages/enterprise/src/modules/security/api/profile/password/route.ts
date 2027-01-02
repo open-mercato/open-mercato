@@ -4,7 +4,6 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { changePasswordSchema } from '../../../data/validators'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { localizeSecurityApiBody } from '../../i18n'
@@ -12,6 +11,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { currentPasswordRateLimit } from '@open-mercato/shared/lib/auth/currentPasswordRateLimit'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { mapProfileScopeError, resolveProfileOrganizationScope, type ResolvedProfileOrganizationScope } from '../_shared'
 
 const logger = createLogger('security').child({ component: 'profile-password' })
 
@@ -20,15 +20,21 @@ const changePasswordResponseSchema = z.object({
 })
 
 type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
-type Auth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
 
-function buildCommandContext(container: RequestContainer, auth: Auth, req: Request): CommandRuntimeContext {
+function buildCommandContext(
+  container: RequestContainer,
+  resolvedScope: ResolvedProfileOrganizationScope,
+  req: Request,
+): CommandRuntimeContext {
+  const organizationIds = resolvedScope.organizationId
+    ? [resolvedScope.organizationId]
+    : (resolvedScope.organizationScope.filterIds ?? null)
   return {
     container,
-    auth,
-    organizationScope: null,
-    selectedOrganizationId: auth.orgId ?? null,
-    organizationIds: auth.orgId ? [auth.orgId] : null,
+    auth: resolvedScope.scopedAuth,
+    organizationScope: resolvedScope.organizationScope,
+    selectedOrganizationId: resolvedScope.organizationId,
+    organizationIds,
     request: req,
   }
 }
@@ -45,6 +51,16 @@ export async function PUT(req: Request) {
       { error: translate('api.errors.unauthorized', 'Unauthorized') },
       { status: 401 },
     )
+  }
+
+  const container = await createRequestContainer()
+  let resolvedScope: ResolvedProfileOrganizationScope
+  try {
+    resolvedScope = await resolveProfileOrganizationScope(container, auth, req)
+  } catch (error) {
+    const mapped = await mapProfileScopeError(error)
+    if (mapped) return mapped
+    throw error
   }
 
   let body: unknown
@@ -66,7 +82,6 @@ export async function PUT(req: Request) {
   }
 
   try {
-    const container = await createRequestContainer()
     const passwordLimit = currentPasswordRateLimit(container, 'staff', auth, translate)
     const blocked = await passwordLimit.check()
     if (blocked) return blocked
@@ -74,14 +89,13 @@ export async function PUT(req: Request) {
     const commandBus = container.resolve<CommandBus>('commandBus')
     await commandBus.execute('security.password.change', {
       input: parsed.data,
-      ctx: buildCommandContext(container, auth, req),
+      ctx: buildCommandContext(container, resolvedScope, req),
     })
     await passwordLimit.reset()
     return NextResponse.json({ ok: true })
   } catch (error) {
-    if (error instanceof CrudHttpError) {
-      return NextResponse.json(await localizeSecurityApiBody(error.body), { status: error.status })
-    }
+    const mapped = await mapProfileScopeError(error)
+    if (mapped) return mapped
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
     if (interceptorRejection) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
@@ -110,6 +124,8 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid payload or password validation error', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
         { status: 429, description: 'Current password verification rate limit exceeded', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiter unavailable', schema: securityErrorSchema },
       ],

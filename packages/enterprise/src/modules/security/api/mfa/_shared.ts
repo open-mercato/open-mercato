@@ -8,9 +8,15 @@ import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/com
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import '../../lib/mfaCompletionRoutes'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import {
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { MfaService, MfaServiceError } from '../../services/MfaService'
 import type { MfaVerificationService, MfaVerificationServiceError } from '../../services/MfaVerificationService'
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
+import { resolveProfileOrganizationScope } from '../profile/_shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportSignInMfaFailure } from '../../lib/sign-in-mfa-receipt'
 import {
@@ -30,10 +36,16 @@ const jsonRecordSchema = z.record(z.string(), z.unknown())
 
 export type MfaRequestContext = {
   auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+  organizationId: string | null
+  organizationScope: OrganizationScope | null
   container: Awaited<ReturnType<typeof createRequestContainer>>
   commandContext: CommandRuntimeContext
   mfaService: MfaService
   mfaVerificationService: MfaVerificationService
+}
+
+export type ResolveMfaRequestContextOptions = {
+  pendingMfaCompletion?: boolean
 }
 
 type MfaEnrollmentRbacService = {
@@ -51,22 +63,60 @@ type MfaEnrollmentEnforcementService = {
   }>
 }
 
-export async function resolveMfaRequestContext(req: Request): Promise<MfaRequestContext | NextResponse> {
+export async function resolveMfaRequestContext(
+  req: Request,
+  options?: ResolveMfaRequestContextOptions,
+): Promise<MfaRequestContext | NextResponse> {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub) {
     return securityApiError(401, 'Unauthorized')
   }
 
   const container = await createRequestContainer()
+  if (options?.pendingMfaCompletion === true && auth.mfa_pending === true) {
+    return {
+      auth,
+      organizationId: null,
+      organizationScope: null,
+      container,
+      commandContext: {
+        container,
+        auth,
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+        request: req,
+      },
+      mfaService: container.resolve<MfaService>('mfaService'),
+      mfaVerificationService: container.resolve<MfaVerificationService>('mfaVerificationService'),
+    }
+  }
+
+  let resolvedScope: Awaited<ReturnType<typeof resolveProfileOrganizationScope>>
+  try {
+    resolvedScope = await resolveProfileOrganizationScope(container, auth, req, {
+      resolveOrganizationScope: resolveOrganizationScopeForRequest,
+      resolveAuthorizedOrganizationId: resolveAuthorizedOrganizationIdForRequest,
+    })
+  } catch (error) {
+    return await mapMfaError(error)
+  }
+
+  const organizationIds = resolvedScope.organizationId
+    ? [resolvedScope.organizationId]
+    : (resolvedScope.organizationScope.filterIds ?? null)
+
   return {
-    auth,
+    auth: resolvedScope.scopedAuth,
+    organizationId: resolvedScope.organizationId,
+    organizationScope: resolvedScope.organizationScope,
     container,
     commandContext: {
       container,
-      auth,
-      organizationScope: null,
-      selectedOrganizationId: auth.orgId ?? null,
-      organizationIds: auth.orgId ? [auth.orgId] : null,
+      auth: resolvedScope.scopedAuth,
+      organizationScope: resolvedScope.organizationScope,
+      selectedOrganizationId: resolvedScope.organizationId,
+      organizationIds,
       request: req,
     },
     mfaService: container.resolve<MfaService>('mfaService'),
@@ -75,13 +125,13 @@ export async function resolveMfaRequestContext(req: Request): Promise<MfaRequest
 }
 
 export async function authorizeMfaEnrollmentMutation(
-  context: Pick<MfaRequestContext, 'auth' | 'container'>,
+  context: Pick<MfaRequestContext, 'auth' | 'container' | 'organizationId'>,
 ): Promise<NextResponse | null> {
   const tenantId = typeof context.auth.tenantId === 'string' && context.auth.tenantId.trim().length > 0
     ? context.auth.tenantId.trim()
     : null
-  const organizationId = typeof context.auth.orgId === 'string' && context.auth.orgId.trim().length > 0
-    ? context.auth.orgId.trim()
+  const organizationId = typeof context.organizationId === 'string' && context.organizationId.trim().length > 0
+    ? context.organizationId.trim()
     : null
   const rbacService = context.container.resolve<MfaEnrollmentRbacService>('rbacService')
   const canManageMfa = await rbacService.userHasAllFeatures(
