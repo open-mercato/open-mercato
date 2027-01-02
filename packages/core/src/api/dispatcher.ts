@@ -17,6 +17,7 @@ import {
 } from '@open-mercato/shared/modules/api-auth'
 import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
 import {
@@ -1260,14 +1261,25 @@ async function routeAdmittedRequest(
       // throw and the caller sees a 500 with a leaked stack, hiding the real
       // decision — so it is answered with its own status and body here rather than
       // funnelled through the 5xx path below.
+      //
+      // A command interceptor that blocks a command with an explicit 4xx/5xx status
+      // is the same kind of deliberate outcome. Routes whose commandBus call sits
+      // outside any catch of their own let that rejection escape to here, so it is
+      // answered with its status and body too. A rejection without a status keeps
+      // the generic 500 below, as on every other transport.
       const httpError = resolveEncryptionWriteHttpError(error, method) ?? error
-      if (isCrudHttpError(httpError)) {
-        const response = isEncryptionUnavailableError(httpError)
+      const interceptorRejection = getCommandInterceptorHttpRejection(httpError)
+      const response = isCrudHttpError(httpError)
+        ? isEncryptionUnavailableError(httpError)
           ? NextResponse.json(
             { ...httpError.body, error: t(ENCRYPTION_UNAVAILABLE_ERROR_KEY, 'Service temporarily unavailable') },
             { status: httpError.status, headers: httpError.headers },
           )
           : NextResponse.json(httpError.body, { status: httpError.status, headers: httpError.headers })
+        : interceptorRejection
+          ? NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
+          : null
+      if (response) {
         await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
           ...receivedPayload,
           status: response.status,

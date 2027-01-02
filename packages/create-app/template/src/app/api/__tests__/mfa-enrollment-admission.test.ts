@@ -7,6 +7,7 @@ import { findApiRouteManifestMatch } from '@open-mercato/shared/modules/registry
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { enforceTenantSelection } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
@@ -212,6 +213,33 @@ describe('MFA enrollment through the real API dispatcher and interceptor runner'
     const conflict = await dispatch()
     expect(conflict.status).toBe(409)
     expect(await conflict.json()).toEqual({ error: 'test conflict' })
+  })
+
+  test('answers a command interceptor rejection that escaped the handler with its own status and body', async () => {
+    mockCompliance.mockResolvedValue({ enforced: false, compliant: false })
+    mockHandler.mockRejectedValueOnce(new CommandInterceptorError('test blocked', {
+      status: 422,
+      body: { error: 'test blocked', code: 'TEST_BLOCKED' },
+    }))
+    const blocked = await dispatch('POST', 'sales/quotes/convert')
+    expect(blocked.status).toBe(422)
+    expect(await blocked.json()).toEqual({ error: 'test blocked', code: 'TEST_BLOCKED' })
+
+    mockHandler.mockRejectedValueOnce(new CommandInterceptorError('test blocked without body', { status: 409 }))
+    const defaultBody = await dispatch('POST', 'sales/quotes/convert')
+    expect(defaultBody.status).toBe(409)
+    expect(await defaultBody.json()).toEqual({ error: 'test blocked without body' })
+  })
+
+  test('keeps rethrowing a command interceptor rejection that carries no usable status', async () => {
+    mockCompliance.mockResolvedValue({ enforced: false, compliant: false })
+    const statusless = new CommandInterceptorError('test statusless')
+    mockHandler.mockRejectedValueOnce(statusless)
+    await expect(dispatch('POST', 'sales/quotes/convert')).rejects.toBe(statusless)
+
+    const success = new CommandInterceptorError('test success status', { status: 200 })
+    mockHandler.mockRejectedValueOnce(success)
+    await expect(dispatch('POST', 'sales/quotes/convert')).rejects.toBe(success)
   })
 
   test.each(['auth/profile', 'auth/logout', 'security/profile', 'security/profile/password', 'security/mfa/provider/totp', 'security/mfa/verify'])
