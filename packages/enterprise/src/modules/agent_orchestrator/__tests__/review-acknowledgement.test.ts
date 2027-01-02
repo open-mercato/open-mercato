@@ -189,7 +189,7 @@ describe('acknowledgeRunReviewCommand', () => {
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
       }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID },
     )
 
     const log = await acknowledgeRunReviewCommand.buildLog!({

@@ -204,6 +204,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/__tests__/route-auth-org-id-coverage.test.ts',
         scans: 'every packages/*/src/modules/*/api tree and hardened scope helpers — direct auth.orgId, resolveActiveOrganizationId(auth), and resolveOrganizationScopeFilter(scope, auth) bypasses (#13899)',
       },
+      {
+        path: 'src/__tests__/persistent-emit-scope-coverage.test.ts',
+        scans: 'every packages/ and apps/ production source file — persistent event emits must declare explicit tenantId and organizationId scope in emit options (#5087)',
+      },
     ],
   },
   {

@@ -581,7 +581,11 @@ describe('poll-channel worker behaviour', () => {
       expect(emitMock).toHaveBeenCalledWith(
         'communication_channels.channel.requires_reauth',
         expect.objectContaining({ channelId: 'c', reason: 'credentials_unreadable' }),
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: '22222222-2222-2222-2222-222222222222',
+          organizationId: '33333333-3333-3333-3333-333333333333',
+        },
       )
     })
 

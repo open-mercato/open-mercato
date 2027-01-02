@@ -102,7 +102,7 @@ describe('process-execution-starter without the workflows module (#9188)', () =>
     expect(mockEmitEvent).toHaveBeenCalledWith(
       'agent_orchestrator.process.execution.failed',
       expect.objectContaining({ id: 'exec-1', status: 'failed' }),
-      { persistent: true },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 

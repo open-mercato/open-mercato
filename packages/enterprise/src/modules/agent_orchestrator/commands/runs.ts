@@ -374,7 +374,11 @@ export const completeAgentRunCommand: CommandHandler<CompleteAgentRunInput, Sett
       resultKind: run.resultKind,
       tenantId: run.tenantId,
       organizationId: run.organizationId,
-    }, { persistent: true })
+    }, {
+      persistent: true,
+      tenantId: run.tenantId,
+      organizationId: run.organizationId,
+    })
 
     return { runId: run.id, applied: true }
   },
@@ -416,7 +420,11 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, SettleAgentR
       errorMessage: run.errorMessage,
       tenantId: run.tenantId,
       organizationId: run.organizationId,
-    }, { persistent: true })
+    }, {
+      persistent: true,
+      tenantId: run.tenantId,
+      organizationId: run.organizationId,
+    })
 
     return { runId: run.id, applied: true }
   },
@@ -597,7 +605,11 @@ export const cancelAgentRunCommand: CommandHandler<CancelAgentRunInput, { runId:
       ...(cancelledRun.errorMessage ? { errorMessage: cancelledRun.errorMessage } : {}),
       tenantId: cancelledRun.tenantId,
       organizationId: cancelledRun.organizationId,
-    }, { persistent: true })
+    }, {
+      persistent: true,
+      tenantId: cancelledRun.tenantId,
+      organizationId: cancelledRun.organizationId,
+    })
 
     return { runId: cancelledRun.id, cancelled: true }
   },

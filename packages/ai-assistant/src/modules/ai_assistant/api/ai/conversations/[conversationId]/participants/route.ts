@@ -295,7 +295,11 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
           role: participant.role,
           recipientUserIds: [callerCtx.userId, participant.userId],
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: callerCtx.tenantId,
+          organizationId: callerCtx.organizationId ?? null,
+        },
       )
     } catch (error) {
       reportAiAssistantError(error, 'ai_assistant.conversation_shared_emit_failed')

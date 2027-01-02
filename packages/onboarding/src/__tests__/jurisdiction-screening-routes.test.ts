@@ -208,7 +208,7 @@ describe('onboarding routes enforce jurisdiction screening before write boundari
         reason: 'rule_matched',
         phase: 'signup',
       }),
-      { persistent: true },
+      { persistent: true, tenantId: null, organizationId: null },
     )
   })
 
@@ -274,7 +274,7 @@ describe('onboarding routes enforce jurisdiction screening before write boundari
         reason: 'rule_matched',
         phase: 'verify',
       }),
-      { persistent: true },
+      { persistent: true, tenantId: null, organizationId: null },
     )
   })
 

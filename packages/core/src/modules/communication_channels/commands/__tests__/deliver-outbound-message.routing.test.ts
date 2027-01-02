@@ -331,7 +331,7 @@ describe('deliverOutboundMessageCommand selected mailbox routing', () => {
         conversationId: fixture.selectedMapping.externalConversationId,
         providerKey: 'imap',
         ...fixture.scope,
-      }), { persistent: true })
+      }), { persistent: true, ...fixture.scope })
       const linkReads = mockFindOne.mock.calls.filter((call) => call[1] === MessageChannelLink)
       expect(linkReads).toHaveLength(1)
       expect(linkReads[0][2]).toEqual({ messageId: MESSAGE_ID, externalParticipantId: null, ...fixture.scope })
@@ -590,7 +590,7 @@ describe('native routing across bridge, worker, command and provider conversion 
       conversationId: fixture.originalMapping.externalConversationId,
       direction: 'outbound',
       ...fixture.scope,
-    }), { persistent: true })
+    }), { persistent: true, ...fixture.scope })
   })
 
   it.each([false, true])('delivers an SMTP reply whose parent retains its outbound reference (link=%s)', async (withLink) => {

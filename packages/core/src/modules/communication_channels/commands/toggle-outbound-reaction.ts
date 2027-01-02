@@ -293,7 +293,11 @@ const toggleOutboundReactionCommand: CommandHandler<
           tenantId: input.scope.tenantId,
           organizationId: input.scope.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId ?? null,
+        },
       )
 
       return {
@@ -367,7 +371,11 @@ const toggleOutboundReactionCommand: CommandHandler<
         tenantId: input.scope.tenantId,
         organizationId: input.scope.organizationId ?? null,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: input.scope.tenantId,
+        organizationId: input.scope.organizationId ?? null,
+      },
     )
 
     return {

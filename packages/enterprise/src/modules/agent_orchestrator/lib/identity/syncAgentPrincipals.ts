@@ -264,7 +264,11 @@ async function emitRegisteredPrincipals(
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
     )
   }
 }

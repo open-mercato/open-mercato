@@ -650,7 +650,7 @@ describe('MfaVerificationService', () => {
     expect(mockedEmitSecurityEvent).toHaveBeenCalledWith(
       'security.mfa.verified',
       { userId: 'user-1', principalType: 'user', challengeId: created.challengeId, methodType: 'totp' },
-      { tenantId: 'tenant-1', persistent: true },
+      { tenantId: 'tenant-1', organizationId: null, persistent: true },
     )
   })
 
@@ -673,7 +673,7 @@ describe('MfaVerificationService', () => {
     expect(mockedEmitSecurityEvent).toHaveBeenCalledWith(
       'security.mfa.verified',
       { userId: 'user-1', principalType: 'user', challengeId: first.challengeId, methodType: 'recovery' },
-      { tenantId: 'tenant-1', persistent: true },
+      { tenantId: 'tenant-1', organizationId: null, persistent: true },
     )
   })
 
@@ -694,7 +694,7 @@ describe('MfaVerificationService', () => {
         methodType: 'recovery',
         verifiedAt: expect.any(String),
       }),
-      { tenantId: 'tenant-1', persistent: true },
+      { tenantId: 'tenant-1', organizationId: null, persistent: true },
     )
   })
 

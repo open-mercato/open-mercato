@@ -123,9 +123,17 @@ export function eventForTransition(
   }
 }
 
-export async function emitConversationEventSafely(eventId: ElevenLabsEventId, payload: Record<string, unknown>): Promise<void> {
+export async function emitConversationEventSafely(
+  eventId: ElevenLabsEventId,
+  payload: Record<string, unknown>,
+  scope?: { tenantId: string | null; organizationId: string | null },
+): Promise<void> {
   try {
-    await emitElevenLabsEvent(eventId, payload, { persistent: true })
+    await emitElevenLabsEvent(eventId, payload, {
+      persistent: true,
+      tenantId: scope?.tenantId ?? null,
+      organizationId: scope?.organizationId ?? null,
+    })
   } catch (error) {
     logger.warn('conversation event emit failed', { eventId, err: error instanceof Error ? error.message : String(error) })
     getTelemetryRuntime()?.reportError(error, { module: 'elevenlabs', code: 'elevenlabs.conversation_event_failed', attributes: { eventId } })
@@ -187,7 +195,7 @@ export const createConversationCommand: CommandHandler<CreateConversationInput, 
     await emitConversationEventSafely('elevenlabs.conversation.requested', {
       ...buildConversationEventPayload(record),
       inviteeKind: record.inviteeKind,
-    })
+    }, { tenantId: record.tenantId, organizationId: record.organizationId })
     try {
       await jobEnqueuer.enqueueRingTimeout(
         { conversationId: record.id, tenantId: record.tenantId, organizationId: record.organizationId },
@@ -265,7 +273,10 @@ export const transitionConversationCommand: CommandHandler<TransitionConversatio
     if (changed) {
       const eventId = eventForTransition(from, record.status)
       if (eventId) {
-        await emitConversationEventSafely(eventId, buildConversationEventPayload(record))
+        await emitConversationEventSafely(eventId, buildConversationEventPayload(record), {
+          tenantId: record.tenantId,
+          organizationId: record.organizationId,
+        })
       }
     }
     return {

@@ -211,7 +211,11 @@ export async function settleExternalParticipants(
       tenantId: target.tenantId,
       organizationId: target.organizationId,
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: target.tenantId,
+      organizationId: target.organizationId ?? null,
+    },
   )
   return { finished: true }
 }

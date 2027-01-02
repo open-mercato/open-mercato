@@ -324,7 +324,11 @@ export async function persistVerdict(
         result: check.result,
         guardrailSetVersion: check.guardrailSetVersion,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
     )
   }
 

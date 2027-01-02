@@ -49,7 +49,7 @@ describe('settleExternalParticipants — delivery_finished author scoping (#1396
         tenantId: 'tenant-1',
         organizationId: 'org-1',
       },
-      { persistent: true },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 })

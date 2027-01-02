@@ -434,7 +434,11 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
     )
 
     return {

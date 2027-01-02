@@ -567,7 +567,7 @@ export class MfaVerificationService {
             methodType: 'recovery',
             verifiedAt: verifiedAt.toISOString(),
           },
-          { tenantId, persistent: true },
+          { tenantId, organizationId: null, persistent: true },
         )
       } catch {
         reportSignInMfaFailure('security.sign_in_mfa_receipt_failed')
@@ -602,6 +602,7 @@ export class MfaVerificationService {
     try {
       await emitSecurityEvent('security.mfa.verified', event, {
         tenantId,
+        organizationId: null,
         ...(receiptFailed ? { persistent: true } : {}),
       })
     } catch {

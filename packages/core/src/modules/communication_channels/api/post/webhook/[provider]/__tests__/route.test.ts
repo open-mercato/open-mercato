@@ -226,7 +226,7 @@ describe('POST /api/communication_channels/webhook/[provider]', () => {
           tenantId: 'tenant-1',
           organizationId: 'org-1',
         },
-        { persistent: true },
+        { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
       )
       expect(mockEnqueue).not.toHaveBeenCalled()
     })

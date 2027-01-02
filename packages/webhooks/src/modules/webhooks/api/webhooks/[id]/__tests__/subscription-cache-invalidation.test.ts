@@ -64,6 +64,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({ translate: (_key: string, fallback?: string) => fallback ?? '' })),
 }))
 
+import { emitWebhooksEvent } from '../../../../events'
 import { PUT, DELETE } from '../route'
 
 function request(method: string, body?: unknown) {
@@ -99,11 +100,21 @@ describe('webhook endpoint PUT/DELETE inline subscription-cache invalidation', (
     const res = await PUT(request('PUT', { isActive: false }), context)
     expect(res.status).toBe(200)
     expect(await getCachedActiveWebhooks(cache, 'tenant-1', 'org-1')).toBeNull()
+    expect(emitWebhooksEvent).toHaveBeenCalledWith(
+      'webhooks.webhook.updated',
+      { webhookId: WEBHOOK_ID, organizationId: 'org-1', tenantId: 'tenant-1' },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
   })
 
   it('DELETE drops the tenant subscription cache synchronously with the soft delete', async () => {
     const res = await DELETE(request('DELETE'), context)
     expect(res.status).toBe(200)
     expect(await getCachedActiveWebhooks(cache, 'tenant-1', 'org-1')).toBeNull()
+    expect(emitWebhooksEvent).toHaveBeenCalledWith(
+      'webhooks.webhook.deleted',
+      { webhookId: WEBHOOK_ID, organizationId: 'org-1', tenantId: 'tenant-1' },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
   })
 })

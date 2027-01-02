@@ -94,7 +94,11 @@ export async function POST(req: Request) {
       tenantId: result.principal.tenantId,
       organizationId: result.principal.organizationId,
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: result.principal.tenantId,
+      organizationId: result.principal.organizationId,
+    },
   )
 
   return NextResponse.json({

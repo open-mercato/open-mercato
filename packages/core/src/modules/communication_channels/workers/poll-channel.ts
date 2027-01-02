@@ -487,7 +487,11 @@ async function markRequiresReauth(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId ?? null,
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+    },
   )
 }
 

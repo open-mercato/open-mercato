@@ -155,7 +155,11 @@ const setPrimaryChannelCommand: CommandHandler<
         tenantId: input.scope.tenantId,
         organizationId: input.scope.organizationId ?? null,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: channel.tenantId ?? input.scope.tenantId,
+        organizationId: channel.organizationId ?? null,
+      },
     )
 
     return {

@@ -336,7 +336,11 @@ const adminDeleteChannelCommand: CommandHandler<
         tenantId: input.scope.tenantId,
         organizationId: channel.organizationId ?? null,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: input.scope.tenantId,
+        organizationId: channel.organizationId ?? null,
+      },
     )
 
     return {
@@ -374,7 +378,11 @@ const adminDeleteChannelCommand: CommandHandler<
           tenantId: restored.tenantId,
           organizationId: restored.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: restored.tenantId,
+          organizationId: restored.organizationId ?? null,
+        },
       )
     }
   },

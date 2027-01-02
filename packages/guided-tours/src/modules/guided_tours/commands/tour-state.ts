@@ -176,7 +176,11 @@ async function saveTourState(
       organizationId: row.organizationId,
       ...(eventId === 'guided_tours.tour.dismissed' ? { stepKey: row.stepKey ?? null } : {}),
     }
-    await emitGuidedToursEvent(eventId, payload, { persistent: true }).catch((error: unknown) => {
+    await emitGuidedToursEvent(eventId, payload, {
+      persistent: true,
+      tenantId: row.tenantId,
+      organizationId: row.organizationId ?? null,
+    }).catch((error: unknown) => {
       logger.error('Failed to emit guided tour event', { eventId, err: error })
       getTelemetryRuntime()?.reportError(error, {
         module: 'guided_tours',

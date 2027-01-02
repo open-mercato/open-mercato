@@ -541,7 +541,11 @@ export async function emitPostedEvent(input: PostingEventSource, result: PostRun
     referenceType: input.referenceType ?? null,
     referenceId: input.referenceId ?? null,
     lines: result.lines.map(toPostedLine),
-  }, { persistent: true })
+  }, {
+    persistent: true,
+    tenantId: input.tenantId,
+    organizationId: input.organizationId,
+  })
 }
 
 export function publishCommittedPosting(input: PostingEventSource, result: PostRunResult): void {

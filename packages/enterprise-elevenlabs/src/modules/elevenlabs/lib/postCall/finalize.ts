@@ -309,7 +309,7 @@ export async function finalizeWithDeps(deps: PostCallDeps, input: FinalizeFromRe
       hasSummary: Boolean(resolution.summary),
       transcriptVersion,
       collectedKeys: Object.keys(resolution.collected),
-    })
+    }, { tenantId: conversation.tenantId, organizationId: conversation.organizationId })
   }
 
   const subjectNote = await writeConversationSubjectNote(

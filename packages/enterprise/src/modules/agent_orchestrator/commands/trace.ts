@@ -81,7 +81,7 @@ const ingestTraceCommand: CommandHandler<IngestTraceCommandInput, IngestTraceRes
         tenantId: input.tenantId,
         organizationId: input.organizationId,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(input) },
     )
 
     // `scored`, not `evaluated`: the latter now counts SKIPPED assertions too, so

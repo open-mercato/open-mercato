@@ -63,7 +63,7 @@ describe('run.review_requested', () => {
         tenantId: 'tenant-1',
         organizationId: 'org-1',
       },
-      { persistent: true },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 
@@ -149,7 +149,7 @@ describe('run.failure_detected', () => {
         tenantId: 'tenant-1',
         organizationId: 'org-1',
       },
-      { persistent: true },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 

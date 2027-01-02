@@ -46,7 +46,28 @@ describe('markChannelRequiresReauth', () => {
         channelType: 'calendar',
         reason: 'invalid_grant',
       }),
-      { persistent: true },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+  })
+
+  it('preserves organizationId: null in emit options for tenant-wide channels even when input.organizationId is set', async () => {
+    const execute = jest.fn(async () => [
+      { id: 'ch-wide', provider_key: 'imap', channel_type: 'email', organization_id: null },
+    ])
+    const em = { getConnection: () => ({ execute }) } as never
+
+    const res = await markChannelRequiresReauth(em, {
+      channelId: 'ch-wide',
+      tenantId: 'tenant-1',
+      organizationId: 'org-caller',
+      reason: 'invalid_grant',
+    })
+
+    await res.emitAfterCommit()
+    expect(emitMock).toHaveBeenCalledWith(
+      'communication_channels.channel.requires_reauth',
+      expect.objectContaining({ channelId: 'ch-wide', tenantId: 'tenant-1' }),
+      { persistent: true, tenantId: 'tenant-1', organizationId: null },
     )
   })
 

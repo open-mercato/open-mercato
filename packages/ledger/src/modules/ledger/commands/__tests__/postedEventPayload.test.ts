@@ -114,7 +114,7 @@ function expectPublication(callerTransaction: boolean, enqueueFails: boolean, jo
   expect(emitLedgerEvent).toHaveBeenCalledWith(
     'ledger.journal_entry.posted',
     expect.objectContaining({ journalEntryId, lines }),
-    { persistent: true },
+    { persistent: true, tenantId: TENANT, organizationId: ORG },
   )
 }
 

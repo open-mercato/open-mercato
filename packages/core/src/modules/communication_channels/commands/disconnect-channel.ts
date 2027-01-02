@@ -386,7 +386,11 @@ const disconnectChannelCommand: CommandHandler<
         tenantId: input.scope.tenantId,
         organizationId: input.scope.organizationId ?? null,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: channel.tenantId ?? input.scope.tenantId,
+        organizationId: channel.organizationId ?? null,
+      },
     )
 
     return { status: 'disconnected', channelId: channel.id, undo }
@@ -457,7 +461,11 @@ const disconnectChannelCommand: CommandHandler<
           tenantId: channel.tenantId,
           organizationId: channel.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: channel.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
       )
     } else if (nextStatus === 'requires_reauth') {
       await emitCommunicationChannelsEvent(
@@ -470,7 +478,11 @@ const disconnectChannelCommand: CommandHandler<
           tenantId: channel.tenantId,
           organizationId: channel.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: channel.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
       )
     }
   },

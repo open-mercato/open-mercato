@@ -152,7 +152,11 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
     webhookId: webhook.id,
     organizationId: webhook.organizationId,
     tenantId: webhook.tenantId,
-  }, { persistent: true })
+  }, {
+    persistent: true,
+    tenantId: webhook.tenantId,
+    organizationId: webhook.organizationId,
+  })
 
   return json(serializeWebhookDetail(webhook, { revealCredentialHeaders }))
 }
@@ -191,7 +195,11 @@ export async function DELETE(request: Request, context: RouteContext): Promise<R
     webhookId: webhook.id,
     organizationId: webhook.organizationId,
     tenantId: webhook.tenantId,
-  }, { persistent: true })
+  }, {
+    persistent: true,
+    tenantId: webhook.tenantId,
+    organizationId: webhook.organizationId,
+  })
 
   return json({ success: true })
 }

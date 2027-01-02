@@ -193,7 +193,7 @@ describe('messages email retry tick', () => {
     expect(emitMessagesEventMock).toHaveBeenCalledWith(
       'messages.message.delivery_finished',
       { messageId: 'm-old', sentCount: 0, failedCount: 1, ...scope },
-      { persistent: true },
+      { persistent: true, ...scope },
     )
   })
   describe('stuck send-as-user hand-off', () => {
@@ -337,7 +337,7 @@ describe('messages email retry tick', () => {
       expect(emitMessagesEventMock).toHaveBeenCalledWith(
         'messages.message.delivery_finished',
         expect.objectContaining({ messageId: 'm-stuck', failedCount: 1 }),
-        { persistent: true },
+        { persistent: true, ...scope },
       )
     })
   })

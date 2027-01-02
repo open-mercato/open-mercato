@@ -52,7 +52,11 @@ export async function emitRunReviewRequested(
         tenantId: input.tenantId,
         organizationId: input.organizationId,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      },
     )
     return true
   } catch (error) {
@@ -98,7 +102,11 @@ export async function emitRunFailureDetected(
         tenantId: input.tenantId,
         organizationId: input.organizationId,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      },
     )
     return true
   } catch (error) {

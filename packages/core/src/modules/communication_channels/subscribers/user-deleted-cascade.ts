@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { readAuthUserDeletedPayload } from '@open-mercato/shared/lib/auth/userDeletedEvent'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import { CommunicationChannel } from '../data/entities'
 import { emitCommunicationChannelsEvent } from '../events'
 import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
@@ -21,6 +22,8 @@ export const metadata = {
 
 type SubscriberContext = {
   resolve: <T = unknown>(name: string) => T
+  tenantId?: string | null
+  organizationId?: string | null
 }
 
 type IntegrationCredentialsDeleter = {
@@ -78,6 +81,13 @@ export default async function handler(
   }
   if (disconnectedChannels.length > 0) {
     await em.flush()
+    const trustedTenantId =
+      !hasDatabaseInferredTenant(ctx) &&
+      typeof ctx.tenantId === 'string' &&
+      ctx.tenantId.trim().length > 0 &&
+      ctx.tenantId === parsed.tenantId
+        ? ctx.tenantId
+        : null
     for (const channel of disconnectedChannels) {
       await emitCommunicationChannelsEvent(
         'communication_channels.channel.disconnected',
@@ -89,7 +99,11 @@ export default async function handler(
           tenantId: parsed.tenantId,
           organizationId: channel.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: trustedTenantId,
+          organizationId: trustedTenantId ? (channel.organizationId ?? null) : null,
+        },
       )
     }
   }

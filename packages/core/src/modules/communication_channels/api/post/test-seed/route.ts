@@ -900,7 +900,11 @@ export async function POST(req: Request): Promise<Response> {
       tenantId,
       organizationId,
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId,
+      organizationId: organizationId ?? null,
+    },
   )
 
   return NextResponse.json(

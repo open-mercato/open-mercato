@@ -125,7 +125,13 @@ type PersistentEventBus = {
   emitEvent: (
     event: string,
     payload: unknown,
-    options?: { persistent?: boolean; deliverInline?: boolean; tenantId?: string; enqueue?: { jobId: string } },
+    options?: {
+      persistent?: boolean
+      deliverInline?: boolean
+      tenantId?: string
+      organizationId?: string | null
+      enqueue?: { jobId: string }
+    },
   ) => Promise<void>
 }
 
@@ -172,7 +178,13 @@ async function enqueueQueryIndexRebuild(args: {
           tenantId: args.tenantId,
           force: true,
         },
-        { persistent: true, deliverInline: false, tenantId: args.tenantId, enqueue: { jobId: `onboarding-${jobId}` } },
+        {
+          persistent: true,
+          deliverInline: false,
+          tenantId: args.tenantId,
+          organizationId: null,
+          enqueue: { jobId: `onboarding-${jobId}` },
+        },
       )
     } catch (error) {
       submitted = false

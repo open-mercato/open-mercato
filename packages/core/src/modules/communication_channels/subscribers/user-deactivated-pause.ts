@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '../data/entities'
@@ -53,6 +54,8 @@ export const metadata = {
 type SubscriberContext = {
   resolve: <T = unknown>(name: string) => T
   container?: unknown
+  tenantId?: string | null
+  organizationId?: string | null
 }
 
 function resolveContainer(ctx: SubscriberContext): AwilixContainer {
@@ -97,6 +100,14 @@ export default async function handler(
     { tenantId: parsed.tenantId, organizationId: null },
   )
 
+  const trustedTenantId =
+    !hasDatabaseInferredTenant(ctx) &&
+    typeof ctx.tenantId === 'string' &&
+    ctx.tenantId.trim().length > 0 &&
+    ctx.tenantId === parsed.tenantId
+      ? ctx.tenantId
+      : null
+
   const pausedChannels: Array<{
     id: string
     providerKey: string
@@ -121,6 +132,10 @@ export default async function handler(
             userId: parsed.id,
           },
           input: { channelId: channel.id },
+          eventScope: {
+            tenantId: trustedTenantId,
+            organizationId: trustedTenantId ? (channel.organizationId ?? null) : null,
+          },
         })
         unregisteredPush = result.status === 'unregistered'
       } catch (err) {
@@ -186,7 +201,11 @@ export default async function handler(
         tenantId: parsed.tenantId,
         organizationId: channel.organizationId,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: trustedTenantId,
+        organizationId: trustedTenantId ? (channel.organizationId ?? null) : null,
+      },
     )
   }
 }

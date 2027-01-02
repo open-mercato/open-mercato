@@ -231,7 +231,7 @@ it.each([
   expect(mockEmit).toHaveBeenCalledTimes(1)
   expect(mockEmit).toHaveBeenCalledWith(sentEvent, expect.objectContaining({
     ...scope, providerTimestamp: enqueueMock.mock.calls[0][0].acceptedDelivery.providerTimestamp,
-  }), { persistent: true })
+  }), { persistent: true, ...scope })
 })
 
 it('settles claimed participants from the receipt when resuming persistence without sending again', async () => {

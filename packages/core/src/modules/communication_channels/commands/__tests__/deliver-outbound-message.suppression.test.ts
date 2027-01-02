@@ -55,7 +55,7 @@ describe('deliver-outbound-message suppression enforcement', () => {
     expect(emitEventMock).toHaveBeenCalledWith(
       'communication_channels.message.delivery_failed',
       expect.objectContaining({ messageId: MESSAGE_ID, transient: false, status: 409 }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID },
     )
   })
 

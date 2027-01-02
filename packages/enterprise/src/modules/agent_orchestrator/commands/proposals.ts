@@ -81,7 +81,11 @@ export async function announceAgentProposalCreated(
     subject: getProcessSubject() ?? null,
     tenantId: proposal.tenantId,
     organizationId: proposal.organizationId,
-  }, { persistent: true })
+  }, {
+    persistent: true,
+    tenantId: proposal.tenantId,
+    organizationId: proposal.organizationId,
+  })
 }
 
 // dispose lives in area 03.

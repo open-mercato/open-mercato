@@ -229,7 +229,7 @@ describe('deliverOutboundMessageCommand — participants', () => {
     expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
       'communication_channels.message.sent',
       expect.objectContaining({ messageId: MSG, retryScheduled: true }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
     const retryDelivery = makeCtx({ status: 'sent', externalMessageId: 'smtp-2' })
     primeFinds(link, [participants[1]])
@@ -241,7 +241,7 @@ describe('deliverOutboundMessageCommand — participants', () => {
     expect(emitCommunicationChannelsEvent).toHaveBeenLastCalledWith(
       'communication_channels.message.sent',
       expect.objectContaining({ messageId: MSG, retryScheduled: false, deliveryFailureId: undefined }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 
@@ -288,7 +288,7 @@ describe('deliverOutboundMessageCommand — participants', () => {
     expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
       'communication_channels.message.sent',
       expect.objectContaining({ messageId: MSG, retryScheduled: false, deliveryFailureId: stored.deliveryFailureId }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
 
     const updates = participantUpdates(em)
@@ -300,7 +300,7 @@ describe('deliverOutboundMessageCommand — participants', () => {
     expect(emitMessagesEventMock).toHaveBeenCalledWith(
       'messages.message.delivery_finished',
       expect.objectContaining({ messageId: MSG, tenantId: TENANT, organizationId: ORG }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
     const summary = em.nativeUpdate.mock.calls.find(([entity]) => entity === Message)
     expect(summary?.[1]).toMatchObject({ id: MSG, externalEmailSentAt: null })
@@ -390,7 +390,7 @@ describe('deliverOutboundMessageCommand — participants', () => {
     expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
       'communication_channels.message.delivery_failed',
       expect.objectContaining({ messageId: MSG, retryScheduled: true, deliveryFailureId: undefined }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
     expect(link.deliveryStatus).toBe('pending')
     const updates = participantUpdates(em)
@@ -415,7 +415,7 @@ describe('deliverOutboundMessageCommand — participants', () => {
     expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
       'communication_channels.message.delivery_failed',
       expect.objectContaining({ messageId: MSG, retryScheduled: false, deliveryFailureId: expect.any(String) }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
     expect(link.deliveryStatus).toBe('failed')
     expect(participantUpdates(em).map(([, , data]) => data.deliveryStatus)).toEqual(['failed', 'failed', 'failed', 'failed'])
