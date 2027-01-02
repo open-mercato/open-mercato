@@ -76,6 +76,7 @@ describe('PersonCompaniesSection', () => {
         personName="Lena Ortiz"
         canManage={false}
         initialLinkedCompanies={[{ id: 'company-1', displayName: 'Alpha Corp', isPrimary: true }]}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -241,6 +242,7 @@ describe('PersonCompaniesSection', () => {
         personId="person-1"
         personName="Lena Ortiz"
         initialLinkedCompanies={[]}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -498,6 +500,7 @@ describe('PersonCompaniesSection', () => {
         initialLinkedCompanies={[
           { id: 'company-1', displayName: 'Alpha Corp', isPrimary: true },
         ]}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -530,6 +533,7 @@ describe('PersonCompaniesSection', () => {
         personName="Lena Ortiz"
         personOrganizationId="org-person-1"
         initialLinkedCompanies={[]}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -561,6 +565,7 @@ describe('PersonCompaniesSection', () => {
           personId="person-1"
           personName="Lena Ortiz"
           initialLinkedCompanies={[]}
+          runGuardedMutation={(operation) => operation()}
         />,
       )
     }

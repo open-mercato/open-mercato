@@ -106,6 +106,7 @@ const sectionProps = {
   useCanonicalInteractions: true,
   addActionLabel: 'Add',
   emptyState: { title: 'No activities', actionLabel: 'Add' },
+  runGuardedMutation: <T,>(operation: () => Promise<T>) => operation(),
 }
 
 beforeEach(() => {
@@ -125,6 +126,7 @@ describe('history search', () => {
         onScheduleRequested={() => {}}
         onEditActivity={() => {}}
         useCanonicalInteractions
+        runGuardedMutation={(operation) => operation()}
       />,
     )
   }
@@ -253,6 +255,7 @@ describe('history search', () => {
         onScheduleRequested={() => {}}
         onEditActivity={() => {}}
         useCanonicalInteractions
+        runGuardedMutation={(operation) => operation()}
       />,
     )
     await screen.findByText('Pricing call')
@@ -322,6 +325,7 @@ describe('history load failures', () => {
         onScheduleRequested={() => {}}
         onEditActivity={() => {}}
         useCanonicalInteractions
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 

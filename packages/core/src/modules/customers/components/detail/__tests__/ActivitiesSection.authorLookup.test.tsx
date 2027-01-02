@@ -117,6 +117,7 @@ function renderSection() {
       useCanonicalInteractions
       addActionLabel="Log activity"
       emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+      runGuardedMutation={(operation) => operation()}
     />,
   )
 }

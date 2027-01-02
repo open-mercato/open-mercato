@@ -4,7 +4,10 @@ import type { CustomerReferenceReader } from '@open-mercato/core/modules/custome
 import { SalesOrder, SalesQuote } from '@open-mercato/core/modules/sales/data/entities'
 import type { SubscriberContext } from '@open-mercato/events/types'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { z } from 'zod'
+
+const logger = createLogger('sales')
 
 const personDeleted = z.object({
   id: z.string().min(1).optional(),
@@ -33,28 +36,37 @@ export default async function handle(
   if (!customerEntityId) return
 
   const em = ctx.resolve<EntityManager>('em')
-  await em.transactional(async (transaction) => {
-    if (organizationId) {
-      const reader = tryResolve<CustomerReferenceReader>(ctx, 'customerReferenceReader')
-      if (!reader) return
-      const scope = { tenantId, organizationId }
-      const restored = reader.resolveBuyerCustomerIds
-        ? (await reader.resolveBuyerCustomerIds(transaction, scope, customerEntityId)).length > 0
-        : await reader.resolveCustomerSnapshot(transaction, scope, customerEntityId)
-      if (restored) return
-    }
-    const scope = organizationId ? { tenantId, organizationId } : { tenantId }
-    for (const document of [SalesOrder, SalesQuote] as const) {
-      await transaction.nativeUpdate<SalesOrder | SalesQuote>(document, { ...scope, customerEntityId }, { customerEntityId: null })
-      if (!organizationId) continue
-      if (entityId && id && id !== entityId) {
-        await transaction.nativeUpdate<SalesOrder | SalesQuote>(document, { ...scope, customerContactId: id }, { customerContactId: null })
+  try {
+    await em.transactional(async (transaction) => {
+      if (organizationId) {
+        const reader = tryResolve<CustomerReferenceReader>(ctx, 'customerReferenceReader')
+        if (!reader) return
+        const scope = { tenantId, organizationId }
+        const restored = reader.resolveBuyerCustomerIds
+          ? (await reader.resolveBuyerCustomerIds(transaction, scope, customerEntityId)).length > 0
+          : await reader.resolveCustomerSnapshot(transaction, scope, customerEntityId)
+        if (restored) return
       }
-      if (deletedAddressIds?.length) {
-        const removed = { $in: deletedAddressIds }
-        await transaction.nativeUpdate<SalesOrder | SalesQuote>(document, { ...scope, billingAddressId: removed }, { billingAddressId: null })
-        await transaction.nativeUpdate<SalesOrder | SalesQuote>(document, { ...scope, shippingAddressId: removed }, { shippingAddressId: null })
+      const scope = organizationId ? { tenantId, organizationId } : { tenantId }
+      for (const document of [SalesOrder, SalesQuote] as const) {
+        await transaction.nativeUpdate<SalesOrder | SalesQuote>(document, { ...scope, customerEntityId }, { customerEntityId: null })
+        if (!organizationId) continue
+        if (entityId && id && id !== entityId) {
+          await transaction.nativeUpdate<SalesOrder | SalesQuote>(document, { ...scope, customerContactId: id }, { customerContactId: null })
+        }
+        if (deletedAddressIds?.length) {
+          const removed = { $in: deletedAddressIds }
+          await transaction.nativeUpdate<SalesOrder | SalesQuote>(document, { ...scope, billingAddressId: removed }, { billingAddressId: null })
+          await transaction.nativeUpdate<SalesOrder | SalesQuote>(document, { ...scope, shippingAddressId: removed }, { shippingAddressId: null })
+        }
       }
-    }
-  }, { clear: true, isolationLevel: IsolationLevel.REPEATABLE_READ })
+    }, { clear: true, isolationLevel: IsolationLevel.REPEATABLE_READ })
+  } catch (err) {
+    logger.error('sales.reconcile-on-person-delete Failed to null customerEntityId on sales documents', {
+      err,
+      entityId: customerEntityId,
+      tenantId,
+    })
+    throw err
+  }
 }

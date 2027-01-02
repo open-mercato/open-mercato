@@ -97,6 +97,7 @@ describe('DealsSection create payload', () => {
         addActionLabel="Add deal"
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -116,6 +117,7 @@ describe('DealsSection create payload', () => {
         addActionLabel="Add deal"
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 

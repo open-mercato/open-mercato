@@ -13,6 +13,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import type { AppEventPayload } from '@open-mercato/shared/modules/widgets/injection'
 import { CompanyCard, type EnrichedCompanyData } from './CompanyCard'
+import { useDetailGuardedMutation } from './hooks/useDetailGuardedMutation'
 import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { LinkEntityDialog, type LinkEntityOption } from '../linking/LinkEntityDialog'
 import { createCompanyLinkAdapter } from '../linking/adapters/companyAdapter'
@@ -35,6 +36,10 @@ type PersonCompaniesSectionProps = {
   personOrganizationId?: string | null
   initialLinkedCompanies?: LinkedCompanySummary[]
   onChanged?: () => Promise<void> | void
+  /**
+   * @deprecated Omitting `runGuardedMutation` is deprecated (earliest-removal=0.14.0);
+   * when omitted, writes still execute through an internal `useGuardedMutation` bridge.
+   */
   runGuardedMutation?: GuardedMutationRunner
 }
 
@@ -122,18 +127,13 @@ export function PersonCompaniesSection({
     setLinkedCompanies(initialLinkedCompanies)
   }, [initialLinkedCompanies])
 
-  const runWriteMutation = React.useCallback(
-    async <T,>(
-      operation: () => Promise<T>,
-      mutationPayload?: Record<string, unknown>,
-    ): Promise<T> => {
-      if (!runGuardedMutation) {
-        return operation()
-      }
-      return runGuardedMutation(operation, mutationPayload)
-    },
-    [runGuardedMutation],
-  )
+  const runWriteMutation = useDetailGuardedMutation({
+    runGuardedMutation,
+    componentName: 'PersonCompaniesSection',
+    contextId: `customers.person-companies-section:${personId}`,
+    resourceKind: 'customers.person',
+    resourceId: personId,
+  })
 
   const loadData = React.useCallback(
     async (options?: { showLoading?: boolean }) => {

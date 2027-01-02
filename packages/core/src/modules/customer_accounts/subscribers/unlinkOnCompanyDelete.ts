@@ -28,6 +28,7 @@ export default async function handle(
       { customerEntityId: null, updatedAt: new Date() },
     )
   } catch (err) {
-    logger.error('Failed to clear customerEntityId on customer users', { err })
+    logger.error('Failed to clear customerEntityId on customer users', { err, entityId, tenantId })
+    throw err
   }
 }

@@ -29,6 +29,7 @@ import { TimelineItemHeader } from './TimelineItemHeader'
 import { TaskDialog } from './TaskDialog'
 import { buildCanonicalTaskUpdatePayload, buildTaskFormInitialValues } from './TaskForm'
 import { usePersonTasks, type TaskFormPayload } from './hooks/usePersonTasks'
+import { useDetailGuardedMutation } from './hooks/useDetailGuardedMutation'
 import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { useInteractions, type InteractionCreatePayload } from './hooks/useInteractions'
 import { CUSTOMER_INTERACTION_TASK_SOURCE, mapInteractionRecordToTodoSummary } from '../../lib/interactionCompatibility'
@@ -54,6 +55,10 @@ type TasksSectionProps = {
   /** When true, use the canonical interactions API instead of the legacy todos API. */
   useCanonicalInteractions?: boolean
   useLegacyReadEndpoint?: boolean
+  /**
+   * @deprecated Omitting `runGuardedMutation` is deprecated (earliest-removal=0.14.0);
+   * when omitted, writes still execute through an internal `useGuardedMutation` bridge.
+   */
   runGuardedMutation?: GuardedMutationRunner
   readOnly?: boolean
 }
@@ -136,15 +141,13 @@ export function TasksSection({
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
   const t: Translator = React.useMemo(() => translator ?? fallbackTranslator, [translator, fallbackTranslator])
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
-  const runWriteMutation = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
-      if (!runGuardedMutation) {
-        return operation()
-      }
-      return runGuardedMutation(operation, mutationPayload)
-    },
-    [runGuardedMutation],
-  )
+  const runWriteMutation = useDetailGuardedMutation({
+    runGuardedMutation,
+    componentName: 'TasksSection',
+    contextId: `customers.tasks-section:${entityId ?? 'global'}`,
+    resourceKind: 'customers.task',
+    resourceId: entityId ?? null,
+  })
 
   const scopeVersion = useOrganizationScopeVersion()
   const statusDictionary = useCustomerDictionary('interaction-statuses', scopeVersion)

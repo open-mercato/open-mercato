@@ -171,6 +171,7 @@ describe('DealsSection', () => {
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
         onActionChange={onActionChange}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -196,6 +197,7 @@ describe('DealsSection', () => {
         addActionLabel="Add deal"
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -227,6 +229,7 @@ describe('DealsSection', () => {
         addActionLabel="Add deal"
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -248,6 +251,7 @@ describe('DealsSection', () => {
         addActionLabel="Add deal"
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -284,6 +288,7 @@ describe('DealsSection', () => {
         addActionLabel="Add deal"
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        runGuardedMutation={(operation) => operation()}
       />,
       { locale: 'pl-PL' },
     )
@@ -312,6 +317,7 @@ describe('DealsSection', () => {
         addActionLabel="Add deal"
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -366,6 +372,7 @@ describe('DealsSection', () => {
         addActionLabel="Add deal"
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -439,6 +446,7 @@ describe('DealsSection', () => {
         addActionLabel="Add deal"
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -480,6 +488,7 @@ describe('DealsSection', () => {
         addActionLabel="Add deal"
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -512,6 +521,7 @@ describe('DealsSection', () => {
         addActionLabel="Add deal"
         emptyLabel="—"
         emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -555,6 +565,7 @@ describe('DealsSection', () => {
           addActionLabel="Add deal"
           emptyLabel="—"
           emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+          runGuardedMutation={(operation) => operation()}
         />,
       )
 
@@ -575,6 +586,7 @@ describe('DealsSection', () => {
           addActionLabel="Add deal"
           emptyLabel="—"
           emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+          runGuardedMutation={(operation) => operation()}
         />,
       )
 
@@ -599,6 +611,7 @@ describe('DealsSection', () => {
           addActionLabel="Add deal"
           emptyLabel="—"
           emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+          runGuardedMutation={(operation) => operation()}
         />,
       )
 
@@ -623,6 +636,7 @@ describe('DealsSection', () => {
           addActionLabel="Add deal"
           emptyLabel="—"
           emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+          runGuardedMutation={(operation) => operation()}
         />,
       )
 
@@ -644,6 +658,7 @@ describe('DealsSection', () => {
           addActionLabel="Add deal"
           emptyLabel="—"
           emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+          runGuardedMutation={(operation) => operation()}
         />,
       )
 

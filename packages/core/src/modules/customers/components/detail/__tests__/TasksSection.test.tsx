@@ -133,6 +133,7 @@ describe('TasksSection', () => {
         onActionChange={onActionChange}
         useCanonicalInteractions={useCanonicalInteractions}
         readOnly
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -164,6 +165,7 @@ describe('TasksSection', () => {
         addActionLabel="Add task"
         emptyState={{ title: 'No tasks yet', actionLabel: 'Add task' }}
         onActionChange={onActionChange}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -185,6 +187,7 @@ describe('TasksSection', () => {
           title: 'No tasks yet',
           actionLabel: 'Create task',
         }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -203,6 +206,7 @@ describe('TasksSection', () => {
         emptyLabel="No date"
         addActionLabel="Create task"
         emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -218,6 +222,7 @@ describe('TasksSection', () => {
         emptyLabel="No date"
         addActionLabel="Create task"
         emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -245,6 +250,7 @@ describe('TasksSection', () => {
         addActionLabel="Create task"
         emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
         useCanonicalInteractions={useCanonicalInteractions}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -273,6 +279,7 @@ describe('TasksSection', () => {
         addActionLabel="Create task"
         emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
         useCanonicalInteractions={useCanonicalInteractions}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -291,6 +298,7 @@ describe('TasksSection', () => {
         addActionLabel="Create task"
         emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
         onActionChange={onActionChange}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
     const lastNonNull = [...onActionChange.mock.calls]
@@ -309,6 +317,7 @@ describe('TasksSection', () => {
         emptyLabel="No date"
         addActionLabel="Create task"
         emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
     expect(screen.queryByRole('button', { name: 'Create task' })).toBeNull()
@@ -347,6 +356,7 @@ describe('TasksSection', () => {
         emptyLabel="No date"
         addActionLabel="Create task"
         emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
+        runGuardedMutation={(operation) => operation()}
       />
     )
 
@@ -370,7 +380,8 @@ describe('TasksSection', () => {
     usePersonTasksMock.mockReturnValue({ ...usePersonTasksMock(), tasks: [task] })
     useInteractionsMock.mockReturnValue({ ...useInteractionsMock(), interactions: [task] })
     renderWithProviders(<TasksSection entityId="customer-1" initialTasks={[]} useCanonicalInteractions={useCanonicalInteractions}
-      emptyLabel="No date" addActionLabel="Create task" emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }} />)
+      emptyLabel="No date" addActionLabel="Create task" emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
+      runGuardedMutation={(operation) => operation()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     const { initialValues } = taskDialogMock.mock.calls.at(-1)[0]
     expect(initialValues).toMatchObject({ title: 'Follow up call', description: task.description, is_done: true })
@@ -386,7 +397,8 @@ describe('TasksSection', () => {
     })
     renderWithProviders(
       <TasksSection entityId="customer-1" initialTasks={[]} emptyLabel="No date"
-        addActionLabel="Create task" emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }} />,
+        addActionLabel="Create task" emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
+        runGuardedMutation={(operation) => operation()} />,
     )
     if (status === 'canceled') expect(screen.getByRole('checkbox')).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
@@ -405,7 +417,8 @@ describe('TasksSection', () => {
     })
     renderWithProviders(
       <TasksSection entityId="customer-1" initialTasks={[]} emptyLabel="No date"
-        addActionLabel="Create task" emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }} />,
+        addActionLabel="Create task" emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
+        runGuardedMutation={(operation) => operation()} />,
     )
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     const dialogProps = taskDialogMock.mock.lastCall?.[0] as {
@@ -426,7 +439,8 @@ describe('TasksSection', () => {
     })
     renderWithProviders(
       <TasksSection entityId="customer-1" initialTasks={[]} useCanonicalInteractions emptyLabel="No date"
-        addActionLabel="Create task" emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }} />,
+        addActionLabel="Create task" emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
+        runGuardedMutation={(operation) => operation()} />,
     )
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     expect(taskDialogMock).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -449,6 +463,7 @@ describe('TasksSection', () => {
         addActionLabel="Create task"
         emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
         onActionChange={onActionChange}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
     const payload = {
@@ -482,6 +497,7 @@ describe('TasksSection', () => {
         emptyLabel="No date"
         addActionLabel="Create task"
         emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -514,6 +530,7 @@ describe('TasksSection', () => {
           emptyLabel="No date"
           addActionLabel="Create task"
           emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
+          runGuardedMutation={(operation) => operation()}
         />,
       )
     }

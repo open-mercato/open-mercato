@@ -117,7 +117,6 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
   const t = useT()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const detailTranslator = React.useMemo(() => createTranslatorWithFallback(t), [t])
-  const notesAdapter = React.useMemo(() => createCustomerNotesAdapter(detailTranslator), [detailTranslator])
   const router = useRouter()
   const searchParams = useSearchParams()
   const initialTab = React.useMemo(() => {
@@ -221,6 +220,10 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
       })
     },
     [injectionContext, runMutation],
+  )
+  const notesAdapter = React.useMemo(
+    () => createCustomerNotesAdapter(detailTranslator, { runMutation: runMutationWithContext }),
+    [detailTranslator, runMutationWithContext],
   )
   const { widgets: injectedTabWidgets } = useInjectionWidgets('customers.person.detail:tabs', {
     context: injectionContext,

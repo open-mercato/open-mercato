@@ -173,6 +173,7 @@
   "warranty_claims.detail.lines.column.number": "#",
   "warranty_claims.detail.lines.column.product": "Product",
   "warranty_claims.detail.lines.column.status": "Status",
+  "warranty_claims.detail.lines.confirm.removeDescription": "Remove {line} from this warranty claim? This action cannot be undone.",
   "warranty_claims.detail.lines.count": "{count} lines",
   "warranty_claims.detail.lines.edit": "Edit line",
   "warranty_claims.detail.lines.empty.description": "Add a claim line to capture product, quantity, fault, and disposition details.",

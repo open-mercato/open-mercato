@@ -1,5 +1,6 @@
 import {
   loadConfiguredFormWidgetsForSpot,
+  loadConfiguredMutationWidgetsForSpot,
   loadInjectionWidgetsForSpot,
   registerCoreInjectionTables,
   registerCoreInjectionWidgets,
@@ -71,4 +72,11 @@ it('rejects a typed mismatch even when a broader match has higher placement prio
   registerEnabledModuleIds(['example'])
 
   await expect(loadConfiguredFormWidgetsForSpot(fieldsSpot, 'data', root)).rejects.toThrow(/invalid configured form widget kind/i)
+})
+
+it('fails mutation widget discovery when a configured chunk rejects', async () => {
+  const spot = 'backend:record:current'
+  bind([entry(async () => { throw new Error('Mutation guard chunk failed') })], spot)
+  await expect(loadInjectionWidgetsForSpot(spot)).resolves.toEqual([])
+  await expect(loadConfiguredMutationWidgetsForSpot(spot)).rejects.toThrow('Mutation guard chunk failed')
 })

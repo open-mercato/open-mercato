@@ -109,6 +109,8 @@ export interface SendMessageInput {
   credentials: Record<string, unknown>
   scope: TenantScope
   metadata?: Record<string, unknown>
+  /** Optional abort signal fired when the outbound delivery send timeout elapses. */
+  signal?: AbortSignal
 }
 
 export interface MessageContent {

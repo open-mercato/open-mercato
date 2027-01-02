@@ -90,19 +90,33 @@ jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
   useInjectionWidgets: () => ({ widgets: [] }),
 }))
 
-jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({
-    runMutation: async <T,>({ operation, onSuccess }: {
+const runMutationSpy = jest.fn(async <T,>({ operation, onSuccess }: {
       operation: () => Promise<T>
       onSuccess?: () => void | Promise<void>
     }) => {
       const result = await operation()
       await onSuccess?.()
       return result
-    },
+    })
+let capturedNotesAdapterOptions: { runMutation?: (...args: unknown[]) => Promise<unknown> } | undefined
+
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
+  useGuardedMutation: () => ({
+    runMutation: runMutationSpy,
     retryLastMutation: async () => true,
   }),
 }))
+
+jest.mock('../../../../../components/detail/notesAdapter', () => {
+  const actual = jest.requireActual('../../../../../components/detail/notesAdapter')
+  return {
+    ...actual,
+    createCustomerNotesAdapter: (translator: unknown, options: { runMutation?: (...args: unknown[]) => Promise<unknown> }) => {
+      capturedNotesAdapterOptions = options
+      return actual.createCustomerNotesAdapter(translator, options)
+    },
+  }
+})
 
 jest.mock('@open-mercato/ui/backend/messages', () => ({
   SendObjectMessageDialog: () => null,
@@ -205,6 +219,25 @@ describe('CustomerPersonDetailPage — malformed id handling (#6158)', () => {
       expect(screen.getByTestId('error-message')).toBeInTheDocument()
     })
     expect(screen.queryByTestId('record-not-found')).not.toBeInTheDocument()
+  })
+
+  it('wires createCustomerNotesAdapter with runMutationWithContext (#11204)', async () => {
+    capturedNotesAdapterOptions = undefined
+    runMutationSpy.mockClear()
+    readApiResultOrThrowMock.mockRejectedValue(
+      Object.assign(new Error('Person not found'), { status: 404 }),
+    )
+
+    renderWithProviders(<PersonDetailPage params={{ id: '2408107d-0000-4000-8000-000000000099' }} />)
+
+    await waitFor(() => {
+      expect(capturedNotesAdapterOptions?.runMutation).toBeDefined()
+    })
+    await capturedNotesAdapterOptions!.runMutation!(async () => 'ok', { operation: 'createNote' })
+    expect(runMutationSpy).toHaveBeenCalledWith(expect.objectContaining({
+      mutationPayload: { operation: 'createNote' },
+      context: expect.objectContaining({ resourceKind: 'customers.person' }),
+    }))
   })
 })
 

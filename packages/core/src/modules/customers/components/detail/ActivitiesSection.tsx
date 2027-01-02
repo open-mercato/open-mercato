@@ -26,6 +26,7 @@ import {
 import { ActivityTimelineFilters } from './ActivityTimelineFilters'
 import { ActivityTimeline } from './ActivityTimeline'
 import { useActivityDelete } from './hooks/useActivityDelete'
+import { useDetailGuardedMutation } from './hooks/useDetailGuardedMutation'
 import { useInteractionUndoRefresh } from './hooks/useInteractionUndoRefresh'
 import { runGuardedActivityWrite, type RetryAwareMutationRunner } from './activityRefresh'
 import { resolveAuthorUserNames } from './authorUserLookup'
@@ -48,6 +49,10 @@ export type ActivitiesSectionProps = {
   dealOptions?: Array<{ id: string; label: string }>
   entityOptions?: Array<{ id: string; label: string }>
   defaultEntityId?: string | null
+  /**
+   * @deprecated Omitting `runGuardedMutation` is deprecated (earliest-removal=0.14.0);
+   * when omitted, writes still execute through an internal `useGuardedMutation` bridge.
+   */
   runGuardedMutation?: RetryAwareMutationRunner
   refreshKey?: number
   onEditActivity?: (activity: InteractionSummary) => void
@@ -409,6 +414,14 @@ export function ActivitiesSection({
     await onDataRefresh?.()
   }, [loadActivities, onDataRefresh, refreshKey])
 
+  const effectiveRunGuardedMutation = useDetailGuardedMutation({
+    runGuardedMutation,
+    componentName: 'ActivitiesSection',
+    contextId: `customers.activities-section:${entityId ?? dealId ?? 'global'}`,
+    resourceKind: 'customers.interaction',
+    resourceId: entityId ?? dealId ?? null,
+  })
+
   const handleMarkDone = React.useCallback(async (activityId: string, updatedAt?: string | null) => {
     try {
       const operation = () =>
@@ -420,7 +433,7 @@ export function ActivitiesSection({
           }),
         )
       await runGuardedActivityWrite(
-        runGuardedMutation,
+        effectiveRunGuardedMutation,
         operation,
         { id: activityId, status: 'done', operation: 'completeActivity' },
         refreshAfterActivityChange,
@@ -439,10 +452,10 @@ export function ActivitiesSection({
     } catch (err) {
       logger.warn('Parent refresh after mark done failed', { component: 'ActivitiesSection', activityId, err })
     }
-  }, [refreshAfterActivityChange, runGuardedMutation, t])
+  }, [effectiveRunGuardedMutation, refreshAfterActivityChange, t])
 
   const { deleteActivity, canDeleteActivity, ConfirmDialogElement } = useActivityDelete({
-    runMutation: runGuardedMutation,
+    runMutation: effectiveRunGuardedMutation,
     onAfterDelete: refreshAfterActivityChange,
     logContext: 'ActivitiesSection',
   })

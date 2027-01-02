@@ -173,6 +173,7 @@
   "warranty_claims.detail.lines.column.number": "#",
   "warranty_claims.detail.lines.column.product": "Producto",
   "warranty_claims.detail.lines.column.status": "Estado",
+  "warranty_claims.detail.lines.confirm.removeDescription": "¿Eliminar {line} de este reclamo de garantía? Esta acción no se puede deshacer.",
   "warranty_claims.detail.lines.count": "{count} líneas",
   "warranty_claims.detail.lines.edit": "Editar línea",
   "warranty_claims.detail.lines.empty.description": "Agrega una línea de reclamo para capturar producto, cantidad, falla y detalles de resolución.",

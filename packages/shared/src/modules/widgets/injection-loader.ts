@@ -819,6 +819,14 @@ export async function loadInjectionDataWidgetsForSpot(spotId: InjectionSpotId): 
 }
 
 /** Read explicitly bound widget dependencies without the fail-soft rendering fallback. */
+export async function loadConfiguredMutationWidgetsForSpot(spotId: InjectionSpotId): Promise<LoadedInjectionWidget[]> {
+  const registryError = getInjectionRegistryError()
+  if (registryError !== null) throw new Error(registryError)
+  if (!isInjectionRegistryReady()) throw new Error('[internal] Injection registry is not ready')
+  const widgets = await loadConfiguredFormWidgetsForSpot(spotId, 'render')
+  return widgets.filter((widget): widget is LoadedInjectionWidget => isLoadedInjectionWidget(widget))
+}
+
 export async function loadConfiguredFormWidgetsForSpot(
   spotId: InjectionSpotId,
   kind: 'render' | 'data',

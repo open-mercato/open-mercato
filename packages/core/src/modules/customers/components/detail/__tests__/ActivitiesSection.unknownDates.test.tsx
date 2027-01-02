@@ -52,7 +52,7 @@ beforeEach(() => {
 
 it.each(['person-1', 'company-1'])('renders unknown dates last with id ties for %s and preserves creation metadata', async (entityId) => {
   const onEdit = jest.fn()
-  renderWithProviders(<ActivitiesSection entityId={entityId} useCanonicalInteractions addActionLabel="Add" emptyState={{ title: 'Empty' }} onEditActivity={onEdit} />, { locale: 'en', dict: en })
+  renderWithProviders(<ActivitiesSection entityId={entityId} useCanonicalInteractions addActionLabel="Add" emptyState={{ title: 'Empty' }} onEditActivity={onEdit} runGuardedMutation={(operation) => operation()} />, { locale: 'en', dict: en })
   await waitFor(() => expect(screen.getAllByText('Unknown date')).toHaveLength(2))
   const rows = screen.getAllByRole('button').filter((row) => mixed.some((item) => row.textContent?.includes(item.id)))
   expect(rows.map((row) => mixed.find((item) => row.textContent?.includes(item.id))?.id)).toEqual(['newer-z', 'newer-a', 'older', 'undated-z', 'undated-a'])
@@ -64,7 +64,7 @@ it.each(['person-1', 'company-1'])('renders unknown dates last with id ties for 
 
 it('translates the unknown date and does not render creation time as a date or year', async () => {
   readApiMock.mockResolvedValue({ items: [mixed[0]] })
-  renderWithProviders(<ActivitiesSection entityId="person-1" useCanonicalInteractions addActionLabel="Add" emptyState={{ title: 'Empty' }} />, { locale: 'pl', dict: pl })
+  renderWithProviders(<ActivitiesSection entityId="person-1" useCanonicalInteractions addActionLabel="Add" emptyState={{ title: 'Empty' }} runGuardedMutation={(operation) => operation()} />, { locale: 'pl', dict: pl })
   expect(await screen.findByText('Nieznana data')).toBeInTheDocument()
   expect(screen.queryByText('2035')).not.toBeInTheDocument()
 })
@@ -76,7 +76,7 @@ it.each([
 ])('renders the Polish history count for %i activities', async (count, label) => {
   readApiMock.mockResolvedValue({ items: mixed.slice(0, count) })
   renderWithProviders(
-    <ActivitiesSection entityId="company-1" useCanonicalInteractions serverHistoryControls addActionLabel="Add" emptyState={{ title: 'Empty' }} />,
+    <ActivitiesSection entityId="company-1" useCanonicalInteractions serverHistoryControls addActionLabel="Add" emptyState={{ title: 'Empty' }} runGuardedMutation={(operation) => operation()} />,
     { locale: 'pl', dict: pl },
   )
 
@@ -86,7 +86,7 @@ it.each([
 it('uses the app locale’s base translation when it does not provide a singular variant', async () => {
   readApiMock.mockResolvedValue({ items: [mixed[0]] })
   renderWithProviders(
-    <ActivitiesSection entityId="company-1" useCanonicalInteractions serverHistoryControls addActionLabel="Add" emptyState={{ title: 'Empty' }} />,
+    <ActivitiesSection entityId="company-1" useCanonicalInteractions serverHistoryControls addActionLabel="Add" emptyState={{ title: 'Empty' }} runGuardedMutation={(operation) => operation()} />,
     { locale: 'cs', dict: { ...en, 'customers.activities.seeAll': 'Počet aktivit: {count}' } },
   )
 
@@ -96,7 +96,7 @@ it('uses the app locale’s base translation when it does not provide a singular
 it('keeps upcoming scheduled entries first and orders equal schedules deterministically', async () => {
   readApiMock.mockResolvedValue({ items: [mixed[0], interaction('planned-z', null, { status: 'planned', scheduledAt: '2099-01-01T12:00:00.000Z' }), mixed[1], interaction('planned-a', null, { status: 'planned', scheduledAt: '2099-01-01T12:00:00.000Z' })] })
   const onEdit = jest.fn()
-  renderWithProviders(<ActivitiesSection entityId="person-1" useCanonicalInteractions addActionLabel="Add" emptyState={{ title: 'Empty' }} onEditActivity={onEdit} />)
+  renderWithProviders(<ActivitiesSection entityId="person-1" useCanonicalInteractions addActionLabel="Add" emptyState={{ title: 'Empty' }} onEditActivity={onEdit} runGuardedMutation={(operation) => operation()} />)
   await screen.findByText('planned-a')
   expect(screen.getByText('planned-a').compareDocumentPosition(screen.getByText('planned-z')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(screen.getByText('planned-z').compareDocumentPosition(screen.getByText('older')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -107,7 +107,7 @@ it('does not match undated legacy records by creation date in a date range', asy
     { id: 'legacy-undated', activityType: 'call', subject: 'Legacy undated', occurredAt: null, createdAt: '2020-01-01T12:00:00.000Z' },
     { id: 'legacy-dated', activityType: 'call', subject: 'Legacy dated', occurredAt: '2020-01-01T12:00:00.000Z', createdAt: '2035-01-01T12:00:00.000Z' },
   ] : [] }))
-  renderWithProviders(<ActivitiesSection entityId="person-1" addActionLabel="Add" emptyState={{ title: 'Empty' }} />)
+  renderWithProviders(<ActivitiesSection entityId="person-1" addActionLabel="Add" emptyState={{ title: 'Empty' }} runGuardedMutation={(operation) => operation()} />)
   await screen.findByText('Legacy undated')
   fireEvent.click(screen.getByRole('button', { name: 'Filter to 2020' }))
   await waitFor(() => expect(screen.queryByText('Legacy undated')).not.toBeInTheDocument())

@@ -173,6 +173,7 @@
   "warranty_claims.detail.lines.column.number": "#",
   "warranty_claims.detail.lines.column.product": "Produkt",
   "warranty_claims.detail.lines.column.status": "Status",
+  "warranty_claims.detail.lines.confirm.removeDescription": "Position {line} aus diesem Claim entfernen? Diese Aktion kann nicht rückgängig gemacht werden.",
   "warranty_claims.detail.lines.count": "{count} Positionen",
   "warranty_claims.detail.lines.edit": "Position bearbeiten",
   "warranty_claims.detail.lines.empty.description": "Fügen Sie eine Claim-Position hinzu, um Produkt, Menge, Fehler und Disposition zu erfassen.",

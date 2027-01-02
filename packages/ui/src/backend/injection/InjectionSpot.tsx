@@ -20,7 +20,7 @@ import {
   subscribeToInjectionRegistryChanges,
   type LoadedInjectionWidget,
 } from '@open-mercato/shared/modules/widgets/injection-loader'
-import { hasAllFeatures } from '@open-mercato/shared/security/features'
+import { hasGrantedWidgetFeatures } from './widgetFeatureAccess'
 import { useWidgetFeatureGrants } from './useWidgetFeatureGrants'
 import { getWidgetSharedState } from './WidgetSharedState'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -74,25 +74,12 @@ function toLoadedWidget(widget: LoadedInjectionWidget): LoadedWidget {
   }
 }
 
-function hasGrantedWidgetFeatures(
-  widget: { module: { metadata: InjectionWidgetMetadata } },
-  grantedFeatures: string[],
-  hasAclSource: boolean,
-): boolean {
-  const features = widget.module.metadata.features ?? []
-  if (features.length === 0) return true
-  // With neither a BackendChromeProvider payload nor a portal session there is no ACL to
-  // check against, so a feature-gated widget must be excluded rather than run unchecked.
-  if (!hasAclSource) return false
-  return hasAllFeatures(grantedFeatures, features)
-}
-
 function filterWidgetsByGrantedFeatures<TWidget extends { module: { metadata: InjectionWidgetMetadata } }>(
   widgets: TWidget[],
   grantedFeatures: string[],
   hasAclSource: boolean,
 ): TWidget[] {
-  return widgets.filter((widget) => hasGrantedWidgetFeatures(widget, grantedFeatures, hasAclSource))
+  return widgets.filter((widget) => hasGrantedWidgetFeatures(widget.module.metadata, grantedFeatures, hasAclSource))
 }
 
 function areSameLoadedWidgets<TWidget extends { widgetId: string; moduleId: string; key: string; module: object }>(current: TWidget[], next: TWidget[]): boolean {

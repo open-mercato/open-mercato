@@ -68,12 +68,20 @@ const line = {
   updatedAt: LINE_VERSION,
 }
 
-function setup({ status = 'draft', features = ['warranty_claims.claim.manage'] } = {}) {
+function setup({
+  status = 'draft',
+  features = ['warranty_claims.claim.manage'],
+  lines: initialLines = [line],
+}: {
+  status?: string
+  features?: string[]
+  lines?: Array<typeof line>
+} = {}) {
   let deleted = false
   mockApiCall.mockResolvedValue({ ok: true, result: { ok: false, granted: features } })
   mockReadApiResult.mockImplementation(async (url: string) => {
     if (String(url).startsWith('/api/warranty_claims?')) return { items: [{ ...claim, status }] }
-    if (String(url).startsWith('/api/warranty_claims/lines?')) return { items: deleted ? [] : [line] }
+    if (String(url).startsWith('/api/warranty_claims/lines?')) return { items: deleted ? [] : initialLines }
     return { items: [] }
   })
   mockDeleteCrud.mockImplementation(async () => {
@@ -106,7 +114,11 @@ describe('claim line deletion from the desk (#8012)', () => {
       body: { id: line.id, claimId: claim.id },
       errorMessage: enDict['warranty_claims.detail.lines.error.delete'],
     }))
-    expect(mockConfirm).toHaveBeenCalledWith({ title: 'Remove line', variant: 'destructive' })
+    expect(mockConfirm).toHaveBeenCalledWith({
+      title: 'Remove line',
+      description: 'Remove #1 Wrong item from this warranty claim? This action cannot be undone.',
+      variant: 'destructive',
+    })
     expect(withScopedApiRequestHeaders).toHaveBeenCalledWith({
       'x-om-ext-optimistic-lock-expected-updated-at': LINE_VERSION,
     }, expect.any(Function))
@@ -120,15 +132,47 @@ describe('claim line deletion from the desk (#8012)', () => {
     expect(flash).toHaveBeenCalledWith(enDict['warranty_claims.detail.lines.flash.deleted'], 'success')
   })
 
-  it('does not mutate when the confirmation is cancelled', async () => {
+  it('does not mutate when the confirmation is cancelled and identifies the selected line (#8142)', async () => {
     mockConfirm.mockResolvedValue(false)
     setup()
     await openRemoveAction()
 
-    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledWith({
+      title: 'Remove line',
+      description: 'Remove #1 Wrong item from this warranty claim? This action cannot be undone.',
+      variant: 'destructive',
+    }))
     expect(mockRunMutation).not.toHaveBeenCalled()
     expect(mockDeleteCrud).not.toHaveBeenCalled()
     expect(screen.getByTestId(line.id)).toBeTruthy()
+  })
+
+  it('falls back to SKU or localized unnamed label when productName is absent (#8142)', async () => {
+    mockConfirm.mockResolvedValue(false)
+    setup({
+      lines: [{ ...line, lineNo: 3, productName: '', sku: 'SKU-42' } as unknown as typeof line],
+    })
+    await openRemoveAction()
+
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledWith({
+      title: 'Remove line',
+      description: 'Remove #3 SKU-42 from this warranty claim? This action cannot be undone.',
+      variant: 'destructive',
+    }))
+  })
+
+  it('falls back to localized unnamed line when name, sku, and serial are absent (#8142)', async () => {
+    mockConfirm.mockResolvedValue(false)
+    setup({
+      lines: [{ ...line, lineNo: null, productName: null, sku: null, serialNumber: null } as unknown as typeof line],
+    })
+    await openRemoveAction()
+
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledWith({
+      title: 'Remove line',
+      description: `Remove ${enDict['warranty_claims.detail.lines.unnamed']} from this warranty claim? This action cannot be undone.`,
+      variant: 'destructive',
+    }))
   })
 
   it('surfaces stale-version conflicts and keeps the line', async () => {

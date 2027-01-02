@@ -2,6 +2,7 @@
 
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
+import { createFallbackGuardedMutationRunner } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import type { ActivitiesDataAdapter, ActivitySummary } from '@open-mercato/ui/backend/detail'
 
 type Translator = (key: string, fallback?: string, params?: Record<string, string | number>) => string
@@ -12,22 +13,47 @@ export type ResourceActivitiesGuardedMutation = <T>(
 ) => Promise<T>
 
 export type CreateResourceActivitiesAdapterOptions = {
+  /**
+   * @deprecated Omitting `runMutation` is deprecated (earliest-removal=0.14.0).
+   * Pass `{ runMutation }` or use `createGuardedResourceActivitiesAdapter`.
+   */
   runMutation?: ResourceActivitiesGuardedMutation
 }
 
+export type CreateGuardedResourceActivitiesAdapterOptions = {
+  runMutation: ResourceActivitiesGuardedMutation
+}
+
+export function createGuardedResourceActivitiesAdapter(
+  translator: Translator,
+  options: CreateGuardedResourceActivitiesAdapterOptions,
+): ActivitiesDataAdapter {
+  return createResourceActivitiesAdapter(translator, options)
+}
+
+/**
+ * @deprecated Calling `createResourceActivitiesAdapter` without `{ runMutation }` is
+ * deprecated (earliest-removal=0.14.0); omitted runners fall back to the shared
+ * guard-backed compatibility bridge (`runGuardedMutationDirect`). Pass
+ * `{ runMutation }` or migrate to `createGuardedResourceActivitiesAdapter`.
+ */
 export function createResourceActivitiesAdapter(
   translator: Translator,
-  options: CreateResourceActivitiesAdapterOptions = {},
+  options?: CreateResourceActivitiesAdapterOptions,
 ): ActivitiesDataAdapter {
+  const effectiveRunMutation: ResourceActivitiesGuardedMutation =
+    options?.runMutation ??
+    createFallbackGuardedMutationRunner({
+      contextId: 'resources.activities.adapter.compat',
+      resourceKind: 'resources.activity',
+      deprecationMessage:
+        'createResourceActivitiesAdapter called without options.runMutation; using guard-backed compatibility bridge. Pass { runMutation } or migrate to createGuardedResourceActivitiesAdapter (earliest-removal=0.14.0).',
+      translator,
+    })
   const runWrite = async <T,>(
     runner: () => Promise<T>,
     payload: Record<string, unknown>,
-  ): Promise<T> => {
-    if (options.runMutation) {
-      return options.runMutation(runner, payload)
-    }
-    return runner()
-  }
+  ): Promise<T> => effectiveRunMutation(runner, payload)
 
   return {
     list: async ({ entityId }) => {

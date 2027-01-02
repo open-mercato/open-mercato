@@ -26,6 +26,19 @@ describe('injection registry readiness', () => {
     for (const key of registryGlobals) delete (globalThis as Record<string, unknown>)[key]
   })
 
+  it('blocks mutation discovery until the registry is ready and has recovered', async () => {
+    const loader = freshLoader()
+    const spot = 'backend:record:current'
+
+    await expect(loader.loadConfiguredMutationWidgetsForSpot(spot)).rejects.toThrow('Injection registry is not ready')
+    loader.registerCoreInjectionWidgets([])
+    loader.registerCoreInjectionTables([])
+    loader.setInjectionRegistryError('Widget bootstrap failed')
+    await expect(loader.loadConfiguredMutationWidgetsForSpot(spot)).rejects.toThrow('Widget bootstrap failed')
+    loader.setInjectionRegistryError(null)
+    await expect(loader.loadConfiguredMutationWidgetsForSpot(spot)).resolves.toEqual([])
+  })
+
   it('does not treat an unrelated registry version change as readiness', () => {
     const loader = freshLoader()
 
