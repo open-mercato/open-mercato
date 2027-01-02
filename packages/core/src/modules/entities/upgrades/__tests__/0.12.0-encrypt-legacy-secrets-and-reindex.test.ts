@@ -17,7 +17,18 @@ jest.mock('../../lib/encryption-maps', () => ({
   invalidateEncryptionMapScopes: jest.fn(async () => undefined),
 }))
 
+jest.mock('@open-mercato/core/modules/query_index/lib/search-tokens-backfill', () => ({
+  purgeSearchTokens: jest.fn(async () => undefined),
+}))
+
+jest.mock('@open-mercato/core/modules/query_index/lib/search-tokens', () => ({
+  replaceSearchTokensForRecord: jest.fn(async () => undefined),
+  resolveEncryptedFieldsForTokenPolicy: jest.fn(async () => new Set<string>()),
+}))
+
 import { ensureEncryptionMapFields, invalidateEncryptionMapScopes } from '../../lib/encryption-maps'
+import { purgeSearchTokens } from '@open-mercato/core/modules/query_index/lib/search-tokens-backfill'
+import { replaceSearchTokensForRecord } from '@open-mercato/core/modules/query_index/lib/search-tokens'
 
 describe('0.12.0-encrypt-legacy-secrets-and-reindex upgrade action', () => {
   const originalEnv = process.env.TENANT_DATA_ENCRYPTION
@@ -459,7 +470,7 @@ describe('0.12.0-encrypt-legacy-secrets-and-reindex upgrade action', () => {
     registerModules([])
     try {
       await encryptLegacySecretsAndReindex.run({
-        em: { getConnection: () => ({ execute }) } as never,
+        em: { execute, getConnection: () => ({ execute }) } as never,
         container: {
           hasRegistration: (key: string) => key === 'tenantEncryptionService',
           resolve: (key: string) => (key === 'tenantEncryptionService' ? fakeEncryptionService : undefined),
@@ -479,5 +490,95 @@ describe('0.12.0-encrypt-legacy-secrets-and-reindex upgrade action', () => {
       display_name: 'Acme Corp',
       search_text: 'Acme Corp',
     })
+  })
+
+  it('keeps index pruning and token replacement in the action transaction across a failed attempt and retry', async () => {
+    const tenantId = '11111111-1111-4111-8111-111111111115'
+    const dekKey = generateDek()
+    const excludedId = 'excluded-index'
+    const retainedId = 'retained-index'
+    const unsafeDoc = { name: 'Bank card', providerSettings: { secretKey: 'legacy-secret' } }
+    const safeDoc = { name: 'Bank card', search_text: 'Bank card' }
+    type IndexRow = { id: string; entity_id: string; entity_type: string; doc: Record<string, unknown> }
+    let committedIndexes = new Map<string, IndexRow>([
+      [excludedId, { id: excludedId, entity_id: 'webhook-record', entity_type: 'webhooks:webhook_entity', doc: { secret: 'webhook-secret' } }],
+      [retainedId, { id: retainedId, entity_id: 'payment-method', entity_type: 'sales:payment_method', doc: unsafeDoc }],
+    ])
+    let committedTokenDoc: Record<string, unknown> = unsafeDoc
+    let transactionIndexes = committedIndexes
+    let transactionTokenDoc = committedTokenDoc
+    const transactionDb = {}
+    const poolExecute = jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('information_schema.tables')) return [{ exists: params[0] === 'entity_indexes' }]
+      if (sql.includes('information_schema.columns')) {
+        return [
+          { column_name: 'id', data_type: 'text' },
+          { column_name: 'tenant_id', data_type: 'uuid' },
+          { column_name: 'entity_id', data_type: 'text' },
+          { column_name: 'entity_type', data_type: 'text' },
+          { column_name: 'doc', data_type: 'jsonb' },
+        ]
+      }
+      if (sql.startsWith('select id, entity_id, entity_type')) return [...committedIndexes.values()]
+      if (sql.startsWith('update entity_indexes')) throw new Error('Index writes must use the action transaction')
+      return []
+    })
+    const execute = jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.startsWith('select id, entity_id, entity_type')) return [...transactionIndexes.values()]
+      if (sql.startsWith('update entity_indexes')) {
+        const row = transactionIndexes.get(String(params[1]))
+        if (row) transactionIndexes.set(row.id, { ...row, doc: JSON.parse(String(params[0])) as Record<string, unknown> })
+      }
+      return []
+    })
+    const em = { execute, getConnection: () => ({ execute: poolExecute }), getKysely: () => transactionDb }
+    const encryptionService = {
+      isEnabled: () => true,
+      getWriteDek: async () => ({ tenantId, key: dekKey, fetchedAt: Date.now() }),
+      getReadDeks: async () => [{ tenantId, key: dekKey, fetchedAt: Date.now() }],
+    }
+    const context = {
+      em,
+      container: {
+        hasRegistration: (key: string) => key === 'tenantEncryptionService',
+        resolve: () => encryptionService,
+      },
+      tenantId,
+      organizationId: null,
+    }
+    const attempt = async () => {
+      transactionIndexes = new Map(committedIndexes)
+      transactionTokenDoc = committedTokenDoc
+      await encryptLegacySecretsAndReindex.run(context as never)
+      committedIndexes = transactionIndexes
+      committedTokenDoc = transactionTokenDoc
+    }
+    jest.mocked(purgeSearchTokens).mockImplementation(async () => {
+      transactionIndexes.delete(excludedId)
+      return undefined as never
+    })
+    jest.mocked(replaceSearchTokensForRecord)
+      .mockImplementationOnce(async () => { throw new Error('Token replacement failed') })
+      .mockImplementation(async (db, params) => {
+        expect(db).toBe(transactionDb)
+        transactionTokenDoc = params.doc ?? {}
+      })
+    registerModules([])
+
+    try {
+      await expect(attempt()).rejects.toThrow('Token replacement failed')
+      expect(committedIndexes.get(retainedId)?.doc).toEqual(unsafeDoc)
+      expect(committedIndexes.has(excludedId)).toBe(true)
+      expect(committedTokenDoc).toEqual(unsafeDoc)
+
+      await attempt()
+      expect(committedIndexes.has(excludedId)).toBe(false)
+      expect(committedIndexes.get(retainedId)?.doc).toEqual(safeDoc)
+      expect(committedTokenDoc).toEqual(safeDoc)
+      expect(replaceSearchTokensForRecord).toHaveBeenCalledTimes(2)
+    } finally {
+      jest.mocked(purgeSearchTokens).mockReset()
+      jest.mocked(replaceSearchTokensForRecord).mockReset()
+    }
   })
 })

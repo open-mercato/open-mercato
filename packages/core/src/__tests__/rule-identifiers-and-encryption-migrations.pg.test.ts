@@ -254,7 +254,7 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
     expect(afterDown).toEqual(afterFirst)
   })
 
-  it('runs entities.encrypt-legacy-secrets-and-reindex through a real MikroORM EntityManager on compact search_tokens while preserving custom policies and repairing nested ciphertext', async () => {
+  it('runs entities.encrypt-legacy-secrets-and-reindex in a real MikroORM transaction on compact search_tokens while preserving custom policies and repairing nested ciphertext', async () => {
     // End the outer client transaction so the real MikroORM EntityManager sees committed DDL/rows.
     await client.query('rollback')
     const prevEnc = process.env.TENANT_DATA_ENCRYPTION
@@ -293,6 +293,7 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
       clientUrl: connectionUrl,
       schema: testSchema,
       entities: [EncryptionMap, customerSchema],
+      driverOptions: { options: '-c lock_timeout=2000 -c statement_timeout=5000' },
     })
     const tenant = randomUUID()
     const org = randomUUID()
@@ -459,14 +460,16 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
       ])
 
       try {
-        await encryptLegacySecretsAndReindex.run({
-          em,
-          container: realContainer as never,
-          tenantId: tenant,
-          organizationId: null,
-          version: '0.12.0',
-          logger: { info: () => {}, warn: () => {}, error: () => {} },
-        } as never)
+        await em.transactional(async (transactionEm) => {
+          await encryptLegacySecretsAndReindex.run({
+            em: transactionEm,
+            container: realContainer as never,
+            tenantId: tenant,
+            organizationId: null,
+            version: '0.12.0',
+            logger: { info: () => {}, warn: () => {}, error: () => {} },
+          } as never)
+        })
       } finally {
         if (prevEnvelope === undefined) delete process.env.OM_ENCRYPTION_ENVELOPE_VERSION
         else process.env.OM_ENCRYPTION_ENVELOPE_VERSION = prevEnvelope

@@ -546,7 +546,6 @@ async function scrubSearchIndexSecrets(
   tenantId: string,
   encryptionService?: TenantDataEncryptionService | null,
 ): Promise<void> {
-  const conn = em.getConnection()
   const excludedTypes = getExcludedQueryIndexEntities()
   const hasEntityIndexes = await tableExists(em, 'entity_indexes')
   const hasKysely = typeof (em as { getKysely?: unknown }).getKysely === 'function'
@@ -560,7 +559,7 @@ async function scrubSearchIndexSecrets(
       })
     } else if (hasEntityIndexes) {
       const placeholders = excludedTypes.map(() => '?').join(', ')
-      await conn.execute(
+      await em.execute(
         `delete from entity_indexes where tenant_id = ? and entity_type in (${placeholders})`,
         [tenantId, ...excludedTypes],
       )
@@ -575,11 +574,11 @@ async function scrubSearchIndexSecrets(
   let lastIndexId: string | null = null
   while (true) {
     const rows: Array<{ id: string; entity_id: string; entity_type: string; organization_id?: string | null; doc: unknown }> = lastIndexId === null
-      ? await conn.execute(
+      ? await em.execute(
           `select id, entity_id, entity_type${hasOrg ? ', organization_id' : ''}, doc from entity_indexes where tenant_id = ? order by id asc limit ?`,
           [tenantId, BACKFILL_BATCH_SIZE],
         )
-      : await conn.execute(
+      : await em.execute(
           `select id, entity_id, entity_type${hasOrg ? ', organization_id' : ''}, doc from entity_indexes where tenant_id = ? and id > ? order by id asc limit ?`,
           [tenantId, lastIndexId, BACKFILL_BATCH_SIZE],
         )
@@ -590,7 +589,7 @@ async function scrubSearchIndexSecrets(
       const filtered = filterIndexDocumentForStorage(originalDoc, searchConfig, row.entity_type)
       const rebuilt = rebuildAggregateSearchField(filtered, { config: searchConfig, entityType: row.entity_type })
       if (JSON.stringify(rebuilt) === JSON.stringify(originalDoc)) continue
-      await conn.execute(
+      await em.execute(
         `update entity_indexes set doc = ?::jsonb where id = ? and tenant_id = ?`,
         [JSON.stringify(rebuilt), row.id, tenantId],
       )

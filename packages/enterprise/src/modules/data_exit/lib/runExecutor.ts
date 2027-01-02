@@ -347,6 +347,10 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
                 ...entry,
                 failed: entry.failed.map((failure) => ({ ...failure })),
               })),
+            }
+          : {}),
+        ...(isGdprReturn || input.mode === 'plain'
+          ? {
               runtimeUnresolvedSources: runtimeUnresolvedSources.map((entry) => ({ ...entry })),
               runtimeOmittedColumns: serializeRecordSets(omittedColumnsMap),
               runtimeOmittedNestedPaths: serializeRecordSets(omittedNestedPathsMap),
