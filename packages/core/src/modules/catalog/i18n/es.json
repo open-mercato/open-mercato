@@ -1165,6 +1165,7 @@
   "catalog.variants.form.pricesEmpty": "Aún no hay tipos de precio configurados.",
   "catalog.variants.form.pricesHint": "Complete los precios de lista por tipo de precio.",
   "catalog.variants.form.pricesLabel": "Precios",
+  "catalog.variants.form.pricesReadOnlyHint": "Puedes ver los precios, pero no tienes permiso para cambiarlos.",
   "catalog.variants.form.pricesTaxNone": "Sin modificación de impuestos",
   "catalog.variants.form.save": "Guardar cambios",
   "catalog.variants.form.skuLabel": "SKU",

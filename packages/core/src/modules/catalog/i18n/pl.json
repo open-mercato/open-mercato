@@ -1165,6 +1165,7 @@
   "catalog.variants.form.pricesEmpty": "Brak skonfigurowanych rodzajów cen.",
   "catalog.variants.form.pricesHint": "Uzupełnij ceny katalogowe wg rodzaju ceny.",
   "catalog.variants.form.pricesLabel": "Ceny",
+  "catalog.variants.form.pricesReadOnlyHint": "Możesz przeglądać ceny, ale nie masz uprawnień do ich zmiany.",
   "catalog.variants.form.pricesTaxNone": "Brak nadpisania podatku",
   "catalog.variants.form.save": "Zapisz zmiany",
   "catalog.variants.form.skuLabel": "SKU",

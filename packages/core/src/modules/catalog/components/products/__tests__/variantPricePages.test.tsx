@@ -16,19 +16,34 @@ type FormProps = {
   isLoading: boolean
   onSubmit: (values: VariantFormValues) => Promise<void>
   groups: CrudFormGroup[]
+  extraActions?: React.ReactNode
 }
 
 let mockForm: FormProps | null = null
 let mockStoredPrice = '246.0000'
 let mockLocale = 'en'
+let mockScopeVersion = 0
+let mockGrantedFeatures: string[] = ['catalog.pricing.view', 'catalog.pricing.manage']
+let latestMessageDialogMetadata: Record<string, unknown> | null = null
 const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 
 jest.mock('@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups', () => ({
   useCatalogCommercialLookups: () => ({ loading: false, error: null }),
 }))
 
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeVersion: () => mockScopeVersion,
+}))
+
+jest.mock('@open-mercato/ui/backend/messages', () => ({
+  SendObjectMessageDialog: (props: { object?: { previewData?: { metadata?: Record<string, unknown> } } }) => {
+    latestMessageDialogMetadata = props.object?.previewData?.metadata ?? null
+    return null
+  },
+}))
+
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
-  CrudForm: (props: FormProps) => { mockForm = props; return null },
+  CrudForm: (props: FormProps) => { mockForm = props; return props.extraActions ?? null },
 }))
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
@@ -50,26 +65,45 @@ jest.mock('@open-mercato/core/modules/catalog/components/PriceEditorOmnibusRow',
 
 const priceVersion = '2026-11-18T10:00:00.000Z'
 
+const MOCK_PRICE_KINDS = [
+  { id: 'retail', code: 'regular', title: 'Retail', currency_code: 'USD', display_mode: 'including-tax' },
+  { id: 'wholesale', code: 'wholesale', title: 'Wholesale', currency_code: 'USD', display_mode: 'excluding-tax' },
+]
+
+function mockDefaultReadApiResultOrThrow() {
+  jest.mocked(readApiResultOrThrow).mockImplementation(async (url) => {
+    const path = String(url)
+    if (path === '/api/auth/feature-check') {
+      return { ok: mockGrantedFeatures.length > 0, granted: mockGrantedFeatures } as never
+    }
+    return { items: MOCK_PRICE_KINDS } as never
+  })
+}
+
+function mockDefaultApiCall() {
+  jest.mocked(apiCall).mockImplementation(async (url) => {
+    const path = String(url)
+    const items = path.includes('/catalog/variants?')
+      ? [{ id: 'variant-1', product_id: 'product-1', name: 'Variant', tax_rate_id: 'archived-tax', tax_rate: 12, option_values: {}, updated_at: '2026-11-19T10:00:00.000Z' }]
+      : path.includes('/catalog/prices?')
+        ? [{ id: 'price-1', price_kind_id: 'retail', unit_price_gross: mockStoredPrice, updated_at: priceVersion }]
+        : path.includes('/catalog/products?') ? [{ id: 'product-1', title: 'Product' }] : []
+    return { ok: true, result: { items } } as never
+  })
+}
+
 describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode) => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockForm = null
     mockStoredPrice = '246.0000'
     mockLocale = 'en'
+    mockScopeVersion = 0
+    mockGrantedFeatures = ['catalog.pricing.view', 'catalog.pricing.manage']
+    latestMessageDialogMetadata = null
     jest.mocked(createCrud).mockResolvedValue({ result: { id: 'variant-1' } } as never)
-    jest.mocked(readApiResultOrThrow).mockResolvedValue({ items: [
-      { id: 'retail', code: 'regular', title: 'Retail', currency_code: 'USD', display_mode: 'including-tax' },
-      { id: 'wholesale', code: 'wholesale', title: 'Wholesale', currency_code: 'USD', display_mode: 'excluding-tax' },
-    ] })
-    jest.mocked(apiCall).mockImplementation(async (url) => {
-      const path = String(url)
-      const items = path.includes('/catalog/variants?')
-        ? [{ id: 'variant-1', product_id: 'product-1', name: 'Variant', tax_rate_id: 'archived-tax', tax_rate: 12, option_values: {}, updated_at: '2026-11-19T10:00:00.000Z' }]
-        : path.includes('/catalog/prices?')
-          ? [{ id: 'price-1', price_kind_id: 'retail', unit_price_gross: mockStoredPrice, updated_at: priceVersion }]
-          : path.includes('/catalog/products?') ? [{ id: 'product-1', title: 'Product' }] : []
-      return { ok: true, result: { items } } as never
-    })
+    mockDefaultReadApiResultOrThrow()
+    mockDefaultApiCall()
   })
 
   async function loadForm(): Promise<FormProps> {
@@ -251,4 +285,146 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
       expect(savedVariant).not.toHaveProperty('sku')
     })
   }
+})
+
+describe('Variant pricing RBAC gating (#15147)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockForm = null
+    mockStoredPrice = '246.0000'
+    mockLocale = 'en'
+    mockScopeVersion = 0
+    mockGrantedFeatures = []
+    latestMessageDialogMetadata = null
+    jest.mocked(createCrud).mockResolvedValue({ result: { id: 'variant-1' } } as never)
+    mockDefaultReadApiResultOrThrow()
+    mockDefaultApiCall()
+  })
+
+  it('hides Prices, skips price/price-kind fetches, omits message preview prices, and saves variant without price calls when user lacks pricing permissions', async () => {
+    mockGrantedFeatures = []
+    render(<EditVariantPage params={{ productId: 'product-1', variantId: 'variant-1' }} />)
+    await waitFor(() => expect(mockForm?.isLoading).toBe(false))
+
+    expect(mockForm?.groups.some((group) => group.id === 'prices')).toBe(false)
+    expect(jest.mocked(apiCall).mock.calls.filter(([url]) => String(url).includes('/api/catalog/prices'))).toEqual([])
+    expect(
+      jest.mocked(readApiResultOrThrow).mock.calls.filter(([url]) => String(url).includes('/api/catalog/price-kinds')),
+    ).toEqual([])
+    expect(latestMessageDialogMetadata).toBeTruthy()
+    expect(latestMessageDialogMetadata).not.toHaveProperty(['catalog.variants.form.pricesLabel'])
+
+    await act(async () => mockForm!.onSubmit({
+      ...mockForm!.initialValues,
+      name: 'Renamed variant',
+      prices: { retail: { priceKindId: 'retail', amount: 'invalid', displayMode: 'including-tax' } },
+    }))
+    expect(updateCrud).toHaveBeenCalledWith('catalog/variants', expect.objectContaining({ id: 'variant-1', name: 'Renamed variant' }))
+    expect(jest.mocked(createCrud).mock.calls.filter(([entity]) => entity === 'catalog/prices')).toEqual([])
+    expect(jest.mocked(updateCrud).mock.calls.filter(([entity]) => entity === 'catalog/prices')).toEqual([])
+    expect(jest.mocked(deleteCrud).mock.calls.filter(([entity]) => entity === 'catalog/prices')).toEqual([])
+  })
+
+  it('shows read-only loaded Prices and skips price writes on save when user has catalog.pricing.view without catalog.pricing.manage', async () => {
+    mockGrantedFeatures = ['catalog.pricing.view']
+    render(<EditVariantPage params={{ productId: 'product-1', variantId: 'variant-1' }} />)
+    await waitFor(() => expect(mockForm?.isLoading).toBe(false))
+
+    const pricesGroup = mockForm?.groups.find((group) => group.id === 'prices')
+    expect(pricesGroup).toBeDefined()
+    expect(pricesGroup?.description).toBe('You can view prices, but you do not have permission to change them.')
+    expect(jest.mocked(apiCall).mock.calls.filter(([url]) => String(url).includes('/api/catalog/prices')).length).toBeGreaterThan(0)
+    expect(latestMessageDialogMetadata).toHaveProperty(['catalog.variants.form.pricesLabel'])
+
+    render(<>{pricesGroup!.component!({ values: mockForm!.initialValues, setValue: jest.fn(), errors: {} })}</>)
+    const retailInput = screen.getByLabelText('Retail')
+    expect(retailInput).toHaveValue('246.00')
+    expect(retailInput).toBeDisabled()
+    expect(retailInput).toHaveAttribute('readonly')
+
+    await act(async () => mockForm!.onSubmit({ ...mockForm!.initialValues, name: 'Renamed by viewer' }))
+    expect(updateCrud).toHaveBeenCalledWith('catalog/variants', expect.objectContaining({ id: 'variant-1', name: 'Renamed by viewer' }))
+    expect(jest.mocked(createCrud).mock.calls.filter(([entity]) => entity === 'catalog/prices')).toEqual([])
+    expect(jest.mocked(updateCrud).mock.calls.filter(([entity]) => entity === 'catalog/prices')).toEqual([])
+    expect(jest.mocked(deleteCrud).mock.calls.filter(([entity]) => entity === 'catalog/prices')).toEqual([])
+  })
+
+  it('supports legacy catalog.pricing.manage without explicit catalog.pricing.view on edit variant', async () => {
+    mockGrantedFeatures = ['catalog.pricing.manage']
+    render(<EditVariantPage params={{ productId: 'product-1', variantId: 'variant-1' }} />)
+    await waitFor(() => expect(mockForm?.isLoading).toBe(false))
+
+    const pricesGroup = mockForm?.groups.find((group) => group.id === 'prices')
+    expect(pricesGroup).toBeDefined()
+    render(<>{pricesGroup!.component!({ values: mockForm!.initialValues, setValue: jest.fn(), errors: {} })}</>)
+    const retailInput = screen.getByLabelText('Retail')
+    expect(retailInput).not.toBeDisabled()
+
+    await act(async () => mockForm!.onSubmit({ ...mockForm!.initialValues, name: 'Variant' }))
+    expect(updateCrud).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ id: 'price-1', unitPriceGross: '246' }))
+  })
+
+  it('fails closed when feature-check rejects or returns ok=true without pricing features in granted', async () => {
+    jest.mocked(readApiResultOrThrow).mockImplementation(async (url) => {
+      if (String(url) === '/api/auth/feature-check') {
+        throw new Error('network error')
+      }
+      return { items: MOCK_PRICE_KINDS } as never
+    })
+    const { unmount } = render(<EditVariantPage params={{ productId: 'product-1', variantId: 'variant-1' }} />)
+    await waitFor(() => expect(mockForm?.isLoading).toBe(false))
+    expect(mockForm?.groups.some((group) => group.id === 'prices')).toBe(false)
+    expect(jest.mocked(apiCall).mock.calls.filter(([url]) => String(url).includes('/api/catalog/prices'))).toEqual([])
+    unmount()
+
+    jest.clearAllMocks()
+    mockForm = null
+    mockDefaultApiCall()
+    jest.mocked(readApiResultOrThrow).mockImplementation(async (url) => {
+      if (String(url) === '/api/auth/feature-check') {
+        return { ok: true, granted: ['catalog.variants.manage'] } as never
+      }
+      return { items: MOCK_PRICE_KINDS } as never
+    })
+    render(<EditVariantPage params={{ productId: 'product-1', variantId: 'variant-1' }} />)
+    await waitFor(() => expect(mockForm?.isLoading).toBe(false))
+    expect(mockForm?.groups.some((group) => group.id === 'prices')).toBe(false)
+    expect(jest.mocked(apiCall).mock.calls.filter(([url]) => String(url).includes('/api/catalog/prices'))).toEqual([])
+  })
+
+  it('re-checks pricing permissions when organization scope changes', async () => {
+    mockGrantedFeatures = []
+    const { rerender } = render(<EditVariantPage params={{ productId: 'product-1', variantId: 'variant-1' }} />)
+    await waitFor(() => expect(mockForm?.isLoading).toBe(false))
+    expect(mockForm?.groups.some((group) => group.id === 'prices')).toBe(false)
+
+    mockGrantedFeatures = ['catalog.pricing.view']
+    mockScopeVersion = 1
+    rerender(<EditVariantPage params={{ productId: 'product-1', variantId: 'variant-1' }} />)
+    await waitFor(() => expect(mockForm?.groups.some((group) => group.id === 'prices')).toBe(true))
+    await waitFor(() => expect(mockForm?.isLoading).toBe(false))
+    expect(jest.mocked(apiCall).mock.calls.filter(([url]) => String(url).includes('/api/catalog/prices')).length).toBeGreaterThan(0)
+  })
+
+  it.each([
+    ['no pricing permissions', []],
+    ['view-only pricing permissions', ['catalog.pricing.view']],
+  ])('hides Prices and skips price creation on CreateVariantPage when user has %s', async (_label, granted) => {
+    mockGrantedFeatures = granted
+    render(<CreateVariantPage params={{ productId: 'product-1' }} />)
+    await waitFor(() => expect(mockForm?.isLoading).toBe(false))
+
+    expect(mockForm?.groups.some((group) => group.id === 'prices')).toBe(false)
+    expect(
+      jest.mocked(readApiResultOrThrow).mock.calls.filter(([url]) => String(url).includes('/api/catalog/price-kinds')),
+    ).toEqual([])
+
+    await act(async () => mockForm!.onSubmit({
+      ...mockForm!.initialValues,
+      name: 'New variant without price permission',
+      prices: { retail: { priceKindId: 'retail', amount: '99.00', displayMode: 'including-tax' } },
+    }))
+    expect(createCrud).toHaveBeenCalledWith('catalog/variants', expect.objectContaining({ name: 'New variant without price permission' }))
+    expect(jest.mocked(createCrud).mock.calls.filter(([entity]) => entity === 'catalog/prices')).toEqual([])
+  })
 })

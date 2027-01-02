@@ -101,6 +101,9 @@ describe('EditVariantPage — parallel form loaders (#3180)', () => {
       return Promise.resolve({ ok: true, result: { items: [] } })
     })
     readApiResultOrThrowMock.mockImplementation((url: string) => {
+      if (url === '/api/auth/feature-check') {
+        return Promise.resolve({ ok: true, granted: ['catalog.pricing.view', 'catalog.pricing.manage'] })
+      }
       if (url.includes('/api/catalog/price-kinds')) {
         return Promise.resolve({
           items: [{ id: 'pk-1', code: 'regular', title: 'Regular', display_mode: 'including-tax' }],
@@ -123,6 +126,9 @@ describe('EditVariantPage — parallel form loaders (#3180)', () => {
   it('hydrates CrudForm with isLoading false when price kinds return an empty list', async () => {
     const priceKindsDeferred = createDeferred<{ items: unknown[] }>()
     readApiResultOrThrowMock.mockImplementation((url: string) => {
+      if (url === '/api/auth/feature-check') {
+        return Promise.resolve({ ok: true, granted: ['catalog.pricing.view', 'catalog.pricing.manage'] })
+      }
       if (url.includes('/api/catalog/price-kinds')) {
         return priceKindsDeferred.promise
       }
@@ -165,6 +171,9 @@ describe('EditVariantPage — parallel form loaders (#3180)', () => {
 
   it('hydrates CrudForm with isLoading false when the price-kinds request rejects', async () => {
     readApiResultOrThrowMock.mockImplementation((url: string) => {
+      if (url === '/api/auth/feature-check') {
+        return Promise.resolve({ ok: true, granted: ['catalog.pricing.view', 'catalog.pricing.manage'] })
+      }
       if (url.includes('/api/catalog/price-kinds')) {
         return Promise.reject(new Error('price kinds unavailable'))
       }

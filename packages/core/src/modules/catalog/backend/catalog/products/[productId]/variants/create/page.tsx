@@ -12,6 +12,7 @@ import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/ap
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { E } from '#generated/entities.ids.generated'
 import {
   type VariantFormValues,
@@ -69,6 +70,9 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
   const t = useT()
   const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const [pricingPermissionsLoaded, setPricingPermissionsLoaded] = React.useState(false)
+  const [canManagePrices, setCanManagePrices] = React.useState(false)
   const [optionDefinitions, setOptionDefinitions] = React.useState<OptionDefinition[]>([])
   const [priceKinds, setPriceKinds] = React.useState<PriceKindSummary[]>([])
   const [taxRates, setTaxRates] = React.useState<TaxRateSummary[]>([])
@@ -81,6 +85,49 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
   const [isNotFound, setIsNotFound] = React.useState(false)
 
   React.useEffect(() => {
+    let cancelled = false
+    setPricingPermissionsLoaded(false)
+    setCanManagePrices(false)
+    async function checkPricingPermissions() {
+      try {
+        const payload = await readApiResultOrThrow<{ ok?: boolean; granted?: unknown }>(
+          '/api/auth/feature-check',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              features: ['catalog.pricing.manage'],
+            }),
+          },
+          { allowNullResult: true },
+        )
+        if (cancelled) return
+        const sourceGranted = Array.isArray(payload?.granted) ? payload.granted : []
+        const granted = sourceGranted.filter(
+          (entry): entry is string => typeof entry === 'string' && entry.length > 0,
+        )
+        setCanManagePrices(granted.includes('catalog.pricing.manage'))
+      } catch (err) {
+        logger.error('catalog.variants.create_pricing_feature_check_failed', { err })
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.variants_create_pricing_feature_check_failed' })
+        if (!cancelled) setCanManagePrices(false)
+      } finally {
+        if (!cancelled) setPricingPermissionsLoaded(true)
+      }
+    }
+    void checkPricingPermissions()
+    return () => {
+      cancelled = true
+    }
+  }, [scopeVersion])
+
+  React.useEffect(() => {
+    if (!pricingPermissionsLoaded) return
+    if (!canManagePrices) {
+      setPriceKinds([])
+      return
+    }
+    let cancelled = false
     const loadPriceKinds = async () => {
       try {
         const payload = await readApiResultOrThrow<{ items?: PriceKindApiPayload[] }>(
@@ -89,14 +136,20 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
           { errorMessage: t('catalog.priceKinds.errors.load', 'Failed to load price kinds.') },
         )
         const items = Array.isArray(payload.items) ? payload.items : []
-        setPriceKinds(items.map((item) => normalizePriceKindSummary(item)).filter((item): item is PriceKindSummary => !!item))
+        if (!cancelled) {
+          setPriceKinds(items.map((item) => normalizePriceKindSummary(item)).filter((item): item is PriceKindSummary => !!item))
+        }
       } catch (err) {
         logger.error('catalog.price-kinds.fetch failed', { err })
-        setPriceKinds([])
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.price_kinds_fetch_failed' })
+        if (!cancelled) setPriceKinds([])
       }
     }
     loadPriceKinds().catch(() => {})
-  }, [t])
+    return () => {
+      cancelled = true
+    }
+  }, [canManagePrices, pricingPermissionsLoaded, scopeVersion, t])
 
   React.useEffect(() => {
     if (!taxRatesPath) return
@@ -233,7 +286,10 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
           <VariantMetadataSection values={values as VariantFormValues} setValue={setValue} showIntro={false} embedded />
         ),
       },
-      {
+    ]
+
+    if (canManagePrices) {
+      list.push({
         id: 'prices',
         column: 1,
         title: t('catalog.variants.form.pricesLabel', 'Prices'),
@@ -249,16 +305,17 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
             embedded
           />
         ),
-      },
-      {
-        id: 'media',
-        column: 1,
-        title: t('catalog.variants.form.media', 'Media'),
-        component: ({ values, setValue }) => (
-          <VariantMediaSection values={values as VariantFormValues} setValue={setValue} showLabel={false} />
-        ),
-      },
-    ]
+      })
+    }
+
+    list.push({
+      id: 'media',
+      column: 1,
+      title: t('catalog.variants.form.media', 'Media'),
+      component: ({ values, setValue }) => (
+        <VariantMediaSection values={values as VariantFormValues} setValue={setValue} showLabel={false} />
+      ),
+    })
 
     if (optionDefinitions.length) {
       list.push({
@@ -293,7 +350,7 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
     })
 
     return list
-  }, [optionDefinitions, priceKinds, t, taxRates])
+  }, [canManagePrices, optionDefinitions, priceKinds, t, taxRates])
 
   if (!productId) {
     return (
@@ -340,7 +397,7 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
           entityId={E.catalog.catalog_product_variant}
           customFieldsetBindings={{ [E.catalog.catalog_product_variant]: { valueKey: 'customFieldsetCode' } }}
           initialValues={initialValues ?? undefined}
-          isLoading={loading || lookupLoading}
+          isLoading={loading || lookupLoading || !pricingPermissionsLoaded}
           loadingMessage={lookupLoading ? t('catalog.commercialLookups.loading') : t('catalog.variants.form.loading', 'Loading form...')}
           submitLabel={t('catalog.variants.form.createAction', 'Create variant')}
           cancelHref={`/backend/catalog/products/${productId}`}
@@ -355,10 +412,12 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
               const message = resolveVariantSkuErrorMessage(skuError, t)
               throw createCrudFormError(message, { sku: message })
             }
-            const invalidPriceKinds = findInvalidVariantPriceKinds(priceKinds, values.prices)
-            if (invalidPriceKinds.length) {
-              const message = t('catalog.variants.form.errors.invalidPrice', 'Provide a valid non-negative price.')
-              throw createCrudFormError(message, { prices: message })
+            if (canManagePrices) {
+              const invalidPriceKinds = findInvalidVariantPriceKinds(priceKinds, values.prices)
+              if (invalidPriceKinds.length) {
+                const message = t('catalog.variants.form.errors.invalidPrice', 'Provide a valid non-negative price.')
+                throw createCrudFormError(message, { prices: message })
+              }
             }
             const resolveTaxRateValue = (taxRateId?: string | null) => {
               if (!taxRateId) return null
@@ -422,16 +481,18 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
                 errors: mediaTransfer.errors,
               })
             }
-            await syncVariantPrices({
-              priceKinds,
-              priceDrafts: values.prices ?? {},
-              productId,
-              variantId,
-              taxRates,
-              taxRateId: values.taxRateId,
-              productTaxRateId,
-              productTaxRate,
-            })
+            if (canManagePrices) {
+              await syncVariantPrices({
+                priceKinds,
+                priceDrafts: values.prices ?? {},
+                productId,
+                variantId,
+                taxRates,
+                taxRateId: values.taxRateId,
+                productTaxRateId,
+                productTaxRate,
+              })
+            }
             if (mediaTransfer.failedCount > 0) {
               flash(
                 t(

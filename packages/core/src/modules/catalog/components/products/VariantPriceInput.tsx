@@ -14,6 +14,8 @@ type VariantPriceInputProps = {
   amount: string;
   currencyCode?: string | null;
   locale?: string;
+  disabled?: boolean;
+  readOnly?: boolean;
   onAmountChange: (amount: string) => void;
   "aria-invalid"?: React.AriaAttributes["aria-invalid"];
   "aria-describedby"?: string;
@@ -25,6 +27,8 @@ export function VariantPriceInput({
   amount,
   currencyCode,
   locale,
+  disabled = false,
+  readOnly = false,
   onAmountChange,
   "aria-invalid": ariaInvalid,
   "aria-describedby": ariaDescribedBy,
@@ -57,10 +61,13 @@ export function VariantPriceInput({
       className={className}
       type="text"
       inputMode="decimal"
+      disabled={disabled}
+      readOnly={readOnly}
       aria-invalid={ariaInvalid}
       aria-describedby={ariaDescribedBy}
       defaultValue={displayAmount}
       onChange={(event) => {
+        if (disabled || readOnly) return;
         const input = event.currentTarget;
         const nextAmount = input.value;
         if (nextAmount.trim().startsWith("-")) {

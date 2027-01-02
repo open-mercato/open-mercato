@@ -1165,6 +1165,7 @@
   "catalog.variants.form.pricesEmpty": "Noch keine Preisarten konfiguriert.",
   "catalog.variants.form.pricesHint": "Listenpreise pro Preisart eintragen.",
   "catalog.variants.form.pricesLabel": "Preise",
+  "catalog.variants.form.pricesReadOnlyHint": "Sie können Preise ansehen, haben aber keine Berechtigung, sie zu ändern.",
   "catalog.variants.form.pricesTaxNone": "Keine Steuerüberschreibung",
   "catalog.variants.form.save": "Änderungen speichern",
   "catalog.variants.form.skuLabel": "SKU",
