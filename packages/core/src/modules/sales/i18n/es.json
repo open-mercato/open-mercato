@@ -1656,6 +1656,7 @@
   "sales.shipments.not_found": "Envío no encontrado",
   "sales.shipments.payment_completed": "No se puede modificar el envío: el pago del pedido está completado.",
   "sales.shipments.quantity_exceeded": "No se puede enviar más de la cantidad restante.",
+  "sales.shipments.returned_quantity_not_covered": "La línea {{line}} tiene unidades devueltas que este cambio dejaría sin enviar. Revierta primero la devolución.",
   "sales.shipments.service_line_not_shippable": "La línea {{line}} es un servicio y no se puede enviar.",
   "sales.shipments.undo_line_missing": "No se puede restaurar este envío porque una de sus líneas de pedido ya no existe.",
   "sales.shipments.undo_order_cancelled": "No se puede restaurar este envío porque el pedido está cancelado.",

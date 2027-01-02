@@ -236,6 +236,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
         ;(findWithDecryption as jest.Mock)
           .mockResolvedValueOnce([mockLine]) // validateShipmentItems: order lines
           .mockResolvedValueOnce([]) // loadShippedTotals: shipments (excluding this one)
+          .mockResolvedValueOnce([]) // returns-coverage guard: shipments
           .mockResolvedValueOnce([existingItem]) // existing items for this shipment
           .mockResolvedValueOnce([]) // recomputeFulfilledQuantities: shipments
           .mockResolvedValueOnce([]) // recomputeFulfilledQuantities: shipment items
@@ -292,6 +293,7 @@ describe('shipment items expose custom fields (issue #8068)', () => {
       ...buildMockTx(),
       transactional: jest.fn().mockImplementation(async (callback: (trx: MockTx) => Promise<unknown>) => {
         ;(findWithDecryption as jest.Mock)
+          .mockResolvedValueOnce([]) // returns-coverage guard: shipments
           .mockResolvedValueOnce([existingItem]) // items on the shipment being deleted
           .mockResolvedValueOnce([]) // recomputeFulfilledQuantities: shipments
           .mockResolvedValueOnce([mockLine]) // recomputeFulfilledQuantities: order lines

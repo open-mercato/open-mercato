@@ -577,6 +577,82 @@ async function loadShippedTotals(
   }, new Map())
 }
 
+type ShipmentQuantityItem = { orderLineId: string | null | undefined; quantity: unknown }
+
+function sumItemsByLine(items: ReadonlyArray<ShipmentQuantityItem>): Map<string, number> {
+  return items.reduce<Map<string, number>>((acc, item) => {
+    if (!item.orderLineId) return acc
+    acc.set(item.orderLineId, (acc.get(item.orderLineId) ?? 0) + toNumber(item.quantity))
+    return acc
+  }, new Map())
+}
+
+function resolveItemLineId(item: SalesShipmentItem): string | null {
+  return typeof item.orderLine === 'string'
+    ? item.orderLine
+    : item.orderLine?.id ?? (item as any).orderLineId ?? null
+}
+
+async function assertShipmentChangeKeepsReturnsCovered(
+  em: EntityManager,
+  params: {
+    orderId: string
+    shipmentId: string
+    scope: { tenantId: string; organizationId: string }
+    nextStatus: string | null
+    nextItems?: ReadonlyArray<ShipmentQuantityItem>
+  },
+): Promise<void> {
+  const { orderId, shipmentId, scope } = params
+  const shipments = await findWithDecryption(em, SalesShipment, { order: orderId, deletedAt: null, ...scope }, {}, scope)
+  const dispatchedIds = shipments
+    .filter((entry) => isDispatchedShipmentStatus(entry.status))
+    .map((entry) => entry.id)
+  if (!dispatchedIds.includes(shipmentId)) return
+  const items = await findWithDecryption(em, SalesShipmentItem, { shipment: { $in: dispatchedIds }, ...scope }, {}, scope)
+  const otherShipped = new Map<string, number>()
+  const currentItems: ShipmentQuantityItem[] = []
+  for (const item of items) {
+    const itemShipmentId = typeof item.shipment === 'string' ? item.shipment : item.shipment?.id ?? null
+    const orderLineId = resolveItemLineId(item)
+    if (!orderLineId) continue
+    if (itemShipmentId === shipmentId) {
+      currentItems.push({ orderLineId, quantity: item.quantity })
+      continue
+    }
+    otherShipped.set(orderLineId, (otherShipped.get(orderLineId) ?? 0) + toNumber(item.quantity))
+  }
+  const currentByLine = sumItemsByLine(currentItems)
+  const nextByLine = isDispatchedShipmentStatus(params.nextStatus)
+    ? sumItemsByLine(params.nextItems ?? currentItems)
+    : new Map<string, number>()
+  const loweredLineIds = [...currentByLine.entries()]
+    .filter(([lineId, current]) => (nextByLine.get(lineId) ?? 0) < current - 1e-6)
+    .map(([lineId]) => lineId)
+  if (!loweredLineIds.length) return
+  const lines = await findWithDecryption(
+    em,
+    SalesOrderLine,
+    { id: { $in: loweredLineIds }, order: orderId, deletedAt: null, ...scope },
+    {},
+    scope,
+  )
+  const uncoveredLine = lines.find((line) => {
+    const returned = toNumber(line.returnedQuantity)
+    const remainingShipped = (otherShipped.get(line.id) ?? 0) + (nextByLine.get(line.id) ?? 0)
+    return returned > remainingShipped + 1e-6
+  })
+  if (!uncoveredLine) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(400, {
+    error: translate(
+      'sales.shipments.returned_quantity_not_covered',
+      'Line {{line}} has returned units that this change would leave unshipped. Reverse the return first.',
+      { line: String(uncoveredLine.lineNumber ?? '') },
+    ),
+  })
+}
+
 async function assertShipmentItemsStillShippable(
   em: EntityManager,
   snapshot: ShipmentSnapshot,
@@ -679,6 +755,13 @@ async function restoreShipmentWithGuards(
     }
   }
   await assertShipmentItemsStillShippable(tx, snapshot, { orderLocked: true })
+  await assertShipmentChangeKeepsReturnsCovered(tx, {
+    orderId: snapshot.orderId,
+    shipmentId: snapshot.id,
+    scope,
+    nextStatus: snapshot.status ?? null,
+    nextItems: Array.isArray(snapshot.items) ? snapshot.items : [],
+  })
   await restoreShipmentSnapshot(tx, snapshot)
   await tx.flush()
   if (order) {
@@ -1013,6 +1096,13 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       if (!locked || !order || order.deletedAt) {
         throw notFound('sales.shipments.not_found')
       }
+      await assertShipmentChangeKeepsReturnsCovered(tx, {
+        orderId: order.id,
+        shipmentId: existing.id,
+        scope,
+        nextStatus: null,
+        nextItems: [],
+      })
       await deleteShipmentWithItems(tx, existing)
       await recomputeFulfilledQuantities(tx, order, { orderLocked: true })
       await tx.flush()
@@ -1235,6 +1325,13 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
           })
         }
       }
+      await assertShipmentChangeKeepsReturnsCovered(tx, {
+        orderId: order.id,
+        shipmentId: shipmentEntity.id,
+        scope,
+        nextStatus: nextShipmentStatus,
+        nextItems: normalizedItems ?? undefined,
+      })
       if (input.shipmentNumber !== undefined) shipmentEntity.shipmentNumber = input.shipmentNumber ?? null
       if (input.shippingMethodId !== undefined) shipmentEntity.shippingMethodId = input.shippingMethodId ?? null
       if (input.statusEntryId !== undefined) {
@@ -1559,6 +1656,13 @@ const deleteShipmentCommand: CommandHandler<
         throw notFound(translate('sales.shipments.not_found', 'Shipment not found'))
       }
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      await assertShipmentChangeKeepsReturnsCovered(tx, {
+        orderId: order.id,
+        shipmentId: shipmentEntity.id,
+        scope,
+        nextStatus: null,
+        nextItems: [],
+      })
       const items = await findWithDecryption(tx, SalesShipmentItem, { shipment: shipmentEntity }, {}, scope)
       await purgeRecordCustomFieldValues(
         tx,

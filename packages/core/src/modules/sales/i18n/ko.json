@@ -1656,6 +1656,7 @@
   "sales.shipments.not_found": "배송을 찾을 수 없습니다",
   "sales.shipments.payment_completed": "배송을 수정할 수 없습니다: 주문 결제가 완료되었습니다.",
   "sales.shipments.quantity_exceeded": "남은 수량보다 많이 발송할 수 없습니다.",
+  "sales.shipments.returned_quantity_not_covered": "{{line}}번 라인에 반품된 수량이 있어 이 변경으로 발송되지 않은 상태가 됩니다. 먼저 반품을 취소하세요.",
   "sales.shipments.service_line_not_shippable": "{{line}}번 품목은 서비스이므로 배송할 수 없습니다.",
   "sales.shipments.undo_line_missing": "주문 항목 중 하나가 더 이상 존재하지 않으므로 이 배송을 복원할 수 없습니다.",
   "sales.shipments.undo_order_cancelled": "주문이 취소되어 이 배송을 복원할 수 없습니다.",

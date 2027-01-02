@@ -1656,6 +1656,7 @@
   "sales.shipments.not_found": "Nie znaleziono wysyłki",
   "sales.shipments.payment_completed": "Nie można zmodyfikować wysyłki: płatność za zamówienie jest zakończona.",
   "sales.shipments.quantity_exceeded": "Nie można wysłać więcej niż pozostała ilość.",
+  "sales.shipments.returned_quantity_not_covered": "Pozycja {{line}} ma zwrócone sztuki, które po tej zmianie nie byłyby wysłane. Najpierw cofnij zwrot.",
   "sales.shipments.service_line_not_shippable": "Pozycja {{line}} jest usługą i nie może zostać wysłana.",
   "sales.shipments.undo_line_missing": "Nie można przywrócić tej wysyłki, ponieważ jedna z jej pozycji zamówienia już nie istnieje.",
   "sales.shipments.undo_order_cancelled": "Nie można przywrócić tej wysyłki, ponieważ zamówienie zostało anulowane.",
