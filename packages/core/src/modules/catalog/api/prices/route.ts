@@ -353,6 +353,9 @@ const crud = makeCrudRoute({
   indexer: {
     entityType: E.catalog.catalog_product_price,
   },
+  enrichers: {
+    entityId: E.catalog.catalog_product_price,
+  },
   list: {
     schema: listSchema,
     entityId: E.catalog.catalog_product_price,
