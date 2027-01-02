@@ -17,6 +17,7 @@ import {
   listCatalogVariantLabels,
 } from '../../lib/listLabelLookup'
 import {
+  assertAuthenticatedScanDashboardCaller,
   buildScanDashboardCrudErrorResponse,
   resolveAuthorizedScanDashboardSingleOrgScope,
 } from '../../lib/scanDashboardOrgScope'
@@ -55,11 +56,9 @@ export async function GET(request: Request) {
         details,
       }, { status: 400 })
     }
-    const auth = await getAuthFromRequest(request)
+    const auth = assertAuthenticatedScanDashboardCaller(await getAuthFromRequest(request), translate)
     const container = await createRequestContainer()
-    const scope = auth
-      ? await resolveOrganizationScopeForRequest({ auth, request, container })
-      : null
+    const scope = await resolveOrganizationScopeForRequest({ auth, request, container })
     const resolved = await resolveAuthorizedScanDashboardSingleOrgScope({
       container,
       auth,

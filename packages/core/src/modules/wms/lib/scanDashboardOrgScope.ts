@@ -292,14 +292,10 @@ export function assertScanBodyTenantId(
   }
 }
 
-export async function resolveAuthorizedScanDashboardSingleOrgScope(input: {
-  container?: AwilixContainer
-  auth: AuthContext | null | undefined
-  scope: OrganizationScope | null | undefined
-  request?: Request
-  translate?: ScanDashboardScopeTranslateFn
-}): Promise<AuthorizedScanDashboardSingleOrgScope> {
-  const { container, auth, scope, request, translate } = input
+export function assertAuthenticatedScanDashboardCaller(
+  auth: AuthContext | null | undefined,
+  translate?: ScanDashboardScopeTranslateFn,
+): NonNullable<AuthContext> {
   if (!auth || !normalizeScopeId(auth.sub)) {
     throw new CrudHttpError(401, {
       error: translate
@@ -314,11 +310,23 @@ export async function resolveAuthorizedScanDashboardSingleOrgScope(input: {
         : DEFAULT_UNAUTHORIZED_MESSAGE,
     })
   }
+  return auth
+}
+
+export async function resolveAuthorizedScanDashboardSingleOrgScope(input: {
+  container?: AwilixContainer
+  auth: AuthContext | null | undefined
+  scope: OrganizationScope | null | undefined
+  request?: Request
+  translate?: ScanDashboardScopeTranslateFn
+}): Promise<AuthorizedScanDashboardSingleOrgScope> {
+  const { container, auth, scope, request, translate } = input
+  const authenticated = assertAuthenticatedScanDashboardCaller(auth, translate)
   if (isUnresolvedScopeSentinel(scope)) {
     throw organizationScopeRequiredError(translate)
   }
   const activeScope = scope as OrganizationScope
-  const tenantId = resolveAuthorizedScanDashboardTenantId(activeScope, auth, translate)
+  const tenantId = resolveAuthorizedScanDashboardTenantId(activeScope, authenticated, translate)
   throwIfSelectionRejected(activeScope, request, translate)
   if (isExplicitlyEmptyOrganizationScope(activeScope)) {
     throw forbiddenError(translate)
@@ -345,13 +353,13 @@ export async function resolveAuthorizedScanDashboardSingleOrgScope(input: {
     return {
       tenantId,
       organizationId: selectedId,
-      scopedAuth: { ...auth, tenantId, orgId: selectedId },
+      scopedAuth: { ...authenticated, tenantId, orgId: selectedId },
       organizationScope: activeScope,
       organizationIds,
     }
   }
 
-  const homeOrgId = normalizeScopeId(auth.orgId)
+  const homeOrgId = normalizeScopeId(authenticated.orgId)
   if (
     homeOrgId
     && (Array.isArray(activeScope.allowedIds) || Array.isArray(activeScope.filterIds))
@@ -363,7 +371,7 @@ export async function resolveAuthorizedScanDashboardSingleOrgScope(input: {
   const superAdminDefault = await resolveSuperAdminDefaultScope({
     container,
     scope: activeScope,
-    auth,
+    auth: authenticated,
     tenantId,
     request,
   })
@@ -376,7 +384,7 @@ export async function resolveAuthorizedScanDashboardSingleOrgScope(input: {
     return {
       tenantId,
       organizationId: superAdminDefault.organizationId,
-      scopedAuth: { ...auth, tenantId, orgId: superAdminDefault.organizationId },
+      scopedAuth: { ...authenticated, tenantId, orgId: superAdminDefault.organizationId },
       organizationScope: superAdminDefault.organizationScope,
       organizationIds,
     }

@@ -340,6 +340,13 @@ test.describe('TC-WMS-SCAN-DASHBOARD-AUTHORIZED-ORG-SCOPE: WMS scan, operational
       expect(dashAllOrgs.status).toBe(400)
       expect(dashAllOrgs.body?.code).toBe('organization_scope_required')
 
+      const dashSuperadminDefault = await isolatedApiCall((isolated) =>
+        apiRequest(isolated, 'GET', '/api/wms/dashboard/operational', {
+          token: superadminToken,
+        }),
+      )
+      expect(dashSuperadminDefault.status).toBe(200)
+
       const dashOrgAWh = await isolatedApiCall((isolated) =>
         apiRequestWithSelectedOrg(
           isolated,
@@ -395,6 +402,13 @@ test.describe('TC-WMS-SCAN-DASHBOARD-AUTHORIZED-ORG-SCOPE: WMS scan, operational
       )
       expect(labelsAllOrgs.status).toBe(400)
       expect(labelsAllOrgs.body?.code).toBe('organization_scope_required')
+
+      const labelsSuperadminDefault = await isolatedApiCall((isolated) =>
+        apiRequest(isolated, 'GET', '/api/wms/catalog-variant-labels', {
+          token: superadminToken,
+        }),
+      )
+      expect(labelsSuperadminDefault.status).toBe(200)
 
       const labelsOrgAProbe = await isolatedApiCall<{ items?: Array<{ id?: string }> }>((isolated) =>
         apiRequestWithSelectedOrg(
@@ -752,55 +766,32 @@ test.describe('TC-WMS-SCAN-DASHBOARD-AUTHORIZED-ORG-SCOPE: WMS scan, operational
       expect(putawayOrgB.body?.ok).toBe(true)
       expect(putawayOrgB.body?.movementId).toBeTruthy()
     } finally {
+      const cleanupOrgScopedDelete = async (path: string, orgId: string) => {
+        try {
+          await isolatedApiCall((isolated) =>
+            apiRequestWithSelectedOrg(isolated, 'DELETE', path, {
+              token: superadminToken,
+              selectedOrgId: orgId,
+            }),
+          )
+        } catch {
+          return undefined
+        }
+      }
       for (const task of createdPutawayTaskIds) {
-        await isolatedApiCall((isolated) =>
-          apiRequestWithSelectedOrg(isolated, 'DELETE', `/api/wms/putaway-tasks?id=${encodeURIComponent(task.id)}`, {
-            token: superadminToken,
-            selectedOrgId: task.orgId,
-          }),
-        ).catch(() => {})
+        await cleanupOrgScopedDelete(`/api/wms/putaway-tasks?id=${encodeURIComponent(task.id)}`, task.orgId)
       }
       for (const [orgId, fixture] of [
         [orgA, fixtureA],
         [orgB, fixtureB],
       ] as const) {
         if (!orgId || !fixture) continue
-        await isolatedApiCall((isolated) =>
-          apiRequestWithSelectedOrg(isolated, 'DELETE', `/api/wms/asns?id=${encodeURIComponent(fixture.asnId)}`, {
-            token: superadminToken,
-            selectedOrgId: orgId,
-          }),
-        ).catch(() => {})
-        await isolatedApiCall((isolated) =>
-          apiRequestWithSelectedOrg(isolated, 'DELETE', `/api/wms/lots?id=${encodeURIComponent(fixture.lotId)}`, {
-            token: superadminToken,
-            selectedOrgId: orgId,
-          }),
-        ).catch(() => {})
-        await isolatedApiCall((isolated) =>
-          apiRequestWithSelectedOrg(isolated, 'DELETE', `/api/wms/locations?id=${encodeURIComponent(fixture.binId)}`, {
-            token: superadminToken,
-            selectedOrgId: orgId,
-          }),
-        ).catch(() => {})
-        await isolatedApiCall((isolated) =>
-          apiRequestWithSelectedOrg(isolated, 'DELETE', `/api/wms/locations?id=${encodeURIComponent(fixture.stagingId)}`, {
-            token: superadminToken,
-            selectedOrgId: orgId,
-          }),
-        ).catch(() => {})
-        await isolatedApiCall((isolated) =>
-          apiRequestWithSelectedOrg(isolated, 'DELETE', `/api/wms/warehouses?id=${encodeURIComponent(fixture.warehouseId)}`, {
-            token: superadminToken,
-            selectedOrgId: orgId,
-          }),
-        ).catch(() => {})
-        await isolatedApiCall((isolated) =>
-          apiRequestWithSelectedOrg(isolated, 'DELETE', `/api/catalog/products?id=${encodeURIComponent(fixture.productId)}`, {
-            token: superadminToken,
-            selectedOrgId: orgId,
-          }),
-        ).catch(() => {})
+        await cleanupOrgScopedDelete(`/api/wms/asns?id=${encodeURIComponent(fixture.asnId)}`, orgId)
+        await cleanupOrgScopedDelete(`/api/wms/lots?id=${encodeURIComponent(fixture.lotId)}`, orgId)
+        await cleanupOrgScopedDelete(`/api/wms/locations?id=${encodeURIComponent(fixture.binId)}`, orgId)
+        await cleanupOrgScopedDelete(`/api/wms/locations?id=${encodeURIComponent(fixture.stagingId)}`, orgId)
+        await cleanupOrgScopedDelete(`/api/wms/warehouses?id=${encodeURIComponent(fixture.warehouseId)}`, orgId)
+        await cleanupOrgScopedDelete(`/api/catalog/products?id=${encodeURIComponent(fixture.productId)}`, orgId)
       }
       await deleteUserIfExists(request, superadminToken, scopedUserId)
       await deleteUserIfExists(request, superadminToken, emptyUserId)

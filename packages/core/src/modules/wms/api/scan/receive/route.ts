@@ -13,6 +13,7 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { asnReceiveLineSchema, scanReceiveSchema } from '../../../data/validators'
 import { resolveScanReceiveCommandInput } from '../../../lib/scanResolve'
 import {
+  assertAuthenticatedScanDashboardCaller,
   assertScanBodyTenantId,
   buildScanDashboardCrudErrorResponse,
   buildScopedWmsCommandContext,
@@ -41,15 +42,13 @@ export async function POST(request: Request) {
   let translate = (key: string, fallback?: string) => fallback ?? key
   try {
     translate = (await resolveTranslations()).translate
+    const auth = assertAuthenticatedScanDashboardCaller(await getAuthFromRequest(request), translate)
     const container = await createRequestContainer()
-    const auth = await getAuthFromRequest(request)
-    const organizationScope = auth
-      ? await resolveOrganizationScopeForRequest({
-          container,
-          auth,
-          request,
-        })
-      : null
+    const organizationScope = await resolveOrganizationScopeForRequest({
+      container,
+      auth,
+      request,
+    })
     const resolved = await resolveAuthorizedScanDashboardSingleOrgScope({
       container,
       auth,
@@ -70,6 +69,7 @@ export async function POST(request: Request) {
       tenantId: resolved.tenantId,
       organizationId: resolved.organizationId,
     }
+    // Isolate read-only scan resolution from the command's EntityManager identity map.
     const em = (container.resolve('em') as EntityManager).fork()
     const commandInput = await resolveScanReceiveCommandInput(em, scoped)
     const scopedRequest = new Request(request.url, {

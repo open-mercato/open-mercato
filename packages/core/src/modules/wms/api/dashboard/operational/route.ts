@@ -18,6 +18,7 @@ import {
   OperationalDashboardWarehouseNotFoundError,
 } from '../../../lib/loadOperationalDashboard'
 import {
+  assertAuthenticatedScanDashboardCaller,
   buildScanDashboardCrudErrorResponse,
   resolveAuthorizedScanDashboardSingleOrgScope,
 } from '../../../lib/scanDashboardOrgScope'
@@ -34,15 +35,13 @@ export async function GET(request: Request) {
     translate = (await resolveTranslations()).translate
     const url = new URL(request.url)
     const parsedQuery = operationalDashboardQuerySchema.parse(Object.fromEntries(url.searchParams.entries()))
+    const auth = assertAuthenticatedScanDashboardCaller(await getAuthFromRequest(request), translate)
     const container = await createRequestContainer()
-    const auth = await getAuthFromRequest(request)
-    const organizationScope = auth
-      ? await resolveOrganizationScopeForRequest({
-          container,
-          auth,
-          request,
-        })
-      : null
+    const organizationScope = await resolveOrganizationScopeForRequest({
+      container,
+      auth,
+      request,
+    })
     const resolved = await resolveAuthorizedScanDashboardSingleOrgScope({
       container,
       auth,
@@ -51,6 +50,7 @@ export async function GET(request: Request) {
       translate,
     })
 
+    // Isolate dashboard aggregation queries from the request container's identity map.
     const em = (container.resolve('em') as EntityManager).fork()
     const payload = await loadOperationalDashboard(em, {
       organizationId: resolved.organizationId,

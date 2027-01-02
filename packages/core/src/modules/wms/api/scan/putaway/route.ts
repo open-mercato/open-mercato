@@ -15,6 +15,7 @@ import { putawayTaskCompleteSchema, scanPutawaySchema } from '../../../data/vali
 import { PUTAWAY_EXECUTION_FEATURES } from '../../../lib/putaway'
 import { resolveScanPutawayCommandInput } from '../../../lib/scanResolve'
 import {
+  assertAuthenticatedScanDashboardCaller,
   assertScanBodyTenantId,
   buildScanDashboardCrudErrorResponse,
   buildScopedWmsCommandContext,
@@ -40,15 +41,13 @@ export async function POST(request: Request) {
   let translate = (key: string, fallback?: string) => fallback ?? key
   try {
     translate = (await resolveTranslations()).translate
+    const auth = assertAuthenticatedScanDashboardCaller(await getAuthFromRequest(request), translate)
     const container = await createRequestContainer()
-    const auth = await getAuthFromRequest(request)
-    const organizationScope = auth
-      ? await resolveOrganizationScopeForRequest({
-          container,
-          auth,
-          request,
-        })
-      : null
+    const organizationScope = await resolveOrganizationScopeForRequest({
+      container,
+      auth,
+      request,
+    })
     const resolved = await resolveAuthorizedScanDashboardSingleOrgScope({
       container,
       auth,

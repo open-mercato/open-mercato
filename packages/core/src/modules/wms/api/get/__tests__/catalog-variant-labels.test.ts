@@ -15,8 +15,10 @@ const resolveContainerService = jest.fn()
 
 const container = { resolve: resolveContainerService }
 
+const createRequestContainerMock = jest.fn(async () => container)
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: jest.fn(async () => container),
+  createRequestContainer: (...args: unknown[]) => createRequestContainerMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -60,10 +62,12 @@ describe('GET /api/wms/catalog-variant-labels organization scope', () => {
     })
   })
 
-  it('returns 401 when unauthenticated', async () => {
+  it('returns 401 when unauthenticated without creating a request container or resolving org scope', async () => {
     getAuthFromRequestMock.mockResolvedValue(null)
     const response = await GET(new Request('http://localhost/api/wms/catalog-variant-labels'))
     expect(response.status).toBe(401)
+    expect(createRequestContainerMock).not.toHaveBeenCalled()
+    expect(resolveOrganizationScopeForRequestMock).not.toHaveBeenCalled()
     expect(listCatalogVariantLabelsMock).not.toHaveBeenCalled()
   })
 
