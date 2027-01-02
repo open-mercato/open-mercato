@@ -353,7 +353,7 @@ test.describe('TC-SALES-QUOTES-SEND-SETTINGS-HISTORY-ORG-SCOPE: Sales authorized
         selectedOrgId: orgB,
         data: { quoteId: quoteAId, validForDays: 14 },
       })
-      expect(sendCrossOrgQuoteId.status(), 'Sending orgA quote while scoped to orgB must be 403').toBe(403)
+      expect(sendCrossOrgQuoteId.status(), 'Sending orgA quote while scoped to orgB must be 404').toBe(404)
       expect(await readQuoteStatus(request, superadminToken, orgA, quoteAId)).not.toBe('sent')
 
       const putForgedOrg = await apiRequestWithSelectedOrg(request, 'PUT', '/api/sales/settings/order-editing', {

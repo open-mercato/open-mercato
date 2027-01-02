@@ -328,12 +328,35 @@ describe('/api/sales/quotes/send authorized organization scope', () => {
     expect(sendEmail).not.toHaveBeenCalled()
   })
 
+  it('returns 404 when the organization-scoped initial lookup finds no quote in the selected org', async () => {
+    jest.mocked(findOneWithDecryption).mockResolvedValue(null as never)
+
+    const response = await POST(makePostRequest({}, `om_selected_org=${SELECTED_ORG_ID}`))
+
+    expect(response.status).toBe(404)
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      SalesQuote,
+      { id: QUOTE_ID, tenantId: TENANT_ID, organizationId: SELECTED_ORG_ID, deletedAt: null },
+      {},
+      { tenantId: TENANT_ID, organizationId: SELECTED_ORG_ID },
+    )
+    expect(sendEmail).not.toHaveBeenCalled()
+  })
+
   it('rejects sending a quote that belongs to home org when scoped to selected org', async () => {
     jest.mocked(findOneWithDecryption).mockResolvedValue(makeQuote(HOME_ORG_ID) as never)
 
     const response = await POST(makePostRequest({}, `om_selected_org=${SELECTED_ORG_ID}`))
 
     expect(response.status).toBe(403)
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      SalesQuote,
+      { id: QUOTE_ID, tenantId: TENANT_ID, organizationId: SELECTED_ORG_ID, deletedAt: null },
+      {},
+      { tenantId: TENANT_ID, organizationId: SELECTED_ORG_ID },
+    )
     expect(sendEmail).not.toHaveBeenCalled()
   })
 
@@ -358,7 +381,7 @@ describe('/api/sales/quotes/send authorized organization scope', () => {
     expect(findOneWithDecryption).toHaveBeenCalledWith(
       mockEm,
       SalesQuote,
-      { id: QUOTE_ID, tenantId: TENANT_ID, deletedAt: null },
+      { id: QUOTE_ID, tenantId: TENANT_ID, organizationId: SELECTED_ORG_ID, deletedAt: null },
       {},
       { tenantId: TENANT_ID, organizationId: SELECTED_ORG_ID },
     )

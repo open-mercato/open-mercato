@@ -158,6 +158,7 @@ export async function GET(req: Request) {
     if (!(await recordAccess.canRead(documentEntityId, document.id))) {
       throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
     }
+    // Unrestricted superadmin __all__ reads remain tenant-scoped by resolved.tenantId and the tenant-unique document UUID.
     const actionLogOrganizationId = visibleOrganizationIds
       ? document.organizationId
       : superAdmin

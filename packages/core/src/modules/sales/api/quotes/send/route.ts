@@ -324,7 +324,7 @@ export async function POST(req: Request) {
     const initialQuote = await findOneWithDecryption(
       em,
       SalesQuote,
-      { id: input.quoteId, tenantId: resolved.tenantId, deletedAt: null },
+      { id: input.quoteId, ...tenantScope, deletedAt: null },
       {},
       tenantScope,
     )
@@ -332,7 +332,7 @@ export async function POST(req: Request) {
       throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
     }
     if (initialQuote.tenantId !== resolved.tenantId || initialQuote.organizationId !== resolved.organizationId) {
-      throw new CrudHttpError(403, { error: translate('sales.documents.errors.forbidden', 'Forbidden') })
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
     }
 
     const rawAcceptanceToken = crypto.randomUUID()
