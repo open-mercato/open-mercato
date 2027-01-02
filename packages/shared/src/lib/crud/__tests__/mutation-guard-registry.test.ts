@@ -5,6 +5,13 @@ import {
   resetModuleContractOverridesForTests,
 } from '../../../modules/overrides'
 
+jest.mock('../../i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (key: string, fallback?: string) =>
+      key === 'api.errors.operationBlocked' ? 'Operacja zablokowana' : fallback ?? key,
+  })),
+}))
+
 describe('matchesEntity', () => {
   it('matches wildcard "*" against any entity', () => {
     expect(matchesEntity('*', 'customers.person')).toBe(true)
@@ -193,5 +200,14 @@ describe('runMutationGuards', () => {
     const result = await runMutationGuards([guard], baseInput, { userFeatures: [] })
     expect(result.ok).toBe(false)
     expect(result.errorBody).toEqual({ custom: 'error' })
+  })
+
+  it('translates the default text when a guard blocks without a body or a message', async () => {
+    const guard = makeGuard({ id: 'g1', validate: jest.fn().mockResolvedValue({ ok: false }) })
+
+    const result = await runMutationGuards([guard], baseInput, { userFeatures: [] })
+
+    expect(result.errorStatus).toBe(422)
+    expect(result.errorBody).toEqual({ error: 'Operacja zablokowana', guardId: 'g1' })
   })
 })

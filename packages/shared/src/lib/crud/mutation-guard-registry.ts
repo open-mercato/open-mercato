@@ -1,6 +1,7 @@
 import type { CrudFormSectionCapabilityProviderFact } from '../../modules/form-section-facts'
 import type { AwilixContainer } from 'awilix'
 import type { OrganizationScope } from '../auth/principal-service'
+import { resolveTranslations } from '../i18n/server'
 import { authorizeFeatures } from '../../security/featurePolicy'
 import { resolveCrudMutationGuardService } from './mutation-guard-service'
 import type { CrudMutationGuardValidateInput } from './mutation-guard'
@@ -93,6 +94,12 @@ export function matchesEntity(pattern: string, entity: string): boolean {
 // Guard runner
 // ---------------------------------------------------------------------------
 
+async function resolveBlockedMessage(message: string | undefined): Promise<string> {
+  if (message !== undefined) return message
+  const { translate } = await resolveTranslations()
+  return translate('api.errors.operationBlocked', 'Operation blocked by guard')
+}
+
 export async function runMutationGuards(
   guards: MutationGuard[],
   input: MutationGuardInput,
@@ -116,7 +123,7 @@ export async function runMutationGuards(
   for (const guard of matching) {
     const result = await guard.validate({ ...input, mutationPayload: payload })
     if (!result.ok) {
-      const body = result.body ?? { error: result.message ?? 'Operation blocked by guard', guardId: guard.id }
+      const body = result.body ?? { error: await resolveBlockedMessage(result.message), guardId: guard.id }
       const errorStatus = result.status ?? 422
       const conflictKind = resolveGuardConflictKind(errorStatus, body)
       if (conflictKind) {
