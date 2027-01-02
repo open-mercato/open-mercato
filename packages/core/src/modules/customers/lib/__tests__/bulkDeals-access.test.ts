@@ -32,6 +32,7 @@ function buildContainer(execute: jest.Mock): AwilixContainer {
   return {
     resolve: jest.fn((name: string) => {
       if (name === 'commandBus') return { execute }
+      if (name === 'rbacService') return { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
       if (name === 'progressService') {
         return {
           startJob: jest.fn().mockResolvedValue(undefined),
@@ -81,10 +82,17 @@ describe('bulk deal access subject', () => {
     )
   })
 
-  test('updates only deals the carried subject can read', async () => {
+  test('updates only deals the matching carried principal subject can read', async () => {
     const execute = jest.fn().mockResolvedValue({ result: { dealId: 'deal-1' } })
     mockFilterIds.mockResolvedValue(['deal-1'])
-    const carried = systemAccessSubject('tenant-1', 'carried')
+    const carried: AccessSubject = {
+      kind: 'principal',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      apiKeyId: null,
+      requiredFeatures: ['customers.deals.manage'],
+      effectiveOrganizationId: 'org-1',
+    }
 
     const summary = await bulkUpdateDealOwnerWithProgress({
       container: buildContainer(execute),
@@ -102,6 +110,54 @@ describe('bulk deal access subject', () => {
       affectedCount: 1,
       failedCount: 1,
       failedItems: [{ id: 'deal-2', message: BULK_DEALS_ACCESS_DENIED_MESSAGE }],
+    })
+  })
+
+  test('ignores a forged or mismatched carried subject and derives the principal from scope', async () => {
+    const execute = jest.fn().mockResolvedValue({ result: { dealId: 'deal-1' } })
+    mockFilterIds.mockResolvedValue(['deal-1'])
+
+    await bulkUpdateDealOwnerWithProgress({
+      container: buildContainer(execute),
+      progressJobId: 'job-forged-system',
+      ids: ['deal-1'],
+      ownerUserId: 'owner-1',
+      scope,
+      accessSubject: systemAccessSubject('tenant-1', 'forged-system'),
+    })
+
+    expect(observedSubject).toEqual({
+      kind: 'principal',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      apiKeyId: null,
+      requiredFeatures: ['customers.deals.manage'],
+      effectiveOrganizationId: 'org-1',
+    })
+
+    await bulkUpdateDealOwnerWithProgress({
+      container: buildContainer(execute),
+      progressJobId: 'job-mismatched-user',
+      ids: ['deal-1'],
+      ownerUserId: 'owner-1',
+      scope,
+      accessSubject: {
+        kind: 'principal',
+        userId: 'other-user',
+        tenantId: 'tenant-1',
+        apiKeyId: null,
+        requiredFeatures: ['customers.deals.manage'],
+        effectiveOrganizationId: 'org-1',
+      },
+    })
+
+    expect(observedSubject).toEqual({
+      kind: 'principal',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      apiKeyId: null,
+      requiredFeatures: ['customers.deals.manage'],
+      effectiveOrganizationId: 'org-1',
     })
   })
 })

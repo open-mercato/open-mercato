@@ -91,6 +91,9 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
   }
 
   const tenantId = auth.tenantId
+  const progressUserId = auth.isApiKey || actorSub.startsWith('api_key:')
+    ? (typeof auth.userId === 'string' && auth.userId.trim().length > 0 ? auth.userId.trim() : null)
+    : actorSub
   const sameIdSet = (left: string[], right: string[]) =>
     left.length === right.length && left.every((id) => right.includes(id))
   const validate = (currentPayload: typeof payload) =>
@@ -181,7 +184,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
       {
         tenantId: auth.tenantId,
         organizationId,
-        userId: actorSub,
+        userId: progressUserId,
       },
     )
   } catch (createError) {
@@ -224,7 +227,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         {
           tenantId: auth.tenantId,
           organizationId,
-          userId: actorSub,
+          userId: progressUserId,
         },
       )
       .catch((failErr) => {

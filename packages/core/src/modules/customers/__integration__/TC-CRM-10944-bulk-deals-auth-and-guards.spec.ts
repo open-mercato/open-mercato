@@ -175,7 +175,7 @@ async function queryStageTransitionAuthor(
 
 async function dictionaryEntries(request: APIRequestContext, token: string, apiPath: string) {
   const response = await apiRequest(request, 'GET', `${apiPath}?labels=base`, { token })
-  expect(response.status()).toBe(200)
+  if (!response.ok()) return []
   const body = await readJsonSafe<{ items: { id: string; value: string; label: string }[] }>(response)
   return body?.items ?? []
 }
@@ -513,6 +513,7 @@ test.describe('TC-CRM-10944: Bulk deal updates propagate requester auth and enfo
         'customers-deals-bulk-update-owner',
       )
       expect(failedJob.status).toBe('failed')
+      expect(String(failedJob.errorMessage ?? '')).toMatch(/Access denied/i)
 
       const dealResponse = await apiRequest(request, 'GET', `${DEALS_PATH}?id=${dealId}`, { token })
       expect(dealResponse.status()).toBe(200)

@@ -45,6 +45,7 @@ describe('customers deal bulk update helpers', () => {
         if (name === 'commandBus') return { execute }
         if (name === 'progressService') return { startJob, updateProgress, completeJob }
         if (name === 'em') return { getConnection: () => ({ execute: stageExecute }) }
+        if (name === 'rbacService') return { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
         return undefined
       }),
     } as unknown as AwilixContainer
@@ -120,6 +121,7 @@ describe('customers deal bulk update helpers', () => {
       resolve: jest.fn((name: string) => {
         if (name === 'commandBus') return { execute }
         if (name === 'progressService') return { startJob, updateProgress, completeJob }
+        if (name === 'rbacService') return { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
         return undefined
       }),
     } as unknown as AwilixContainer
@@ -179,6 +181,7 @@ describe('customers deal bulk update helpers', () => {
         if (name === 'commandBus') return { execute }
         if (name === 'progressService') return { startJob, updateProgress, completeJob }
         if (name === 'em') return { getConnection: () => ({ execute: stageExecute }) }
+        if (name === 'rbacService') return { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
         return undefined
       }),
     } as unknown as AwilixContainer
@@ -210,6 +213,7 @@ describe('customers deal bulk update helpers', () => {
         if (name === 'commandBus') return { execute }
         if (name === 'progressService') return { startJob, updateProgress, completeJob }
         if (name === 'em') return { getConnection: () => ({ execute: stageExecute }) }
+        if (name === 'rbacService') return { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
         return undefined
       }),
     } as unknown as AwilixContainer
@@ -245,6 +249,7 @@ describe('customers deal bulk update helpers', () => {
         if (name === 'commandBus') return { execute }
         if (name === 'progressService') return { startJob, updateProgress, completeJob }
         if (name === 'em') return { getConnection: () => ({ execute: stageExecute }) }
+        if (name === 'rbacService') return { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
         return undefined
       }),
     } as unknown as AwilixContainer
@@ -279,6 +284,7 @@ describe('customers deal bulk update helpers', () => {
       resolve: jest.fn((name: string) => {
         if (name === 'commandBus') return { execute }
         if (name === 'progressService') return { startJob, updateProgress, completeJob }
+        if (name === 'rbacService') return { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
         return undefined
       }),
     } as unknown as AwilixContainer
@@ -306,10 +312,98 @@ describe('customers deal bulk update helpers', () => {
     })
     expect(ctx.tenantId).toBe('tenant-1')
     expect(normalizeAuthorUserId(null, ctx.auth)).toBeNull()
+    expect(completeJob).toHaveBeenCalledWith(
+      'job-api-key',
+      { resultSummary: { affectedCount: 1, failedCount: 0, failedItems: [] } },
+      { tenantId: 'tenant-1', organizationId: 'org-1', userId: null },
+    )
     expect(() => ensureTenantScope(ctx, 'tenant-1')).not.toThrow()
     expect(() => ensureOrganizationScope(ctx, 'org-1')).not.toThrow()
     expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(expect.objectContaining({ status: 404 }))
     expect(() => ensureOrganizationScope(ctx, 'org-2')).toThrow(expect.objectContaining({ status: 403 }))
+  })
+
+  it('fails closed when rbacService is absent from the container', async () => {
+    const execute = jest.fn()
+    const startJob = jest.fn()
+    const container = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'commandBus') return { execute }
+        if (name === 'progressService') return { startJob }
+        return undefined
+      }),
+    } as unknown as AwilixContainer
+
+    await expect(
+      bulkUpdateDealOwnerWithProgress({
+        container,
+        progressJobId: 'job-no-rbac',
+        ids: ['deal-1'],
+        ownerUserId: null,
+        scope: { organizationId: 'org-1', tenantId: 'tenant-1', userId: 'user-1' },
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    expect(startJob).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('bypasses RBAC cache via userHasAllFeaturesWithEntityManager and rejects soft-deleted or unconfirmed users', async () => {
+    const execute = jest.fn().mockResolvedValue({ result: { dealId: 'deal-1' } })
+    const startJob = jest.fn().mockResolvedValue(undefined)
+    const updateProgress = jest.fn().mockResolvedValue(undefined)
+    const completeJob = jest.fn().mockResolvedValue(undefined)
+    const findOne = jest.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'user-live' })
+    const freshEm = { findOne }
+    const em = { fork: jest.fn(() => freshEm) }
+    const userHasAllFeaturesWithEntityManager = jest.fn().mockResolvedValue(true)
+
+    const container = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'commandBus') return { execute }
+        if (name === 'progressService') return { startJob, updateProgress, completeJob }
+        if (name === 'em') return em
+        if (name === 'rbacService') return { userHasAllFeaturesWithEntityManager }
+        return undefined
+      }),
+    } as unknown as AwilixContainer
+
+    await expect(
+      bulkUpdateDealOwnerWithProgress({
+        container,
+        progressJobId: 'job-deleted-user',
+        ids: ['deal-1'],
+        ownerUserId: null,
+        scope: { organizationId: 'org-1', tenantId: 'tenant-1', userId: 'user-deleted' },
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    expect(userHasAllFeaturesWithEntityManager).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+
+    await expect(
+      bulkUpdateDealOwnerWithProgress({
+        container,
+        progressJobId: 'job-live-user',
+        ids: ['deal-1'],
+        ownerUserId: null,
+        scope: { organizationId: 'org-1', tenantId: 'tenant-1', userId: 'user-live' },
+      }),
+    ).resolves.toEqual({ affectedCount: 1, failedCount: 0, failedItems: [] })
+
+    expect(findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: 'user-live', deletedAt: null, isConfirmed: true },
+      { fields: ['id'] },
+    )
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
+      freshEm,
+      'user-live',
+      ['customers.deals.manage'],
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
   })
 
   it.each([

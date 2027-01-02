@@ -60,8 +60,13 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
+const resolveAuthorizedOrganizationIdForRequestMock = jest.fn(
+  async ({ auth }: { auth?: { orgId?: string | null } }) => auth?.orgId ?? null,
+)
+
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveAuthorizedOrganizationIdForRequest: jest.fn(async ({ auth }: { auth?: { orgId?: string | null } }) => auth?.orgId ?? null),
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) =>
+    resolveAuthorizedOrganizationIdForRequestMock(...args),
 }))
 
 jest.mock('../../../../lib/bulkDeals', () => ({
@@ -79,6 +84,9 @@ describe('customers deals bulk-update-owner route', () => {
       tenantId,
       orgId: organizationId,
     })
+    resolveAuthorizedOrganizationIdForRequestMock.mockImplementation(
+      async ({ auth }: { auth?: { orgId?: string | null } }) => auth?.orgId ?? null,
+    )
     getGrantedFeaturesMock.mockResolvedValue(['customers.deals.manage'])
     createJobMock.mockResolvedValue({ id: progressJobId })
     enqueueMock.mockResolvedValue(undefined)
@@ -210,6 +218,65 @@ describe('customers deals bulk-update-owner route', () => {
     expect(response.status).toBe(401)
     expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('propagates a UUID-safe progress userId for API-key callers while keeping api_key subject for guards and queue scope', async () => {
+    const keyId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const apiKeySub = `api_key:${keyId}`
+    getAuthFromRequestMock.mockResolvedValueOnce({
+      sub: apiKeySub,
+      isApiKey: true,
+      keyId,
+      userId,
+      tenantId,
+      orgId: organizationId,
+    })
+
+    const response = await POST(
+      new Request('http://localhost/api/customers/deals/bulk-update-owner', {
+        method: 'POST',
+        body: JSON.stringify({ ids: [dealId], ownerUserId }),
+      }),
+    )
+
+    expect(response.status).toBe(202)
+    expect(getGrantedFeaturesMock).toHaveBeenCalledWith(apiKeySub, { tenantId, organizationId })
+    expect(createJobMock).toHaveBeenCalledWith(
+      expect.objectContaining({ jobType: 'customers.deals.bulk_update_owner' }),
+      { tenantId, organizationId, userId },
+    )
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({
+      scope: { organizationId, tenantId, userId: apiKeySub },
+      accessSubject: expect.objectContaining({
+        kind: 'principal',
+        userId,
+        apiKeyId: keyId,
+        effectiveOrganizationId: organizationId,
+      }),
+    }))
+  })
+
+  it('uses the selected organization rather than home auth.orgId for non-superadmin callers', async () => {
+    const selectedOrgId = '99999999-9999-4999-8999-999999999999'
+    resolveAuthorizedOrganizationIdForRequestMock.mockResolvedValueOnce(selectedOrgId)
+
+    const response = await POST(
+      new Request('http://localhost/api/customers/deals/bulk-update-owner', {
+        method: 'POST',
+        body: JSON.stringify({ ids: [dealId], ownerUserId }),
+      }),
+    )
+
+    expect(response.status).toBe(202)
+    expect(getGrantedFeaturesMock).toHaveBeenCalledWith(userId, { tenantId, organizationId: selectedOrgId })
+    expect(createJobMock).toHaveBeenCalledWith(
+      expect.objectContaining({ jobType: 'customers.deals.bulk_update_owner' }),
+      { tenantId, organizationId: selectedOrgId, userId },
+    )
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({
+      scope: { organizationId: selectedOrgId, tenantId, userId },
+      accessSubject: expect.objectContaining({ effectiveOrganizationId: selectedOrgId }),
+    }))
   })
 
   it('enqueues the owner selected by a registered update guard', async () => {

@@ -1,9 +1,12 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager as CoreEntityManager } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
@@ -130,12 +133,27 @@ type BulkDealsRbacService = {
     required: string[],
     scope: { tenantId: string | null; organizationId: string | null },
   ) => Promise<boolean>
+  userHasAllFeaturesWithEntityManager?: (
+    em: EntityManager,
+    userId: string,
+    required: string[],
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<boolean>
 }
 
-function normalizeBulkDealsScope(scope: CustomersDealsBulkScope): NormalizedBulkDealsScope {
-  const organizationId = typeof scope.organizationId === 'string' ? scope.organizationId.trim() : ''
-  const tenantId = typeof scope.tenantId === 'string' ? scope.tenantId.trim() : ''
-  const rawUserId = typeof scope.userId === 'string' ? scope.userId.trim() : ''
+export function toBulkDealsProgressUserId(userId: string | null | undefined): string | null {
+  if (typeof userId !== 'string') return null
+  const trimmed = userId.trim()
+  if (!trimmed || trimmed.startsWith(API_KEY_SUBJECT_PREFIX)) return null
+  return trimmed
+}
+
+function normalizeBulkDealsScope(
+  scope: CustomersDealsBulkScope | null | undefined,
+): NormalizedBulkDealsScope {
+  const organizationId = typeof scope?.organizationId === 'string' ? scope.organizationId.trim() : ''
+  const tenantId = typeof scope?.tenantId === 'string' ? scope.tenantId.trim() : ''
+  const rawUserId = typeof scope?.userId === 'string' ? scope.userId.trim() : ''
   return {
     organizationId,
     tenantId,
@@ -176,30 +194,77 @@ function buildBulkDealsAuthContext(scope: NormalizedBulkDealsScope): Exclude<Aut
   return auth
 }
 
-function resolveOptionalRbacService(container: AwilixContainer): BulkDealsRbacService | null {
-  const maybeHasRegistration = (container as Partial<AwilixContainer>).hasRegistration
-  if (typeof maybeHasRegistration === 'function') {
-    if (!maybeHasRegistration.call(container, 'rbacService')) return null
-    return (container.resolve('rbacService') as BulkDealsRbacService | undefined) ?? null
+function isCarriedAccessSubjectMatchingScope(
+  carried: AccessSubject,
+  auth: Exclude<AuthContext, null>,
+  scope: NormalizedBulkDealsScope,
+): boolean {
+  if (carried.kind !== 'principal') return false
+  if (carried.tenantId !== scope.tenantId) return false
+  if (carried.effectiveOrganizationId !== scope.organizationId) return false
+  if (!BULK_DEALS_REQUIRED_FEATURES.every((feature) => carried.requiredFeatures.includes(feature))) {
+    return false
   }
-  // Minimal unit-test containers omit `hasRegistration` and may throw when a service is unmocked.
-  try {
-    return (container.resolve('rbacService') as BulkDealsRbacService | undefined) ?? null
-  } catch {
-    return null
+  if (auth.isApiKey) {
+    return typeof auth.keyId === 'string' && carried.apiKeyId === auth.keyId
   }
+  return carried.userId === auth.sub && (carried.apiKeyId === null || carried.apiKeyId === undefined)
 }
 
 async function verifyBulkDealsAuthorization(
   container: AwilixContainer,
   auth: Exclude<AuthContext, null>,
 ): Promise<void> {
-  const rbac = resolveOptionalRbacService(container)
-  if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return
-  const allowed = await rbac.userHasAllFeatures(auth.sub, BULK_DEALS_REQUIRED_FEATURES, {
+  const rbac = container.resolve('rbacService') as BulkDealsRbacService | undefined
+  if (
+    !rbac
+    || (typeof rbac.userHasAllFeaturesWithEntityManager !== 'function'
+      && typeof rbac.userHasAllFeatures !== 'function')
+  ) {
+    throw forbidden('Access denied')
+  }
+
+  const rbacScope = {
     tenantId: auth.tenantId,
     organizationId: auth.orgId,
-  })
+  }
+
+  if (typeof rbac.userHasAllFeaturesWithEntityManager === 'function') {
+    const em = container.resolve('em') as EntityManager | undefined
+    if (!em || typeof em.fork !== 'function') {
+      throw forbidden('Access denied')
+    }
+    // Fork a clean EntityManager to bypass the 5-minute RBAC cache and verify live user liveness.
+    const freshEm = em.fork()
+    if (!auth.isApiKey) {
+      const liveUser = await findOneWithDecryption(
+        freshEm,
+        User,
+        { id: auth.sub, deletedAt: null, isConfirmed: true },
+        { fields: ['id'] },
+        rbacScope,
+      )
+      if (!liveUser) {
+        throw forbidden('Access denied')
+      }
+    }
+    const allowed = await rbac.userHasAllFeaturesWithEntityManager(
+      freshEm,
+      auth.sub,
+      BULK_DEALS_REQUIRED_FEATURES,
+      rbacScope,
+    )
+    if (!allowed) {
+      throw forbidden('Access denied')
+    }
+    return
+  }
+
+  const allowed = await rbac.userHasAllFeatures!(
+    auth.sub,
+    BULK_DEALS_REQUIRED_FEATURES,
+    rbacScope,
+  )
   if (!allowed) {
     throw forbidden('Access denied')
   }
@@ -209,9 +274,11 @@ export function resolveBulkDealsAccessSubject(
   scope: CustomersDealsBulkScope,
   carried?: AccessSubject | null,
 ): AccessSubject {
-  if (carried) return carried
   const normalized = normalizeBulkDealsScope(scope)
   const auth = parseBulkDealsAuthContext(normalized)
+  if (carried && auth && isCarriedAccessSubjectMatchingScope(carried, auth, normalized)) {
+    return carried
+  }
   const principal = auth
     ? buildAccessSubject({
       auth,
@@ -219,7 +286,7 @@ export function resolveBulkDealsAccessSubject(
       effectiveOrganizationId: normalized.organizationId,
     })
     : null
-  return principal ?? systemAccessSubject(normalized.tenantId || scope.tenantId, 'customers-deals-bulk-update')
+  return principal ?? systemAccessSubject(normalized.tenantId || scope?.tenantId || null, 'customers-deals-bulk-update')
 }
 
 function buildCommandContext(
@@ -262,7 +329,7 @@ async function runBulkDealUpdate(params: {
   const progressContext: ProgressServiceContext = {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-    userId: scope.userId,
+    userId: toBulkDealsProgressUserId(scope.userId),
   }
 
   await progressService.startJob(progressJobId, progressContext)
