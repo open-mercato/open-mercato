@@ -29,6 +29,10 @@ coverage
 apps/mercato/.mercato
 packages/core/generated
 
+# Internal performance seeders: only the manifest is needed for the workspace install
+packages/perf-seed/*
+!packages/perf-seed/package.json
+
 # Agent and tooling workspaces (never copied by the Dockerfiles; only inflate the build context)
 .ai
 .claude

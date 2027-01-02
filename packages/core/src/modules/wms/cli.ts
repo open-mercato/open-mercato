@@ -5,7 +5,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { invalidateWmsAvailabilityCache } from './lib/availabilityCache'
 import { invalidateWmsInventoryEnricherCache } from './lib/invalidateInventoryEnricherCache'
 import { repairBalanceDrift, verifyBalancesDetailed } from './lib/inventoryReconciliation'
-import { runWmsPerfSeed } from './lib/perfSeed/run'
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest)
@@ -84,18 +83,6 @@ const verifyBalancesCommand: ModuleCli = {
   },
 }
 
-const seedPerfCommand: ModuleCli = {
-  databaseAccess: 'tenant-or-maintenance' as const,
-  command: 'seed-perf',
-  async run(rest) {
-    process.exitCode = await runWmsPerfSeed(rest, {
-      createContainer: () => createRequestContainer(),
-      writeLine: (line) => console.log(line),
-      writeError: (line) => console.error(line),
-    })
-  },
-}
-
-const cliCommands: ModuleCli[] = [verifyBalancesCommand, seedPerfCommand]
+const cliCommands: ModuleCli[] = [verifyBalancesCommand]
 
 export default cliCommands

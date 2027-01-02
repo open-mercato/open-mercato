@@ -29,6 +29,10 @@
   },
   "exports": {
     ".": "./dist/index.js",
+    "./generated/entities.ids.generated": {
+      "types": "./generated/entities.ids.generated.ts",
+      "default": "./dist/generated/entities.ids.generated.js"
+    },
     "./testing/integration": {
       "types": "./src/testing/integration/index.ts",
       "default": "./dist/testing/integration/index.js"

@@ -1,0 +1,29 @@
+{
+  "name": "@open-mercato/perf-seed",
+  "version": "0.12.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "jest --config jest.config.cjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mikro-orm/postgresql": "^7.1.14",
+    "@open-mercato/cli": "workspace:*",
+    "@open-mercato/core": "workspace:*",
+    "@open-mercato/events": "workspace:*",
+    "@open-mercato/ledger": "workspace:*",
+    "@open-mercato/queue": "workspace:*",
+    "@open-mercato/scheduler": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "tsx": "^4.23.12",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "jest": "^30.4.2",
+    "ts-jest": "^29.4.12",
+    "typescript": "7.0.2"
+  }
+}

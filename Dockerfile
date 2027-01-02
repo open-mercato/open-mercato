@@ -195,6 +195,7 @@ COPY packages/enterprise-ocr-provider-openrouter/package.json ./packages/enterpr
 COPY packages/enterprise-ocr-provider-tesseract/package.json ./packages/enterprise-ocr-provider-tesseract/
 COPY packages/ocr-provider-openai/package.json ./packages/ocr-provider-openai/
 COPY packages/onboarding/package.json ./packages/onboarding/
+COPY packages/perf-seed/package.json ./packages/perf-seed/
 COPY packages/ledger/package.json ./packages/ledger/
 COPY packages/promotions/package.json ./packages/promotions/
 COPY packages/product-configurator/package.json ./packages/product-configurator/
@@ -424,6 +425,7 @@ COPY packages/enterprise-ocr-provider-openrouter/package.json ./packages/enterpr
 COPY packages/enterprise-ocr-provider-tesseract/package.json ./packages/enterprise-ocr-provider-tesseract/
 COPY packages/ocr-provider-openai/package.json ./packages/ocr-provider-openai/
 COPY packages/onboarding/package.json ./packages/onboarding/
+COPY packages/perf-seed/package.json ./packages/perf-seed/
 COPY packages/ledger/package.json ./packages/ledger/
 COPY packages/promotions/package.json ./packages/promotions/
 COPY packages/product-configurator/package.json ./packages/product-configurator/

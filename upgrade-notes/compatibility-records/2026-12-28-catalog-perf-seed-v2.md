@@ -11,3 +11,6 @@ Decision: explicitly retire `perf-v1` and v1 checkpoints rather than carrying a 
 - Default profile bumped to `perf-v2`; `--profile perf-v1` is rejected with exit code `2` and re-seed guidance.
 - Checkpoint format bumped to `version: 2`; pre-migration `version: 1` / `perf-v1` `seed-state.json` files are detected and rejected with exit code `2` before opening a database session.
 - Operator migration instructions are documented in [`upgrade-notes/unreleased/2026-12-28-catalog-perf-seed-v2.md`](../unreleased/2026-12-28-catalog-perf-seed-v2.md) and `packages/core/src/modules/catalog/AGENTS.md`.
+
+Update: before any release, the seeder moved to the private `@open-mercato/perf-seed` package and is run with
+`yarn perf:seed catalog`. `mercato catalog seed-perf` no longer exists.
