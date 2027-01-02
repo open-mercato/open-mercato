@@ -157,6 +157,13 @@ type DesiredAsset = {
   remote: MediaReference
 }
 
+type MediaTarget = {
+  entityId: string
+  recordId: string
+  desiredAssets: DesiredAsset[]
+  managedPrefixes: Set<string>
+}
+
 type AkeneoFieldsetPlan = {
   product: CustomFieldsetDefinition | null
   variant: CustomFieldsetDefinition | null
@@ -171,7 +178,17 @@ export function readPreferredAkeneoValue(
   locale: string,
   channel: string | null,
 ): unknown {
-  const entries = Array.isArray(values?.[attributeCode]) ? values?.[attributeCode] ?? [] : []
+  return readScopedValue(values, attributeCode, locale, channel) ?? null
+}
+
+function readScopedValue(
+  values: AkeneoValues | undefined | null,
+  attributeCode: string,
+  locale: string,
+  channel: string | null,
+): unknown {
+  const entries = values?.[attributeCode]
+  if (!Array.isArray(entries)) return undefined
   if (entries.length === 0) return null
 
   const normalize = (value: string | null | undefined) => (typeof value === 'string' && value.trim().length > 0 ? value.trim() : null)
@@ -201,7 +218,7 @@ export function readPreferredAkeneoValue(
     })
     .sort((left, right) => right.score - left.score)
 
-  return scored[0]?.entry?.data ?? null
+  return scored[0]?.entry?.data
 }
 
 export function readLayeredAkeneoValue(
@@ -369,7 +386,7 @@ function mergeValueLayers(...layers: Array<AkeneoValues | undefined | null>): Ak
   for (const layer of layers) {
     if (!layer) continue
     for (const [key, value] of Object.entries(layer)) {
-      merged[key] = Array.isArray(value) ? value : []
+      if (Array.isArray(value)) merged[key] = value
     }
   }
   return merged
@@ -2365,24 +2382,17 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
             undefined,
             scope,
           )
-          const sharedWithOtherVariants = offerPrices.some((price) => {
-            const priceVariantId = resolvePriceVariantId(price)
-            return priceVariantId !== null && priceVariantId !== params.localVariantId
-          })
-          if (sharedWithOtherVariants) {
-            for (const price of offerPrices) {
-              if (resolvePriceVariantId(price) !== params.localVariantId) continue
-              const priceExternalId = await externalIdMappingService.lookupExternalId('sync_akeneo', 'catalog_product_price', price.id, scope)
-              if (priceExternalId) {
-                await executeCommand('catalog.prices.delete', { id: price.id })
-              }
-            }
-            continue
-          }
+          let keepOffer = false
           for (const price of offerPrices) {
+            if (!params.settings.reconciliation.deleteMissingPrices
+              || resolvePriceVariantId(price) !== params.localVariantId
+              || !await externalIdMappingService.lookupExternalId('sync_akeneo', 'catalog_product_price', price.id, scope)) {
+              keepOffer = true
+              continue
+            }
             await executeCommand('catalog.prices.delete', { id: price.id })
           }
-          await executeCommand('catalog.offers.delete', { id: existingOffer.id })
+          if (!keepOffer) await executeCommand('catalog.offers.delete', { id: existingOffer.id })
         }
       }
     }
@@ -2420,9 +2430,18 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     }
   }
 
-  async function upsertAsset(asset: DesiredAsset): Promise<string | null> {
-    const existingAttachmentId = await externalIdMappingService.lookupLocalId('sync_akeneo', 'attachment', asset.externalId, scope)
-    if (existingAttachmentId) return existingAttachmentId
+  async function upsertAsset(asset: DesiredAsset, existing: Attachment[]): Promise<string | null> {
+    const existingAttachment = existing.find((attachment) => {
+      const metadata = safeRecord(attachment.storageMetadata)
+      return metadata?.source === 'akeneo' && metadata.externalId === asset.externalId
+    })
+    if (existingAttachment) {
+      const mappedId = await externalIdMappingService.lookupLocalId('sync_akeneo', 'attachment', asset.externalId, scope)
+      if (mappedId !== existingAttachment.id) {
+        await externalIdMappingService.storeExternalIdMapping('sync_akeneo', 'attachment', existingAttachment.id, asset.externalId, scope)
+      }
+      return existingAttachment.id
+    }
 
     const rejectionKey = cacheService?.get && cacheService.set
       ? `${scope.tenantId}:${scope.organizationId}:sync_akeneo:media-rejection:${createHash('sha256').update(JSON.stringify([
@@ -2506,58 +2525,60 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     }
   }
 
-  async function reconcileAttachments(params: {
-    entityId: string
-    recordId: string
-    desiredAssets: DesiredAsset[]
+  async function reconcileAttachments(params: MediaTarget & {
     reconciliation: AkeneoReconciliationSettings
-  }): Promise<{ heroAttachmentId: string | null; heroAttachmentUrl: string | null }> {
+  }) {
     const desiredExternalIds = new Set(params.desiredAssets.map((asset) => asset.externalId))
-    let heroAttachmentId: string | null = null
-    for (const asset of params.desiredAssets) {
-      const attachmentId = await upsertAsset(asset)
-      if (!heroAttachmentId && attachmentId && asset.kind === 'image') heroAttachmentId = attachmentId
-    }
-    const heroAttachmentUrl = heroAttachmentId ? buildAttachmentImageUrl(heroAttachmentId) : null
-
+    const staleAttachments: Attachment[] = []
+    const staleImages = new Set<string>()
     const existing = await findWithDecryption(em, Attachment, {
       entityId: params.entityId,
       recordId: params.recordId,
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
     }, undefined, scope)
+    let heroAttachmentId: string | null = null
+    for (const asset of params.desiredAssets) {
+      const attachmentId = await upsertAsset(asset, existing)
+      if (!attachmentId) {
+        for (const prefix of params.managedPrefixes) {
+          if (asset.externalId.startsWith(prefix)) params.managedPrefixes.delete(prefix)
+        }
+      }
+      if (!heroAttachmentId && attachmentId && asset.kind === 'image') heroAttachmentId = attachmentId
+    }
+    const heroAttachmentUrl = heroAttachmentId ? buildAttachmentImageUrl(heroAttachmentId) : null
+
     for (const attachment of existing) {
       const metadata = safeRecord(attachment.storageMetadata)
       const externalId = typeof metadata?.externalId === 'string' ? metadata.externalId : null
       const kind = metadata?.kind === 'image' || metadata?.kind === 'file' ? metadata.kind : null
-      if (!externalId || !kind) continue
+      if (metadata?.source !== 'akeneo' || !externalId || !kind) continue
+      if (![...params.managedPrefixes].some((prefix) => externalId.startsWith(prefix))) continue
       const shouldDelete = kind === 'image'
         ? params.reconciliation.deleteMissingMedia
         : params.reconciliation.deleteMissingAttachments
       if (!shouldDelete || desiredExternalIds.has(externalId)) continue
-      if (!(await releaseImportedAttachment(attachment))) continue
-      await emitAttachmentCrudChange('deleted', attachment)
+      staleAttachments.push(attachment)
+      if (kind === 'image') staleImages.add(attachment.id)
     }
 
     return {
       heroAttachmentId,
       heroAttachmentUrl,
+      staleAttachments,
+      staleImages,
     }
   }
 
-  async function syncAssociations(params: {
-    product: AkeneoProduct
-    localVariantId: string
-    localProductId: string
-    settings: AkeneoProductMappingSettings
-  }): Promise<void> {
-    if (!params.settings.syncAssociations) return
-    const existing = await findWithDecryption(em, CatalogProductVariantRelation, {
-      parentVariant: params.localVariantId,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-    }, undefined, scope)
+  type VariantAssociations = Pick<AkeneoProduct, 'associations' | 'quantified_associations'>
+  const pendingAssociations = new Map<string, VariantAssociations>()
 
+  async function syncAssociations(params: {
+    product: VariantAssociations
+    localVariantId: string
+  }): Promise<void> {
+    let unresolved = false
     const desired = new Map<string, {
       relationType: 'bundle' | 'grouped'
       childVariantId: string | null
@@ -2567,7 +2588,10 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     }>()
 
     const addDesired = async (associationType: string, externalCandidate: string | null, quantity: number | null, mode: 'product' | 'productModel') => {
-      if (!externalCandidate) return
+      if (!externalCandidate) {
+        unresolved = true
+        return
+      }
       let childVariantId: string | null = null
       let childProductId: string | null = null
       if (mode === 'product') {
@@ -2581,7 +2605,10 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       } else {
         childProductId = await externalIdMappingService.lookupLocalId('sync_akeneo', 'catalog_product', externalCandidate, scope)
       }
-      if (!childVariantId && !childProductId) return
+      if (!childVariantId && !childProductId) {
+        unresolved = true
+        return
+      }
       const relationType = relationTypeFromAssociation(associationType)
       const key = `${relationType}:${childVariantId ?? childProductId}`
       desired.set(key, {
@@ -2611,6 +2638,20 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       }
     }
 
+    if (unresolved) {
+      pendingAssociations.set(params.localVariantId, {
+        associations: params.product.associations,
+        quantified_associations: params.product.quantified_associations,
+      })
+    } else {
+      pendingAssociations.delete(params.localVariantId)
+    }
+    if (unresolved && desired.size === 0) return
+    const existing = await findWithDecryption(em, CatalogProductVariantRelation, {
+      parentVariant: params.localVariantId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+    }, undefined, scope)
     const desiredKeys = new Set(desired.keys())
     // Apply the create/update upserts and the stale-relation removals as a
     // single atomic unit so a product's relation set is never left partially
@@ -2653,6 +2694,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
           em.persist(relation)
         }
 
+        if (unresolved) return
         for (const relation of existing) {
           const metadata = safeRecord(relation.metadata)
           if (metadata?.source !== 'akeneo') continue
@@ -2665,6 +2707,26 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
         }
       },
     ], { transaction: true })
+  }
+
+  async function resolvePendingAssociations(signal?: AbortSignal): Promise<void> {
+    for (const [localVariantId, product] of pendingAssociations) {
+      if (signal?.aborted) return
+      await syncAssociations({ localVariantId, product })
+    }
+  }
+
+  const parentsActiveViaSibling = new Set<string>()
+
+  async function hasActiveVariant(productId: string, excludedId?: string | null): Promise<boolean> {
+    return Boolean(await findOneWithDecryption(em, CatalogProductVariant, {
+      product: productId,
+      ...(excludedId ? { id: { $ne: excludedId } } : {}),
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+      isActive: true,
+    }, { fields: ['id'] }, scope))
   }
 
   async function upsertProduct(product: AkeneoProduct, mapping: AkeneoDataMapping): Promise<Array<{ externalId: string; action: 'create' | 'update' | 'skip'; data: Record<string, unknown> }>> {
@@ -2733,6 +2795,13 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       productExternalId,
       product.parent ? null : resolvedSku,
     )
+    const variantExternalId = product.parent ? product.uuid : `${product.uuid}:default`
+    const existingVariantId = existingProductId
+      ? await resolveExistingVariantId(variantExternalId, resolvedSku, existingProductId)
+      : null
+    const hasActiveSibling = product.parent && existingProductId && product.enabled === false
+      ? await hasActiveVariant(existingProductId, existingVariantId)
+      : false
 
     const productInput = {
       organizationId: scope.organizationId,
@@ -2744,7 +2813,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       productType: product.parent ? 'configurable' : 'simple',
       optionSchemaId,
       isConfigurable: Boolean(product.parent),
-      isActive: product.enabled !== false,
+      isActive: product.enabled !== false || hasActiveSibling,
       weightValue: resolvedWeight ?? undefined,
       categoryIds,
       metadata: {
@@ -2779,9 +2848,8 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       productAction = 'create'
     }
     await externalIdMappingService.storeExternalIdMapping('sync_akeneo', 'catalog_product', localProductId, productExternalId, scope)
-
-    const variantExternalId = product.parent ? product.uuid : `${product.uuid}:default`
-    const existingVariantId = await resolveExistingVariantId(variantExternalId, resolvedSku, localProductId)
+    if (hasActiveSibling) parentsActiveViaSibling.add(localProductId)
+    else parentsActiveViaSibling.delete(localProductId)
 
     const optionValues =
       hierarchy.axisCodes.length > 0
@@ -2877,15 +2945,15 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       variantExternalId,
     })
 
-    const desiredAssets: DesiredAsset[] = []
+    const assetsByTarget = new Map<string, MediaTarget>()
     for (const mediaMapping of settings.mediaMappings) {
-      const productScopedValue = readPreferredAkeneoValue(
+      const productScopedValue = readScopedValue(
         hierarchy.rootValues,
         mediaMapping.attributeCode,
         locale,
         channel,
       )
-      const variantScopedValue = readPreferredAkeneoValue(
+      const variantScopedValue = readScopedValue(
         hierarchy.leafValues,
         mediaMapping.attributeCode,
         locale,
@@ -2895,26 +2963,38 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
         mappingTarget: mediaMapping.target,
         attributeCode: mediaMapping.attributeCode,
         variantAttributeCodes: resolvedProductSettings.variantAttributeCodes,
-        productScopedValue,
-        variantScopedValue,
+        productScopedValue: productScopedValue === null ? [] : productScopedValue,
+        variantScopedValue: variantScopedValue === null ? [] : variantScopedValue,
       })
-      const sourceLayers = effectiveTarget === 'product'
-        ? [hierarchy.rootValues, hierarchy.mergedValues]
-        : [hierarchy.leafValues, hierarchy.mergedValues]
-      const rawValue = readLayeredAkeneoValue(sourceLayers, mediaMapping.attributeCode, locale, channel)
+      const targetValue = effectiveTarget === 'product' ? productScopedValue : variantScopedValue
+      const rawValue = targetValue === undefined
+        ? readScopedValue(hierarchy.mergedValues, mediaMapping.attributeCode, locale, channel)
+        : targetValue
+      if (rawValue === undefined) continue
       const refs = collectMediaReferences(rawValue)
+      if (refs.length === 0 && !isEmptyCustomFieldValue(rawValue)
+        && !(typeof rawValue === 'string' && !rawValue.trim())) continue
+      const target: MediaTarget = assetsByTarget.get(effectiveTarget) ?? {
+        entityId: effectiveTarget === 'product' ? PRODUCT_ENTITY_ID : VARIANT_ENTITY_ID,
+        recordId: effectiveTarget === 'product' ? localProductId : localVariantId,
+        desiredAssets: [],
+        managedPrefixes: new Set<string>(),
+      }
+      const prefix = `${effectiveTarget}:${mediaMapping.kind}:${mediaMapping.attributeCode}:`
+      target.managedPrefixes.add(prefix)
+      assetsByTarget.set(effectiveTarget, target)
       refs.forEach((ref, index) => {
-        desiredAssets.push({
-          externalId: `${effectiveTarget}:${mediaMapping.kind}:${mediaMapping.attributeCode}:${ref.codeOrUrl}:${index}`,
-          entityId: effectiveTarget === 'product' ? PRODUCT_ENTITY_ID : VARIANT_ENTITY_ID,
-          recordId: effectiveTarget === 'product' ? localProductId : localVariantId,
+        target.desiredAssets.push({
+          externalId: `${prefix}${ref.codeOrUrl}:${index}`,
+          entityId: target.entityId,
+          recordId: target.recordId,
           kind: mediaMapping.kind,
           remote: ref,
         })
       })
     }
 
-    const assetsByTarget = new Map<string, DesiredAsset[]>()
+    const staleAttachments: Attachment[] = []
     const pendingVariantHeroUpdates: Array<{
       variantId: string
       defaultMediaId: string | null
@@ -2925,23 +3005,35 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       defaultMediaId: string | null
       defaultMediaUrl: string | null
     } | null = null
-    for (const asset of desiredAssets) {
-      const key = `${asset.entityId}:${asset.recordId}`
-      const bucket = assetsByTarget.get(key) ?? []
-      bucket.push(asset)
-      assetsByTarget.set(key, bucket)
-    }
-
-    for (const assets of assetsByTarget.values()) {
-      const firstAsset = assets[0]
-      if (!firstAsset) continue
+    for (const target of assetsByTarget.values()) {
       const hero = await reconcileAttachments({
-        entityId: firstAsset.entityId,
-        recordId: firstAsset.recordId,
-        desiredAssets: assets,
+        ...target,
         reconciliation: settings.reconciliation,
       })
-      if (firstAsset.entityId === PRODUCT_ENTITY_ID) {
+      staleAttachments.push(...hero.staleAttachments)
+      const isProduct = target.entityId === PRODUCT_ENTITY_ID
+      if (!hero.heroAttachmentId) {
+        if (hero.staleImages.size === 0) continue
+        const ownerFilter = {
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          deletedAt: null,
+          defaultMediaId: { $in: [...hero.staleImages] },
+        }
+        const productOwnedImage = (isProduct || shouldMirrorVariantHeroToProduct)
+          && await findOneWithDecryption(em, CatalogProduct, {
+            ...ownerFilter, id: localProductId,
+          }, { fields: ['id'] }, scope)
+        if (isProduct && !productOwnedImage) continue
+        if (!isProduct) {
+          if (productOwnedImage) mirroredProductHeroFromVariant = { defaultMediaId: null, defaultMediaUrl: null }
+          const variantOwnedImage = await findOneWithDecryption(em, CatalogProductVariant, {
+            ...ownerFilter, id: localVariantId,
+          }, { fields: ['id'] }, scope)
+          if (!variantOwnedImage) continue
+        }
+      }
+      if (isProduct) {
         await executeCommand('catalog.products.update', {
           id: localProductId,
           defaultMediaId: hero.heroAttachmentId,
@@ -2955,7 +3047,6 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
         })
         if (
           shouldMirrorVariantHeroToProduct
-          && firstAsset.recordId === localVariantId
           && hero.heroAttachmentId
           && !mirroredProductHeroFromVariant
         ) {
@@ -2967,12 +3058,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       }
     }
 
-    await syncAssociations({
-      product,
-      localVariantId,
-      localProductId,
-      settings,
-    })
+    if (settings.syncAssociations) await syncAssociations({ product, localVariantId })
 
     for (const heroUpdate of pendingVariantHeroUpdates) {
       await em.getConnection().execute(
@@ -3004,6 +3090,12 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
         defaultMediaId: mirroredProductHeroFromVariant.defaultMediaId,
         defaultMediaUrl: mirroredProductHeroFromVariant.defaultMediaUrl,
       })
+    }
+
+    for (const attachment of staleAttachments) {
+      if (!(await releaseImportedAttachment(attachment))) continue
+      await externalIdMappingService.deleteExternalIdMapping('sync_akeneo', 'attachment', attachment.id, scope)
+      await emitAttachmentCrudChange('deleted', attachment)
     }
 
     return [
@@ -3081,6 +3173,11 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     }
     if (seenVariantExternalIds.size > 0) {
       await deactivateMappedEntities('catalog_product_variant', seenVariantExternalIds, 'catalog.variants.update')
+      for (const productId of parentsActiveViaSibling) {
+        if (!await hasActiveVariant(productId)) {
+          await executeCommand('catalog.products.update', { id: productId, isActive: false })
+        }
+      }
     }
   }
 
@@ -3088,6 +3185,8 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     upsertCategory,
     upsertAttributeFamily,
     upsertProduct,
+    hasPendingAssociations: () => pendingAssociations.size > 0,
+    resolvePendingAssociations,
     syncMappedCustomFields,
     reconcileMappedCustomFieldFieldsets,
     reconcileCategories,

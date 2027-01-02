@@ -22,6 +22,8 @@ export type NormalizeRunParametersResult =
   | { ok: true; values: Record<string, RunParameterValue> }
   | { ok: false; errors: RunParameterError[] }
 
+export const RUN_INPUT_KEY = '__omRunInput'
+
 /**
  * Keys that cannot round-trip through a plain object literal. Assigning a
  * primitive to `__proto__` is silently discarded rather than creating an own
@@ -32,7 +34,7 @@ export type NormalizeRunParametersResult =
  *
  * (`constructor` / `prototype` assign normally and are left alone.)
  */
-const RESERVED_PARAMETER_KEYS = new Set(['__proto__'])
+const RESERVED_PARAMETER_KEYS = new Set(['__proto__', RUN_INPUT_KEY])
 
 export function isReservedRunParameterKey(key: string): boolean {
   return RESERVED_PARAMETER_KEYS.has(key)

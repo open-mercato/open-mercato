@@ -11,6 +11,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z, type ZodType } from 'zod'
 import { getToolRegistry } from './tool-registry'
 import { buildPendingApprovalMcpResponse, executeTool } from './tool-executor'
+import { mcpEffectCapabilities, readMcpEffect } from './mcp-effect'
 import { loadAllModuleTools, indexToolsForSearch } from './tool-loader'
 import { authenticateMcpRequest, extractApiKeyFromHeaders } from './auth'
 import {
@@ -155,7 +156,7 @@ export function createDevMcpServer(
 ): McpServer {
   const server = new McpServer(
     { name: 'open-mercato-mcp-dev', version: '0.1.0' },
-    { capabilities: { tools: {} } }
+    { capabilities: { tools: {}, ...mcpEffectCapabilities(exposureConfig.mutationMode) } }
   )
 
   const registry = getToolRegistry()
@@ -289,6 +290,7 @@ export function createDevMcpServer(
           let result: Awaited<ReturnType<typeof executeTool>>
           try {
             result = await executeTool(tool.name, toolArgs, toolContext, {
+              ...readMcpEffect(extra),
               channel: 'mcp',
               mutationMode: livePolicy.effectiveModeForExecutor,
               ...(livePolicy.explicitDirectMode ? { explicitDirectMode: true } : {}),

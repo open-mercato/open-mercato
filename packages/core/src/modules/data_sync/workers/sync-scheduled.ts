@@ -1,3 +1,4 @@
+import { supportsSyncDirection } from '../lib/direction'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -69,6 +70,15 @@ export default async function handle(job: QueuedJob<ScheduledSyncPayload>, ctx: 
   }
 
   const adapter = resolveAdapterForIntegration(schedule.integrationId)
+
+  if (!adapter || !supportsSyncDirection(adapter, schedule.direction)) {
+    logger.warn('Skipping schedule with no compatible sync adapter', {
+      scheduleId: schedule.id,
+      integrationId: schedule.integrationId,
+      direction: schedule.direction,
+    })
+    return
+  }
 
   const resolveCursorOnAdmission = schedule.fullSync
     ? undefined

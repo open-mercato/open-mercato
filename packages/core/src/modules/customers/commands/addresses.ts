@@ -313,10 +313,13 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
       customValues,
       createdAt: new Date(),
       updatedAt: new Date(),
-    })
+    }, { persist: false })
     let result!: AddressCommandResult
     await withAtomicFlush(em, [
-      () => { em.persist(address) },
+      async () => {
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
+        em.persist(address)
+      },
       async () => { result = await captureCreatedAddress(em, address, ctx) },
     ], { transaction: true })
 

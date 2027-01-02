@@ -1,4 +1,4 @@
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { isDeepStrictEqual } from 'node:util'
 import {
@@ -39,6 +39,8 @@ export interface AiPendingActionCreateInput {
   agentId: string
   toolName: string
   idempotencyKey: string
+  /** A client effect is bound to the first decision, including terminal states. */
+  retainDecision?: boolean
   createdByUserId: string
   normalizedInput: Record<string, unknown>
   conversationId?: string | null
@@ -215,6 +217,7 @@ export class AiPendingActionRepository {
           organizationId: ctx.organizationId ?? null,
         },
       )
+      if (existing && input.retainDecision) return { row: existing, reused: true }
       if (
         existing &&
         existing.status === 'pending' &&
@@ -294,8 +297,28 @@ export class AiPendingActionRepository {
     input: AiPendingActionCreateInput,
     ctx: AiPendingActionContext,
   ): Promise<AiPendingActionCreateOutcome> {
-    const { row, reused } = await this.create(input, ctx)
-    return { row, created: !reused }
+    try {
+      const { row, reused } = await this.create(input, ctx)
+      return { row, created: !reused }
+    } catch (error) {
+      // Two workers can both observe an absent row. After the losing
+      // transaction rolls back, recover the winner via the scoped unique key.
+      if (input.retainDecision && error instanceof UniqueConstraintViolationException) {
+        const winner = await this.findDecision(input.idempotencyKey, ctx)
+        if (winner) return { row: winner, created: false }
+      }
+      throw error
+    }
+  }
+
+  async findDecision(idempotencyKey: string, ctx: AiPendingActionContext): Promise<AiPendingAction | null> {
+    const owner = resolveOwnerScope(ctx)
+    if (!idempotencyKey || !ctx.tenantId || !owner?.createdByUserId) return null
+    const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null }
+    return findOneWithDecryption(
+      this.em, AiPendingAction, { idempotencyKey, ...scope, ...owner },
+      { refresh: true }, scope,
+    )
   }
 
   async getById(

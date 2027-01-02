@@ -36,6 +36,8 @@ export type OutboundPolicyObjectRef = {
 export type OutboundPolicyContext = {
   version: 1
   channel?: string
+  /** Server-side start of the final conversation review. Preserved across delivery attempts. */
+  stopOnReplySince?: string
   personId?: string | null
   personIds?: string[]
   objects?: OutboundPolicyObjectRef[]
@@ -54,6 +56,7 @@ export type OutboundPolicyContainerLike = {
 export type OutboundPolicyEvaluateInput = {
   tenantId: string
   organizationId: string | null
+  senderUserId?: string | null
   messageId?: string | null
   channel?: string
   recipients: OutboundPolicyRecipient[]

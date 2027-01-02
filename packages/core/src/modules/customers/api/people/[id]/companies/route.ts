@@ -8,6 +8,7 @@ import {
   loadPersonCompanyLinks,
   summarizePersonCompanies,
 } from '@open-mercato/core/modules/customers/lib/personCompanies'
+import { completeLeadAffiliationBatch, serializePersonCompany } from '@open-mercato/core/modules/customers/lib/leadAffiliationBatch'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
@@ -85,7 +86,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   const { translate } = await resolveTranslations()
   try {
     const { id } = paramsSchema.parse({ id: ctx.params?.id })
-    const { auth, container, em, person, profile } = await loadPersonContext(req, id)
+    const { auth, container, em, person, profile, selectedOrganizationId } = await loadPersonContext(req, id)
     const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
     if (!(await recordAccess.canRead(E.customers.customer_entity, person.id))) {
       throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
@@ -99,18 +100,15 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     if (!canViewCompanies) {
       throw new CrudHttpError(403, { error: translate('customers.errors.access_denied', 'Access denied') })
     }
+    const batchItems = await completeLeadAffiliationBatch(req, em, person, profile, selectedOrganizationId, recordAccess)
+    if (batchItems) return NextResponse.json({ items: batchItems })
     const links = await loadPersonCompanyLinks(em, person)
     const readableCompanies = await recordAccess.filterRows(
       E.customers.customer_entity,
       summarizePersonCompanies(profile, links),
       (entry) => entry.companyId,
     )
-    const items = readableCompanies.map((entry) => ({
-      id: entry.linkId ?? entry.companyId,
-      companyId: entry.companyId,
-      displayName: entry.displayName,
-      isPrimary: entry.isPrimary,
-    }))
+    const items = readableCompanies.map(serializePersonCompany)
     return NextResponse.json({ items })
   } catch (err) {
     if (isCrudHttpError(err)) {

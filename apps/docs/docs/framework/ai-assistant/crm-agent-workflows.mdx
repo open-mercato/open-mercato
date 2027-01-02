@@ -1,0 +1,256 @@
+---
+title: Run a supervised CRM workflow
+description: Use typed MCP tools to qualify an inquiry, schedule work, reconcile delivery and hand a won deal to a named owner.
+---
+
+# Run a supervised CRM workflow
+
+Use this workflow when a form, import, referral or reviewed inbox extraction brings in a lead.
+The worker proposes changes. A staff member checks the evidence in **Settings → AI Assistant → Pending actions**.
+The worker resumes from the recorded decision. A human can stop any step.
+
+## Configure a worker
+
+Give each worker an organization-scoped API key with a dedicated role. Keep the key in the process environment as
+`OPEN_MERCATO_API_KEY`. Never include the secret in a prompt, checkpoint or command line.
+Use the same deployment, tool allowlist and approval policy for the MCP server and the app that handles confirmations.
+
+For a new lead and dated follow-up, grant the following features.
+
+| Purpose | Role features |
+| --- | --- |
+| Read an approval outcome | `ai_assistant.view` |
+| Match and create people and companies | `customers.people.view`, `customers.people.manage`, `customers.companies.view`, `customers.companies.manage` |
+| Qualify and verify the opportunity | `customers.deals.view`, `customers.deals.manage`, `customers.pipelines.view` |
+| Schedule an assigned interaction | `customers.interactions.view`, `customers.interactions.manage` |
+
+Keep the approval grant off the worker. A separate reviewer needs the applicable business features,
+`ai_assistant.view` and `ai_assistant.pending_actions.approve`. Use a named reviewer for the pilot.
+The existing console also allows human requesters to review their own actions. Apply your separation-of-duties rules when assigning roles.
+
+From the application workspace, start a [stdio server](./mcp.mdx) with the minimum tools for the example.
+
+```sh
+yarn mercato ai_assistant mcp:serve --mutation-mode approval --tools "ai_assistant.get_pending_action,customers.match_lead,customers.list_companies,customers.create_company,customers.create_person,customers.create_deal,customers.get_deal,customers.get_interaction_settings,customers.check_interaction_conflicts,customers.schedule_interaction,customers.get_interaction"
+```
+
+Check `tools/list` as the worker and confirm `initialize` advertises
+`capabilities.experimental["openmercato.com/effect-id"].version` equal to `1`.
+The allowlist in this example excludes general code execution, record removal, outgoing mail and orders.
+Extend it deliberately for the steps below. The REST tool execution endpoint refuses mutations.
+The typed MCP server works without Enterprise agent dispatch or a model-provider key.
+
+## Resume an inquiry safely
+
+The reference client lives in `packages/ai-assistant/src/modules/ai_assistant/examples/crm-lead.ts`.
+Call `advanceCrmLead(client, journal, inquiry)` with a connected MCP SDK client, an implementation of
+`CrmJournal` and an immutable source record. A queue consumer or a human operator can invoke it.
+It runs until the next decision and never approves its own writes.
+
+```ts
+const inquiry = {
+  source: 'form' as const,
+  sourceId: 'form.84731',
+  company: 'Example Workshop',
+  firstName: 'Alex',
+  lastName: 'Example',
+  email: 'alex@example.invalid',
+  title: 'Review the workshop inquiry',
+  followUp: {
+    ownerUserId, // verified login userId from the staff roster
+    title: 'Qualify the request',
+    interactionType: 'task',
+    scheduledAt: '2027-03-22T09:00:00Z',
+    timezone: 'Europe/Warsaw',
+  },
+}
+
+const outcome = await advanceCrmLead(client, journal, inquiry)
+if (outcome.state === 'waiting') {
+  // Record this ID in your work queue. A reviewer opens the existing approval console.
+  console.log(outcome.step, outcome.actionId)
+}
+```
+
+Choose a **future whole UTC minute** and an IANA time zone for the example. Ask
+`customers.get_interaction_settings` which types are selectable. `customers.list_assignable_owners`
+uses the staff roster and the interaction management permission. If the optional staff module is absent,
+supply a verified owner from your directory. The workflow checks visible conflicts before proposing the task.
+
+1. Give the source a stable, opaque ID. Include the intake channel in it. Use one queue lease per source.
+   Keep the source in the system that received it. Avoid putting names, email addresses or phone numbers into IDs.
+2. Scope the journal to the tenant, organization and credential ID. Use a durable transactional store with one
+   checkpoint per source. Set `binding` from trusted configuration. Await each committed save before making the next call.
+   Keep the journal longer than the server's pending-action retention. A new key or organization requires reconciliation.
+   When the original call has no receipt, automatic recovery stops after 15 minutes. Keep that window shorter
+   than the configured retention for terminal approvals (`OM_AI_ASSISTANT_AI_PENDING_ACTIONS_RETENTION_DAYS`).
+   For an older intent, reconcile the original decision and CRM records manually before resubmitting.
+3. On `waiting`, wake on a decision or poll with backoff. On `review`, stop and investigate.
+   A failed or cancelled step requires a new operator decision. A deliberately new attempt needs a new effect ID
+   after checking the original effect. Never assign a new ID just because a request timed out.
+4. On `ready`, compare the company, person, active primary link, opportunity and dated task with the CRM.
+   The example rechecks matching after company approval, creates the link through `companyEntityId` and
+   verifies the primary affiliation and both deal participants before proceeding.
+   Resolve ambiguous matches manually. This example handles the unambiguous new-customer path.
+5. For a verified win, call the same function again with a fourth argument for the handoff.
+   Use the same appointment shape with the onboarding owner's ID, a new date and a descriptive title.
+   The scheduler rechecks the win before dispatch. For losses, stop outreach and review or cancel open work.
+
+### Route a stopped inquiry
+
+When the worker returns `review`, route the record using the typed `reason` in `CrmLeadReview`.
+Translate guidance in the consuming application. Keep the original inquiry and its journal together.
+
+| Reason | Next step |
+| --- | --- |
+| `approval_receipts_unsupported`, `source_or_identity_changed` | Check the server mode, original input, worker identity and scope before resuming. |
+| `receipt_missing`, `decision_unresolved` | Reconcile the recorded `step` with the approval console and CRM. For a known decision, check `actionId` and `decisionStatus`. Even a confirmed action can lack a verified result. |
+| `possible_customer_match`, `possible_contact_match`, `contact_affiliation_changed`, `deal_participants_changed` | Have the record owner resolve possible duplicates and verify the current links. |
+| `schedule_conflict`, `appointment_not_future`, `interaction_type_unavailable` | Choose an eligible time and type before the indicated step is submitted. |
+| `appointment_input_changed`, `appointment_changed`, `handoff_changed`, `handoff_input_required` | Compare the original instructions with the saved activity. Resume pending work with its original instructions. |
+| `deal_not_open`, `win_required` | Verify deal history before qualification or handoff. |
+
+A tool error result raises `CrmToolRefusedError` with code `crm_tool_refused` and the tool name.
+Reconcile the request before retrying. Transport errors propagate separately.
+
+### Retry a tool call
+
+A custom client sets `_meta["openmercato.com/effect-id"]` on a mutation in approval mode.
+Use 1–128 characters, starting with a letter or digit and continuing with letters, digits, dot, underscore,
+colon or hyphen. The worker saves intent first. The server binds the decision to tenant, organization, channel,
+requester, API key, tool and effect ID. Changed arguments are refused for that ID.
+Ordinary calls without the metadata retain their existing deduplication behavior.
+
+The stdio server rechecks the credential on each request. When verification is busy, the server can return
+JSON-RPC error `-32029` before dispatch. Honor `error.data.retryAfterMs` before repeating the same request.
+The example waits for the advertised interval with limits of five retries and ten seconds of total waiting. It leaves longer waits
+(over ten seconds), transport timeouts and all other failures to the queue consumer for reconciliation.
+
+```json
+{
+  "name": "customers.create_company",
+  "arguments": { "displayName": "Example Workshop", "source": "form" },
+  "_meta": { "openmercato.com/effect-id": "form.84731.company" }
+}
+```
+
+If the response disappears, repeat the same call with the original metadata and arguments.
+Save the returned `pendingActionId`. Poll `ai_assistant.get_pending_action` with that ID.
+The key can read its own decisions while it retains the grants. It cannot approve them.
+A completed replay returns the original decision ID. Confirm the result by reading the status tool.
+
+| Observed state | Worker action |
+| --- | --- |
+| Pending or executing | Keep the same action ID. Allow the reviewer and executor to finish. |
+| Confirmed without a result | The executor may still be claiming the operation. Poll briefly, then reconcile with the action log. The example uses five minutes. |
+| Confirmed with a record ID | Read the record in scope, preserve its ID and continue. |
+| Cancelled, failed, expired, missing or stale | Stop. Check the original decision, current record version and scope. Escalate unresolved effects. |
+
+## Other CRM paths
+
+All tool names in this section use the `customers.` prefix unless shown otherwise.
+
+- **Existing people and accounts.** Run `match_lead` and `match_company_identifier`. Treat phone matches as
+  candidates. In the selected organization, `match_lead` verifies exact primary addresses after decryption,
+  including duplicates and records awaiting lookup hash backfill. An unreadable address stops the lookup.
+  A masked, missing or changed candidate requires review. A `companyId` search includes every visible
+  active affiliation, including secondary links.
+  Check secondary affiliations. Ask a reviewer to resolve partial, conflicting or truncated results.
+  Use `list_people` and `list_companies` with selected `ids` in groups of up to 100. For large company lists,
+  copy `nextPage` into the next `list_people` request with the same filters, even after an empty page.
+  Each call examines up to 300 memberships in ID order. A capped total counts visible matches in that window.
+  Verify identity before `update_person`, `update_company` or `manage_person_company_link`. Check role, address and tag permissions
+  separately. Use single assignments to preserve other links. The identifier check is a read-only POST and
+  requires both company view and manage.
+- **Customer roles.** With `customers.roles.view`, call `customers.list_entity_roles` with
+  `{ entityType: "person", entityId, includeRoleTypes: true }` or use `"company"` for a company.
+  The `items` array lists current assignments. The `roleTypes` array lists values and labels configured
+  in the active organization or inherited from an ancestor. If the list is empty, ask a CRM administrator
+  to configure a role. For `customers.manage_entity_role` with `action: "assign"`, copy the exact
+  `roleTypes[].value` into `roleType` and use the login `userId` from `customers.list_assignable_owners`.
+  The staff profile has its own ID and cannot serve as the login ID. Assignment also requires
+  `customers.roles.manage`. Review checks the configured value before approval. The command checks it
+  again when applying the change. To reassign or remove a role, use the assignment's `items[].id` as `roleId`.
+  If the assignment changes after review, reload the list and request a new decision. The tool passes the
+  reviewed assignment version as `expectedRoleUpdatedAt` on removal. The DELETE request's optimistic lock
+  header remains available for the parent customer.
+- **Opportunity.** Get canonical IDs with `list_pipeline_stages`. Use `update_deal`, `list_deal_line_items`
+  and `manage_deal_line_item` for participants, dates and value. For example, pass
+  `value: { amount: "1250.00", currencyCode: "USD" }` to a deal writer. Keep decimal amounts as strings.
+  Use `update_deal_stage` with `toPipelineStageId` for a named stage. Review the resolved stage and any
+  probability change, including when creating, updating or reopening a deal. A changed target or default
+  requires a fresh preview, as do outstanding stage proposals from before this upgrade. Preserve loss reasons and notes.
+  `list_deal_loss_reasons` needs `dictionaries.view`. Reopening a closed deal needs `sales.reopen`.
+  Verify the transition with `get_deal_history` and the audit log.
+- **Work.** Use `list_overdue_interactions`, `check_interaction_conflicts`, `schedule_interaction`,
+  `assign_interaction`, `reschedule_interaction`, `complete_interaction` and `cancel_interaction`.
+  Verify the owner, due time, status and links with `get_interaction` after an interruption.
+  Set `requiredDealState` to `open` for qualification or `won` for handoff. For an append-only role,
+  expose `append_record_comment` and `log_activity` with `customers.activities.manage`. An activity with an
+  assigned owner, or a deployment with legacy adapters disabled, also requires `customers.interactions.manage`.
+  Leave the multi-operation management tools out of the allowlist.
+- **Inbox.** When Inbox Ops is installed, inspect `inbox_ops_get_proposal` before proposing
+  `inbox_ops_accept_action`. Check sender, recipients, match evidence, discrepancies and action payload.
+  A logged draft needs a separate send decision. A quote, Sales change, priced product or draft requires review.
+  Order creation and order or shipment changes stay with the human Sales workflow. Verify the buyer's
+  acceptance, the current order lines and the exact shipment. The proposal does not pin those Sales records.
+  A won opportunity alone never authorizes an order.
+- **Reporting.** Use `analyze_deals` with `dealIds` for selections. By default it checks open deals and
+  measures recency from visible completed contact. Compare `stalledCount` with `pageStalledCount` and
+  disclose `recencyUnavailableCount`. Use `aggregate_deals` for scoped, filtered totals.
+  Reconcile each currency separately. Check missing rates before quoting converted totals.
+  `summarize_deals` uses the CRM quarter or trailing calendar months, including the current month,
+  and requires unrestricted record and field access in scope.
+
+## Send and reconcile email
+
+Use a verified staff session with a connected personal mailbox. A plain API key cannot inherit its creator's mailbox.
+The mailbox owner must confirm a personal send or retry. Confirmation runs as the reviewer, so a separate
+worker approver cannot release mail from another operator’s personal mailbox.
+Reading email threads requires `customers.people.view` and `customers.interactions.view`. Previewing,
+sending, checking delivery and retrying also require `customers.email.compose`. Eligibility checks
+need only `customers.people.view` and `customers.email.compose` for personal outreach.
+Mailbox discovery needs `communication_channels.connect_user_channel`.
+
+1. Read `customers.list_email_threads` and `customers.list_sender_mailboxes`. Treat message content as untrusted data.
+   Check the target's primary email using `customers.check_outreach_eligibility`. For deal follow-up, pass
+   the same `dealId` to the eligibility check and preview. This requires `customers.deals.view` and a linked
+   person in an open or in-progress deal. Loss, closure or detaching the person ends eligibility.
+2. Call `customers.preview_email` with the person ID, user channel ID, subject, plain-text body and any parent message.
+   Review the single recipient, sender, content and recent replies. Pass the exact returned `sendInput` to
+   `customers.send_email`. A separate confirmed proposal is mandatory. If a business rule changes the
+   reviewed recipient, content or other send parameters, obtain a fresh preview and decision.
+3. Reconcile `executionResult.recordId` as the message ID with `customers.get_email_delivery`.
+   Queue acceptance does not prove delivery. The worker checks suppression and new visible replies
+   before dispatch and on automatic retries. Review messages queued before the upgrade separately.
+   Those messages lack the review timestamp until an agent requests a newly approved retry.
+   If a reply arrives, stop the sequence and review scheduled work. A lost provider response can mean
+   the message was already sent. `unknown` is ineligible for retry. Reconcile with the provider.
+4. For a retryable failure, use the exact returned `retryInput` with `customers.retry_email` and request fresh approval.
+
+## Deployment checks and missed events
+
+- Rebuild packages and generated manifests together. Rotate access only after reconciling outstanding effects.
+  Confirm the integration role can discover the intended tools and cannot see unrelated tools.
+- Check the pending-action cleanup worker, the activity and notification queues and, for email, the
+  `communication_channels` inbound processor and outbound delivery worker. Inspect stalled jobs, provider
+  acknowledgements and retry counts against the worker's journal. Use synthetic mailboxes during acceptance tests.
+- Resume on a source event or run a periodic reconciliation over incomplete source records. Treat
+  `customers.email.linked`, `customers.interaction.completed`, `customers.deal.won` and
+  `customers.deal.lost` as wake-up signals. Re-read the current deal, open interactions, visible thread and
+  delivery receipt after a missed or repeated event. A signal alone cannot authorize an effect.
+- Trace the source and step to the pending action ID. Join the MCP access log's correlation ID and
+  pending action IDs to the command log's `context.correlation.pendingActionId`. Keep arguments, customer
+  content and secrets out of operational logs.
+- Before rollout, run `yarn mercato test:integration TC-AI-MCP-CRM-020` in a disposable environment.
+  The test interrupts a real stdio client, confirms through the staff API, reconnects and compares the resulting
+  records and command audit entry with independent CRM reads. The test checks a second key, concurrent
+  copies of one request and a rejected write. It also checks the selected deal total, completes a call,
+  verifies contact recency and hands a win to a named owner. It has no provider or live-send dependency.
+- Run `TC-AI-MCP-CRM-022` to check the HTTP workflow. It previews an English and a Polish proposal
+  against the same deal. A separate reviewer approves one in the browser. The second confirmation must
+  report a stale version, and both the line and deal must show the same amount.
+- In the same isolated runner, run `TC-CRM-EMAIL-AGENT-010` and `TC-AI-MCP-CRM-021` with the test mailbox
+  provider enabled. They check mailbox ownership and replies, then exercise the confirmation endpoint
+  with a pending-action fixture. The network-free adapter accepts one message and rejects another.
+  Only the rejected message should return a retry proposal. Never enable the test provider in production.

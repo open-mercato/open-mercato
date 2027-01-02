@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { resolveSessionReadUserId } from '@open-mercato/shared/lib/ai/session-user'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -130,11 +131,16 @@ export async function GET(req: Request, context?: RouteContext): Promise<Respons
   const effectiveOrganizationId = selectedOrganizationId
     ?? (scopedOrganizationIds && scopedOrganizationIds.length === 1 ? scopedOrganizationIds[0] : null)
 
+  const userId = resolveSessionReadUserId(auth)
+  if (!userId) {
+    return NextResponse.json({ items: [], total: 0, automaticSyncEnabled: false })
+  }
+
   const em = (container.resolve('em') as EntityManager).fork()
 
   const where: FilterQuery<CommunicationChannel> = {
     tenantId,
-    userId: auth.sub as string,
+    userId,
     deletedAt: null,
     ...(scopedOrganizationIds !== null
       ? {

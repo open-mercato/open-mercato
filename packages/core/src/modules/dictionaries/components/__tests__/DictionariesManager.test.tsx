@@ -229,6 +229,25 @@ describe('DictionariesManager', () => {
     expect(flash).toHaveBeenCalledWith('A dictionary with this key already exists', 'error')
   })
 
+  it.each([true, false])('sends an explicit null only when clearing a description (clear=%s)', async (clear) => {
+    apiCall.mockResolvedValueOnce({ ok: true, status: 200, result: { items: [
+      { ...dictionaries[0], description: 'Existing description' },
+    ] } })
+    render(<DictionariesManager />)
+    await waitFor(() => expect(screen.getByTestId('entries-editor')).toHaveTextContent('dict-colors'))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit {{name}}' })[0])
+    fireEvent.change(screen.getByPlaceholderText('Display name'), { target: { value: 'New name' } })
+    if (clear) fireEvent.change(screen.getByDisplayValue('Existing description'), { target: { value: '' } })
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(apiCall).toHaveBeenCalledWith(
+      '/api/dictionaries/dict-colors', expect.objectContaining({ method: 'PATCH' }),
+    ))
+    const body = JSON.parse(apiCall.mock.calls.find(([, init]) => init?.method === 'PATCH')?.[1].body)
+    expect(body.name).toBe('New name')
+    if (clear) expect(body.description).toBeNull()
+    else expect(body).not.toHaveProperty('description')
+  })
+
   it('routes an optimistic-lock 409 on edit to surfaceRecordConflict without flagging the Key field', async () => {
     surfaceRecordConflict.mockReturnValue(true)
     apiCall.mockImplementation(async (url: string, init?: RequestInit) => {

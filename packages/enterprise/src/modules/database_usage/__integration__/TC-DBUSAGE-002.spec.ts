@@ -52,6 +52,25 @@ test.describe('TC-DBUSAGE-002: Database Usage browser UI', () => {
     expect(hasOverflow).toBe(false)
   })
 
+  test('hides the old ranking when switching metrics fails and retries the selected metric', async ({ page }) => {
+    await login(page, 'superadmin')
+    await page.goto('/backend/config/database-usage', { waitUntil: 'domcontentloaded' })
+    const records = page.getByRole('button', { name: 'Estimated records' })
+    const totals = page.getByText('Tracked module bytes')
+    await expect(totals).toBeVisible()
+    const recordsUrl = '**/api/database_usage/overview?metric=records&*'
+    await page.route(recordsUrl, (route) => route.fulfill({ status: 503, json: {} }))
+    await records.click()
+    const retry = page.getByRole('button', { name: 'Retry', exact: true })
+    await expect(retry).toBeVisible()
+    await expect(totals).toBeHidden()
+    await expect(page.getByLabel('Search entities or tables')).toBeHidden()
+    await page.unroute(recordsUrl)
+    await retry.click()
+    await expect(records).toHaveAttribute('aria-pressed', 'true')
+    await expect(totals).toBeVisible()
+  })
+
   test('reloads the selected metric when a pending refresh finishes', async ({ page }) => {
     await login(page, 'superadmin')
     let releaseRefresh!: () => void

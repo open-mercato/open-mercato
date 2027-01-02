@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { createApiKeyFixture } from '@open-mercato/core/modules/core/__integration__/helpers/apiKeysFixtures'
 
@@ -20,9 +21,17 @@ test.describe('TC-APIKEY-003: Revoke API key via API', () => {
       const before = await apiRequest(request, 'GET', `/api/api_keys/keys?search=${encodeURIComponent(keyName)}`, { token })
       expect(before.status()).toBe(200)
       const beforeList = (await before.json()) as { items?: Array<Record<string, unknown>> }
-      expect((beforeList.items ?? []).some((item) => item.id === created.id)).toBe(true)
-
-      const deleteResponse = await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(created.id)}`, { token })
+      const version = beforeList.items?.find((item) => item.id === created.id)?.updatedAt
+      expect(version).toEqual(expect.any(String))
+      const deleteUrl = `/api/api_keys/keys?id=${encodeURIComponent(created.id)}`
+      const stale = await apiRequest(request, 'DELETE', deleteUrl, {
+        token, headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: '2000-01-01T00:00:00.000Z' },
+      })
+      expect(stale.status()).toBe(409)
+      expect(await stale.json()).toMatchObject({ code: 'optimistic_lock_conflict', currentUpdatedAt: version })
+      const deleteResponse = await apiRequest(request, 'DELETE', deleteUrl, {
+        token, headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: String(version) },
+      })
       expect(deleteResponse.status(), 'delete should succeed').toBe(200)
       const deleteBody = (await deleteResponse.json()) as { success?: boolean }
       expect(deleteBody.success).toBe(true)

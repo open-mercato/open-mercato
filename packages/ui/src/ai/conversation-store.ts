@@ -137,7 +137,7 @@ export async function createAiServerConversation(input: {
       agentId: input.agentId,
       conversationId: input.conversationId,
       title: input.title ?? undefined,
-      pageContext: input.pageContext ?? undefined,
+      pageContext: input.pageContext?.transientSelection === true ? undefined : input.pageContext ?? undefined,
     }),
   })
   return result.ok ? result.data : null
@@ -194,7 +194,7 @@ export async function importAiLocalConversation(input: {
         agentId: input.agentId,
         title: input.title ?? undefined,
         status: input.status ?? 'open',
-        pageContext: input.pageContext ?? undefined,
+        pageContext: input.pageContext?.transientSelection === true ? undefined : input.pageContext ?? undefined,
       },
       messages: input.messages.slice(-100).map((message) => ({
         clientMessageId: message.id,

@@ -1,5 +1,9 @@
 /** @jest-environment node */
 
+import { randomUUID } from 'node:crypto'
+import { startPgTestOrm, createTestKms, type PgTestOrm } from '../../__tests__/support/pgTestOrm'
+import { createIntegrationStateService } from '../../lib/state-service'
+import { createCredentialsService } from '../../lib/credentials-service'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
@@ -16,6 +20,11 @@ import {
 import { PUT as putState } from '../[id]/state/route'
 import { PUT as putVersion } from '../[id]/version/route'
 import { PUT as putCredentials } from '../[id]/credentials/route'
+
+jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/encryption/kms'),
+  createKmsService: jest.fn(),
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -245,5 +254,58 @@ describe('integrations write routes — optimistic-lock enforcement', () => {
       expect(res.status).toBe(200)
       expect(credentialsSave).toHaveBeenCalled()
     })
+  })
+})
+
+const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
+
+describeWithPostgres('integration settings races on independent database connections', () => {
+  let pg: PgTestOrm
+  const id = 'concurrent_settings'
+
+  beforeAll(async () => {
+    pg = await startPgTestOrm()
+    pg.setKms(createTestKms())
+  }, 120_000)
+
+  afterAll(async () => {
+    await pg?.close()
+  })
+
+  it.each([
+    { route: 'state', put: putState, data: { isEnabled: true } },
+    { route: 'version', put: putVersion, data: { apiVersion: 'v2' } },
+    { route: 'credentials', put: putCredentials, data: { credentials: { token: 'new' } } },
+  ])('accepts one of two $route edits based on the same version', async ({ route, put, data }) => {
+    jest.clearAllMocks()
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      tenantId: scope.tenantId, orgId: scope.organizationId, sub: randomUUID(), isSuperAdmin: true,
+    })
+    jest.mocked(getIntegration).mockReturnValue({
+      id, title: id, apiVersions: [{ id: 'v1', status: 'stable' }, { id: 'v2', status: 'beta' }],
+    })
+    jest.mocked(runIntegrationMutationGuards).mockResolvedValue({ ok: true })
+    jest.mocked(createRequestContainer).mockImplementation(async () => {
+      const em = pg.em.fork()
+      return {
+        resolve(key: string) {
+          if (key === 'integrationCredentialsService') return createCredentialsService(em, pg.encryption)
+          if (key === 'integrationStateService') return createIntegrationStateService(em)
+          throw new Error(`[internal] unexpected dependency ${key}`)
+        },
+      } as unknown as Awaited<ReturnType<typeof createRequestContainer>>
+    })
+    const credentials = createCredentialsService(pg.em.fork(), pg.encryption)
+    const state = createIntegrationStateService(pg.em.fork())
+    await credentials.save(id, { token: 'old' }, scope)
+    const initial = await state.upsert(id, { apiVersion: 'v1', isEnabled: false }, scope)
+    const version = route === 'credentials' ? await credentials.resolveUpdatedAt(id, scope) : initial.updatedAt
+    expect(version).toBeInstanceOf(Date)
+    const send = () => put(buildRequest(`http://localhost/api/integrations/${id}/${route}`, data, version?.toISOString()), { params: { id } })
+    const responses = await Promise.all([send(), send()])
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409])
+    expect(emitIntegrationsEvent).toHaveBeenCalledTimes(1)
+    expect(runIntegrationMutationGuardAfterSuccess).toHaveBeenCalledTimes(1)
   })
 })
