@@ -67,13 +67,15 @@ async function listDealUpdateActionLogs(
   const response = await apiRequest(
     request,
     'GET',
-    `/api/audit-logs/actions?resourceKind=customers.deal&resourceId=${encodeURIComponent(dealId)}&limit=50`,
+    `/api/audit_logs/audit-logs/actions?resourceKind=customers.deal&resourceId=${encodeURIComponent(dealId)}&pageSize=50`,
     { token },
   )
-  expect(response.status(), `GET /api/audit-logs/actions failed: ${response.status()}`).toBe(200)
+  expect(response.status(), `GET /api/audit_logs/audit-logs/actions failed: ${response.status()}`).toBe(200)
   const body = await readJsonSafe<{
+    canViewTenant?: boolean
     items?: Array<{ id: string; commandId: string; actorUserId: string | null }>
   }>(response)
+  expect(body?.canViewTenant).toBe(false)
   return (body?.items ?? []).filter((item) => item.commandId === 'customers.deals.update')
 }
 
