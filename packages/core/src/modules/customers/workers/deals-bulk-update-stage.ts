@@ -8,6 +8,7 @@ import {
   CUSTOMERS_DEALS_BULK_UPDATE_STAGE_QUEUE,
   bulkUpdateDealStageWithProgress,
   toBulkDealsProgressUserId,
+  toSafeBulkDealsProgressErrorMessage,
   type CustomersDealsBulkUpdateStageJobPayload,
 } from '../lib/bulkDeals'
 
@@ -18,13 +19,6 @@ export const metadata: WorkerMeta = {
   queue: CUSTOMERS_DEALS_BULK_UPDATE_STAGE_QUEUE,
   id: 'customers:deals-bulk-update-stage',
   concurrency: 1,
-}
-
-function toSafeProgressErrorMessage(error: unknown): string {
-  if (!(error instanceof Error)) return DEFAULT_ERROR_MESSAGE
-  const trimmed = error.message.trim()
-  if (!trimmed || trimmed.startsWith('[internal]')) return DEFAULT_ERROR_MESSAGE
-  return trimmed
 }
 
 export default async function handle(
@@ -51,7 +45,7 @@ export default async function handle(
         const progressService = container.resolve('progressService') as ProgressService
         await progressService.failJob(
           progressJobId,
-          { errorMessage: toSafeProgressErrorMessage(error) },
+          { errorMessage: toSafeBulkDealsProgressErrorMessage(error, DEFAULT_ERROR_MESSAGE) },
           {
             tenantId,
             organizationId,

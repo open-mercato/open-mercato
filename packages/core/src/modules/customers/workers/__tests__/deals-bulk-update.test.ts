@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import type { JobContext, QueuedJob } from '@open-mercato/queue'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import type {
   CustomersDealsBulkUpdateOwnerJobPayload,
   CustomersDealsBulkUpdateStageJobPayload,
@@ -99,7 +100,7 @@ describe('customers bulk deal update workers', () => {
   })
 
   it('preserves and rethrows the original error while reporting telemetry when failJob itself throws', async () => {
-    const originalErr = new Error('Access denied')
+    const originalErr = forbidden('Access denied')
     const failErr = new Error('db connection dropped')
     bulkUpdateDealStageWithProgressMock.mockRejectedValueOnce(originalErr)
     failJobMock.mockRejectedValueOnce(failErr)
@@ -129,5 +130,31 @@ describe('customers bulk deal update workers', () => {
       code: 'customers.bulk_deal_stage_fail_job_failed',
       attributes: { progressJobId: 'job-3' },
     })
+  })
+
+  it('redacts raw non-CRUD runtime/SQL errors before writing progress_jobs.error_message', async () => {
+    const rawDbErr = new Error('invalid input syntax for type uuid: "bad-id" in table customer_deals')
+    bulkUpdateDealStageWithProgressMock.mockRejectedValueOnce(rawDbErr)
+
+    await expect(handleStage({
+      id: 'q-4',
+      payload: {
+        progressJobId: 'job-4',
+        ids: ['deal-1'],
+        pipelineStageId: 'stage-1',
+        scope: {
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          userId: 'user-1',
+        },
+      },
+      createdAt: new Date().toISOString(),
+    } as QueuedJob<CustomersDealsBulkUpdateStageJobPayload>, jobCtx)).rejects.toBe(rawDbErr)
+
+    expect(failJobMock).toHaveBeenCalledWith(
+      'job-4',
+      { errorMessage: 'Bulk deal stage update failed' },
+      { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
+    )
   })
 })

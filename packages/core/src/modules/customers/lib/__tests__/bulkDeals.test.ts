@@ -396,7 +396,7 @@ describe('customers deal bulk update helpers', () => {
     expect(findOne).toHaveBeenCalledWith(
       expect.anything(),
       { id: 'user-live', deletedAt: null, isConfirmed: true },
-      { fields: ['id'] },
+      { fields: ['id'], disableIdentityMap: true },
     )
     expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
       freshEm,
@@ -404,6 +404,63 @@ describe('customers deal bulk update helpers', () => {
       ['customers.deals.manage'],
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
+  })
+
+  it('rejects expired or deleted-owner API-key jobs when live EntityManager authorization runs', async () => {
+    const execute = jest.fn()
+    const startJob = jest.fn()
+    const keyId = '11111111-1111-4111-8111-111111111111'
+    const findOne = jest.fn()
+      // 1st attempt: expired API key
+      .mockResolvedValueOnce({
+        id: keyId,
+        tenantId: 'tenant-1',
+        expiresAt: new Date(Date.now() - 60_000),
+      })
+      // 2nd attempt: regular API key whose createdBy user was soft-deleted
+      .mockResolvedValueOnce({
+        id: keyId,
+        tenantId: 'tenant-1',
+        expiresAt: null,
+        createdBy: 'deleted-creator-id',
+      })
+      .mockResolvedValueOnce(null)
+    const freshEm = { findOne }
+    const em = { fork: jest.fn(() => freshEm) }
+    const userHasAllFeaturesWithEntityManager = jest.fn().mockResolvedValue(true)
+
+    const container = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'commandBus') return { execute }
+        if (name === 'progressService') return { startJob }
+        if (name === 'em') return em
+        if (name === 'rbacService') return { userHasAllFeaturesWithEntityManager }
+        return undefined
+      }),
+    } as unknown as AwilixContainer
+
+    await expect(
+      bulkUpdateDealOwnerWithProgress({
+        container,
+        progressJobId: 'job-expired-key',
+        ids: ['deal-1'],
+        ownerUserId: null,
+        scope: { organizationId: 'org-1', tenantId: 'tenant-1', userId: `api_key:${keyId}` },
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      bulkUpdateDealOwnerWithProgress({
+        container,
+        progressJobId: 'job-deleted-key-creator',
+        ids: ['deal-1'],
+        ownerUserId: null,
+        scope: { organizationId: 'org-1', tenantId: 'tenant-1', userId: `api_key:${keyId}` },
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    expect(userHasAllFeaturesWithEntityManager).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
   })
 
   it.each([

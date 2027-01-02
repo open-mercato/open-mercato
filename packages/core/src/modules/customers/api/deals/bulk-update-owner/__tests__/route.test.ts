@@ -69,10 +69,14 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     resolveAuthorizedOrganizationIdForRequestMock(...args),
 }))
 
-jest.mock('../../../../lib/bulkDeals', () => ({
-  CUSTOMERS_DEALS_BULK_UPDATE_OWNER_QUEUE: 'customers-deals-bulk-update-owner',
-  getCustomersQueue: jest.fn(() => ({ enqueue: enqueueMock })),
-}))
+jest.mock('../../../../lib/bulkDeals', () => {
+  const actual = jest.requireActual('../../../../lib/bulkDeals')
+  return {
+    ...actual,
+    CUSTOMERS_DEALS_BULK_UPDATE_OWNER_QUEUE: 'customers-deals-bulk-update-owner',
+    getCustomersQueue: jest.fn(() => ({ enqueue: enqueueMock })),
+  }
+})
 
 import { POST } from '../route'
 

@@ -12,6 +12,7 @@ import type { ProgressService } from '../../../../progress/lib/progressService'
 import {
   CUSTOMERS_DEALS_BULK_UPDATE_OWNER_QUEUE,
   getCustomersQueue,
+  toUuidOrNull,
 } from '../../../lib/bulkDeals'
 import {
   dealsBulkUpdateOwnerSchema as requestSchema,
@@ -92,8 +93,8 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
 
   const tenantId = auth.tenantId
   const progressUserId = auth.isApiKey || actorSub.startsWith('api_key:')
-    ? (typeof auth.userId === 'string' && auth.userId.trim().length > 0 ? auth.userId.trim() : null)
-    : actorSub
+    ? toUuidOrNull(auth.userId)
+    : toUuidOrNull(actorSub)
   const sameIdSet = (left: string[], right: string[]) =>
     left.length === right.length && left.every((id) => right.includes(id))
   const validate = (currentPayload: typeof payload) =>

@@ -5,8 +5,9 @@ import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
-import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
@@ -141,11 +142,26 @@ type BulkDealsRbacService = {
   ) => Promise<boolean>
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
 export function toBulkDealsProgressUserId(userId: string | null | undefined): string | null {
   if (typeof userId !== 'string') return null
   const trimmed = userId.trim()
   if (!trimmed || trimmed.startsWith(API_KEY_SUBJECT_PREFIX)) return null
   return trimmed
+}
+
+export function toSafeBulkDealsProgressErrorMessage(error: unknown, fallback: string): string {
+  if (!(isCrudHttpError(error) || error instanceof BulkDealsPreflightError)) return fallback
+  const trimmed = error.message.trim()
+  if (!trimmed || trimmed.startsWith('[internal]')) return fallback
+  return trimmed
+}
+
+export function toUuidOrNull(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return UUID_REGEX.test(trimmed) ? trimmed : null
 }
 
 function normalizeBulkDealsScope(
@@ -198,6 +214,7 @@ function isCarriedAccessSubjectMatchingScope(
   carried: AccessSubject,
   auth: Exclude<AuthContext, null>,
   scope: NormalizedBulkDealsScope,
+  expectedUserId?: string,
 ): boolean {
   if (carried.kind !== 'principal') return false
   if (carried.tenantId !== scope.tenantId) return false
@@ -206,7 +223,9 @@ function isCarriedAccessSubjectMatchingScope(
     return false
   }
   if (auth.isApiKey) {
-    return typeof auth.keyId === 'string' && carried.apiKeyId === auth.keyId
+    if (typeof auth.keyId !== 'string' || carried.apiKeyId !== auth.keyId) return false
+    const allowedUserId = expectedUserId ?? auth.sub
+    return carried.userId === allowedUserId
   }
   return carried.userId === auth.sub && (carried.apiKeyId === null || carried.apiKeyId === undefined)
 }
@@ -214,7 +233,7 @@ function isCarriedAccessSubjectMatchingScope(
 async function verifyBulkDealsAuthorization(
   container: AwilixContainer,
   auth: Exclude<AuthContext, null>,
-): Promise<void> {
+): Promise<{ expectedAccessUserId?: string }> {
   const rbac = container.resolve('rbacService') as BulkDealsRbacService | undefined
   if (
     !rbac
@@ -234,20 +253,93 @@ async function verifyBulkDealsAuthorization(
     if (!em || typeof em.fork !== 'function') {
       throw forbidden('Access denied')
     }
-    // Fork a clean EntityManager to bypass the 5-minute RBAC cache and verify live user liveness.
+    // Fork a clean EntityManager to bypass the 5-minute RBAC cache and verify live principal liveness.
     const freshEm = em.fork()
-    if (!auth.isApiKey) {
-      const liveUser = await findOneWithDecryption(
-        freshEm,
-        User,
-        { id: auth.sub, deletedAt: null, isConfirmed: true },
-        { fields: ['id'] },
-        rbacScope,
+    let expectedAccessUserId: string | undefined
+
+    if (auth.isApiKey) {
+      const keyId = typeof auth.keyId === 'string' ? auth.keyId : ''
+      if (!keyId) throw forbidden('Access denied')
+      const [{ ApiKey }, { isSessionBoundApiKey, resolveVerifiedSessionKeyUserId }] = await Promise.all([
+        import('@open-mercato/core/modules/api_keys/data/entities'),
+        import('@open-mercato/core/modules/api_keys/services/sessionKeyRoles'),
+      ])
+      const key = await runWithSealedReadsKept(
+        () => findOneWithDecryption(
+          freshEm,
+          ApiKey,
+          { id: keyId, deletedAt: null },
+          { disableIdentityMap: true },
+          { tenantId: null, organizationId: null },
+        ),
+        { driverOutage: true },
+      )
+      if (!key || (key.expiresAt && key.expiresAt.getTime() <= Date.now())) {
+        throw forbidden('Access denied')
+      }
+      if (key.tenantId && key.tenantId !== auth.tenantId) {
+        throw forbidden('Access denied')
+      }
+      if (isSessionBoundApiKey(key) || Boolean(key.sessionToken)) {
+        const verifiedOwnerId = await runWithSealedReadsKept(
+          () => resolveVerifiedSessionKeyUserId(freshEm, key),
+          { driverOutage: true },
+        )
+        if (!verifiedOwnerId) {
+          throw forbidden('Access denied')
+        }
+        expectedAccessUserId = verifiedOwnerId
+      } else {
+        const actingUserId = typeof key.actingUserId === 'string' ? key.actingUserId.trim() : ''
+        if (key.actingUserId !== null && key.actingUserId !== undefined) {
+          if (!actingUserId || !key.tenantId) throw forbidden('Access denied')
+          const actingUser = await runWithSealedReadsKept(
+            () => findOneWithDecryption(
+              freshEm,
+              User,
+              { id: actingUserId, tenantId: key.tenantId, deletedAt: null, isConfirmed: true },
+              { fields: ['id'], disableIdentityMap: true },
+              { tenantId: null, organizationId: null },
+            ),
+            { driverOutage: true },
+          )
+          if (!actingUser) throw forbidden('Access denied')
+        }
+        const createdBy = typeof key.createdBy === 'string' ? key.createdBy.trim() : ''
+        if (createdBy) {
+          const creator = await runWithSealedReadsKept(
+            () => findOneWithDecryption(
+              freshEm,
+              User,
+              { id: createdBy, deletedAt: null },
+              { fields: ['id'], disableIdentityMap: true },
+              { tenantId: null, organizationId: null },
+            ),
+            { driverOutage: true },
+          )
+          if (!creator) throw forbidden('Access denied')
+          expectedAccessUserId = createdBy
+        } else {
+          expectedAccessUserId = auth.sub
+        }
+      }
+    } else {
+      const liveUser = await runWithSealedReadsKept(
+        () => findOneWithDecryption(
+          freshEm,
+          User,
+          { id: auth.sub, deletedAt: null, isConfirmed: true },
+          { fields: ['id'], disableIdentityMap: true },
+          { tenantId: null, organizationId: null },
+        ),
+        { driverOutage: true },
       )
       if (!liveUser) {
         throw forbidden('Access denied')
       }
+      expectedAccessUserId = auth.sub
     }
+
     const allowed = await rbac.userHasAllFeaturesWithEntityManager(
       freshEm,
       auth.sub,
@@ -257,7 +349,7 @@ async function verifyBulkDealsAuthorization(
     if (!allowed) {
       throw forbidden('Access denied')
     }
-    return
+    return { expectedAccessUserId }
   }
 
   const allowed = await rbac.userHasAllFeatures!(
@@ -268,20 +360,25 @@ async function verifyBulkDealsAuthorization(
   if (!allowed) {
     throw forbidden('Access denied')
   }
+  return {}
 }
 
 export function resolveBulkDealsAccessSubject(
   scope: CustomersDealsBulkScope,
   carried?: AccessSubject | null,
+  expectedUserId?: string,
 ): AccessSubject {
   const normalized = normalizeBulkDealsScope(scope)
   const auth = parseBulkDealsAuthContext(normalized)
-  if (carried && auth && isCarriedAccessSubjectMatchingScope(carried, auth, normalized)) {
+  if (carried && auth && isCarriedAccessSubjectMatchingScope(carried, auth, normalized, expectedUserId)) {
     return carried
   }
-  const principal = auth
+  const effectiveAuth = auth && expectedUserId && expectedUserId !== auth.sub
+    ? { ...auth, userId: expectedUserId }
+    : auth
+  const principal = effectiveAuth
     ? buildAccessSubject({
-      auth,
+      auth: effectiveAuth,
       requiredFeatures: BULK_DEALS_REQUIRED_FEATURES,
       effectiveOrganizationId: normalized.organizationId,
     })
@@ -319,11 +416,12 @@ async function runBulkDealUpdate(params: {
   scope: NormalizedBulkDealsScope
   commandContext: CommandRuntimeContext
   accessSubject?: AccessSubject | null
+  expectedAccessUserId?: string
   cacheSource: string
   buildBody: (id: string) => Record<string, unknown>
   logTag: string
 }): Promise<CustomersDealsBulkSummary> {
-  const { container, progressJobId, ids, scope, commandContext, cacheSource, buildBody, logTag } = params
+  const { container, progressJobId, ids, scope, commandContext, expectedAccessUserId, cacheSource, buildBody, logTag } = params
   const commandBus = container.resolve('commandBus') as CommandBus
   const progressService = container.resolve('progressService') as ProgressService
   const progressContext: ProgressServiceContext = {
@@ -342,7 +440,10 @@ async function runBulkDealUpdate(params: {
   const updatedIds = new Set<string>()
   const failedItems: CustomersDealsBulkFailedItem[] = []
   let affectedCount = 0
-  const recordAccess = createRecordReadGuard(container, () => resolveBulkDealsAccessSubject(scope, params.accessSubject))
+  const recordAccess = createRecordReadGuard(
+    container,
+    () => resolveBulkDealsAccessSubject(scope, params.accessSubject, expectedAccessUserId),
+  )
   const readableIds = new Set(await recordAccess.filterIds(E.customers.customer_deal, ids))
 
   for (const [index, id] of ids.entries()) {
@@ -415,7 +516,7 @@ export async function bulkUpdateDealStageWithProgress(params: {
 }): Promise<CustomersDealsBulkSummary> {
   const scope = normalizeBulkDealsScope(params.scope)
   const { commandContext, auth } = buildCommandContext(scope, params.container)
-  await verifyBulkDealsAuthorization(params.container, auth)
+  const { expectedAccessUserId } = await verifyBulkDealsAuthorization(params.container, auth)
   // Pre-flight check: verify the target stage exists in the caller's tenant scope before
   // doing N per-deal command calls. An invalid stage would otherwise produce N identical
   // failures in `runBulkDealUpdate` and a noisy `failedItems` list.
@@ -428,6 +529,7 @@ export async function bulkUpdateDealStageWithProgress(params: {
     scope,
     commandContext,
     accessSubject: params.accessSubject,
+    expectedAccessUserId,
     cacheSource: 'bulk-update-stage:customers.deals',
     logTag: 'customers.deals.bulk-update-stage',
     buildBody: (id) => ({ id, pipelineStageId: params.pipelineStageId }),
@@ -444,7 +546,7 @@ export async function bulkUpdateDealOwnerWithProgress(params: {
 }): Promise<CustomersDealsBulkSummary> {
   const scope = normalizeBulkDealsScope(params.scope)
   const { commandContext, auth } = buildCommandContext(scope, params.container)
-  await verifyBulkDealsAuthorization(params.container, auth)
+  const { expectedAccessUserId } = await verifyBulkDealsAuthorization(params.container, auth)
   return runBulkDealUpdate({
     container: params.container,
     progressJobId: params.progressJobId,
@@ -452,6 +554,7 @@ export async function bulkUpdateDealOwnerWithProgress(params: {
     scope,
     commandContext,
     accessSubject: params.accessSubject,
+    expectedAccessUserId,
     cacheSource: 'bulk-update-owner:customers.deals',
     logTag: 'customers.deals.bulk-update-owner',
     buildBody: (id) => ({ id, ownerUserId: params.ownerUserId }),

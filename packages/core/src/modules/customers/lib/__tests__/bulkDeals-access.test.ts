@@ -160,4 +160,36 @@ describe('bulk deal access subject', () => {
       effectiveOrganizationId: 'org-1',
     })
   })
+
+  test('rejects a forged userId inside an API-key carried subject', async () => {
+    const execute = jest.fn().mockResolvedValue({ result: { dealId: 'deal-1' } })
+    mockFilterIds.mockResolvedValue(['deal-1'])
+    const keyId = '11111111-1111-4111-8111-111111111111'
+    const apiKeyScope = { organizationId: 'org-1', tenantId: 'tenant-1', userId: `api_key:${keyId}` }
+
+    await bulkUpdateDealOwnerWithProgress({
+      container: buildContainer(execute),
+      progressJobId: 'job-forged-api-key-user',
+      ids: ['deal-1'],
+      ownerUserId: 'owner-1',
+      scope: apiKeyScope,
+      accessSubject: {
+        kind: 'principal',
+        userId: 'forged-admin-user-id',
+        tenantId: 'tenant-1',
+        apiKeyId: keyId,
+        requiredFeatures: ['customers.deals.manage'],
+        effectiveOrganizationId: 'org-1',
+      },
+    })
+
+    expect(observedSubject).toEqual({
+      kind: 'principal',
+      userId: `api_key:${keyId}`,
+      tenantId: 'tenant-1',
+      apiKeyId: keyId,
+      requiredFeatures: ['customers.deals.manage'],
+      effectiveOrganizationId: 'org-1',
+    })
+  })
 })
