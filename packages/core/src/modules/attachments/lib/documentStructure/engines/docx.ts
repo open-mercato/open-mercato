@@ -6,15 +6,22 @@ import type {
   DocumentStructureEngineInput,
 } from '../types'
 import {
+  DocumentStructureAbortedError,
   DocumentStructureFileTooLargeError,
   normalizeExtension,
   normalizeMimeType,
   resolveMaxDocumentStructureBytes,
+  throwIfDocumentStructureAborted,
 } from './text'
 import {
   fitsDocxExpansionBudget,
   type DocxExpansionBudgetOptions,
 } from '../../docxExpansionBudget'
+import {
+  convertDocxToHtmlInWorker,
+  isDocxExtractionAbortedError,
+  isDocxExtractionOutputTooLargeError,
+} from '../../docxWorker'
 
 const DOCX_ENGINE_VERSION = 1
 const DOCX_MIME_TYPES = new Set(['application/vnd.openxmlformats-officedocument.wordprocessingml.document'])
@@ -229,16 +236,18 @@ export type DocxStructureEngineOptions = {
   expansionBudget?: DocxExpansionBudgetOptions
 }
 
-async function convertDocxBufferToHtml(buffer: Buffer): Promise<string> {
-  const mammoth = await import('mammoth')
-  const result = await mammoth.convertToHtml(
-    { buffer },
-    {
-      externalFileAccess: false,
-      convertImage: mammoth.images.imgElement(async () => ({ src: '' })),
-    },
-  )
-  return result.value
+async function convertDocxBufferToHtml(buffer: Buffer, maxBytes: number, signal?: AbortSignal): Promise<string> {
+  try {
+    return await convertDocxToHtmlInWorker(buffer, { signal })
+  } catch (error) {
+    if (isDocxExtractionAbortedError(error)) {
+      throw new DocumentStructureAbortedError()
+    }
+    if (isDocxExtractionOutputTooLargeError(error)) {
+      throw new DocumentStructureFileTooLargeError(buffer.length, maxBytes)
+    }
+    throw error
+  }
 }
 
 export function createDocxStructureEngine(options: DocxStructureEngineOptions = {}): DocumentStructureEngine {
@@ -252,19 +261,23 @@ export function createDocxStructureEngine(options: DocxStructureEngineOptions = 
       return DOCX_MIME_TYPES.has(normalizeMimeType(mimeType))
     },
     async extract(input: DocumentStructureEngineInput): Promise<DocumentEngineResult> {
+      throwIfDocumentStructureAborted(input.signal)
       const maxBytes = resolveMaxBytes()
       const stats = await fs.stat(input.filePath)
       if (stats.size > maxBytes) throw new DocumentStructureFileTooLargeError(stats.size, maxBytes)
       const buffer = await fs.readFile(input.filePath)
+      throwIfDocumentStructureAborted(input.signal)
       if (
         buffer.length > maxBytes
         || !(await fitsDocxExpansionBudget(buffer, maxBytes, options.expansionBudget))
       ) {
         throw new DocumentStructureFileTooLargeError(Math.max(stats.size, buffer.length), maxBytes)
       }
+      throwIfDocumentStructureAborted(input.signal)
       const html = options.convertToHtml
         ? await options.convertToHtml(input.filePath)
-        : await convertDocxBufferToHtml(buffer)
+        : await convertDocxBufferToHtml(buffer, maxBytes, input.signal)
+      throwIfDocumentStructureAborted(input.signal)
       return {
         blocks: parseMammothHtmlBlocks(html),
         pageCount: null,

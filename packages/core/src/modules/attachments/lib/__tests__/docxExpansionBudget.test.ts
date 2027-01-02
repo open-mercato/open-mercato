@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import crypto from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -6,6 +7,8 @@ import JSZip from 'jszip'
 import {
   DEFAULT_DOCX_MAX_ENTRIES,
   DEFAULT_DOCX_MAX_XML_ELEMENTS,
+  DEFAULT_DOCX_MAX_XML_NAMESPACE_BYTES,
+  DEFAULT_DOCX_MAX_XML_UNIQUE_TAG_NAMES,
   fitsDocxExpansionBudget,
 } from '../docxExpansionBudget'
 import { createDocxStructureEngine } from '../documentStructure/engines/docx'
@@ -137,6 +140,168 @@ describe('fitsDocxExpansionBudget', () => {
       fitsDocxExpansionBudget(archive, TEN_MB, { maxCompressionRatio: 2_000 }),
     ).resolves.toBe(true)
   })
+
+  it('rejects a DOCX with 2,500 distinct unclosed tag names (issue #14649)', async () => {
+    const distinctTags = Array.from({ length: 2_500 }, (_, i) => `<t${i}>`).join('')
+    const documentXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${distinctTags}short text</w:body></w:document>`
+    const archive = await buildZip([{ name: 'word/document.xml', content: documentXml }], 'STORE')
+
+    expect(DEFAULT_DOCX_MAX_XML_UNIQUE_TAG_NAMES).toBe(300)
+    await expect(fitsDocxExpansionBudget(archive, TEN_MB)).resolves.toBe(false)
+    await expect(
+      fitsDocxExpansionBudget(archive, TEN_MB, { maxXmlUniqueTagNames: 2_600 }),
+    ).resolves.toBe(true)
+  })
+
+  it('rejects a DOCX with 2,500 distinct immediately-closed tag names (issue #14649)', async () => {
+    const distinctClosedTags = Array.from({ length: 2_500 }, (_, i) => `<t${i}></t${i}>`).join('')
+    const documentXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${distinctClosedTags}short text</w:body></w:document>`
+    const archive = await buildZip([{ name: 'word/document.xml', content: documentXml }], 'STORE')
+
+    await expect(fitsDocxExpansionBudget(archive, TEN_MB)).resolves.toBe(false)
+  })
+
+  it('rejects a DOCX with a 1 MB namespace value and 200 prefixed attributes (issue #14649)', async () => {
+    const hugeNamespace = `http://example.com/${'a'.repeat(1024 * 1024)}`
+    const attrs = Array.from({ length: 200 }, (_, i) => `p:a${i}="1"`).join(' ')
+    const documentXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:p="${hugeNamespace}">` +
+      `<w:body><w:p ${attrs}><w:r><w:t>hello</w:t></w:r></w:p></w:body></w:document>`
+    const archive = await buildZip([{ name: 'word/document.xml', content: documentXml }], 'STORE')
+
+    expect(DEFAULT_DOCX_MAX_XML_NAMESPACE_BYTES).toBe(2_048)
+    await expect(fitsDocxExpansionBudget(archive, TEN_MB)).resolves.toBe(false)
+    await expect(
+      fitsDocxExpansionBudget(archive, TEN_MB, { maxXmlNamespaceBytes: hugeNamespace.length }),
+    ).resolves.toBe(true)
+  })
+
+  it('rejects oversized default xmlns, unquoted xmlns, and missing-equals xmlns values', async () => {
+    const oversized = `http://example.com/${'b'.repeat(DEFAULT_DOCX_MAX_XML_NAMESPACE_BYTES)}`
+    const variants = [
+      `<w:document xmlns="${oversized}"><w:body/></w:document>`,
+      `<w:document xmlns:p='${oversized}'><w:body/></w:document>`,
+      `<w:document xmlns:p = "${oversized}"><w:body/></w:document>`,
+      `<w:document xmlns:p=${oversized}><w:body/></w:document>`,
+      `<w:document xmlns:p"${oversized}"><w:body/></w:document>`,
+    ]
+    for (const xml of variants) {
+      const archive = await buildZip([{ name: 'word/document.xml', content: xml }], 'STORE')
+      await expect(fitsDocxExpansionBudget(archive, TEN_MB)).resolves.toBe(false)
+    }
+  })
+
+  it('enforces distinct tag name and namespace byte limits for UTF-16LE and UTF-16BE XML', async () => {
+    const distinctXml = `<w:document>${Array.from({ length: 350 }, (_, i) => `<u${i}>`).join('')}</w:document>`
+    const utf16leTags = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(distinctXml, 'utf16le')])
+    const utf16beTags = Buffer.from(utf16leTags)
+    utf16beTags.swap16()
+
+    await expect(
+      fitsDocxExpansionBudget(await buildZip([{ name: 'word/document.xml', content: utf16leTags }], 'STORE'), TEN_MB),
+    ).resolves.toBe(false)
+    await expect(
+      fitsDocxExpansionBudget(await buildZip([{ name: 'word/document.xml', content: utf16beTags }], 'STORE'), TEN_MB),
+    ).resolves.toBe(false)
+
+    const longNsXml = `<w:document xmlns:p="http://example.com/${'z'.repeat(2_048)}"><w:body/></w:document>`
+    const utf16leNs = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(longNsXml, 'utf16le')])
+    const utf16beNs = Buffer.from(utf16leNs)
+    utf16beNs.swap16()
+
+    await expect(
+      fitsDocxExpansionBudget(await buildZip([{ name: 'word/document.xml', content: utf16leNs }], 'STORE'), TEN_MB),
+    ).resolves.toBe(false)
+    await expect(
+      fitsDocxExpansionBudget(await buildZip([{ name: 'word/document.xml', content: utf16beNs }], 'STORE'), TEN_MB),
+    ).resolves.toBe(false)
+  })
+
+  it('rejects distinct tags hidden inside a malformed quoted attribute that falls back to tag scanning', async () => {
+    const hidden = `<foo a="${Array.from({ length: 350 }, (_, i) => `<h${i}>`).join('')}" =bad`
+    const archive = await buildZip([{ name: 'word/document.xml', content: hidden }], 'STORE')
+    await expect(fitsDocxExpansionBudget(archive, TEN_MB)).resolves.toBe(false)
+  })
+
+  it('accepts one tag name repeated 2,500 times, long non-xmlns attributes, and embedded binary media', async () => {
+    const repeatedSameTag = '<w:p><w:r><w:t>ok</w:t></w:r></w:p>'.repeat(2_500)
+    const longNormalAttr = 'v'.repeat(16_384)
+    const documentXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
+      `<w:body><w:p w:customData="${longNormalAttr}">${repeatedSameTag}</w:p></w:body></w:document>`
+    // 2 MB random binary bytes simulating a large embedded JPEG photo
+    const binaryPhoto = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), crypto.randomBytes(2 * 1024 * 1024)])
+    const archive = await buildZip(
+      [
+        {
+          name: '_rels/.rels',
+          content:
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+            '</Relationships>',
+        },
+        {
+          name: 'word/_rels/document.xml.rels',
+          content:
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/photo.jpg"/>' +
+            '</Relationships>',
+        },
+        { name: 'word/document.xml', content: documentXml },
+        { name: 'word/media/photo.jpg', content: binaryPhoto },
+      ],
+      'STORE',
+    )
+
+    await expect(fitsDocxExpansionBudget(archive, TEN_MB)).resolves.toBe(true)
+  })
+
+  it('rejects malicious XML disguised under word/media/ when targeted by a non-image relationship', async () => {
+    const evilXml = `<w:document>${Array.from({ length: 350 }, (_, i) => `<m${i}>`).join('')}</w:document>`
+    const archive = await buildZip(
+      [
+        {
+          name: '_rels/.rels',
+          content:
+            '<r:Relationships xmlns:r="http://schemas.openxmlformats.org/package/2006/relationships">' +
+            '<r:Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/media/evil&#46;png"/>' +
+            '</r:Relationships>',
+        },
+        { name: 'word/media/evil.png', content: evilXml },
+      ],
+      'STORE',
+    )
+
+    await expect(fitsDocxExpansionBudget(archive, TEN_MB)).resolves.toBe(false)
+  })
+
+  it('rejects invalid positive options fail-closed', async () => {
+    const archive = await buildMinimalValidDocx('ok')
+    await expect(fitsDocxExpansionBudget(archive, TEN_MB, { maxXmlUniqueTagNames: 0 })).resolves.toBe(false)
+    await expect(fitsDocxExpansionBudget(archive, TEN_MB, { maxXmlNamespaceBytes: -1 })).resolves.toBe(false)
+    await expect(fitsDocxExpansionBudget(archive, TEN_MB, { maxXmlUniqueTagNames: Number.NaN })).resolves.toBe(false)
+  })
+
+  it('scans repeated unclosed comments, PIs, CDATA sections, and malformed rels tags in linear time', async () => {
+    const adversarial = await buildZip(
+      [
+        { name: '_rels/.rels', content: '<Relationship a="'.repeat(20_000) },
+        { name: 'word/comments-unclosed.xml', content: '<!--'.repeat(30_000) },
+        { name: 'word/pi-unclosed.xml', content: '<?'.repeat(30_000) },
+        { name: 'word/cdata-unclosed.xml', content: '<![CDATA['.repeat(20_000) },
+      ],
+      'STORE',
+    )
+    const start = Date.now()
+    await fitsDocxExpansionBudget(adversarial, TEN_MB)
+    expect(Date.now() - start).toBeLessThan(1_000)
+  })
 })
 
 describe('createDocxStructureEngine expansion budget enforcement', () => {
@@ -162,6 +327,42 @@ describe('createDocxStructureEngine expansion budget enforcement', () => {
     expect(convertToHtml).not.toHaveBeenCalled()
   })
 
+  it('rejects many distinct tag names and oversized xmlns before calling convertToHtml', async () => {
+    const manyTags = await buildZip(
+      [
+        {
+          name: 'word/document.xml',
+          content: `<w:document>${Array.from({ length: 500 }, (_, i) => `<n${i}>`).join('')}</w:document>`,
+        },
+      ],
+      'STORE',
+    )
+    const longNs = await buildZip(
+      [
+        {
+          name: 'word/document.xml',
+          content: `<w:document xmlns:p="http://example.com/${'q'.repeat(4_096)}"><w:body/></w:document>`,
+        },
+      ],
+      'STORE',
+    )
+    const manyTagsPath = path.join(workDir, 'many-tags.docx')
+    const longNsPath = path.join(workDir, 'long-ns.docx')
+    writeFileSync(manyTagsPath, manyTags)
+    writeFileSync(longNsPath, longNs)
+
+    const convertToHtml = jest.fn(async () => '<p>should never run</p>')
+    const engine = createDocxStructureEngine({ convertToHtml })
+
+    await expect(engine.extract({ filePath: manyTagsPath, mimeType: DOCX_MIME, extension: 'docx' })).rejects.toBeInstanceOf(
+      DocumentStructureFileTooLargeError,
+    )
+    await expect(engine.extract({ filePath: longNsPath, mimeType: DOCX_MIME, extension: 'docx' })).rejects.toBeInstanceOf(
+      DocumentStructureFileTooLargeError,
+    )
+    expect(convertToHtml).not.toHaveBeenCalled()
+  })
+
   it('rejects an archive exceeding maxEntries before calling convertToHtml', async () => {
     const entries = Array.from({ length: 12 }, (_, i) => ({
       name: `word/entry-${i}.xml`,
@@ -178,6 +379,42 @@ describe('createDocxStructureEngine expansion budget enforcement', () => {
     })
 
     await expect(engine.extract({ filePath, mimeType: DOCX_MIME, extension: 'docx' })).rejects.toBeInstanceOf(
+      DocumentStructureFileTooLargeError,
+    )
+    expect(convertToHtml).not.toHaveBeenCalled()
+  })
+
+  it('rejects many distinct tag names and oversized xmlns before calling convertToHtml', async () => {
+    const manyTags = await buildZip(
+      [
+        {
+          name: 'word/document.xml',
+          content: `<w:document>${Array.from({ length: 500 }, (_, i) => `<n${i}>`).join('')}</w:document>`,
+        },
+      ],
+      'STORE',
+    )
+    const longNs = await buildZip(
+      [
+        {
+          name: 'word/document.xml',
+          content: `<w:document xmlns:p="http://example.com/${'q'.repeat(4_096)}"><w:body/></w:document>`,
+        },
+      ],
+      'STORE',
+    )
+    const manyTagsPath = path.join(workDir, 'many-tags.docx')
+    const longNsPath = path.join(workDir, 'long-ns.docx')
+    writeFileSync(manyTagsPath, manyTags)
+    writeFileSync(longNsPath, longNs)
+
+    const convertToHtml = jest.fn(async () => '<p>should never run</p>')
+    const engine = createDocxStructureEngine({ convertToHtml })
+
+    await expect(engine.extract({ filePath: manyTagsPath, mimeType: DOCX_MIME, extension: 'docx' })).rejects.toBeInstanceOf(
+      DocumentStructureFileTooLargeError,
+    )
+    await expect(engine.extract({ filePath: longNsPath, mimeType: DOCX_MIME, extension: 'docx' })).rejects.toBeInstanceOf(
       DocumentStructureFileTooLargeError,
     )
     expect(convertToHtml).not.toHaveBeenCalled()

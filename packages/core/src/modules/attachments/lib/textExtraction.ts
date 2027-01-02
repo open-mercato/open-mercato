@@ -8,6 +8,11 @@ import { extractSpreadsheetText } from './spreadsheetText'
 import { openPdfDocument } from './pdfJsLoader'
 import { PdfExpansionBudgetExceededError } from './pdfExpansionBudget'
 import { fitsDocxExpansionBudget } from './docxExpansionBudget'
+import {
+  extractDocxRawTextInWorker,
+  isDocxExtractionOverloadedError,
+  isDocxExtractionTimeoutError,
+} from './docxWorker'
 
 const logger = createLogger('attachments').child({ component: 'text-extraction' })
 
@@ -211,6 +216,22 @@ async function extractPdfText(filePath: string): Promise<string | null> {
   }
 }
 
+function reportDocxExtractionError(error: unknown): void {
+  try {
+    const code = isDocxExtractionTimeoutError(error)
+      ? 'attachments.docx_text_extraction_timeout'
+      : isDocxExtractionOverloadedError(error)
+        ? 'attachments.docx_text_extraction_overloaded'
+        : 'attachments.docx_text_extraction_failed'
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'attachments',
+      code,
+    })
+  } catch (reportFailure) {
+    logger.warn('Failed to report DOCX text extraction error to telemetry', { err: reportFailure })
+  }
+}
+
 async function extractDocxText(filePath: string): Promise<string | null> {
   try {
     const stats = await fs.stat(filePath)
@@ -221,20 +242,27 @@ async function extractDocxText(filePath: string): Promise<string | null> {
     }
     const buffer = await fs.readFile(filePath)
     if (buffer.length > maxBytes || !(await fitsDocxExpansionBudget(buffer, maxBytes))) {
-      logger.warn('DOCX text extraction skipped: invalid archive or expanded size exceeds budget', { filePath, maxBytes })
+      logger.warn('DOCX text extraction skipped: invalid archive or expansion budget exceeded', { filePath, maxBytes })
       return null
     }
-    const mammoth = await import('mammoth')
-    const result = await mammoth.extractRawText({ buffer })
-    const trimmed = result.value.trim()
-    if (!trimmed) return null
     const maxChars = resolveTextExtractionMaxChars()
+    const rawValue = await extractDocxRawTextInWorker(buffer, {
+      maxOutputChars: Math.max(maxChars + 1024, 4_000_000),
+    })
+    const trimmed = rawValue.trim()
+    if (!trimmed) return null
     if (trimmed.length > maxChars) {
       logger.warn('DOCX text extraction truncated due to character budget', { filePath, length: trimmed.length, maxChars })
       return trimmed.slice(0, maxChars)
     }
     return trimmed
-  } catch {
+  } catch (error) {
+    if (isDocxExtractionTimeoutError(error)) {
+      logger.warn('DOCX text extraction timed out', { filePath })
+    } else if (isDocxExtractionOverloadedError(error)) {
+      logger.warn('DOCX text extraction skipped: worker pool overloaded', { filePath })
+    }
+    reportDocxExtractionError(error)
     return null
   }
 }
