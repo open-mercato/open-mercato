@@ -1,12 +1,13 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
-import { asFunction, asValue } from 'awilix'
+import { asClass, asFunction, asValue } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { attachTrustedAuthContext } from '@open-mercato/shared/lib/auth/server'
 import { getOrm, registerOrmEntities } from '@open-mercato/shared/lib/db/mikro'
 import { registerAppDiRegistrar, registerDiRegistrars } from '@open-mercato/shared/lib/di/container'
 import { registerTelemetryRuntime, resetTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import { ActionLog, CommandRecoveryNamespace } from '@open-mercato/core/modules/audit_logs/data/entities'
+import { AuditCommandOperationLedger } from '@open-mercato/core/modules/audit_logs/services/commandOperationLedger'
 import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import {
@@ -34,6 +35,7 @@ import {
 } from '../../data/entities'
 import '../../commands/prices'
 import { POST, PUT } from '../prices/route'
+import { POST as postPriceBatch } from '../prices/batch/route'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -46,6 +48,7 @@ const CATALOG_PRICE_ENTITIES = [
   Tenant,
   Organization,
   ActionLog,
+  CommandRecoveryNamespace,
   Currency,
   CustomEntity,
   CustomEntityStorage,
@@ -89,6 +92,8 @@ describeWithPostgres('Catalog price write routes with failing then recovering ta
   let postgres: StartedTestContainer | null = null
   let previousDatabaseUrl: string | undefined
   let previousEncryption: string | undefined
+  let previousPoolMax: string | undefined
+  let previousPoolMin: string | undefined
 
   const tenantId = randomUUID()
   const organizationId = randomUUID()
@@ -119,6 +124,8 @@ describeWithPostgres('Catalog price write routes with failing then recovering ta
           crudMutationGuardService: asValue(null),
           featureTogglesService: asValue(null),
           actionLogService: asValue(null),
+          tenantEncryptionService: asValue(null),
+          commandOperationLedger: asClass(AuditCommandOperationLedger).scoped(),
         })
         if (taxProviderMode !== 'unregistered') {
           container.register({
@@ -136,8 +143,8 @@ describeWithPostgres('Catalog price write routes with failing then recovering ta
     ])
   }
 
-  function authedRequest(method: 'POST' | 'PUT', body: Record<string, unknown>): Request {
-    const req = new Request('http://localhost/api/catalog/prices', {
+  function authedRequest(method: 'POST' | 'PUT', body: Record<string, unknown>, path = '/api/catalog/prices'): Request {
+    const req = new Request(new URL(path, 'http://localhost'), {
       method,
       headers: {
         'content-type': 'application/json',
@@ -201,7 +208,11 @@ describeWithPostgres('Catalog price write routes with failing then recovering ta
   beforeAll(async () => {
     previousDatabaseUrl = process.env.DATABASE_URL
     previousEncryption = process.env.TENANT_DATA_ENCRYPTION
+    previousPoolMax = process.env.DB_POOL_MAX
+    previousPoolMin = process.env.DB_POOL_MIN
     process.env.TENANT_DATA_ENCRYPTION = 'no'
+    process.env.DB_POOL_MAX = '1'
+    process.env.DB_POOL_MIN = '0'
 
     const { GenericContainer, Wait } = await import('testcontainers')
     postgres = await new GenericContainer('postgres:16-alpine')
@@ -273,6 +284,10 @@ describeWithPostgres('Catalog price write routes with failing then recovering ta
       else process.env.DATABASE_URL = previousDatabaseUrl
       if (previousEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
       else process.env.TENANT_DATA_ENCRYPTION = previousEncryption
+      if (previousPoolMax === undefined) delete process.env.DB_POOL_MAX
+      else process.env.DB_POOL_MAX = previousPoolMax
+      if (previousPoolMin === undefined) delete process.env.DB_POOL_MIN
+      else process.env.DB_POOL_MIN = previousPoolMin
       await postgres?.stop()
     }
   }, 30_000)
@@ -505,4 +520,78 @@ describeWithPostgres('Catalog price write routes with failing then recovering ta
     },
     CASE_TIMEOUT_MS,
   )
+
+  function postBatch(upserts: Record<string, unknown>[]) {
+    const auth = { sub: userId, tenantId, orgId: organizationId, roles: ['superadmin'], isSuperAdmin: true }
+    return postPriceBatch(authedRequest('POST', { upserts }, '/api/catalog/prices/batch'), { auth })
+  }
+
+  it('allows only one concurrent batch update for the same price version', async () => {
+    taxProviderMode = 'unregistered'
+    configureDi()
+    const seeded = await postBatch([{
+      productId, priceKindId, currencyCode: 'EUR', taxRate: 0, unitPriceNet: 50,
+      startsAt: '2026-01-06T00:00:00.000Z',
+    }])
+    const { results: [created] } = await seeded.json()
+    expect(created).toMatchObject({ ok: true, id: expect.any(String), updatedAt: expect.any(String) })
+
+    const attempts = await Promise.all([61, 62].map(async (unitPriceNet) => {
+      const response = await postBatch([{ id: created.id, expectedUpdatedAt: created.updatedAt, unitPriceNet }])
+      expect(response.status).toBe(200)
+      const { results: [result] } = await response.json()
+      return { result, unitPriceNet }
+    }))
+
+    const winner = attempts.find(({ result }) => result.ok)
+    const loser = attempts.find(({ result }) => !result.ok)
+    expect(winner?.result).toMatchObject({ ok: true, id: created.id, updatedAt: expect.any(String) })
+    expect(loser?.result).toMatchObject({
+      ok: false, status: 409, code: 'optimistic_lock_conflict',
+      expectedUpdatedAt: created.updatedAt, currentUpdatedAt: winner?.result.updatedAt,
+    })
+    expect(await readStoredPrice(created.id)).toMatchObject({ unit_price_net: String(winner?.unitPriceNet) })
+    expect(await readHistoryEntries(created.id)).toHaveLength(2)
+  }, CASE_TIMEOUT_MS)
+
+  it('rolls back a batch price and its version if history fails, then saves the next row', async () => {
+    taxProviderMode = 'unregistered'
+    configureDi()
+    const input = { productId, priceKindId, currencyCode: 'EUR', taxRate: 0 }
+    const seeded = await postBatch([{ ...input, unitPriceNet: 50, startsAt: '2026-01-04T00:00:00.000Z' }])
+    expect(seeded.status).toBe(200)
+    const { results: [created] } = await seeded.json()
+    expect(created).toMatchObject({ ok: true, id: expect.any(String), updatedAt: expect.any(String) })
+    const before = await readStoredPrice(created.id)
+    const historyBefore = await readHistoryEntries(created.id)
+    expect(historyBefore).toHaveLength(1)
+
+    const orm = await getOrm()
+    await orm.em.fork().execute(
+      'alter table catalog_price_history_entries add constraint batch_test_price_history_failure check (unit_price_net <> 901)',
+    )
+    try {
+      const response = await postBatch([
+        { id: created.id, expectedUpdatedAt: created.updatedAt, unitPriceNet: 901 },
+        { ...input, unitPriceNet: 70, startsAt: '2026-01-05T00:00:00.000Z' },
+      ])
+      expect(response.status).toBe(200)
+      const { results: [failed, saved] } = await response.json()
+      expect(failed).toMatchObject({ ok: false, status: 500 })
+      expect(saved).toMatchObject({ ok: true })
+      expect(await readStoredPrice(created.id)).toEqual(before)
+      expect(await readHistoryEntries(created.id)).toEqual(historyBefore)
+      expect(await readStoredPrice(saved.id)).toMatchObject({ unit_price_net: '70' })
+
+      const retry = await postBatch([{ id: created.id, expectedUpdatedAt: created.updatedAt, unitPriceNet: 80 }])
+      const { results: [retried] } = await retry.json()
+      expect(retried).toMatchObject({ ok: true, updatedAt: expect.any(String) })
+      expect(retried.updatedAt).not.toBe(created.updatedAt)
+      expect(await readStoredPrice(created.id)).toMatchObject({ unit_price_net: '80' })
+    } finally {
+      await orm.em.fork().execute(
+        'alter table catalog_price_history_entries drop constraint batch_test_price_history_failure',
+      )
+    }
+  }, CASE_TIMEOUT_MS)
 })

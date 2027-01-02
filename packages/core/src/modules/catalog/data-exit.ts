@@ -43,6 +43,7 @@ const CATALOG_PRICE_HISTORY_METADATA_ALLOWED_PATHS = [
  *
  * Preserves standard Data Exit table-json behavior (no custom strategies,
  * exclusions, denyFields, or tenant-shared opt-in).
+ * Batch price writes use the same price and history rows and metadata as single writes.
  *
  * Scoping notes:
  * - 16 of 17 catalog tables carry non-null `tenant_id` and non-null

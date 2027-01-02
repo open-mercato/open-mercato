@@ -49,6 +49,7 @@ Specs awaiting implementation or partially complete. Focus here for actionable w
 
 | SPEC | Date | Title | Description |
 | --- | --- | --- | --- |
+| [Catalog Price Batch](2026-12-23-catalog-price-batch.md) | 2026-12-23 | Batch catalog price writes | Mixed price upserts and deletes with per-row optimistic locking, partial success, undo, and product/variant editor integration (#8069) |
 | [Bookings Module](2026-08-10-bookings-module.md) | 2026-08-10 | Bookings module for Open Mercato | Proposal: reservations of people and things on a timeline, with conflict and coverage warnings, on top of `resources`, `planner` and optional `staff`, as its own package `@open-mercato/bookings`; phase 1 is the occupancy core, phases 2–4 a roadmap. Open maintainer decisions are listed in its section 21 |
 | [Sales Buyer Price Preselection](2026-12-15-sales-buyer-price-preselection.md) | 2026-12-15 | Sales buyer price preselection | Read route and line dialog default that start a product line at the catalog price of the order or quote customer; a manually chosen price is kept |
 | [Narrow Supported Locales](2026-11-30-narrow-supported-locales.md) | 2026-11-30 | Narrow the Supported Locale Set | Adds `restrictLocales(codes)` next to `registerLocales`: an app-level allow-list that `getSupportedLocales()` intersects with the shipped and registered locales (always keeping the default locale), so `detectLocale`, the i18n context, the tenant resolver, onboarding and translations stop serving shipped locales the app does not offer; no change without the call (#10954) |

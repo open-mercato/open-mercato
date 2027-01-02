@@ -149,9 +149,13 @@ for (const locale of ['en', 'pl'] as const) {
       await page.goto(url)
       const amount = page.getByLabel(priceKindTitle, { exact: true })
       await amount.fill('19,99')
-      const priceSaved = page.waitForResponse((response) => response.url().includes(PRICES_PATH) && response.request().method() === 'POST')
+      const priceSaved = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `${PRICES_PATH}/batch` && response.request().method() === 'POST',
+      )
       await save(page, locale)
-      expect((await priceSaved).status()).toBe(201)
+      const batchResponse = await priceSaved
+      expect(batchResponse.status()).toBe(200)
+      expect(batchResponse.request().postDataJSON().upserts).toHaveLength(1)
       const response = await apiRequest(request, 'GET', `${PRICES_PATH}?variantId=${id}&priceKindId=${priceKindId}&pageSize=1`, { token: actor!.token })
       expect(response.status()).toBe(200)
       const rows = await readJsonSafe<{ items?: Array<{ id: string; unit_price_gross: string }> }>(response)

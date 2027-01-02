@@ -60,7 +60,7 @@ export function VariantPriceInput({
       aria-invalid={ariaInvalid}
       aria-describedby={ariaDescribedBy}
       defaultValue={displayAmount}
-      onChange={(event) => {
+      onInput={(event) => {
         const input = event.currentTarget;
         const nextAmount = input.value;
         if (nextAmount.trim().startsWith("-")) {

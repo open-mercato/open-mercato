@@ -26,7 +26,7 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   CrudForm: (props: NonNullable<typeof mockForm>) => { mockForm = props; return null },
 }))
-jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn(), readApiResultOrThrow: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn(), readApiResultOrThrow: jest.fn(), readScopedApiRequestHeaders: () => ({}) }))
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({ createCrud: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({ collectCustomFieldValues: () => ({}) }))
@@ -49,11 +49,16 @@ describe('CreateVariantPage media transfer failures', () => {
     jest.clearAllMocks()
     mockForm = null
     createCrudMock.mockResolvedValue({ result: { id: 'variant-1' } } as never)
-    readApiResultMock.mockImplementation(async (url) => ({
-      items: String(url).includes('/price-kinds')
-        ? [{ id: 'price-kind-1', code: 'regular', title: 'Regular', display_mode: 'including-tax', currency_code: 'USD' }]
-        : [],
-    }) as never)
+    readApiResultMock.mockImplementation(async (url) => {
+      if (url === '/api/catalog/prices/batch') {
+        return { results: [{ index: 0, action: 'create', id: 'price-1', ok: true, updatedAt: '2026-11-18T10:00:00.000Z' }] }
+      }
+      return {
+        items: String(url).includes('/price-kinds')
+          ? [{ id: 'price-kind-1', code: 'regular', title: 'Regular', display_mode: 'including-tax', currency_code: 'USD' }]
+          : [],
+      }
+    })
   })
 
   it.each(['network rejection', 'short acknowledgement'] as const)(
@@ -88,7 +93,12 @@ describe('CreateVariantPage media transfer failures', () => {
       })
       expect(transferCalls).toBe(2)
       expect(createCrudMock).toHaveBeenCalledWith('catalog/variants', expect.objectContaining({ productId: 'product-1', name: 'Variant' }))
-      expect(createCrudMock).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ variantId: 'variant-1', unitPriceGross: '12' }))
+      const batch = readApiResultMock.mock.calls.find(([url]) => url === '/api/catalog/prices/batch')
+      expect(batch).toBeDefined()
+      expect(JSON.parse(String(batch?.[1]?.body))).toEqual({
+        upserts: [expect.objectContaining({ variantId: 'variant-1', unitPriceGross: '12' })],
+        deletes: [],
+      })
       expect(mockTranslate).toHaveBeenCalledWith(
         'catalog.variants.form.mediaTransferIncomplete',
         expect.any(String),
@@ -99,4 +109,29 @@ describe('CreateVariantPage media transfer failures', () => {
       expect(mockPush).toHaveBeenCalledWith('/backend/catalog/products/product-1#variants')
     },
   )
+
+  it('opens the saved variant when the price batch reports a failed row', async () => {
+    apiCallMock.mockResolvedValue({ ok: true, result: { items: [{ id: 'product-1', title: 'Product' }] } } as never)
+    const lookup = readApiResultMock.getMockImplementation()!
+    readApiResultMock.mockImplementation(async (url, init, options) => {
+      if (url === '/api/catalog/prices/batch') {
+        return { results: [{ index: 0, action: 'create', ok: false, status: 422, error: 'invalid_price' }] }
+      }
+      return lookup(url, init, options)
+    })
+    render(<CreateVariantPage params={{ productId: 'product-1' }} />)
+    await waitFor(() => expect(mockForm?.isLoading).toBe(false))
+    const form = mockForm!
+    await act(async () => {
+      await form.onSubmit({
+        ...form.initialValues,
+        name: 'Variant',
+        prices: { 'price-kind-1': { priceKindId: 'price-kind-1', amount: '12', displayMode: 'including-tax' } },
+      })
+    })
+
+    expect(createCrudMock).toHaveBeenCalledTimes(1)
+    expect(mockPush).toHaveBeenCalledWith('/backend/catalog/products/product-1/variants/variant-1')
+    expect(flash).toHaveBeenCalledWith('catalog.prices.batch.variantSavedWithWarnings', 'warning')
+  })
 })

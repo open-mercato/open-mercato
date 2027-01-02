@@ -62,7 +62,7 @@ function fixture() {
     expect(em.isInTransaction()).toBe(false)
     chronology.push('invalidate-cache')
   })
-  const requestEm = {} as EntityManager
+  const requestEm = { fork: jest.fn(() => em), isInTransaction: () => false } as unknown as EntityManager
   const engine = new DefaultDataEngine(requestEm, container)
   const emitEvent: EventBus['emitEvent'] = jest.fn(async (name) => { chronology.push(name) })
   const actionLogService = {
@@ -91,7 +91,7 @@ function fixture() {
   return { bus, em, engine, emitEvent, chronology, actionLogService, data, context, contextFor, dispose }
 }
 
-function registerAmbientCommand(setup: ReturnType<typeof fixture>): void {
+function registerAmbientCommand(setup: ReturnType<typeof fixture>, effectScope = scope): void {
   const { chronology, data, em, engine } = setup
   jest.mocked(setRecordCustomFields).mockImplementation(async (customFieldEm, input) => {
     expect(customFieldEm).toBe(em)
@@ -114,12 +114,12 @@ function registerAmbientCommand(setup: ReturnType<typeof fixture>): void {
       await ctx.beforeTransactionalWrite?.(em, input)
       data.rows.push(input.id)
       chronology.push('write')
-      const identifiers = { id: input.id, ...scope }
+      const identifiers = { id: input.id, ...effectScope }
       await commandEngine.setCustomFields({
         entityId: 'example:todo',
         recordId: input.id,
         values: { enabled: true },
-        ...scope,
+        ...effectScope,
       })
       commandEngine.markOrmEntityChange({ action: 'created', entity: input, identifiers, events, indexer })
       await commandEngine.flushOrmEntityChanges()
@@ -182,6 +182,73 @@ it('validates ownership before interceptors and preserves the existing lifecycle
     expect(execute).toHaveBeenCalledTimes(1)
     expect(beforeExecute).toHaveBeenCalledTimes(1)
   }], { transaction: true })
+})
+
+it('admits a transactional command before acquiring its connection and commits isolated effects and audit together', async () => {
+  const setup = fixture()
+  registerAmbientCommand(setup, { tenantId: 'transaction-tenant', organizationId: 'transaction-org' })
+  const admission = jest.fn(async () => {
+    expect(setup.em.isInTransaction()).toBe(false)
+    setup.chronology.push('admission')
+  })
+  setup.context.container.register({
+    commandOperationLedger: asValue({ protocol: 'command-recovery/v1', assertLegacyWriteAllowed: admission }),
+  })
+
+  const execution = await setup.bus.executeInTransaction<Input, Result>(commandId, {
+    input: { id: 'record' }, ctx: setup.context,
+  })
+
+  expect(admission).toHaveBeenCalledTimes(1)
+  expect(setup.chronology.slice(0, 2)).toEqual(['admission', 'begin'])
+  expect(setup.chronology.indexOf('log')).toBeLessThan(setup.chronology.indexOf('commit'))
+  expect(setup.chronology.indexOf('invalidate-cache')).toBeGreaterThan(setup.chronology.indexOf('commit'))
+  expect(setup.data).toEqual({ rows: ['record'], customFields: ['record'], logs: ['record'] })
+  expect(execution.result).toEqual({ id: 'presentation-id' })
+  expect(setup.dispose).toHaveBeenCalledTimes(1)
+})
+
+it('does not open a write transaction or invoke a handler when recovery admission fails', async () => {
+  const setup = fixture()
+  const execute = jest.fn()
+  registerCommand({ id: commandId, execute })
+  setup.context.container.register({
+    commandOperationLedger: asValue({
+      protocol: 'command-recovery/v1',
+      assertLegacyWriteAllowed: async () => { throw new Error('[internal] Ledger unavailable') },
+    }),
+  })
+
+  await expect(setup.bus.executeInTransaction(commandId, {
+    input: { id: 'record' }, ctx: setup.context,
+  })).rejects.toMatchObject({ reason: 'ledger_unavailable' })
+  expect(setup.chronology).toEqual([])
+  expect(execute).not.toHaveBeenCalled()
+})
+
+it('rolls back transactional domain writes and discards effects when audit persistence fails', async () => {
+  const setup = fixture()
+  registerAmbientCommand(setup)
+  setup.actionLogService.log.mockRejectedValueOnce(new Error('[internal] Audit persistence failed'))
+
+  await expect(setup.bus.executeInTransaction(commandId, {
+    input: { id: 'record' }, ctx: setup.context,
+  })).rejects.toThrow('Audit persistence failed')
+  expect(setup.data).toEqual({ rows: [], customFields: [], logs: [] })
+  expect(setup.chronology).toContain('rollback')
+  expect(setup.emitEvent).not.toHaveBeenCalled()
+  expect(setup.dispose).toHaveBeenCalledTimes(1)
+})
+
+it('refuses an existing transaction before admitting a transactional command', async () => {
+  const setup = fixture()
+  const execute = jest.fn()
+  registerCommand({ id: commandId, execute })
+  await expect(setup.bus.executeInTransaction(commandId, {
+    input: { id: 'record' }, ctx: { ...setup.context, transactionalEm: setup.em },
+  })).rejects.toThrow('requires an independent write transaction')
+  expect(setup.chronology).toEqual([])
+  expect(execute).not.toHaveBeenCalled()
 })
 
 it.each([

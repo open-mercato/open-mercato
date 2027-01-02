@@ -5,11 +5,12 @@ import * as React from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
-import { createCrud, updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
+import { updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
-import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { createPriceBatchFormError, savePriceBatch } from '@open-mercato/core/modules/catalog/components/prices/savePriceBatch'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from '@open-mercato/ui/backend/injection/recordContext'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -26,7 +27,7 @@ import {
   normalizeOptionSchema,
   selectPublicVariantPriceDrafts,
   findInvalidVariantPriceKinds,
-  resolveVariantPriceAmount,
+  buildVariantPricePayloads,
   resolveVariantSkuErrorMessage,
   validateVariantSkuInput,
   buildVariantSkuUpdateField,
@@ -121,11 +122,9 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
   const [taxRates, setTaxRates] = React.useState<TaxRateSummary[]>([])
   const [optionDefinitions, setOptionDefinitions] = React.useState<OptionDefinition[]>([])
   const [initialValues, setInitialValues] = React.useState<VariantFormValues | null>(null)
-  const [existingPriceIds, setExistingPriceIds] = React.useState<Record<string, string>>({})
-  // price-kind id → loaded price `updatedAt`, so the price sync sends each price's
-  // own optimistic-lock version (the variant CrudForm submit scope would otherwise
-  // leak the variant's version onto the catalog/prices guard) (#2055).
-  const [existingPriceVersions, setExistingPriceVersions] = React.useState<Record<string, string | null>>({})
+  const savedPrices = React.useRef(new Map<string, SavedVariantPrice>())
+  const priceBatchNeedsReload = React.useRef(false)
+  const [savedVariantVersion, setSavedVariantVersion] = React.useState<string | undefined>()
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
@@ -275,16 +274,10 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
               )
             : Promise.resolve(null),
         ])
-        const priceIdMap: Record<string, string> = {}
-        const priceVersionMap: Record<string, string | null> = {}
-        Object.entries(priceDrafts).forEach(([kindId, draft]) => {
-          if (draft.priceId) {
-            priceIdMap[kindId] = draft.priceId
-            priceVersionMap[kindId] = draft.updatedAt ?? null
-          }
-        })
-        setExistingPriceIds(priceIdMap)
-        setExistingPriceVersions(priceVersionMap)
+        if (cancelled) return
+        savedPrices.current.clear()
+        priceBatchNeedsReload.current = false
+        setSavedVariantVersion(undefined)
         const customDefaults = extractCustomFieldEntries(record)
         let loadedOptionDefinitions: OptionDefinition[] = []
         if (resolvedProductId) {
@@ -522,7 +515,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
     buildRecordInjectionContext({
       resourceKind: 'catalog.variant',
       resourceId: isCreateSentinel ? null : variantId,
-      updatedAt: initialValues?.updatedAt ?? null,
+      updatedAt: savedVariantVersion ?? initialValues?.updatedAt ?? null,
       data: initialValues as Record<string, unknown> | null,
       path: pathname,
     }),
@@ -626,6 +619,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
           entityId={E.catalog.catalog_product_variant}
           customFieldsetBindings={{ [E.catalog.catalog_product_variant]: { valueKey: 'customFieldsetCode' } }}
           initialValues={initialValues ?? undefined}
+          optimisticLockUpdatedAt={savedVariantVersion}
           isLoading={loading || lookupLoading}
           loadingMessage={lookupLoading ? t('catalog.commercialLookups.loading') : t('catalog.variants.form.loading', 'Loading variant...')}
           submitLabel={t('catalog.variants.form.save', 'Save changes')}
@@ -691,12 +685,13 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
             const customFields = collectCustomFieldValues(values)
             if (Object.keys(customFields).length) payload.customFields = customFields
 
-            await updateCrud('catalog/variants', payload)
-            await syncVariantPricesUpdate({
+            if (priceBatchNeedsReload.current) {
+              const message = t('catalog.prices.batch.reloadBeforeRetry')
+              throw createCrudFormError(message, { prices: message })
+            }
+            const pricePayloads = buildVariantPricePayloads({
               priceKinds,
               priceDrafts: values.prices ?? {},
-              existingPriceIds,
-              existingPriceVersions,
               productId: currentProductId,
               variantId,
               taxRates,
@@ -704,6 +699,41 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
               productTaxRateId,
               productTaxRate,
             })
+            const { upserts, deletes } = planVariantPriceBatch(
+              priceKinds,
+              pricePayloads,
+              initialValues?.prices ?? {},
+              savedPrices.current,
+              () => {
+                const message = t('catalog.prices.batch.reloadBeforeRetry')
+                throw createCrudFormError(message, { prices: message })
+              },
+            )
+            const updatedVariant = await updateCrud('catalog/variants', payload)
+            const nextVariantVersion = updatedVariant?.response?.headers?.get(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME)
+            if (nextVariantVersion) setSavedVariantVersion(nextVariantVersion)
+
+            const failures = await savePriceBatch(
+              { upserts: upserts.map(({ entry }) => entry), deletes: deletes.map(({ entry }) => entry) },
+              t,
+              (result) => {
+                if (!result.ok) return
+                if (result.action === 'delete') {
+                  const { kindId } = deletes[result.index]
+                  savedPrices.current.set(kindId, { id: null, updatedAt: null, fingerprint: null })
+                } else {
+                  const { kindId, fingerprint } = upserts[result.index]
+                  savedPrices.current.set(kindId, { id: result.id, updatedAt: result.updatedAt, fingerprint })
+                }
+              },
+            ).catch((error: unknown) => {
+              if (error instanceof Error && 'status' in error && typeof error.status === 'number'
+                && error.status >= 400 && error.status < 500) throw error
+              priceBatchNeedsReload.current = true
+              const message = t('catalog.prices.batch.reloadBeforeRetry')
+              throw createCrudFormError(message, { prices: message })
+            })
+            if (failures.length) throw createPriceBatchFormError(failures, t)
             flash(t('catalog.variants.form.updated', 'Variant updated.'), 'success')
             router.push(productVariantsHref)
           }}
@@ -815,79 +845,35 @@ async function loadVariantPrices(variantId: string, priceKinds: PriceKindSummary
   return selectPublicVariantPriceDrafts(allItems, kindDisplayModes)
 }
 
-async function syncVariantPricesUpdate({
-  priceKinds,
-  priceDrafts,
-  existingPriceIds,
-  existingPriceVersions,
-  productId,
-  variantId,
-  taxRates,
-  taxRateId,
-  productTaxRateId,
-  productTaxRate,
-}: {
-  priceKinds: PriceKindSummary[]
-  priceDrafts: Record<string, VariantPriceDraft>
-  existingPriceIds: Record<string, string>
-  existingPriceVersions: Record<string, string | null>
-  productId: string
-  variantId: string
-  taxRates: TaxRateSummary[]
-  taxRateId: string | null
-  productTaxRateId?: string | null
-  productTaxRate?: number | null
-}): Promise<void> {
-  const selectedTaxRate = taxRates.find((rate) => rate.id === taxRateId) ?? null
-  const fallbackProductTaxRate =
-    !selectedTaxRate && productTaxRateId
-      ? taxRates.find((rate) => rate.id === productTaxRateId) ?? null
-      : null
-  const resolvedTaxRateValue =
-    selectedTaxRate?.rate ??
-    fallbackProductTaxRate?.rate ??
-    (Number.isFinite(productTaxRate ?? null) ? productTaxRate ?? null : null)
-  const resolvedTaxRateId = (selectedTaxRate ?? fallbackProductTaxRate)?.id ?? null
-  for (const kind of priceKinds) {
-    const draft = priceDrafts?.[kind.id]
-    const amount = typeof draft?.amount === 'string' ? draft.amount.trim() : ''
-    const existingId = draft?.priceId ?? existingPriceIds[kind.id]
-    // The price's own version — overrides the variant header the parent CrudForm
-    // submit scope put on the stack, so the catalog/prices guard compares the
-    // right row (otherwise a stale/false 409). #2055.
-    const lockVersion = draft?.updatedAt ?? existingPriceVersions[kind.id] ?? null
-    if (!amount) {
-      if (existingId) {
-        try {
-          await withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(lockVersion),
-            () => deleteCrud('catalog/prices', existingId),
-          )
-        } catch (err) {
-          logger.error('catalog.prices.delete', { err })
-        }
-      }
+type SavedVariantPrice = {
+  id: string | null
+  updatedAt: string | null
+  fingerprint: string | null
+}
+
+function planVariantPriceBatch(
+  priceKinds: PriceKindSummary[],
+  payloads: Map<string, Record<string, unknown>>,
+  initialPrices: Record<string, VariantPriceDraft>,
+  savedPrices: Map<string, SavedVariantPrice>,
+  requireVersion: () => never,
+) {
+  const upserts: Array<{ kindId: string; fingerprint: string; entry: Record<string, unknown> }> = []
+  const deletes: Array<{ kindId: string; entry: { id: string; expectedUpdatedAt: string } }> = []
+  for (const { id: kindId } of priceKinds) {
+    const saved = savedPrices.get(kindId)
+    const id = saved ? saved.id : initialPrices[kindId]?.priceId
+    const version = saved ? saved.updatedAt : initialPrices[kindId]?.updatedAt
+    const payload = payloads.get(kindId)
+    if (!payload) {
+      if (id) deletes.push({ kindId, entry: { id, expectedUpdatedAt: version || requireVersion() } })
       continue
     }
-    const exactAmount = resolveVariantPriceAmount(draft)
-    if (exactAmount === null) continue
-    const payload: Record<string, unknown> = {
-      productId,
-      variantId,
-      priceKindId: kind.id,
-      currencyCode: kind.currencyCode ?? undefined,
-    }
-    if (resolvedTaxRateId) payload.taxRateId = resolvedTaxRateId
-    else if (typeof resolvedTaxRateValue === 'number' && Number.isFinite(resolvedTaxRateValue)) payload.taxRate = resolvedTaxRateValue
-    if (kind.displayMode === 'including-tax') payload.unitPriceGross = exactAmount
-    else payload.unitPriceNet = exactAmount
-    if (existingId) {
-      await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(lockVersion),
-        () => updateCrud('catalog/prices', { id: existingId, ...payload, announce: false }),
-      )
-    } else {
-      await createCrud('catalog/prices', payload)
-    }
+
+    const fingerprint = JSON.stringify(payload)
+    if (fingerprint === saved?.fingerprint) continue
+    const entry = id ? { ...payload, id, expectedUpdatedAt: version || requireVersion(), announce: false } : payload
+    upserts.push({ kindId, fingerprint, entry })
   }
+  return { upserts, deletes }
 }

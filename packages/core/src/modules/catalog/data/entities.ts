@@ -1189,7 +1189,7 @@ export class CatalogProductPrice {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, onUpdate: (record: CatalogProductPrice) => nextCatalogVersion(record.updatedAt) })
   updatedAt: Date = new Date()
 }
 

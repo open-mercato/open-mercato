@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { parseDecimal } from '@open-mercato/shared/lib/decimal'
@@ -50,6 +51,7 @@ export type CapturePriceHistoryOptions = BuildHistoryEntryOptions & {
   cache?: CacheStrategy | null
   invalidatePrices?: Array<PriceHistoryPriceInput | null | undefined>
   previous?: PriceHistoryPriceInput | null
+  atomic?: boolean
 }
 
 export type RecordPriceHistoryResult = 'recorded' | 'duplicate'
@@ -254,20 +256,20 @@ export function priceHistoryInputFromRecord(record: CatalogProductPrice): PriceH
   }
 }
 
-export async function recordPriceHistoryEntry(
+async function writePriceHistoryEntry(
   em: EntityManager,
   price: PriceHistoryPriceInput,
   changeType: PriceHistoryChangeType,
-  options: BuildHistoryEntryOptions = {},
+  options: CapturePriceHistoryOptions,
 ): Promise<RecordPriceHistoryResult> {
   const entry = buildHistoryEntry(price, changeType, options)
-  const historyEm = em.fork()
+  const historyEm = options.atomic ? em : em.fork()
   const row = historyEm.create(CatalogPriceHistoryEntry, entry)
   historyEm.persist(row)
   try {
     await historyEm.flush()
   } catch (err) {
-    if (entry.idempotencyKey && isUniqueViolation(err, PRICE_HISTORY_IDEMPOTENCY_CONSTRAINT)) {
+    if (!options.atomic && entry.idempotencyKey && isUniqueViolation(err, PRICE_HISTORY_IDEMPOTENCY_CONSTRAINT)) {
       return 'duplicate'
     }
     throw err
@@ -275,14 +277,24 @@ export async function recordPriceHistoryEntry(
   return 'recorded'
 }
 
+export function recordPriceHistoryEntry(
+  em: EntityManager,
+  price: PriceHistoryPriceInput,
+  changeType: PriceHistoryChangeType,
+  options: BuildHistoryEntryOptions = {},
+): Promise<RecordPriceHistoryResult> {
+  return writePriceHistoryEntry(em, price, changeType, options)
+}
+
 async function closeUntrackedPriceHistory(
   em: EntityManager,
   previous: PriceHistoryPriceInput | null | undefined,
   changeType: PriceHistoryChangeType,
-  options: BuildHistoryEntryOptions,
+  options: CapturePriceHistoryOptions,
 ): Promise<RecordPriceHistoryResult | null> {
   if (!previous || !isOmnibusTrackedPrice(previous)) return null
-  return recordPriceHistoryEntry(em, previous, 'delete', {
+  return writePriceHistoryEntry(em, previous, 'delete', {
+    atomic: options.atomic,
     recordedAt: options.recordedAt,
     source: options.source,
     metadata: { ...(options.metadata ?? {}), closedBy: changeType, reason: 'untracked' },
@@ -298,11 +310,14 @@ export async function capturePriceHistoryEntry(
   if (!price) return null
   try {
     const result = isOmnibusTrackedPrice(price)
-      ? await recordPriceHistoryEntry(em, price, changeType, options)
+      ? await writePriceHistoryEntry(em, price, changeType, options)
       : await closeUntrackedPriceHistory(em, options.previous, changeType, options)
-    await invalidateOmnibusCacheForPrices(options.cache, [price, ...(options.invalidatePrices ?? [])])
+    const invalidate = () => invalidateOmnibusCacheForPrices(options.cache, [price, ...(options.invalidatePrices ?? [])])
+    if (options.atomic) await deferAfterTransactionCommit(em, invalidate)
+    else await invalidate()
     return result
   } catch (err) {
+    if (options.atomic) throw err
     logger.error('[internal] catalog price history capture failed', {
       priceId: price.id,
       changeType,

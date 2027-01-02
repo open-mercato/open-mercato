@@ -43,10 +43,8 @@ describe('catalog edit pages — optimistic-lock single header source', () => {
     // The variant update itself stays bare — CrudForm auto-derives the variant
     // header from initialValues.updatedAt.
     expect(variantPageSource).toContain("await updateCrud('catalog/variants', payload)")
-    // The catalog/prices sub-sync runs inside the same submit scope, so it must
-    // override the leaked variant header with each price's own version (#2055).
-    expect(variantPageSource).toContain('buildOptimisticLockHeader(lockVersion)')
-    expect(variantPageSource).toContain("updateCrud('catalog/prices'")
+    expect(variantPageSource).toContain('await savePriceBatch(')
+    expect(variantPageSource).toContain('expectedUpdatedAt: version || requireVersion()')
   })
 
   it('variant edit page keeps the delete-conflict UX (handleVariantDeleteError + surfaceRecordConflict)', () => {

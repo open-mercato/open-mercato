@@ -720,7 +720,7 @@ describe('catalog price commands record omnibus price history', () => {
     expect(harness.historyRows).toHaveLength(0)
   })
 
-  it('invalidates both the restored and the undone scope when an update is undone', async () => {
+  it('restores a moved price and invalidates both scopes when the update is undone', async () => {
     const existingPrice = buildPriceRecord({ product: OTHER_PRODUCT })
     findOneWithDecryption.mockResolvedValue(existingPrice)
     const harness = buildHarness({ existingPrice })
@@ -731,6 +731,13 @@ describe('catalog price commands record omnibus price history', () => {
       }),
       ctx: harness.ctx,
     })
+    expect(existingPrice.product).toEqual(FAKE_PRODUCT)
+    expect(emitCrudUndoSideEffects).toHaveBeenLastCalledWith(expect.objectContaining({
+      action: 'updated',
+      entity: existingPrice,
+      identifiers: { id: PRICE_ID, organizationId: ORG_ID, tenantId: TENANT_ID },
+      indexer: { entityType: 'catalog:catalog_product_price' },
+    }))
     expect(invalidatedTags(harness)).toEqual(
       expect.arrayContaining([productTag(FAKE_PRODUCT.id), productTag(OTHER_PRODUCT.id)]),
     )

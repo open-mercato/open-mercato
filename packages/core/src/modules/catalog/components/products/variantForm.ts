@@ -3,7 +3,7 @@
 import { padDecimalPlaces, resolveCurrencyDisplayDecimalPlaces } from '@open-mercato/shared/lib/decimal'
 import { resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
 import type { ProductMediaItem } from './ProductMediaManager'
-import { createLocalId, type PriceKindSummary } from './productForm'
+import { createLocalId, type PriceKindSummary, type TaxRateSummary } from './productForm'
 import { validateCatalogPriceAmountInput } from '../../lib/priceValidation'
 import {
   CATALOG_SKU_FORMAT_ERROR_KEY,
@@ -28,7 +28,7 @@ export type VariantPriceDraft = {
   amount: string
   currencyCode?: string | null
   displayMode: 'including-tax' | 'excluding-tax'
-  /** The price row's version, for the per-price optimistic-lock header (#2055). */
+  /** The price row's version, for the per-price optimistic-lock check. */
   updatedAt?: string | null
 }
 
@@ -174,6 +174,47 @@ export function resolveVariantPriceAmount(draft: VariantPriceDraft | null | unde
   return validation.ok ? validation.exact : null
 }
 
+export function buildVariantPricePayloads({
+  priceKinds,
+  priceDrafts,
+  productId,
+  variantId,
+  taxRates,
+  taxRateId,
+  productTaxRateId,
+  productTaxRate,
+}: {
+  priceKinds: PriceKindSummary[]
+  priceDrafts: Record<string, VariantPriceDraft>
+  productId: string
+  variantId: string
+  taxRates: TaxRateSummary[]
+  taxRateId: string | null
+  productTaxRateId?: string | null
+  productTaxRate?: number | null
+}): Map<string, Record<string, unknown>> {
+  const selectedTaxRate = taxRates.find((rate) => rate.id === taxRateId)
+  const fallbackTaxRate = taxRates.find((rate) => rate.id === productTaxRateId)
+  const taxRate = selectedTaxRate ?? fallbackTaxRate
+  const payloads = new Map<string, Record<string, unknown>>()
+  for (const kind of priceKinds) {
+    const amount = resolveVariantPriceAmount(priceDrafts[kind.id])
+    if (amount === null) continue
+    const payload: Record<string, unknown> = {
+      productId,
+      variantId,
+      priceKindId: kind.id,
+      currencyCode: kind.currencyCode ?? undefined,
+    }
+    if (taxRate?.id) payload.taxRateId = taxRate.id
+    else if (typeof productTaxRate === 'number' && Number.isFinite(productTaxRate)) payload.taxRate = productTaxRate
+    if (kind.displayMode === 'including-tax') payload.unitPriceGross = amount
+    else payload.unitPriceNet = amount
+    payloads.set(kind.id, payload)
+  }
+  return payloads
+}
+
 function resolveVariantPriceFractionDigits(currencyCode?: string | null): number {
   const trimmed = typeof currencyCode === 'string' ? currencyCode.trim() : ''
   return resolveCurrencyDisplayDecimalPlaces(trimmed || null) ?? DEFAULT_VARIANT_PRICE_FRACTION_DIGITS
@@ -233,6 +274,10 @@ export function mapPriceItemToDraft(
         ? item.unitPriceGross
         : null
   const kindMode = kindDisplayModes.get(kindId) ?? (unitGross ? 'including-tax' : 'excluding-tax')
+  const rawUpdatedAt = typeof item.updatedAt === 'string' ? item.updatedAt : item.updated_at
+  const updatedAtMs = typeof rawUpdatedAt === 'string'
+    ? Date.parse(rawUpdatedAt.trim().replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00'))
+    : NaN
   return {
     priceKindId: kindId,
     priceId: typeof item.id === 'string' ? item.id : undefined,
@@ -244,12 +289,7 @@ export function mapPriceItemToDraft(
           ? item.currencyCode
           : null,
     displayMode: kindMode,
-    updatedAt:
-      typeof item.updatedAt === 'string'
-        ? item.updatedAt
-        : typeof item.updated_at === 'string'
-          ? item.updated_at
-          : null,
+    updatedAt: Number.isFinite(updatedAtMs) ? new Date(updatedAtMs).toISOString() : null,
   }
 }
 

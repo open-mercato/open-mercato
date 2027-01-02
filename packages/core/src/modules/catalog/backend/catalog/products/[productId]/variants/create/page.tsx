@@ -10,17 +10,17 @@ import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { savePriceBatch } from '@open-mercato/core/modules/catalog/components/prices/savePriceBatch'
 import { ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { E } from '#generated/entities.ids.generated'
 import {
   type VariantFormValues,
-  type VariantPriceDraft,
   type OptionDefinition,
   createVariantInitialValues,
   normalizeOptionSchema,
   findInvalidVariantPriceKinds,
-  resolveVariantPriceAmount,
+  buildVariantPricePayloads,
   resolveVariantSkuErrorMessage,
   validateVariantSkuInput,
 } from '@open-mercato/core/modules/catalog/components/products/variantForm'
@@ -422,7 +422,7 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
                 errors: mediaTransfer.errors,
               })
             }
-            await syncVariantPrices({
+            const pricePayloads = buildVariantPricePayloads({
               priceKinds,
               priceDrafts: values.prices ?? {},
               productId,
@@ -432,6 +432,15 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
               productTaxRateId,
               productTaxRate,
             })
+            let priceWarning: string | null = null
+            try {
+              const priceFailures = await savePriceBatch({ upserts: [...pricePayloads.values()] }, t)
+              if (priceFailures.length) {
+                priceWarning = t('catalog.prices.batch.rowsFailed', undefined, { failed: priceFailures.length })
+              }
+            } catch {
+              priceWarning = t('catalog.prices.batch.reloadBeforeRetry')
+            }
             if (mediaTransfer.failedCount > 0) {
               flash(
                 t(
@@ -441,63 +450,18 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
                 ),
                 'warning',
               )
-            } else {
+            } else if (!priceWarning) {
               flash(t('catalog.variants.form.createSuccess', 'Variant created.'), 'success')
             }
-            router.push(`/backend/catalog/products/${productId}#variants`)
+            if (priceWarning) {
+              flash(t('catalog.prices.batch.variantSavedWithWarnings', undefined, { message: priceWarning }), 'warning')
+              router.push(`/backend/catalog/products/${productId}/variants/${variantId}`)
+            } else {
+              router.push(`/backend/catalog/products/${productId}#variants`)
+            }
           }}
         />
       </PageBody>
     </Page>
   )
-}
-
-async function syncVariantPrices({
-  priceKinds,
-  priceDrafts,
-  productId,
-  variantId,
-  taxRates,
-  taxRateId,
-  productTaxRateId,
-  productTaxRate,
-}: {
-  priceKinds: PriceKindSummary[]
-  priceDrafts: Record<string, VariantPriceDraft>
-  productId: string
-  variantId: string
-  taxRates: TaxRateSummary[]
-  taxRateId: string | null
-  productTaxRateId?: string | null
-  productTaxRate?: number | null
-}): Promise<void> {
-  const selectedTaxRate = taxRates.find((rate) => rate.id === taxRateId) ?? null
-  const fallbackProductTaxRate =
-    !selectedTaxRate && productTaxRateId
-      ? taxRates.find((rate) => rate.id === productTaxRateId) ?? null
-      : null
-  const resolvedTaxRateValue =
-    selectedTaxRate?.rate ??
-    fallbackProductTaxRate?.rate ??
-    (Number.isFinite(productTaxRate ?? null) ? productTaxRate ?? null : null)
-  const resolvedTaxRateId = (selectedTaxRate ?? fallbackProductTaxRate)?.id ?? null
-  for (const kind of priceKinds) {
-    const draft = priceDrafts?.[kind.id]
-    const amount = resolveVariantPriceAmount(draft)
-    if (amount === null) continue
-    const payload: Record<string, unknown> = {
-      productId,
-      variantId,
-      priceKindId: kind.id,
-      currencyCode: kind.currencyCode ?? undefined,
-    }
-    if (resolvedTaxRateId) {
-      payload.taxRateId = resolvedTaxRateId
-    } else if (typeof resolvedTaxRateValue === 'number' && Number.isFinite(resolvedTaxRateValue)) {
-      payload.taxRate = resolvedTaxRateValue
-    }
-    if (kind.displayMode === 'including-tax') payload.unitPriceGross = amount
-    else payload.unitPriceNet = amount
-    await createCrud('catalog/prices', payload)
-  }
 }
