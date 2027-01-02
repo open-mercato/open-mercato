@@ -443,7 +443,7 @@ export function createScopedFeatureChecker(input: {
   const { rbacService, userId, resolved } = input
   const memo = new Map<string, Promise<boolean>>()
   const checkOrg = (organizationId: string | null, features: string[]): Promise<boolean> => {
-    const sortedKey = JSON.stringify([organizationId, [...new Set(features)].sort()])
+    const sortedKey = JSON.stringify([organizationId, [...new Set(features)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))])
     let pending = memo.get(sortedKey)
     if (!pending) {
       pending = rbacService.userHasAllFeatures(userId, features, {

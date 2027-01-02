@@ -136,6 +136,7 @@ export async function POST(req: Request) {
   const checkScopedFeatures = createScopedFeatureChecker({ rbacService: rbac, userId, resolved })
 
   let organizationId: string | null = resolved.selectedOrganizationId
+  let configureVerified = false
   if (organizationId === null && resolved.organizationIds !== null) {
     if (resolved.organizationIds.length === 1) {
       organizationId = resolved.organizationIds[0]
@@ -151,11 +152,12 @@ export async function POST(req: Request) {
       if (!organizationId) {
         return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
       }
+      configureVerified = true
     }
   }
   const rbacScope = { tenantId: resolvedTenantId, organizationId }
 
-  if (!(await checkScopedFeatures(['dashboards.configure']))) {
+  if (!configureVerified && !(await checkScopedFeatures(['dashboards.configure']))) {
     return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
   }
 
