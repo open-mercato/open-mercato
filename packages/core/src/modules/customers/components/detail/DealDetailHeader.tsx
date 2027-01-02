@@ -206,8 +206,9 @@ export function DealDetailHeader({
   ), [amountLabel, companyLabel, statusLabel])
 
   return (
-    <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
-      <div className="flex min-w-0 gap-5">
+    <div className="flex flex-col gap-5 xl:flex-row xl:flex-wrap xl:items-start xl:justify-between">
+      {/* The basis keeps room for the title: actions that do not fit move to the next line. */}
+      <div className="flex min-w-0 gap-5 xl:flex-1 xl:basis-96">
         <div className="min-w-0 space-y-3">
           <h1 className="min-w-0 truncate text-2xl font-normal leading-tight text-foreground">
             {deal.title || t('customers.deals.detail.untitled', 'Untitled deal')}
@@ -287,7 +288,7 @@ export function DealDetailHeader({
         </div>
       </div>
 
-      <div className="flex flex-col items-start gap-3 xl:items-end">
+      <div className="flex max-w-full flex-col items-start gap-3 xl:ml-auto xl:items-end">
         <div className="flex flex-wrap items-center gap-2 xl:justify-end">
           {extraActions}
           {actions}
