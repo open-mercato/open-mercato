@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
@@ -10,6 +12,11 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   legalEntityIdentitySchema,
   normalizeLegalEntityIdentity,
@@ -17,6 +24,7 @@ import {
 } from '../../lib/legalEntity'
 
 const logger = createLogger('directory').child({ component: 'legal-entity-api' })
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['directory.legal_entity.manage'] },
@@ -37,6 +45,7 @@ const legalEntityResponseSchema = z.object({
 
 const errorSchema = z.object({
   error: z.string(),
+  code: z.string().optional(),
 })
 
 type RbacServiceLike = {
@@ -46,7 +55,25 @@ type RbacServiceLike = {
   ) => Promise<{ isSuperAdmin?: boolean } | null>
 }
 
-async function resolveScopeAccess(auth: AuthContext, requestedScope?: string | null) {
+function deriveScopeOrganizationId(scope: OrganizationScope): string | null {
+  if (isExplicitlyEmptyOrganizationScope(scope) || scope.selectionRejected === true) {
+    return null
+  }
+  if (scope.selectedId) return scope.selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1) return scope.filterIds[0]
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) return scope.allowedIds[0]
+  return null
+}
+
+function isOrganizationOutsideScope(organizationId: string | null, scope: OrganizationScope): boolean {
+  if (organizationId === null) return false
+  return (
+    (Array.isArray(scope.allowedIds) && !scope.allowedIds.includes(organizationId))
+    || (Array.isArray(scope.filterIds) && !scope.filterIds.includes(organizationId))
+  )
+}
+
+async function resolveScopeAccess(req: Request, auth: AuthContext, requestedScope?: string | null) {
   const { translate } = await resolveTranslations()
   if (!auth?.sub) {
     return {
@@ -57,21 +84,6 @@ async function resolveScopeAccess(auth: AuthContext, requestedScope?: string | n
     }
   }
 
-  const container = await createRequestContainer()
-  let actorIsSuperAdmin = Boolean(auth.isSuperAdmin)
-  try {
-    const rbacService = container.resolve<RbacServiceLike>('rbacService')
-    if (rbacService?.loadAcl) {
-      const acl = await rbacService.loadAcl(auth.sub, {
-        tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
-      })
-      actorIsSuperAdmin = Boolean(acl?.isSuperAdmin)
-    }
-  } catch {
-    // Keep token flag when RBAC service is unavailable in minimal unit containers.
-  }
-
   const normalizedRequested = requestedScope?.trim().toLowerCase() || null
   if (normalizedRequested && normalizedRequested !== 'tenant' && normalizedRequested !== 'instance') {
     return {
@@ -79,6 +91,45 @@ async function resolveScopeAccess(auth: AuthContext, requestedScope?: string | n
         { error: translate('directory.legalEntity.errors.invalidScope', 'Invalid scope parameter.') },
         { status: 400 },
       ),
+    }
+  }
+
+  const container = await createRequestContainer()
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+  const scopeOrganizationId = deriveScopeOrganizationId(organizationScope)
+  const aclTenantId = auth.tenantId ?? organizationScope.tenantId ?? null
+  const aclOrganizationId =
+    organizationScope.tenantId !== null
+    && aclTenantId !== null
+    && organizationScope.tenantId === aclTenantId
+    && !isOrganizationOutsideScope(scopeOrganizationId, organizationScope)
+      ? scopeOrganizationId
+      : null
+
+  let actorIsSuperAdmin = false
+  let rbacService: RbacServiceLike | null = null
+  try {
+    rbacService = container.resolve<RbacServiceLike>('rbacService')
+  } catch (err) {
+    logger.warn('Failed to resolve RBAC service for legal entity scope access check', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'directory', code: 'directory.legal_entity.rbac_resolve_failed' })
+    rbacService = null
+  }
+  if (rbacService?.loadAcl) {
+    try {
+      const acl = await rbacService.loadAcl(auth.sub, {
+        tenantId: aclTenantId,
+        organizationId: aclOrganizationId,
+      })
+      actorIsSuperAdmin = Boolean(acl?.isSuperAdmin)
+    } catch (err) {
+      logger.warn('Failed to load ACL for legal entity scope access check', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'directory', code: 'directory.legal_entity.acl_load_failed' })
+      actorIsSuperAdmin = false
     }
   }
 
@@ -102,7 +153,9 @@ async function resolveScopeAccess(auth: AuthContext, requestedScope?: string | n
 
   const targetTenantId = normalizedRequested === 'instance'
     ? null
-    : (auth.tenantId ?? null)
+    : actorIsSuperAdmin
+      ? (organizationScope.tenantId ?? auth.tenantId ?? null)
+      : (auth.tenantId ?? null)
 
   if (normalizedRequested === 'tenant' && !targetTenantId) {
     return {
@@ -113,19 +166,74 @@ async function resolveScopeAccess(auth: AuthContext, requestedScope?: string | n
     }
   }
 
+  const scopeKind = targetTenantId ? ('tenant' as const) : ('instance' as const)
+  if (scopeKind === 'tenant') {
+    const hasEmptyAllowedScope = Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0
+    const tenantMismatch = !organizationScope.tenantId
+      || (!actorIsSuperAdmin && auth.tenantId && organizationScope.tenantId !== auth.tenantId)
+    if (tenantMismatch || hasEmptyAllowedScope) {
+      return {
+        response: NextResponse.json(
+          { error: translate('api.errors.forbidden', 'Forbidden') },
+          { status: 403 },
+        ),
+      }
+    }
+
+    if (organizationScope.selectionRejected === true) {
+      if (isSelectionRejectedByFeatureScope(organizationScope)) {
+        return {
+          response: NextResponse.json(
+            { error: translate('api.errors.forbidden', 'Forbidden') },
+            { status: 403 },
+          ),
+        }
+      }
+      const headers = req.method.toUpperCase() === 'GET'
+        ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
+        : undefined
+      return {
+        response: NextResponse.json(
+          {
+            error: translate(
+              'directory.errors.organizationSelectionInvalid',
+              'Your selected organization is no longer available. Please re-select an organization and try again.',
+            ),
+            code: 'organization_selection_invalid',
+          },
+          { status: 422, ...(headers ? { headers } : {}) },
+        ),
+      }
+    }
+
+    if (
+      isExplicitlyEmptyOrganizationScope(organizationScope)
+      || isOrganizationOutsideScope(scopeOrganizationId, organizationScope)
+    ) {
+      return {
+        response: NextResponse.json(
+          { error: translate('api.errors.forbidden', 'Forbidden') },
+          { status: 403 },
+        ),
+      }
+    }
+  }
+
   return {
     auth,
     container,
     translate,
     actorIsSuperAdmin,
     targetTenantId,
-    scopeKind: targetTenantId ? ('tenant' as const) : ('instance' as const),
+    organizationId: scopeKind === 'instance' ? null : scopeOrganizationId,
+    organizationScope: scopeKind === 'instance' ? null : organizationScope,
+    scopeKind,
   }
 }
 
 export async function GET(req: Request, { auth }: { auth: AuthContext }) {
   const url = new URL(req.url)
-  const resolved = await resolveScopeAccess(auth, url.searchParams.get('scope'))
+  const resolved = await resolveScopeAccess(req, auth, url.searchParams.get('scope'))
   if ('response' in resolved) return resolved.response
 
   const legalEntityService = resolved.container.resolve<LegalEntityService>('legalEntityService')
@@ -143,6 +251,14 @@ export async function GET(req: Request, { auth }: { auth: AuthContext }) {
 }
 
 export async function PUT(req: Request, { auth }: { auth: AuthContext }) {
+  if (!auth?.sub) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('api.errors.unauthorized', 'Unauthorized') },
+      { status: 401 },
+    )
+  }
+
   let body: unknown
   try {
     body = await req.json()
@@ -168,7 +284,7 @@ export async function PUT(req: Request, { auth }: { auth: AuthContext }) {
 
   const url = new URL(req.url)
   const requestedScope = parsed.data.scope ?? url.searchParams.get('scope')
-  const resolved = await resolveScopeAccess(auth, requestedScope)
+  const resolved = await resolveScopeAccess(req, auth, requestedScope)
   if ('response' in resolved) return resolved.response
 
   try {
@@ -199,7 +315,8 @@ export async function PUT(req: Request, { auth }: { auth: AuthContext }) {
       req,
       auth: {
         tenantId: resolved.targetTenantId ?? resolved.auth.tenantId ?? '',
-        organizationId: resolved.auth.orgId ?? null,
+        organizationId: resolved.organizationId,
+        organizationScope: resolved.organizationScope,
         userId: resolved.auth.sub,
       },
       input: {
@@ -245,7 +362,10 @@ export async function PUT(req: Request, { auth }: { auth: AuthContext }) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(
+        err.body,
+        { status: err.status, ...(err.headers ? { headers: err.headers } : {}) },
+      )
     }
     logger.error('Failed to update legal entity identity', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'directory', code: 'directory.legal_entity.save_failed' })
@@ -263,12 +383,17 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Read legal entity identity for the caller scope',
       description: 'Returns the exact-scope data-controller identity without inheriting instance rows into tenant contexts.',
+      query: z.object({
+        scope: z.enum(['tenant', 'instance']).optional(),
+      }),
       responses: [
         { status: 200, description: 'Legal entity configuration', schema: legalEntityResponseSchema },
       ],
       errors: [
+        { status: 400, description: 'Invalid scope parameter', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 403, description: 'Forbidden or empty organization scope', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     PUT: {
@@ -282,11 +407,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Updated legal entity configuration', schema: legalEntityResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'Invalid payload', schema: errorSchema },
+        { status: 400, description: 'Invalid payload or scope parameter', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 403, description: 'Forbidden or empty organization scope', schema: errorSchema },
         { status: 409, description: 'Optimistic lock conflict', schema: errorSchema },
-        { status: 422, description: 'Validation error', schema: errorSchema },
+        { status: 422, description: 'Validation error or invalid organization selection', schema: errorSchema },
       ],
     },
   },
