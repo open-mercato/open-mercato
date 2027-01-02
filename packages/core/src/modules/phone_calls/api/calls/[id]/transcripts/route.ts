@@ -5,10 +5,13 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { PHONE_CALL_RESOURCE_KIND } from '@open-mercato/shared/modules/phone_calls/types'
 import type { EraseTranscriptsInput } from '../../../../data/validators'
 import type { EraseTranscriptsResult } from '../../../../commands/transcripts'
 import {
+  buildCrudErrorResponse,
+  buildNarrowedCallScope,
   callNotFoundResponse,
   findReadablePhoneCall,
   resolvePhoneCallReadScope,
@@ -20,31 +23,36 @@ export const metadata = {
 
 const paramsSchema = z.object({ id: z.string().uuid() })
 
-export async function DELETE(request: Request, context: { params?: Record<string, unknown> }) {
-  const parsedParams = paramsSchema.safeParse(context.params)
-  if (!parsedParams.success) return callNotFoundResponse()
-
+export async function DELETE(
+  request: Request,
+  context: { params?: Promise<Record<string, unknown>> | Record<string, unknown> },
+) {
   const readScope = await resolvePhoneCallReadScope(request)
   if (readScope instanceof NextResponse) return readScope
-  const call = await findReadablePhoneCall(readScope, parsedParams.data.id)
-  if (!call) return callNotFoundResponse()
 
-  const { auth, container } = readScope
-  const input: EraseTranscriptsInput = {
-    phoneCallId: call.id,
-    tenantId: call.tenantId,
-    organizationId: call.organizationId,
-  }
+  const parsedParams = paramsSchema.safeParse(await Promise.resolve(context?.params))
+  if (!parsedParams.success) return callNotFoundResponse()
 
   try {
+    const call = await findReadablePhoneCall(readScope, parsedParams.data.id)
+    if (!call) return callNotFoundResponse()
+
+    const { container } = readScope
+    const narrowed = buildNarrowedCallScope(readScope, call)
+    const input: EraseTranscriptsInput = {
+      phoneCallId: call.id,
+      tenantId: call.tenantId,
+      organizationId: call.organizationId,
+    }
+
     const guardResult = await runRouteMutationGuards({
       container,
       req: request,
       auth: {
         tenantId: call.tenantId,
         organizationId: call.organizationId,
-        userId: auth.sub,
-        organizationScope: readScope.organizationScope,
+        userId: narrowed.scopedAuth.sub,
+        organizationScope: narrowed.organizationScope,
       },
       input: {
         resourceKind: PHONE_CALL_RESOURCE_KIND,
@@ -57,10 +65,10 @@ export async function DELETE(request: Request, context: { params?: Record<string
 
     const ctx: CommandRuntimeContext = {
       container,
-      auth,
-      organizationScope: readScope.organizationScope,
-      selectedOrganizationId: call.organizationId,
-      organizationIds: readScope.organizationIds,
+      auth: narrowed.scopedAuth,
+      organizationScope: narrowed.organizationScope,
+      selectedOrganizationId: narrowed.selectedOrganizationId,
+      organizationIds: narrowed.organizationIds,
       request,
     }
     const commandBus = container.resolve('commandBus') as CommandBus
@@ -71,7 +79,10 @@ export async function DELETE(request: Request, context: { params?: Record<string
     await guardResult.runAfterSuccess(call.id)
     return NextResponse.json({ ok: true, phoneCallId: result.phoneCallId, versionCount: result.versionCount })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      const { translate } = await resolveTranslations()
+      return buildCrudErrorResponse(err, translate)
+    }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
@@ -86,7 +97,7 @@ const eraseResponseSchema = z.object({
   versionCount: z.number().int(),
 })
 
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'PhoneCalls',
@@ -99,9 +110,11 @@ export const openApi: OpenApiRouteDoc = {
         'Hard-deletes every transcript version of the call and clears its active transcript. Not undoable. Requires phone_calls.manage and phone_calls.transcript.view.',
       responses: [{ status: 200, description: 'Transcripts erased', schema: eraseResponseSchema }],
       errors: [
+        { status: 400, description: 'Organization scope required', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
-        { status: 403, description: 'Missing phone_calls.manage or phone_calls.transcript.view', schema: errorSchema },
+        { status: 403, description: 'Missing phone_calls.manage or phone_calls.transcript.view, or unauthorized organization scope', schema: errorSchema },
         { status: 404, description: 'Call not found in the caller organization', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },
