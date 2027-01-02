@@ -4951,6 +4951,12 @@ function ScopedSalesDocumentDetail({
           backLabel={t('sales.documents.detail.back', 'Back to documents')}
           utilityActions={record ? (
             <>
+              <SalesDocumentExtensionSpot
+                surface="header-actions"
+                context={detailInjectionContext}
+                data={record}
+                onDataChange={setRecord}
+              />
               {canComposeMessages ? (
                 <SendObjectMessageDialog
                   object={{

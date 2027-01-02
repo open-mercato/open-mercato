@@ -16,8 +16,14 @@ export type SalesDocumentExtensionContext<TRecord extends { id: string }> = {
   tenantId: string | null
 }
 
+const surfacePatterns = {
+  'stage-bar': extensionPoints.hosts.documentStageBar.pattern,
+  closure: extensionPoints.hosts.documentClosure.pattern,
+  'header-actions': extensionPoints.hosts.documentHeaderActions.pattern,
+} as const
+
 type SalesDocumentExtensionSpotProps<TRecord extends { id: string }> = {
-  surface: 'stage-bar' | 'closure'
+  surface: keyof typeof surfacePatterns
   context: SalesDocumentExtensionContext<TRecord>
   data: TRecord
   onDataChange: (data: TRecord) => void
@@ -29,9 +35,7 @@ export function SalesDocumentExtensionSpot<TRecord extends { id: string }>({
   data,
   onDataChange,
 }: SalesDocumentExtensionSpotProps<TRecord>) {
-  const pattern = surface === 'stage-bar'
-    ? extensionPoints.hosts.documentStageBar.pattern
-    : extensionPoints.hosts.documentClosure.pattern
+  const pattern = surfacePatterns[surface]
 
   return (
     <InjectionSpot
