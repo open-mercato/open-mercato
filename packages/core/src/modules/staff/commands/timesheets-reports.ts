@@ -686,21 +686,36 @@ const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId
     const after = payload?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const report = await em.findOne(
+    const reportForScope = await em.findOne(
       StaffTimeReport,
       scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after)),
     )
-    if (!report) return
+    if (!reportForScope) return
+    let report = reportForScope
     const { translate } = await resolveTranslations()
     const reportScope = { tenantId: report.tenantId, organizationId: report.organizationId }
-    const existingIds = await loadReportProjectIds(em, report.id, reportScope)
-    await assertReportCommandProjectAccess(ctx, reportScope, existingIds, translate)
-    // A report that has since been closed froze entries; undoing its creation
-    // would strand those locks, so the undo declines rather than half-unwinding.
-    if (report.status === 'closed') return
-    report.deletedAt = new Date()
-    report.updatedAt = new Date()
-    await em.flush()
+    let deleted = false
+    await withAtomicFlush(em, [async () => {
+      // Re-read under the row lock a concurrent close also takes, so the status
+      // checked below is the one committed, not a stale pre-close read.
+      const lockedReport = await em.findOne(
+        StaffTimeReport,
+        { id: report.id, ...reportScope, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      if (!lockedReport) return
+      report = lockedReport
+      const existingIds = await loadReportProjectIds(em, report.id, reportScope)
+      await assertReportCommandProjectAccess(ctx, reportScope, existingIds, translate)
+      // A report that has since been closed froze entries; undoing its creation
+      // would strand those locks, so the undo declines rather than half-unwinding.
+      if (report.status === 'closed') return
+      const now = new Date()
+      report.deletedAt = now
+      report.updatedAt = now
+      deleted = true
+    }], { transaction: true, label: `${staffTimeReportCommandIds.create}.undo` })
+    if (!deleted) return
 
     await emitCrudUndoSideEffects({
       dataEngine: ctx.container.resolve('dataEngine'),
@@ -1040,6 +1055,8 @@ function reportNotClosedError(translate: Translate): CrudHttpError {
     ),
   })
 }
+
+const unlockableReportWhere = { $or: [{ deletedAt: null }, { status: 'closed' as const }] }
 
 function reportEmptyError(translate: Translate): CrudHttpError {
   return new CrudHttpError(422, {
@@ -1393,9 +1410,11 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
 
+    // A closed report that is also deleted (left by a race older builds allowed)
+    // still holds its entries' locks, so unlock must reach it to free them.
     const report = await em.findOne(
       StaffTimeReport,
-      applyScopeToWhere<StaffTimeReport>({ id: parsed.id, deletedAt: null }, scope),
+      applyScopeToWhere<StaffTimeReport>({ id: parsed.id, ...unlockableReportWhere }, scope),
     )
     if (!report) throw reportNotFoundError(translate)
     ensureTenantScope(ctx, report.tenantId)
@@ -1422,7 +1441,7 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
               id: report.id,
               tenantId: report.tenantId,
               organizationId: report.organizationId,
-              deletedAt: null,
+              ...unlockableReportWhere,
             },
             { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
           )
