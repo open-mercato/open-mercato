@@ -82,8 +82,15 @@ function stripQuotedReplies(text: string): string {
   return cleanLines.join('\n').trimEnd()
 }
 
+/**
+ * Upper bound on HTML converted synchronously to plain text in `inbox_ops`
+ * (mirrors `MAX_HTML_PARSE_INPUT` in `communication_channels`). Guards the web
+ * and extraction processes against multi-megabyte HTML conversion stalls.
+ */
+export const MAX_INBOX_OPS_HTML_PARSE_INPUT = 512 * 1024
+
 function stripHtml(html: string): string {
-  return htmlToPlainText(html)
+  return htmlToPlainText(html, { maxInputChars: MAX_INBOX_OPS_HTML_PARSE_INPUT })
 }
 
 function normalizeText(text: string): string {

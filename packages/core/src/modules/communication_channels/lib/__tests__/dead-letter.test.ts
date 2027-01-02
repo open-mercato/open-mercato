@@ -2,7 +2,13 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(async () => null),
 }))
 
-import { writeIngestDeadLetter } from '../dead-letter'
+import {
+  buildFailedInboundMessage,
+  truncateRawText,
+  writeFailedInboundDeadLetter,
+  writeIngestDeadLetter,
+} from '../dead-letter'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InboundSourcesChangedError } from '../inbound-sources-fence'
 
 function makeEm() {
@@ -75,5 +81,77 @@ describe('writeIngestDeadLetter', () => {
     const em = makeEm()
     em.flush.mockRejectedValueOnce(new Error('connection reset'))
     await expect(writeIngestDeadLetter({ ...base, em, guard: async () => undefined })).resolves.toBeUndefined()
+  })
+})
+
+describe('truncateRawText / buildFailedInboundMessage / writeFailedInboundDeadLetter', () => {
+  beforeEach(() => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(null)
+  })
+
+  it('truncates multi-byte buffers by byte budget, strips NUL bytes, and stays idempotent', () => {
+    const previous = process.env.OM_CHANNEL_DEAD_LETTER_RAW_BODY_MAX_BYTES
+    process.env.OM_CHANNEL_DEAD_LETTER_RAW_BODY_MAX_BYTES = '16'
+    try {
+      const raw = Buffer.from('hello\u0000world-extra-bytes-here', 'utf-8')
+      const once = truncateRawText(raw)
+      expect(once).toBe('helloworld-extr…[truncated]')
+      expect(once).not.toContain('\u0000')
+      expect(truncateRawText(once)).toBe(once)
+    } finally {
+      if (previous === undefined) delete process.env.OM_CHANNEL_DEAD_LETTER_RAW_BODY_MAX_BYTES
+      else process.env.OM_CHANNEL_DEAD_LETTER_RAW_BODY_MAX_BYTES = previous
+    }
+  })
+
+  it('builds a bounded FailedInboundMessage and persists it once under the fence guard', async () => {
+    const em = makeEm()
+    const guard = jest.fn(async () => undefined)
+    const failed = buildFailedInboundMessage({
+      externalMessageId: 'imap:10@alice@example.com',
+      externalUid: '10',
+      error: new RangeError('Failed to parse HTML'),
+      reason: 'inbound_parse_failed',
+      rawBody: Buffer.from('<div>'.repeat(100)),
+      channelMetadata: { uid: 10 },
+    })
+
+    await writeFailedInboundDeadLetter({
+      em,
+      scope: base.scope,
+      channel: base.channel,
+      failed,
+      guard,
+    })
+
+    expect(guard).toHaveBeenCalledTimes(1)
+    expect(em.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        channelId: 'channel-1',
+        providerKey: 'imap',
+        externalUid: '10',
+        externalMessageId: 'imap:10@alice@example.com',
+        errorClass: 'RangeError',
+        errorMessage: 'Failed to parse HTML',
+      }),
+    )
+    expect(em.persist).toHaveBeenCalledTimes(1)
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('deduplicates an existing dead-letter row by (channelId, externalMessageId)', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({ id: 'existing-dl' })
+    const em = makeEm()
+    await writeFailedInboundDeadLetter({
+      em,
+      scope: base.scope,
+      channel: base.channel,
+      failed: buildFailedInboundMessage({
+        externalMessageId: 'imap:10@alice@example.com',
+        error: new Error('Failed to parse HTML'),
+      }),
+    })
+    expect(em.persist).not.toHaveBeenCalled()
   })
 })

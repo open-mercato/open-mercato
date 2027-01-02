@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import type { NormalizedInboundMessage, NormalizedAttachment } from './adapter'
 import { EMAIL_MAX_ATTACHMENT_BYTES } from './email-capabilities'
+import { htmlToPlainText } from '@open-mercato/shared/lib/html/htmlToPlainText'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('communication_channels').child({ component: 'email-mime' })
@@ -15,6 +16,28 @@ const TOTAL_INBOUND_ATTACHMENTS_MAX_BYTES = EMAIL_MAX_ATTACHMENT_BYTES * 2
 
 export const MAX_OUTBOUND_EMAIL_PLAIN_BODY_CHARS = 50_000
 export const MAX_OUTBOUND_EMAIL_HTML_BODY_CHARS = 100_000
+
+/**
+ * Upper bound on HTML converted synchronously to plain text inside
+ * `normalizeMimeInbound` (mirrors `MAX_HTML_PARSE_INPUT` in
+ * `ingest-inbound-message.ts`). Larger HTML bodies leave `channelPayload.text`
+ * unset so the ingest command converts a bounded slice and attaches the
+ * truncation marker once.
+ */
+export const MAX_MIME_HTML_TO_TEXT_INPUT = 512 * 1024
+
+/**
+ * Shared options passed to `mailparser.simpleParser(...)` across all inbound
+ * email channels. `skipHtmlToText: true` prevents `mailparser` from invoking
+ * unbounded `html-to-text` internally (which throws `Failed to parse HTML` on
+ * deeply nested tags and blocks the event loop on nested blockquotes). Do NOT
+ * add `skipTextToHtml: true`: in `multipart/mixed` emails with a text part
+ * next to an HTML part, `mailparser` needs `textToHtml` so `parsed.html`
+ * preserves both parts.
+ */
+export const MAILPARSER_SAFE_OPTIONS = {
+  skipHtmlToText: true,
+} as const
 
 /**
  * Shared email MIME helpers for the email channel providers (Gmail, IMAP).
@@ -439,6 +462,7 @@ export interface ParsedMail {
   subject?: string | null
   html?: string | false
   text?: string
+  textAsHtml?: string
   date?: string | Date | null
   attachments?: ParsedAttachment[]
   headers?: Map<string, unknown> | Record<string, unknown>
@@ -621,6 +645,22 @@ export function resolveInboundTimestamp(input: {
 }
 
 /**
+ * Detect whether `mailparser` ran with `skipHtmlToText: true` and omitted one
+ * or more `text/html` parts from `parsed.text` (replacing each skipped part
+ * with an empty string `""` in its internal `text` array, which `mailparser`
+ * formats into `<p></p>` segments joined by `<br/>\n` in `textAsHtml`).
+ *
+ * `mailparser`'s `textToHtml` escapes `<` and `>` in plain-text parts, so
+ * sender-authored text cannot spoof a `<p></p>` segment; `multipart/alternative`
+ * emails never enter the `skipHtmlToText` branch, so their human-authored
+ * plain-text alternative is preserved verbatim.
+ */
+function hasSkippedHtmlPart(parsed: ParsedMail): boolean {
+  if (typeof parsed.textAsHtml !== 'string' || parsed.textAsHtml.length === 0) return false
+  return parsed.textAsHtml.split('<br/>\n').includes('<p></p>')
+}
+
+/**
  * Build the hub's canonical `NormalizedInboundMessage` from a parsed MIME
  * message. Providers supply the bits that genuinely differ (message-id
  * fallback, conversation grouping, extra metadata) and inherit the shared
@@ -638,7 +678,18 @@ export function normalizeMimeInbound(options: NormalizeMimeInboundOptions): Norm
   const from = parsed.from?.value?.[0]
   const subject = parsed.subject?.trim() || undefined
   const bodyHtml = parsed.html && typeof parsed.html === 'string' ? parsed.html : undefined
-  const bodyText = typeof parsed.text === 'string' ? parsed.text : undefined
+  const rawBodyText = typeof parsed.text === 'string' ? parsed.text : undefined
+  const skippedHtml = Boolean(bodyHtml) && hasSkippedHtmlPart(parsed)
+  const bodyText = (() => {
+    if (bodyHtml && (skippedHtml || !rawBodyText || rawBodyText.trim().length === 0)) {
+      if (bodyHtml.length > MAX_MIME_HTML_TO_TEXT_INPUT) {
+        return undefined
+      }
+      const converted = htmlToPlainText(bodyHtml, { maxInputChars: MAX_MIME_HTML_TO_TEXT_INPUT })
+      return converted.length > 0 ? converted : undefined
+    }
+    return rawBodyText
+  })()
   const body = bodyHtml ?? bodyText ?? ''
   const bodyFormat: 'text' | 'html' = bodyHtml ? 'html' : 'text'
 

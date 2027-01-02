@@ -59,4 +59,56 @@ describe('normalizeInboundMs365Message', () => {
     expect(normalized.externalMessageId).toBe('ms365:AAMk3@alice@contoso.com')
     expect(normalized.timestamp.getTime()).toBe(fallbackDate.getTime())
   })
+
+  it('normalizes 10,000 nested <div> HTML and preserves multipart/mixed text+HTML parts (#14651)', async () => {
+    const deepMime = Buffer.from(
+      [
+        'Message-ID: <ms365-deep@example.com>',
+        'From: attacker@example.com',
+        'To: alice@contoso.com',
+        'Subject: Deep HTML',
+        'MIME-Version: 1.0',
+        'Content-Type: text/html; charset=utf-8',
+        '',
+        `${'<div>'.repeat(10_000)}Deep MS365 text${'</div>'.repeat(10_000)}`,
+      ].join('\r\n'),
+      'utf-8',
+    )
+    const deepResult = await normalizeInboundMs365Message({
+      rawMessage: deepMime,
+      graphMessageId: 'AAMkDeep',
+      accountIdentifier: 'alice@contoso.com',
+    })
+    expect(deepResult.channelPayload.text).toBe('Deep MS365 text')
+
+    const mixedMime = Buffer.from(
+      [
+        'Message-ID: <ms365-mixed@example.com>',
+        'From: bob@example.com',
+        'To: alice@contoso.com',
+        'Subject: Mixed',
+        'MIME-Version: 1.0',
+        'Content-Type: multipart/mixed; boundary="mix"',
+        '',
+        '--mix',
+        'Content-Type: text/plain; charset=utf-8',
+        '',
+        'Plain part',
+        '--mix',
+        'Content-Type: text/html; charset=utf-8',
+        '',
+        '<p>HTML part</p>',
+        '--mix--',
+        '',
+      ].join('\r\n'),
+      'utf-8',
+    )
+    const mixedResult = await normalizeInboundMs365Message({
+      rawMessage: mixedMime,
+      graphMessageId: 'AAMkMixed',
+      accountIdentifier: 'alice@contoso.com',
+    })
+    expect(mixedResult.channelPayload.text).toContain('Plain part')
+    expect(mixedResult.channelPayload.text).toContain('HTML part')
+  })
 })

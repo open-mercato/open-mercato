@@ -13,6 +13,7 @@ import {
 import { COMMUNICATION_CHANNELS_QUEUES } from '../lib/queue'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { classifyOutboundError } from '../lib/error-classification'
+import { writeFailedInboundDeadLetter } from '../lib/dead-letter'
 import {
   IMPORT_HISTORY_MAX_EMPTY_PAGES,
   resolveImportHistoryPageBudget,
@@ -425,7 +426,8 @@ export default async function handle(
         break
       }
 
-      if (page.messages.length === 0 && page.hasMore) {
+      const failedMessages = Array.isArray(page.failedMessages) ? page.failedMessages : []
+      if (page.messages.length === 0 && failedMessages.length === 0 && page.hasMore) {
         consecutiveEmptyPages += 1
         if (consecutiveEmptyPages >= IMPORT_HISTORY_MAX_EMPTY_PAGES) {
           truncationReason = `adapter returned no messages on ${consecutiveEmptyPages} consecutive pages`
@@ -445,8 +447,22 @@ export default async function handle(
         firstPage = false
       }
 
-      if (page.messages.length > 0 && processedCount < maxMessages) {
+      if ((page.messages.length > 0 || failedMessages.length > 0) && processedCount < maxMessages) {
         const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesVersion, async () => {
+          for (const failed of failedMessages) {
+            logger.warn('permanent adapter parse failure during history import; recording dead-letter', {
+              channelId: channel.id,
+              externalMessageId: failed.externalMessageId,
+              reason: failed.reason ?? failed.errorClass,
+            })
+            await writeFailedInboundDeadLetter({
+              em,
+              scope,
+              channel,
+              failed,
+              guard: (transaction) => assertInboundSourcesVersion(transaction, channel, startingInboundSourcesVersion),
+            })
+          }
           for (const message of page.messages) {
             if (processedCount >= maxMessages) break
             try {

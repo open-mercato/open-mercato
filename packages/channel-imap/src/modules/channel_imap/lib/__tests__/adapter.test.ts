@@ -668,3 +668,79 @@ describe('ImapChannelAdapter.resolveContact', () => {
     expect(hint).toBeNull()
   })
 })
+
+describe('ImapChannelAdapter.fetchHistory — deeply nested HTML and per-message parse isolation (#14651)', () => {
+  it('handles 10,000 nested <div> at UID 10 and returns normal email at UID 11 with next cursor 12', async () => {
+    const deepHtmlMime = Buffer.from(
+      [
+        'Message-ID: <deep-10@example.com>',
+        'From: attacker@example.com',
+        'To: alice@example.com',
+        'Subject: Deep HTML',
+        'Date: Wed, 21 May 2026 10:00:00 +0000',
+        'MIME-Version: 1.0',
+        'Content-Type: text/html; charset=utf-8',
+        '',
+        `${'<div>'.repeat(10_000)}nested payload${'</div>'.repeat(10_000)}`,
+      ].join('\r\n'),
+      'utf-8',
+    )
+    const normalMime = buildSimpleMime('normal-11@example.com', 'Normal email body')
+
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 1, uidNext: 12 }),
+      fetchUidRange: async () => [
+        { uid: 10, rawBody: deepHtmlMime, internalDate: new Date('2026-05-21T10:00:00.000Z') },
+        { uid: 11, rawBody: normalMime, internalDate: new Date('2026-05-21T10:01:00.000Z') },
+      ],
+      appendSent: async () => undefined,
+    })
+
+    const adapter = getImapChannelAdapter()
+    const page = await adapter.fetchHistory!({
+      conversationId: 'alice@example.com',
+      credentials,
+      channelState: { uidValidity: 1, uidNext: 10 },
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['deep-10@example.com', 'normal-11@example.com'])
+    expect(page.messages[0]?.channelPayload.text).toBe('nested payload')
+    const decoded = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8'))
+    expect(decoded.uidNext).toBe(12)
+  })
+
+  it('isolates an unparseable message at UID 10 into failedMessages, returns UID 11, and advances cursor to 12', async () => {
+    const normalMime = buildSimpleMime('normal-11@example.com', 'Normal email body')
+    // Passing a null rawBody triggers mailparser TypeError ("Input cannot be null or undefined"),
+    // proving per-message permanent parse failure isolation without mocking mailparser.
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 1, uidNext: 12 }),
+      fetchUidRange: async () => [
+        { uid: 10, rawBody: null as unknown as Buffer, internalDate: new Date('2026-05-21T10:00:00.000Z') },
+        { uid: 11, rawBody: normalMime, internalDate: new Date('2026-05-21T10:01:00.000Z') },
+      ],
+      appendSent: async () => undefined,
+    })
+
+    const adapter = getImapChannelAdapter()
+    const page = await adapter.fetchHistory!({
+      conversationId: 'alice@example.com',
+      credentials,
+      channelState: { uidValidity: 1, uidNext: 10 },
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['normal-11@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages?.[0]).toMatchObject({
+      externalMessageId: 'imap:INBOX:1:10@alice@example.com',
+      externalUid: '10',
+      reason: 'inbound_parse_failed',
+    })
+    const decoded = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8'))
+    expect(decoded.uidNext).toBe(12)
+  })
+})

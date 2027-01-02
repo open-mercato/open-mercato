@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type {
   ApplyInboundSourcesChangeInput,
   ApplyPushNotificationInput,
+  FailedInboundMessage,
   InboundSourceIssue,
   InboundSourceOption,
   ListInboundSourcesInput,
@@ -73,6 +74,8 @@ import {
   rebaseGmailStateForSources,
 } from './inbound-sources'
 import { emailResolveContact } from '@open-mercato/core/modules/communication_channels/lib/email-contact'
+import { buildFailedInboundMessage } from '@open-mercato/core/modules/communication_channels/lib/dead-letter'
+import { classifyOutboundError } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
 import { decodeCursor, encodeCursor, stripBrackets } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
 import {
   IMPORT_HISTORY_DEFAULT_SINCE_DAYS,
@@ -87,7 +90,7 @@ import { GMAIL_INBOUND_PAGE_BYTES, GMAIL_MAX_INBOUND_IMPORT_CONCURRENCY, GMAIL_M
 const logger = createLogger('channel_gmail')
 
 type GmailInboundRef = { id: string; labelIds?: string[] }
-type GmailInboundBatch = { messages: NormalizedInboundMessage[]; bytes: number }
+type GmailInboundBatch = { messages: NormalizedInboundMessage[]; failedMessages: FailedInboundMessage[]; bytes: number }
 
 /**
  * Gmail `ChannelAdapter`. OAuth2-based, polling-driven (`realtimePush: false`).
@@ -652,7 +655,7 @@ class GmailChannelAdapter implements ChannelAdapter {
     limit: number,
     sources: string[] | null,
   ): Promise<HistoryPage> {
-    const batch: GmailInboundBatch = { messages: [], bytes: 0 }
+    const batch: GmailInboundBatch = { messages: [], failedMessages: [], bytes: 0 }
     const seen = new Set(channelState.pendingPageProgress?.consumedIds)
     const nextState: GmailChannelState = { historyId: startHistoryId, lastSyncedAt: new Date().toISOString() }
     let pageToken = channelState.pendingHistoryPageToken
@@ -672,16 +675,17 @@ class GmailChannelAdapter implements ChannelAdapter {
       const consumed = new Set(refs.filter((ref) => seen.has(ref.id)).map((ref) => ref.id))
       const pending = refs.filter((ref) => !consumed.has(ref.id))
       const { hardFailed, consumedCount } = await this.fetchAndNormalize(api, auth, pending, accountIdentifier, sources, batch)
+      const withFailed = batch.failedMessages.length > 0 ? { failedMessages: batch.failedMessages } : {}
       if (consumedCount < pending.length) {
         for (const ref of pending.slice(0, consumedCount)) consumed.add(ref.id)
         nextState.pendingHistoryPageToken = pageToken
         nextState.pendingPageProgress = { consumedIds: [...consumed] }
-        return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: !hardFailed }
+        return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: !hardFailed, ...withFailed }
       }
 
       if (!history.nextPageToken) {
         nextState.historyId = lastResponseHistoryId
-        return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: false }
+        return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: false, ...withFailed }
       }
       pageToken = history.nextPageToken
       for (const ref of pending) seen.add(ref.id)
@@ -689,7 +693,7 @@ class GmailChannelAdapter implements ChannelAdapter {
       pagesRead += 1
       if (refsRead >= limit || pagesRead >= GMAIL_HISTORY_PAGES_PER_TICK || batch.bytes >= GMAIL_INBOUND_PAGE_BYTES) {
         nextState.pendingHistoryPageToken = pageToken
-        return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: true }
+        return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: true, ...withFailed }
       }
     }
   }
@@ -730,8 +734,9 @@ class GmailChannelAdapter implements ChannelAdapter {
     const seen = new Set(progress?.consumedIds)
     const refs = (list.messages ?? []).map(({ id }) => ({ id, labelIds: [label] }))
     const pending = refs.filter((ref) => !seen.has(ref.id))
-    const batch: GmailInboundBatch = { messages: [], bytes: 0 }
+    const batch: GmailInboundBatch = { messages: [], failedMessages: [], bytes: 0 }
     const { hardFailed, consumedCount } = await this.fetchAndNormalize(api, auth, pending, accountIdentifier, sources, batch)
+    const withFailed = batch.failedMessages.length > 0 ? { failedMessages: batch.failedMessages } : {}
     if (consumedCount < pending.length) {
       nextState.pendingMessagesPageToken = pageToken
       nextState.pendingMessagesHistoryIdSnapshot = terminalHistoryId?.toString()
@@ -743,16 +748,16 @@ class GmailChannelAdapter implements ChannelAdapter {
           ...pending.slice(0, consumedCount).map((ref) => ref.id),
         ],
       }
-      if (hardFailed) return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: false }
+      if (hardFailed) return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: false, ...withFailed }
     } else if (list.nextPageToken || index + 1 < labels.length) {
       nextState.pendingMessagesPageToken = list.nextPageToken
       nextState.pendingMessagesHistoryIdSnapshot = terminalHistoryId?.toString()
       if (sources) nextState.pendingMessagesLabelIndex = list.nextPageToken ? index : index + 1
     } else {
       nextState.historyId = terminalHistoryId
-      return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: false }
+      return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: false, ...withFailed }
     }
-    return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: true }
+    return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: true, ...withFailed }
   }
 
   /**
@@ -805,7 +810,7 @@ class GmailChannelAdapter implements ChannelAdapter {
     }
 
     const perPage = Math.min(cursor?.window?.remainingRefs ?? pageSize, budget)
-    const batch: GmailInboundBatch = { messages: [], bytes: 0 }
+    const batch: GmailInboundBatch = { messages: [], failedMessages: [], bytes: 0 }
     const seen = new Set(cursor?.window?.seenIds)
     let refsRead = 0
     let listCalls = 0
@@ -897,7 +902,13 @@ class GmailChannelAdapter implements ChannelAdapter {
         } satisfies GmailImportCursor)
       : undefined
 
-    return { messages, nextCursor, hasMore, ...withIssues() }
+    return {
+      messages,
+      nextCursor,
+      hasMore,
+      ...withIssues(),
+      ...(batch.failedMessages.length > 0 ? { failedMessages: batch.failedMessages } : {}),
+    }
   }
 
   private async fetchAndNormalizeForImport(
@@ -915,14 +926,29 @@ class GmailChannelAdapter implements ChannelAdapter {
     const width = Math.min(concurrency, GMAIL_MAX_INBOUND_IMPORT_CONCURRENCY)
     while (count < refs.length && batch.bytes < GMAIL_INBOUND_PAGE_BYTES) {
       const results = await Promise.allSettled(refs.slice(count, count + width).map(async (ref) => {
+        let raw: GmailGetMessageRawResponse
         try {
-          const raw = await api.getMessageRaw(auth, ref.id)
-          return await normalizeRawMessage(raw, ref, accountIdentifier, sources, false)
+          raw = await api.getMessageRaw(auth, ref.id)
         } catch (error) {
           const vanished = error instanceof GmailApiError && (error.status === 404 || error.status === 410)
           if (!vanished && !(error instanceof GmailInboundSizeError)) throw error
           reportSkippedMessage(ref, error, 'skipping unreadable message during history import')
-          return null
+          return { kind: 'skipped' as const }
+        }
+        try {
+          const normalized = await normalizeRawMessage(raw, ref, accountIdentifier, sources, false)
+          return { kind: 'ok' as const, payload: normalized }
+        } catch (error) {
+          if (error instanceof GmailInboundSizeError) {
+            reportSkippedMessage(ref, error, 'skipping unreadable message during history import')
+            return { kind: 'skipped' as const }
+          }
+          if (classifyOutboundError(error).transient) throw error
+          reportSkippedMessage(ref, error, 'skipping unparseable Gmail message during history import', 'channel_gmail.inbound_parse_failed')
+          return {
+            kind: 'failed' as const,
+            failed: buildGmailFailedMessage(ref, raw, accountIdentifier, error),
+          }
         }
       }))
       // A revoked grant aborts the entire slice, including any earlier results.
@@ -931,10 +957,15 @@ class GmailChannelAdapter implements ChannelAdapter {
       }
       for (const result of results) {
         if (result.status === 'rejected') {
-          if (count === 0 && batch.messages.length === 0) throw result.reason
+          if (count === 0 && batch.messages.length === 0 && batch.failedMessages.length === 0) throw result.reason
           return count
         }
-        if (!appendInbound(batch, result.value)) return count
+        if (result.value.kind === 'failed') {
+          batch.failedMessages.push(result.value.failed)
+          count += 1
+          continue
+        }
+        if (result.value.kind === 'ok' && !appendInbound(batch, result.value.payload)) return count
         count += 1
       }
     }
@@ -978,15 +1009,21 @@ class GmailChannelAdapter implements ChannelAdapter {
           consumedCount += 1
           continue
         }
-        if (!isRetryableGmailReadError(error) || (consumedCount === 0 && batch.messages.length === 0)) throw error
+        if (!isRetryableGmailReadError(error) || (consumedCount === 0 && batch.messages.length === 0 && batch.failedMessages.length === 0)) throw error
         return { consumedCount, hardFailed: true }
       }
       try {
         const normalized = await normalizeRawMessage(raw, ref, accountIdentifier, sources, true)
         if (!appendInbound(batch, normalized)) break
       } catch (error) {
-        if (!(error instanceof GmailInboundSizeError)) throw error
-        reportSkippedMessage(ref, error, 'skipping oversized Gmail inbound message')
+        if (error instanceof GmailInboundSizeError) {
+          reportSkippedMessage(ref, error, 'skipping oversized Gmail inbound message')
+        } else if (classifyOutboundError(error).transient) {
+          throw error
+        } else {
+          reportSkippedMessage(ref, error, 'skipping unparseable Gmail inbound message', 'channel_gmail.inbound_parse_failed')
+          batch.failedMessages.push(buildGmailFailedMessage(ref, raw, accountIdentifier, error))
+        }
       }
       consumedCount += 1
     }
@@ -1028,7 +1065,38 @@ function appendInbound(batch: GmailInboundBatch, result: GmailNormalizedPayload 
   return true
 }
 
-function reportSkippedMessage(ref: GmailInboundRef, error: unknown, message: string): void {
+function buildGmailFailedMessage(
+  ref: GmailInboundRef,
+  raw: GmailGetMessageRawResponse,
+  accountIdentifier: string,
+  error: unknown,
+): FailedInboundMessage {
+  let rawBytes: Buffer | null = null
+  try {
+    rawBytes = decodeInboundRaw(raw.raw)
+  } catch {
+    rawBytes = null
+  }
+  return buildFailedInboundMessage({
+    externalMessageId: `gmail:${ref.id}@${accountIdentifier}`,
+    externalUid: ref.id,
+    error,
+    reason: 'inbound_parse_failed',
+    rawBody: rawBytes,
+    channelMetadata: {
+      gmailMessageId: ref.id,
+      providerMessageId: ref.id,
+      gmailThreadId: raw.threadId,
+    },
+  })
+}
+
+function reportSkippedMessage(
+  ref: GmailInboundRef,
+  error: unknown,
+  message: string,
+  overrideCode?: string,
+): void {
   logger.warn(message, {
     gmailMessageId: ref.id,
     reason: error instanceof GmailInboundSizeError ? 'size_limit' : 'fetch_or_parse_failed',
@@ -1036,7 +1104,9 @@ function reportSkippedMessage(ref: GmailInboundRef, error: unknown, message: str
   try {
     getTelemetryRuntime()?.reportError(error, {
       module: 'channel_gmail',
-      code: error instanceof GmailInboundSizeError ? 'channel_gmail.inbound_size_limit' : 'channel_gmail.import_message_failed',
+      code:
+        overrideCode ??
+        (error instanceof GmailInboundSizeError ? 'channel_gmail.inbound_size_limit' : 'channel_gmail.import_message_failed'),
       attributes: { gmailMessageId: ref.id },
     })
   } catch (telemetryError) {

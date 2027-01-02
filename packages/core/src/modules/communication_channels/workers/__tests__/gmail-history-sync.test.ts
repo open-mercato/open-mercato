@@ -652,4 +652,36 @@ describe('gmail-history-sync worker behaviour', () => {
       expect(applyPushNotification).not.toHaveBeenCalled()
     })
   })
+
+  it('dead-letters adapter failedMessages during push sync and still persists nextCursor (#14651)', async () => {
+    const channel = baseChannel({ channelState: { historyId: '100', pushStatus: 'active' } })
+    const nextCursor = Buffer.from(JSON.stringify({ historyId: '105' }), 'utf-8').toString('base64')
+    const applyPushNotification = jest.fn(async () => ({
+      messages: [],
+      failedMessages: [
+        {
+          externalMessageId: 'gmail:bad-1@alice@gmail.com',
+          externalUid: 'bad-1',
+          errorClass: 'Error',
+          errorMessage: 'Failed to parse HTML',
+          reason: 'inbound_parse_failed',
+          rawBody: '<div>bad</div>',
+        },
+      ],
+      nextCursor,
+      hasMore: false,
+    }))
+    const { ctx, em } = makeCtx(channel, { providerKey: 'gmail', applyPushNotification })
+    await handler(makeJob(), ctx)
+
+    expect(em.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        externalMessageId: 'gmail:bad-1@alice@gmail.com',
+        externalUid: 'bad-1',
+        errorMessage: 'Failed to parse HTML',
+      }),
+    )
+    expect(channel.channelState).toMatchObject({ historyId: '105', pushStatus: 'active' })
+  })
 })

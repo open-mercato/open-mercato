@@ -1,6 +1,37 @@
 import { convert } from 'html-to-text'
 
-const MAX_HTML_NESTING_DEPTH = 200
+export const DEFAULT_MAX_HTML_DEPTH = 128
+export const DEFAULT_MAX_HTML_INDENT_DEPTH = 16
+export const DEFAULT_MAX_HTML_INDENT_AMPLIFICATION_BYTES = 2 * 1024 * 1024
+
+export interface HtmlToPlainTextOptions {
+  /**
+   * Optional upper bound (UTF-16 code units) on HTML input converted.
+   * When omitted, the full string is scanned (still guarded by nesting and
+   * amplification caps).
+   */
+  maxInputChars?: number
+  /**
+   * Maximum total element nesting depth passed to `html-to-text` before
+   * falling back to the O(n) linear extractor (default: 128).
+   */
+  maxDepth?: number
+  /**
+   * Maximum nesting depth of prefix-amplifying containers (`blockquote`, `ul`,
+   * `ol`) passed to `html-to-text` before falling back to the O(n) linear
+   * extractor (default: 16).
+   */
+  maxIndentDepth?: number
+  /**
+   * Upper bound on `maxObservedIndentDepth * input.length` when
+   * `maxObservedIndentDepth > 1`, guarding against `O(depth * lines)` output
+   * expansion in `html-to-text` on large multi-line quoted/list emails
+   * (default: 2 MiB).
+   */
+  maxIndentAmplificationBytes?: number
+}
+
+const INDENT_AMPLIFYING_TAGS = new Set(['blockquote', 'ul', 'ol'])
 
 const VOID_HTML_TAGS = new Set([
   'area',
@@ -156,12 +187,31 @@ const BLOCK_HTML_TAGS = new Set([
 ])
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
+  nbsp: '\u00a0',
   amp: '&',
   lt: '<',
   gt: '>',
   quot: '"',
   apos: "'",
-  nbsp: '\u00a0',
+  ndash: '\u2013',
+  mdash: '\u2014',
+  lsquo: '\u2018',
+  rsquo: '\u2019',
+  ldquo: '\u201c',
+  rdquo: '\u201d',
+  hellip: '\u2026',
+  bull: '\u2022',
+  copy: '\u00a9',
+  reg: '\u00ae',
+  trade: '\u2122',
+  euro: '\u20ac',
+  pound: '\u00a3',
+  yen: '\u00a5',
+  cent: '\u00a2',
+  times: '\u00d7',
+  divide: '\u00f7',
+  laquo: '\u00ab',
+  raquo: '\u00bb',
 }
 
 const ATTR_BEFORE_NAME = 0
@@ -189,20 +239,24 @@ function isClosingTagNameEnd(code: number): boolean {
   return code === 62 || isHtmlWhitespace(code)
 }
 
-function findCommentEnd(html: string, commentStart: number): number {
-  const bodyStart = commentStart + 4
-  if (bodyStart < html.length && html.charCodeAt(bodyStart) === 62) {
-    return bodyStart + 1
+function findCommentEnd(html: string, lt: number): number {
+  const len = html.length
+  const afterOpen = lt + 4
+  // HTML5 abrupt-closing-of-empty-comment: `<!-->` and `<!--->`
+  if (afterOpen < len && html.charCodeAt(afterOpen) === 62) return afterOpen + 1
+  if (afterOpen + 1 < len && html.charCodeAt(afterOpen) === 45 && html.charCodeAt(afterOpen + 1) === 62) {
+    return afterOpen + 2
   }
-  if (
-    bodyStart + 1 < html.length &&
-    html.charCodeAt(bodyStart) === 45 &&
-    html.charCodeAt(bodyStart + 1) === 62
-  ) {
-    return bodyStart + 2
+  let pos = afterOpen
+  while (pos < len) {
+    const dash = html.indexOf('--', pos)
+    if (dash === -1) return len
+    const next = dash + 2
+    if (next < len && html.charCodeAt(next) === 62) return next + 1
+    if (next + 1 < len && html.charCodeAt(next) === 33 && html.charCodeAt(next + 1) === 62) return next + 2
+    pos = dash + 1
   }
-  const end = html.indexOf('-->', bodyStart)
-  return end === -1 ? html.length : end + 3
+  return len
 }
 
 function findCdataEnd(html: string, cdataStart: number): number {
@@ -373,7 +427,12 @@ function popMatchingTag(stack: string[], tagName: string): boolean {
  * so the pre-scan cannot underestimate downstream stack depth. Because the open
  * tag stack is strictly capped at `maxDepth`, every close-tag lookup is O(1).
  */
-function exceedsMaxHtmlNestingDepth(html: string, maxDepth: number): boolean {
+function exceedsMaxHtmlNestingDepth(
+  html: string,
+  maxDepth: number,
+  maxIndentDepth: number,
+  maxIndentAmplificationBytes: number,
+): boolean {
   const stack: string[] = []
   const foreignContext: boolean[] = [false]
   let scan = 0
@@ -452,6 +511,9 @@ function exceedsMaxHtmlNestingDepth(html: string, maxDepth: number): boolean {
       if (!VOID_HTML_TAGS.has(tagName)) {
         stack.push(tagName)
         if (stack.length > maxDepth) return true
+        const indentDepth = stack.reduce((depth, tag) => depth + (INDENT_AMPLIFYING_TAGS.has(tag) ? 1 : 0), 0)
+        if (indentDepth > maxIndentDepth) return true
+        if (indentDepth > 1 && indentDepth * html.length > maxIndentAmplificationBytes) return true
         if (FOREIGN_CONTEXT_ELEMENTS.has(tagName)) {
           foreignContext.push(true)
           if (foreignContext.length > maxDepth) return true
@@ -638,25 +700,48 @@ function extractPlainTextLinear(html: string): string {
   return decodeHtmlEntities(chunks.join(''))
 }
 
-export function htmlToPlainText(html: string): string {
-  if (!html) return ''
-  const converted = exceedsMaxHtmlNestingDepth(html, MAX_HTML_NESTING_DEPTH)
-    ? extractPlainTextLinear(html)
-    : convert(html, {
-        wordwrap: false,
-        preserveNewlines: true,
-        limits: {
-          maxDepth: MAX_HTML_NESTING_DEPTH,
-        },
-        selectors: [
-          { selector: 'script', format: 'skip' },
-          { selector: 'style', format: 'skip' },
-        ],
-      })
-
-  return converted
+function normalizePlainText(text: string): string {
+  return text
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+}
+
+export function htmlToPlainText(html: string, options?: HtmlToPlainTextOptions): string {
+  if (!html) return ''
+  const bounded =
+    typeof options?.maxInputChars === 'number' && options.maxInputChars > 0 && html.length > options.maxInputChars
+      ? html.slice(0, options.maxInputChars)
+      : html
+  const maxDepth =
+    typeof options?.maxDepth === 'number' && options.maxDepth > 0 ? options.maxDepth : DEFAULT_MAX_HTML_DEPTH
+  const maxIndentDepth =
+    typeof options?.maxIndentDepth === 'number' && options.maxIndentDepth > 0
+      ? options.maxIndentDepth
+      : DEFAULT_MAX_HTML_INDENT_DEPTH
+  const maxIndentAmplificationBytes =
+    typeof options?.maxIndentAmplificationBytes === 'number' && options.maxIndentAmplificationBytes > 0
+      ? options.maxIndentAmplificationBytes
+      : DEFAULT_MAX_HTML_INDENT_AMPLIFICATION_BYTES
+
+  if (exceedsMaxHtmlNestingDepth(bounded, maxDepth, maxIndentDepth, maxIndentAmplificationBytes)) {
+    return normalizePlainText(extractPlainTextLinear(bounded))
+  }
+
+  try {
+    return normalizePlainText(
+      convert(bounded, {
+        wordwrap: false,
+        preserveNewlines: true,
+        limits: { maxDepth },
+        selectors: [
+          { selector: 'script', format: 'skip' },
+          { selector: 'style', format: 'skip' },
+        ],
+      }),
+    )
+  } catch {
+    return normalizePlainText(extractPlainTextLinear(bounded))
+  }
 }

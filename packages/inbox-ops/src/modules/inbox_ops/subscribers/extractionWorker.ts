@@ -37,6 +37,7 @@ import { extractParticipantsFromThread } from '../lib/emailParser'
 import { runExtractionWithConfiguredProvider } from '../lib/llmProvider'
 import { safeParsePayloadJson } from '../lib/validation'
 import { htmlToPlainText } from '../lib/htmlToPlainText'
+import { MAX_INBOX_OPS_HTML_PARSE_INPUT } from '../lib/emailParser'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { emitInboxOpsEvent } from '../events'
 import { createMessageRecordForEmail } from '../lib/messagesIntegration'
@@ -895,7 +896,7 @@ function enrichDraftReplyTargets(
 function buildFullTextForExtraction(email: InboxEmail): string {
   let text = email.rawText || ''
   if (!text && email.rawHtml) {
-    text = htmlToPlainText(email.rawHtml)
+    text = htmlToPlainText(email.rawHtml, { maxInputChars: MAX_INBOX_OPS_HTML_PARSE_INPUT })
   }
   return text
     .replace(/\r\n/g, '\n')

@@ -1,7 +1,14 @@
 /** @jest-environment node */
 
 import type { ResendInboundAttachment } from '../../data/validators'
-import { emailContentHash, MAX_ADDRESS_FIELD_LENGTH, parseAddressListField, parseInboundEmail } from '../emailParser'
+import {
+  emailContentHash,
+  legacyContentHash,
+  MAX_ADDRESS_FIELD_LENGTH,
+  MAX_INBOX_OPS_HTML_PARSE_INPUT,
+  parseAddressListField,
+  parseInboundEmail,
+} from '../emailParser'
 import { nonDecorativeInboundAttachmentIds } from '../inboundAttachments'
 
 describe('parseInboundEmail', () => {
@@ -333,6 +340,39 @@ describe('parseInboundEmail', () => {
     expect(parseAddressListField(manyArrayAddresses, { maxItems: 1001 })).toHaveLength(1001)
     expect(parseAddressListField(manyCommaAddresses, { maxItems: 0 })).toEqual([])
     expect(parseInboundEmail({ from: 12345 as unknown as string, text: 'hello' }).from).toEqual({ email: '' })
+  })
+
+  it('truncates oversized HTML above MAX_INBOX_OPS_HTML_PARSE_INPUT before conversion', () => {
+    const padding = '/* css */ .a { color: #fff; }\n'.repeat(Math.ceil(MAX_INBOX_OPS_HTML_PARSE_INPUT / 25))
+    const html = `<html><body><p>Opening order line</p><style>${padding}</style><p>BEYOND-SIZE-LIMIT</p></body></html>`
+    expect(html.length).toBeGreaterThan(MAX_INBOX_OPS_HTML_PARSE_INPUT)
+
+    const result = parseInboundEmail({
+      from: 'buyer@example.com',
+      subject: 'Large HTML order',
+      html,
+    })
+
+    expect(result.cleanedText).toContain('Opening order line')
+    expect(result.cleanedText).not.toContain('BEYOND-SIZE-LIMIT')
+  })
+
+  it('parses deeply nested HTML and 2 MB nested blockquotes quickly without throwing or stalling', () => {
+    const deepDivs = `${'<div>'.repeat(10_000)}Order 5 widgets${'</div>'.repeat(10_000)}`
+    const nestedQuotesBody = 'line\n'.repeat(400_000) // ~2 MB
+    const nestedQuotes = `${'<blockquote>'.repeat(400)}${nestedQuotesBody}${'</blockquote>'.repeat(400)}`
+
+    const divStart = performance.now()
+    const divResult = parseInboundEmail({ from: 'buyer@example.com', subject: 'Deep divs', html: deepDivs })
+    expect(performance.now() - divStart).toBeLessThan(500)
+    expect(divResult.cleanedText).toContain('Order 5 widgets')
+
+    const quoteStart = performance.now()
+    const quoteResult = parseInboundEmail({ from: 'buyer@example.com', subject: 'Nested quotes', html: nestedQuotes })
+    const legacyHash = legacyContentHash(quoteResult)
+    expect(performance.now() - quoteStart).toBeLessThan(1000)
+    expect(quoteResult.cleanedText).toBeTruthy()
+    expect(legacyHash).toHaveLength(64)
   })
 })
 

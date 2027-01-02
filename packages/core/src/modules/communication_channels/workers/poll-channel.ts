@@ -12,12 +12,12 @@ import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '..
 import { sameSyncState, syncState, withLockedChannel } from '../lib/channel-state-write'
 import { preservePushState } from '../lib/push-state'
 import { isHubPolledChannel } from '../lib/polling-eligibility'
-import { writeIngestDeadLetter } from '../lib/dead-letter'
+import { writeFailedInboundDeadLetter, writeIngestDeadLetter } from '../lib/dead-letter'
 import { classifyOutboundError, computeBackoffMs, isReauthError } from '../lib/error-classification'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { emitCommunicationChannelsEvent } from '../events'
 import type { ChannelAdapterRegistry } from '../lib/registry'
-import type { InboundSourceIssue, NormalizedInboundMessage } from '../lib/adapter'
+import type { FailedInboundMessage, InboundSourceIssue, NormalizedInboundMessage } from '../lib/adapter'
 import { formatInboundSourceIssuesError, readStoredInboundSources } from '../lib/inbound-sources'
 import {
   assertInboundSourcesVersion,
@@ -221,6 +221,7 @@ export default async function handle(
   // instead of running a full mailbox resync. Empty / NULL = "first poll;
   // bootstrap the cursor from the provider".
   let normalized: NormalizedInboundMessage[] = []
+  let failedMessages: FailedInboundMessage[] = []
   let nextCursor: string | undefined
   let hasMore = false
   let sourceIssues: InboundSourceIssue[] = []
@@ -266,6 +267,7 @@ export default async function handle(
       result = await fetchPage(credentials)
     }
     normalized = Array.isArray(result?.messages) ? result.messages : []
+    failedMessages = Array.isArray(result?.failedMessages) ? result.failedMessages : []
     nextCursor = result?.nextCursor
     hasMore = result?.hasMore === true
     sourceIssues = Array.isArray(result?.sourceIssues) ? result.sourceIssues : []
@@ -296,9 +298,32 @@ export default async function handle(
   let transientIngestAbort = false
   let staleInboundSources = false
   let fenced: Awaited<ReturnType<typeof withInboundSourcesFence<void>>> = { current: true, value: undefined }
-  if (normalized.length > 0) {
+  if (normalized.length > 0 || failedMessages.length > 0) {
     try {
       fenced = await withInboundSourcesFence(em, channel, startingProgress.inboundSourcesUpdatedAt, async () => {
+        for (const failed of failedMessages) {
+          try {
+            await writeFailedInboundDeadLetter({
+              em,
+              scope,
+              channel,
+              failed,
+              guard: (transaction) =>
+                assertInboundSourcesVersion(transaction, channel, startingProgress.inboundSourcesUpdatedAt),
+            })
+          } catch (deadLetterErr) {
+            if (isInboundSourcesChangedError(deadLetterErr)) throw deadLetterErr
+            logger.warn('could not check the inbound sources before a dead-letter; aborting page so cursor is not advanced', { channelId: channel.id, err: deadLetterErr })
+            reportPollFailure(deadLetterErr, channel, 'communication_channels.poll_dead_letter_check_failed')
+            transientIngestAbort = true
+            return
+          }
+          logger.warn('permanent adapter parse failure; recorded in dead-letter and advancing cursor', {
+            channelId: channel.id,
+            externalMessageId: failed.externalMessageId,
+            reason: failed.reason ?? failed.errorClass,
+          })
+        }
         for (const message of normalized) {
           try {
             const input: IngestInboundMessageInput = {

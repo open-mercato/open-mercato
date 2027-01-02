@@ -157,12 +157,25 @@ async function fetchResendEmail(emailId: string): Promise<{
     throw new Error(`Failed to fetch Resend email ${emailId}: ${error?.message || 'unknown error'}`)
   }
 
+  const boundField = (field: 'text' | 'html', value: string | null | undefined): string | undefined => {
+    if (typeof value !== 'string') return undefined
+    if (value.length > MAX_PAYLOAD_SIZE) {
+      logger.warn('Truncated oversized Resend inbound email body field', {
+        field,
+        length: value.length,
+        maxLength: MAX_PAYLOAD_SIZE,
+      })
+      return value.slice(0, MAX_PAYLOAD_SIZE)
+    }
+    return value
+  }
+
   return {
     from: data.from,
     to: data.to,
     subject: data.subject,
-    text: data.text ?? undefined,
-    html: data.html ?? undefined,
+    text: boundField('text', data.text),
+    html: boundField('html', data.html),
     messageId: data.message_id,
     replyTo: data.reply_to?.[0] ?? undefined,
     inReplyTo: data.headers?.['in-reply-to'] ?? undefined,

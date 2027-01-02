@@ -638,6 +638,36 @@ describe('channel-import-history worker', () => {
     expect(stored.errorStack).toBeUndefined()
   })
 
+  it('dead-letters adapter failedMessages during history import and continues draining pages (#14651)', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(buildChannel())
+    const importHistory = jest
+      .fn()
+      .mockResolvedValueOnce({
+        messages: [],
+        failedMessages: [
+          {
+            externalMessageId: 'imap:10@alice@example.com',
+            externalUid: '10',
+            errorClass: 'Error',
+            errorMessage: 'Failed to parse HTML',
+            reason: 'inbound_parse_failed',
+            rawBody: '<div>bad</div>',
+          },
+        ],
+        hasMore: true,
+        nextCursor: 'page-2',
+      })
+      .mockResolvedValueOnce({
+        messages: [{ externalMessageId: 'good-11' }],
+        hasMore: false,
+      })
+    const { ctx, progressService, commandBus } = buildCtx({ importHistory })
+    await handler(buildJob(), ctx as never)
+    expect(importHistory).toHaveBeenCalledTimes(2)
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
+    expect(progressService.completeJob).toHaveBeenCalled()
+  })
+
   it('fails the history import without calling adapter.importHistory when the personal channel owner is deactivated (#13938)', async () => {
     ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown) => {
       if (entity === User) return null

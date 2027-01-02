@@ -800,6 +800,69 @@ describe('poll-channel worker behaviour', () => {
     expect(channel.lastPolledAt?.getTime() ?? 0).toBeGreaterThan(beforePoll.getTime())
   })
 
+  it('dead-letters adapter failedMessages alongside normal messages, keeps status connected, and advances cursor (#14651)', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: any = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+      lastPolledAt: beforePoll,
+      channelState: { uidValidity: 7, uidNext: 10 },
+      inboundSourcesUpdatedAt: null,
+    }
+    const ingestExecute = jest.fn(async () => ({ result: {}, logEntry: null }))
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({
+        messages: [
+          {
+            externalMessageId: 'normal-11@example.com',
+            externalConversationId: 'normal-11@example.com',
+            senderIdentifier: 'bob@example.com',
+            body: 'Hello',
+            bodyFormat: 'text',
+            timestamp: new Date('2026-05-21T10:00:00.000Z'),
+            channelPayload: { text: 'Hello' },
+            channelContentType: 'email/mime',
+            channelMetadata: { uid: 11 },
+          },
+        ],
+        failedMessages: [
+          {
+            externalMessageId: 'imap:10@alice@example.com',
+            externalUid: '10',
+            errorClass: 'Error',
+            errorMessage: 'Failed to parse HTML',
+            reason: 'inbound_parse_failed',
+            rawBody: '<div>bad</div>',
+          },
+        ],
+        nextCursor: encodeCursor({ uidValidity: 7, uidNext: 12 }),
+        hasMore: false,
+      }),
+      ingestExecute,
+    )
+
+    await handler(makeJob(), ctx)
+
+    expect(em.create).toHaveBeenCalledWith(
+      ChannelIngestDeadLetter,
+      expect.objectContaining({
+        externalMessageId: 'imap:10@alice@example.com',
+        externalUid: '10',
+        errorMessage: 'Failed to parse HTML',
+      }),
+    )
+    expect(ingestExecute).toHaveBeenCalledTimes(1)
+    expect(channel.status).toBe('connected')
+    expect(channel.channelState).toEqual({ uidValidity: 7, uidNext: 12 })
+  })
+
   it('aborts WITHOUT advancing the cursor on a TRANSIENT ingest failure (no dead-letter)', async () => {
     const beforePoll = new Date(Date.now() - 60 * 1000)
     const channel: any = {
@@ -1178,6 +1241,31 @@ describe('poll-channel concurrent jobs for the same channel', () => {
     expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
     expect(dbRow.lastPolledAt).toEqual(lastPolledAt)
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('dead-letters adapter failedMessages, keeps channel connected, and advances cursor even with zero normalized messages', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 10 })
+    const jobCtx = makeJobCtx(dbRow, async () => ({
+      messages: [],
+      failedMessages: [
+        {
+          externalMessageId: 'imap:10@alice@example.com',
+          externalUid: '10',
+          errorClass: 'Error',
+          errorMessage: 'Failed to parse HTML',
+          reason: 'inbound_parse_failed',
+          rawBody: '<div>'.repeat(50),
+        },
+      ],
+      nextCursor: encode({ uidValidity: 7, uidNext: 11 }),
+      hasMore: false,
+    }))
+
+    await handler(makeJob(), jobCtx)
+
+    expect(dbRow.status).toBe('connected')
+    expect(dbRow.lastError).toBeNull()
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 11 })
   })
 
   it('skips polling when the personal channel owner is deactivated without calling fetchHistory (#13938)', async () => {
