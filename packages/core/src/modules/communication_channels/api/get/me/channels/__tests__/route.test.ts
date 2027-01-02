@@ -658,5 +658,88 @@ describe('communication_channels me/channels route', () => {
       await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
       expect(findWithDecryptionMock).not.toHaveBeenCalled()
     })
+
+    it('enforces organization scope fail-closed responses before the unverified API key short-circuit', async () => {
+      getAuthFromRequestMock.mockResolvedValue({
+        sub: 'api_key:key-1',
+        isApiKey: true,
+        keyId: 'key-1',
+        userId,
+        tenantId,
+        orgId: organizationId,
+      })
+
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        tenantId,
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+      })
+      const emptyScopeRes = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
+      expect(emptyScopeRes.status).toBe(403)
+
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        tenantId,
+        selectedId: null,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+        selectionRejected: true,
+      })
+      const rejectedRes = await GET(
+        new Request('http://localhost/api/communication_channels/me/channels', {
+          headers: { cookie: `om_selected_org=${secondOrgId}` },
+        }),
+      )
+      expect(rejectedRes.status).toBe(422)
+      await expect(rejectedRes.json()).resolves.toEqual({
+        error: 'Your selected organization is no longer available. Please re-select an organization and try again.',
+        code: 'organization_selection_invalid',
+      })
+      expect(rejectedRes.headers.get('set-cookie')).toBe('om_selected_org=; Path=/; Max-Age=0; SameSite=Lax')
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+      expect(scheduleActiveMock).not.toHaveBeenCalled()
+    })
+
+    it('scopes a verified session API key read to resolved selectedId instead of raw auth.orgId', async () => {
+      const auth = {
+        sub: 'api_key:key-1',
+        isApiKey: true,
+        keyId: 'key-1',
+        userId,
+        tenantId,
+        orgId: organizationId,
+      }
+      bindVerifiedReadUser(auth, { userId: auth.sub, principalApiKeyId: auth.keyId, apiKeyUserId: userId })
+      getAuthFromRequestMock.mockResolvedValue(auth)
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: selectedOrgId,
+        filterIds: [selectedOrgId],
+        allowedIds: [selectedOrgId],
+      })
+      findWithDecryptionMock.mockResolvedValue([])
+
+      const response = await GET(
+        new Request('http://localhost/api/communication_channels/me/channels', {
+          headers: { cookie: `om_selected_org=${selectedOrgId}` },
+        }),
+      )
+
+      expect(response.status).toBe(200)
+      expect(findWithDecryptionMock).toHaveBeenCalledWith(
+        em,
+        expect.anything(),
+        {
+          tenantId,
+          organizationId: selectedOrgId,
+          userId,
+          deletedAt: null,
+        },
+        { orderBy: { createdAt: 'desc' } },
+        { tenantId, organizationId: selectedOrgId },
+      )
+      expect(scheduleActiveMock).toHaveBeenCalledWith(pollTickScheduleId(selectedOrgId))
+      expect(scheduleActiveMock).not.toHaveBeenCalledWith(pollTickScheduleId(organizationId))
+    })
   })
 })
