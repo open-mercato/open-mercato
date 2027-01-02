@@ -37,6 +37,7 @@ import {
   releaseInventoryForCancelledOrder,
   releaseInventoryForDeletedOrder,
   reholdInventoryForRevivedOrder,
+  rerunOrderReservations,
   reserveInventoryForConfirmedOrder,
 } from '../salesOrderInventoryAutomation'
 import handleSalesOrderRevived, {
@@ -1342,6 +1343,20 @@ describe('reholdInventoryForRevivedOrder', () => {
     },
   )
 
+  it('holds nothing for a revived order whose status is fulfilled even with an empty fulfillment_status', async () => {
+    const world = buildWorld({
+      orderStatus: 'fulfilled',
+      fulfillmentStatus: null,
+      reservations: [releasedRow('reservation-old', 1, 'sales.order.cancelled')],
+    })
+
+    await reholdInventoryForRevivedOrder(payload, world.ctx)
+
+    expect(world.execute).not.toHaveBeenCalled()
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    expect(world.activeQuantity()).toBe(0)
+  })
+
   it('holds again for a revived order whose fulfillment is still open', async () => {
     const world = buildWorld({
       orderStatus: 'confirmed',
@@ -1464,6 +1479,75 @@ describe('reholdInventoryForRevivedOrder', () => {
       id: 'wms:sales-order-revived-rehold',
     })
     expect(world.activeQuantity()).toBe(3)
+  })
+
+  describe('rerunOrderReservations (#12932)', () => {
+    const scope = { tenantId: payload.tenantId, organizationId: payload.organizationId }
+
+    it.each([
+      ['draft', null],
+      ['in_fulfillment', null],
+      ['on_hold', 'partially_fulfilled'],
+    ])('tops up a %s order (fulfillment %p) whose holds the lifecycle released', async (orderStatus, fulfillmentStatus) => {
+      const world = buildWorld({
+        orderStatus,
+        fulfillmentStatus,
+        reservations: [releasedRow('reservation-old', 3, 'sales.order.deleted')],
+      })
+
+      await expect(rerunOrderReservations(world.ctx, scope, payload.orderId)).resolves.toEqual({
+        outcome: 'checked',
+        status: 'fully_reserved',
+        unitMismatch: false,
+      })
+
+      expect(world.activeQuantity()).toBe(3)
+    })
+
+    it('does not top up an order revived to status fulfilled with an empty fulfillment_status, even with a stale lifecycle-released row', async () => {
+      const world = buildWorld({
+        orderStatus: 'fulfilled',
+        fulfillmentStatus: null,
+        reservations: [releasedRow('reservation-old', 1, 'sales.order.cancelled'), activeRow('reservation-kept', 1)],
+      })
+
+      await expect(rerunOrderReservations(world.ctx, scope, payload.orderId)).resolves.toEqual({ outcome: 'ineligible' })
+
+      expect(world.execute).not.toHaveBeenCalled()
+      expect(world.activeQuantity()).toBe(1)
+    })
+
+    it('holds nothing for an on_hold order whose holds staff released by hand', async () => {
+      const world = buildWorld({
+        orderStatus: 'on_hold',
+        reservations: [releasedRow('reservation-manual', 3, 'manual release')],
+      })
+
+      await expect(rerunOrderReservations(world.ctx, scope, payload.orderId)).resolves.toEqual({
+        outcome: 'checked',
+        status: 'unreserved',
+        unitMismatch: false,
+      })
+
+      expect(world.execute).not.toHaveBeenCalled()
+      expect(world.activeQuantity()).toBe(0)
+    })
+
+    it.each([
+      ['canceled', null],
+      ['cancelled', null],
+      ['confirmed', 'cancelled'],
+      ['confirmed', 'canceled'],
+    ])('reports a %s order (fulfillment %p) as cancelled and holds nothing', async (orderStatus, fulfillmentStatus) => {
+      const journal: OrderHoldLockJournal = []
+      const world = buildWorld({ orderStatus, fulfillmentStatus, journal })
+
+      await expect(rerunOrderReservations(world.ctx, scope, payload.orderId)).resolves.toEqual({ outcome: 'cancelled' })
+
+      expect(world.execute).not.toHaveBeenCalled()
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+      expect(journal).toEqual(['begin', 'lock:wms_sales_order_hold_lifecycle:order-1', 'commit'])
+    })
   })
 })
 
