@@ -99,7 +99,7 @@ export function isOrganizationAllowedByScope(
   scope: OrganizationScope | null | undefined,
   organizationId: string | null | undefined,
 ): boolean {
-  if (!scope || isUnresolvedScopeSentinel(scope)) return false
+  if (!scope || isUnresolvedScopeSentinel(scope) || scope.selectionRejected === true) return false
   const normalizedOrgId = normalizeScopeId(organizationId)
   if (!normalizedOrgId) return false
   const allowedIds = normalizeScopeIds(scope.allowedIds)
@@ -379,7 +379,6 @@ export function buildNarrowedCallScope(
       orgId: organizationId,
     },
     organizationScope: {
-      ...(readScope.organizationScope ?? {}),
       tenantId,
       selectedId: organizationId,
       filterIds: [organizationId],

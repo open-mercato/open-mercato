@@ -297,6 +297,15 @@ test.describe('TC-PHONE-CALLS-AUTHORIZED-ORG-SCOPE: phone_calls authorized organ
       expect(await readRawTranscriptRows(callAId), 'orgA transcript must remain intact after unselected requests').toHaveLength(1)
 
       // 4. Dual-role user selecting orgA (valid org, lacks phone_calls.*) fails closed with 403 without clearing cookie.
+      const dualListA = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `${CALLS_PATH}?q=${encodeURIComponent(stamp)}`,
+        { token: dualRoleToken, selectedOrgId: orgA },
+      )
+      expect(dualListA.status(), 'dual-role user selecting orgA without phone_calls.view must get 403 on list').toBe(403)
+      expect(hasExpiredSelectedOrgCookie(dualListA), 'feature-rejected list must NOT clear cookie').toBe(false)
+
       const dualDetailA = await apiRequestWithSelectedOrg(request, 'GET', `${CALLS_PATH}/${callAId}`, {
         token: dualRoleToken,
         selectedOrgId: orgA,
@@ -400,6 +409,19 @@ test.describe('TC-PHONE-CALLS-AUTHORIZED-ORG-SCOPE: phone_calls authorized organ
       })
       expect(allOrgsDetailA.status()).toBe(404)
 
+      const allOrgsTranscriptA = await apiRequestWithSelectedOrg(request, 'GET', `${CALLS_PATH}/${callAId}/transcript`, {
+        token: orgBOnlyToken,
+        selectedOrgId: ALL_ORGS,
+      })
+      expect(allOrgsTranscriptA.status()).toBe(404)
+
+      const allOrgsEraseA = await apiRequestWithSelectedOrg(request, 'DELETE', `${CALLS_PATH}/${callAId}/transcripts`, {
+        token: orgBOnlyToken,
+        selectedOrgId: ALL_ORGS,
+      })
+      expect(allOrgsEraseA.status()).toBe(404)
+      expect(await readRawTranscriptRows(callAId)).toHaveLength(1)
+
       const allOrgsDetailB = await apiRequestWithSelectedOrg(request, 'GET', `${CALLS_PATH}/${callBId}`, {
         token: orgBOnlyToken,
         selectedOrgId: ALL_ORGS,
@@ -422,8 +444,14 @@ test.describe('TC-PHONE-CALLS-AUTHORIZED-ORG-SCOPE: phone_calls authorized organ
       expect(superReadA.status()).toBe(200)
     } finally {
       if (tenantId && superUserId) {
-        if (orgA && callAId) await deleteIngestedPhoneCallFixture({ tenantId, organizationId: orgA, userId: superUserId }, callAId)
-        if (orgB && callBId) await deleteIngestedPhoneCallFixture({ tenantId, organizationId: orgB, userId: superUserId }, callBId)
+        if (orgA && callAId) {
+          await deleteIngestedPhoneCallFixture({ tenantId, organizationId: orgA, userId: superUserId }, callAId)
+            .catch(() => undefined)
+        }
+        if (orgB && callBId) {
+          await deleteIngestedPhoneCallFixture({ tenantId, organizationId: orgB, userId: superUserId }, callBId)
+            .catch(() => undefined)
+        }
       }
       for (const userId of userIds) await deleteUserIfExists(request, superToken, userId)
       for (const roleId of roleIds) await deleteRoleIfExists(request, superToken, roleId)

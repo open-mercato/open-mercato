@@ -14,6 +14,7 @@ import {
   buildCrudErrorResponse,
   buildNarrowedCallScope,
   findReadablePhoneCall,
+  isOrganizationAllowedByScope,
   resolvePhoneCallReadScope,
   resolveReadableOrganizationIds,
   type PhoneCallReadScope,
@@ -379,22 +380,44 @@ describe('findReadablePhoneCall and helpers', () => {
     expect(response.headers.get('x-test')).toBe('1')
   })
 
-  it('buildNarrowedCallScope narrows auth and organizationScope to the target call org', () => {
+  it('buildNarrowedCallScope narrows auth and organizationScope without carrying selectionRejected', () => {
     const narrowed = buildNarrowedCallScope(
       {
         auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null } as never,
-        organizationScope: { selectedId: null, filterIds: ['org-a', 'org-b'], allowedIds: ['org-a', 'org-b'], tenantId: 'tenant-1' },
+        organizationScope: {
+          selectedId: null,
+          filterIds: ['org-a', 'org-b'],
+          allowedIds: ['org-a', 'org-b'],
+          tenantId: 'tenant-1',
+          selectionRejected: true,
+        },
       },
       { tenantId: 'tenant-1', organizationId: 'org-b' },
     )
     expect(narrowed.scopedAuth).toMatchObject({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-b' })
-    expect(narrowed.organizationScope).toMatchObject({
+    expect(narrowed.organizationScope).toEqual({
       tenantId: 'tenant-1',
       selectedId: 'org-b',
       filterIds: ['org-b'],
       allowedIds: ['org-b'],
     })
+    expect(narrowed.organizationScope.selectionRejected).toBeUndefined()
     expect(narrowed.organizationIds).toEqual(['org-b'])
     expect(narrowed.selectedOrganizationId).toBe('org-b')
+  })
+
+  it('isOrganizationAllowedByScope fails closed when selectionRejected is true', () => {
+    expect(
+      isOrganizationAllowedByScope(
+        {
+          selectedId: 'org-b',
+          filterIds: ['org-b'],
+          allowedIds: ['org-b'],
+          tenantId: 'tenant-1',
+          selectionRejected: true,
+        },
+        'org-b',
+      ),
+    ).toBe(false)
   })
 })
