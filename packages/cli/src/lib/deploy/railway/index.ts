@@ -1096,6 +1096,7 @@ export async function runRailwayDeploy(
     ? {
         AUTH_SECRET: 'generated-at-deploy',
         JWT_SECRET: 'generated-at-deploy',
+        AUTH_TOKEN_SECRET: 'generated-at-deploy',
         TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'generated-at-deploy',
         QUEUE_PAYLOAD_ENCRYPTION_KEY: 'generated-at-deploy',
       }

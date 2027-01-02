@@ -86,8 +86,18 @@ export function parseEnvFile(contents: string): Record<string, string> {
   return result
 }
 
-export function generateProtectedSecrets(existing: Record<string, string>): Record<string, string> {
-  return {
+const LEGACY_TOKEN_TRANSITION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+
+export function generateProtectedSecrets(
+  existing: Record<string, string>,
+  options?: { now?: Date },
+): Record<string, string> {
+  const hasLegacyAuthSecret = Boolean(existing.AUTH_SECRET || existing.NEXTAUTH_SECRET)
+  const needsLegacyTokenTransition =
+    !existing.AUTH_TOKEN_SECRET &&
+    hasLegacyAuthSecret &&
+    !existing.AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT
+  const secrets: Record<string, string> = {
     AUTH_SECRET: existing.AUTH_SECRET || randomBytes(64).toString('hex'),
     JWT_SECRET: existing.JWT_SECRET || randomBytes(64).toString('hex'),
     AUTH_TOKEN_SECRET: existing.AUTH_TOKEN_SECRET || randomBytes(64).toString('hex'),
@@ -96,6 +106,13 @@ export function generateProtectedSecrets(existing: Record<string, string>): Reco
     QUEUE_PAYLOAD_ENCRYPTION_KEY:
       existing.QUEUE_PAYLOAD_ENCRYPTION_KEY || randomBytes(32).toString('base64'),
   }
+  if (needsLegacyTokenTransition) {
+    const now = options?.now ?? new Date()
+    secrets.AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT = new Date(
+      now.getTime() + LEGACY_TOKEN_TRANSITION_WINDOW_MS,
+    ).toISOString()
+  }
+  return secrets
 }
 
 export function computeRailwayVariables(input: {

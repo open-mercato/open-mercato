@@ -225,5 +225,60 @@ describe('messages.tokens.consume command', () => {
 
       await expect(consumeCommand.execute({ token: 'race-token' }, ctx)).rejects.toThrow('This link can no longer be used')
     })
+
+    it('accepts a legacy-hashed message token during transition and re-hashes it with AUTH_TOKEN_SECRET', async () => {
+      const { createHmac } = await import('node:crypto')
+      const prevEnv = {
+        AUTH_TOKEN_SECRET: process.env.AUTH_TOKEN_SECRET,
+        AUTH_TOKEN_SECRET_PREVIOUS: process.env.AUTH_TOKEN_SECRET_PREVIOUS,
+      }
+      process.env.AUTH_TOKEN_SECRET = 'n'.repeat(64)
+      process.env.AUTH_TOKEN_SECRET_PREVIOUS = 'p'.repeat(64)
+
+      try {
+        const rawToken = 'legacy-message-token-123'
+        const legacyHash = createHmac('sha256', 'p'.repeat(64)).update(rawToken).digest('hex')
+        const primaryHash = createHmac('sha256', 'n'.repeat(64)).update(rawToken).digest('hex')
+        const stored: TokenRecord = {
+          id: 'tok-legacy-1',
+          messageId: 'msg-1',
+          recipientUserId: 'user-1',
+          token: legacyHash,
+          expiresAt: new Date(Date.now() + 60000),
+          useCount: 0,
+          usedAt: null,
+        }
+        const { ctx, em } = buildCtx(stored, 1)
+        const nativeUpdate = jest.fn().mockResolvedValue(1)
+        ;(em as any).nativeUpdate = nativeUpdate
+        em.findOne.mockImplementation(async (entity: unknown, where: any) => {
+          if (entity === MessageAccessToken) {
+            const matches = where?.token === stored.token || where?.token?.$in?.includes(stored.token)
+            return matches ? stored : null
+          }
+          if (entity === Message) {
+            return { id: 'msg-1', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null, isDraft: false }
+          }
+          if (entity === MessageRecipient) {
+            return { messageId: 'msg-1', recipientUserId: 'user-1', status: 'unread', readAt: null }
+          }
+          return null
+        })
+
+        const result = await consumeCommand.execute({ token: rawToken }, ctx)
+
+        expect(result).toEqual({ messageId: 'msg-1', recipientUserId: 'user-1' })
+        expect(nativeUpdate).toHaveBeenCalledWith(
+          MessageAccessToken,
+          { id: 'tok-legacy-1', token: legacyHash },
+          { token: primaryHash },
+        )
+      } finally {
+        for (const [key, value] of Object.entries(prevEnv)) {
+          if (value === undefined) delete process.env[key]
+          else process.env[key] = value
+        }
+      }
+    })
   })
 })

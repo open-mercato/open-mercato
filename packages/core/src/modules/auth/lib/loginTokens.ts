@@ -1,7 +1,12 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { LoginToken, type User } from '@open-mercato/core/modules/auth/data/entities'
-import { generateAuthToken, hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
+import {
+  authTokenLookupFilter,
+  generateAuthToken,
+  getAuthTokenHashCandidates,
+  hashAuthToken,
+} from '@open-mercato/core/modules/auth/lib/tokenHash'
 
 export const LOGIN_TOKEN_DEFAULT_TTL_SECONDS = 60
 export const LOGIN_TOKEN_MAX_TTL_SECONDS = 600
@@ -122,7 +127,7 @@ export async function peekLoginToken(
   now: Date = new Date(),
 ): Promise<LoginToken | null> {
   if (!isWellFormedLoginToken(rawToken)) return null
-  return em.findOne(LoginToken, { token: hashAuthToken(rawToken), usedAt: null, expiresAt: { $gt: now } })
+  return em.findOne(LoginToken, { token: authTokenLookupFilter(rawToken, now), usedAt: null, expiresAt: { $gt: now } })
 }
 
 /**
@@ -135,12 +140,15 @@ export async function consumeLoginToken(
   now: Date = new Date(),
 ): Promise<LoginToken | null> {
   if (!isWellFormedLoginToken(rawToken)) return null
-  const tokenHash = hashAuthToken(rawToken)
-  const affected = await em.nativeUpdate(
-    LoginToken,
-    { token: tokenHash, usedAt: null, expiresAt: { $gt: now } },
-    { usedAt: now },
-  )
-  if (affected !== 1) return null
-  return em.findOne(LoginToken, { token: tokenHash }, { refresh: true })
+  for (const tokenHash of getAuthTokenHashCandidates(rawToken, now)) {
+    const affected = await em.nativeUpdate(
+      LoginToken,
+      { token: tokenHash, usedAt: null, expiresAt: { $gt: now } },
+      { usedAt: now },
+    )
+    if (affected === 1) {
+      return em.findOne(LoginToken, { token: tokenHash }, { refresh: true })
+    }
+  }
+  return null
 }

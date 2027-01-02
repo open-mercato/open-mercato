@@ -9,7 +9,7 @@ import { MAX_TOKEN_USE_COUNT } from '../../../commands/tokens'
 import { resolveStoredMessageActionsForToken } from '../../../lib/actions'
 import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../../lib/objectPresentation'
 import { messageTokenResponseSchema } from '../../openapi'
-import { hashAuthToken } from '../../../../auth/lib/tokenHash'
+import { authTokenLookupFilter } from '../../../../auth/lib/tokenHash'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 export const metadata = {
@@ -39,8 +39,8 @@ function responseForTokenError(error: unknown): Response | null {
 }
 
 async function resolveTokenAccess(em: EntityManager, token: string): Promise<TokenAccess> {
-  const hashedToken = hashAuthToken(token)
-  const accessToken = await findOneWithDecryption(em, MessageAccessToken, { token: hashedToken })
+  const tokenFilter = authTokenLookupFilter(token)
+  const accessToken = await findOneWithDecryption(em, MessageAccessToken, { token: tokenFilter })
   if (!accessToken) {
     throw new Error('Invalid or expired link')
   }

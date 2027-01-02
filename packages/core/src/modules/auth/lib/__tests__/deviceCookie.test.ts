@@ -129,4 +129,38 @@ describe('deviceCookie', () => {
       reportSpy.mockRestore()
     }
   })
+
+  it('verifies a legacy-signed device cookie during transition and re-signs it with AUTH_TOKEN_SECRET', async () => {
+    const { createHmac } = await import('node:crypto')
+    const prevEnv = {
+      AUTH_TOKEN_SECRET: process.env.AUTH_TOKEN_SECRET,
+      AUTH_SECRET: process.env.AUTH_SECRET,
+      AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT: process.env.AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT,
+    }
+    process.env.AUTH_TOKEN_SECRET = 'n'.repeat(64)
+    process.env.AUTH_SECRET = 'l'.repeat(64)
+    process.env.AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+
+    try {
+      const deviceId = 'a'.repeat(32)
+      const legacyMac = createHmac('sha256', 'l'.repeat(64)).update(`om_device_id:v1:${deviceId}`).digest('hex')
+      const primaryMac = createHmac('sha256', 'n'.repeat(64)).update(`om_device_id:v1:${deviceId}`).digest('hex')
+      const req = new Request('http://localhost/api/auth/login', {
+        headers: { cookie: `${AUTH_DEVICE_COOKIE}=v1.${deviceId}.${legacyMac}` },
+      })
+
+      expect(resolveVerifiedDeviceId(req)).toBe(deviceId)
+      const refreshed = resolveOrCreateLoginDevice(req)
+      expect(refreshed).toEqual({
+        deviceId,
+        cookieValue: `v1.${deviceId}.${primaryMac}`,
+        isNew: false,
+      })
+    } finally {
+      for (const [key, value] of Object.entries(prevEnv)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
 })

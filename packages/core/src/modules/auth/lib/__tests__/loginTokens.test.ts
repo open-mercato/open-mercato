@@ -159,4 +159,35 @@ describe('consumeLoginToken', () => {
       { usedAt: now },
     )
   })
+
+  test('consumes a legacy-hashed login token during an active transition window and rejects it after cutover', async () => {
+    const { createHmac } = await import('node:crypto')
+    const prevEnv = {
+      AUTH_TOKEN_SECRET: process.env.AUTH_TOKEN_SECRET,
+      AUTH_SECRET: process.env.AUTH_SECRET,
+      AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT: process.env.AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT,
+    }
+    process.env.AUTH_TOKEN_SECRET = 'n'.repeat(64)
+    process.env.AUTH_SECRET = 'l'.repeat(64)
+    process.env.AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT = '2027-01-09T00:00:00.000Z'
+
+    try {
+      const legacyHash = createHmac('sha256', 'l'.repeat(64)).update(VALID_TOKEN).digest('hex')
+      const record = { id: 'token-legacy-1', token: legacyHash }
+      const nativeUpdate = jest.fn(async (_entity: unknown, filter: any) => (filter.token === legacyHash ? 1 : 0))
+      const findOne = jest.fn(async (_entity: unknown, filter: any) => (filter.token === legacyHash ? record : null))
+      const em = { nativeUpdate, findOne } as unknown as EntityManager
+
+      const duringWindow = new Date('2027-01-05T00:00:00.000Z')
+      await expect(consumeLoginToken(em, VALID_TOKEN, duringWindow)).resolves.toBe(record)
+
+      const afterWindow = new Date('2027-01-09T00:00:00.000Z')
+      await expect(consumeLoginToken(em, VALID_TOKEN, afterWindow)).resolves.toBeNull()
+    } finally {
+      for (const [key, value] of Object.entries(prevEnv)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
 })

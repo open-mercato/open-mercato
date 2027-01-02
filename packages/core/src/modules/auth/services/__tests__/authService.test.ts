@@ -467,4 +467,55 @@ describe('AuthService', () => {
     )).rejects.toBeInstanceOf(AuthSessionRejectedError)
     expect(em.persist).not.toHaveBeenCalled()
   })
+
+  it('refreshFromSessionToken verifies a legacy-hashed session during transition and re-hashes it with AUTH_TOKEN_SECRET', async () => {
+    const { createHmac } = await import('node:crypto')
+    const prevEnv = {
+      AUTH_TOKEN_SECRET: process.env.AUTH_TOKEN_SECRET,
+      AUTH_SECRET: process.env.AUTH_SECRET,
+      AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT: process.env.AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT,
+    }
+    process.env.AUTH_TOKEN_SECRET = 'n'.repeat(64)
+    process.env.AUTH_SECRET = 'l'.repeat(64)
+    process.env.AUTH_TOKEN_SECRET_LEGACY_CUTOVER_AT = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+
+    try {
+      const rawToken = 'legacy-session-token-value'
+      const legacyHash = createHmac('sha256', 'l'.repeat(64)).update(rawToken).digest('hex')
+      const primaryHash = createHmac('sha256', 'n'.repeat(64)).update(rawToken).digest('hex')
+      const session = {
+        id: 'sess-legacy-1',
+        token: legacyHash,
+        user: { id: 'user-1' },
+        expiresAt: new Date(Date.now() + 60_000),
+        deletedAt: null,
+      }
+      const user = { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null }
+      const { em } = makeEm()
+      em.findOne.mockImplementation(async (_entity: unknown, filter: any) => {
+        if (filter?.token?.$in?.includes(legacyHash)) return session
+        return null
+      })
+      mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === User) return user
+        return { id: 'tenant-1', isActive: true }
+      })
+
+      const svc = new AuthService(em)
+      const result = await svc.refreshFromSessionToken(rawToken)
+
+      expect(result?.session.id).toBe('sess-legacy-1')
+      expect(result?.session.token).toBe(primaryHash)
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        Session,
+        { id: 'sess-legacy-1', token: legacyHash },
+        { token: primaryHash },
+      )
+    } finally {
+      for (const [key, value] of Object.entries(prevEnv)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
 })
