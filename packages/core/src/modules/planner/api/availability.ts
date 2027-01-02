@@ -4,10 +4,15 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { PlannerAvailabilityRule } from '../data/entities'
 import { plannerAvailabilityRuleCrudEvents } from '../lib/crud'
 import { plannerAvailabilityRuleCreateSchema, plannerAvailabilityRuleUpdateSchema } from '../data/validators'
+import {
+  hasExplicitBodyOrganizationId,
+  resolveAuthorizedPlannerCrudWriteScope,
+} from '../lib/authorizedOrgScope'
 import { E } from '#generated/entities.ids.generated'
 import { createPlannerCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from './openapi'
 import { assertAvailabilityWriteAccess } from './access'
@@ -113,9 +118,23 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const input = parseScopedCommandInput(plannerAvailabilityRuleCreateSchema, raw ?? {}, ctx, translate)
+        const writeScope = resolveAuthorizedPlannerCrudWriteScope(ctx, translate, {
+          allowSuperAdminUnselected: true,
+        })
+        if (!writeScope.organizationId && !hasExplicitBodyOrganizationId(raw)) {
+          throw new CrudHttpError(400, {
+            error: translate('planner.availability.errors.organizationRequired', 'Organization context is required'),
+            code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+          })
+        }
+        const input = parseScopedCommandInput(
+          plannerAvailabilityRuleCreateSchema,
+          raw ?? {},
+          writeScope.ctx,
+          translate,
+        )
         await assertAvailabilityWriteAccess(
-          ctx,
+          writeScope.ctx,
           {
             subjectType: input.subjectType,
             subjectId: input.subjectId,
@@ -134,10 +153,19 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const parsed = parseScopedCommandInput(plannerAvailabilityRuleUpdateSchema, raw ?? {}, ctx, translate)
-        const tenantId = ctx.auth?.tenantId ?? null
-        const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-        const em = ctx.container.resolve('em') as EntityManager
+        const writeScope = resolveAuthorizedPlannerCrudWriteScope(ctx, translate, {
+          allowSuperAdminUnselected: true,
+        })
+        const parsed = parseScopedCommandInput(
+          plannerAvailabilityRuleUpdateSchema,
+          raw ?? {},
+          writeScope.ctx,
+          translate,
+          { requireOrganization: writeScope.organizationId !== null },
+        )
+        const tenantId = writeScope.tenantId
+        const organizationId = writeScope.organizationId
+        const em = writeScope.ctx.container.resolve('em') as EntityManager
         const recordScope: Record<string, unknown> = { id: parsed.id, deletedAt: null }
         if (tenantId) recordScope.tenantId = tenantId
         if (organizationId) recordScope.organizationId = organizationId
@@ -153,7 +181,7 @@ const crud = makeCrudRoute({
         if (record && subjectType && subjectId) {
           const requiresUnavailability = record.kind === 'unavailability' || parsed.kind === 'unavailability'
           const access = await assertAvailabilityWriteAccess(
-            ctx,
+            writeScope.ctx,
             { subjectType, subjectId, requiresUnavailability, organizationId: record.organizationId },
             translate,
           )
@@ -168,7 +196,7 @@ const crud = makeCrudRoute({
         } else if (subjectType && subjectId) {
           const nextKind = parsed.kind ?? 'availability'
           await assertAvailabilityWriteAccess(
-            ctx,
+            writeScope.ctx,
             { subjectType, subjectId, requiresUnavailability: nextKind === 'unavailability', organizationId },
             translate,
           )
@@ -182,10 +210,13 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
-        const id = resolveCrudRecordId(parsed, ctx, translate)
-        const tenantId = ctx.auth?.tenantId ?? null
-        const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-        const em = ctx.container.resolve('em') as EntityManager
+        const writeScope = resolveAuthorizedPlannerCrudWriteScope(ctx, translate, {
+          allowSuperAdminUnselected: true,
+        })
+        const id = resolveCrudRecordId(parsed, writeScope.ctx, translate)
+        const tenantId = writeScope.tenantId
+        const organizationId = writeScope.organizationId
+        const em = writeScope.ctx.container.resolve('em') as EntityManager
         const recordScope: Record<string, unknown> = { id, deletedAt: null }
         if (tenantId) recordScope.tenantId = tenantId
         if (organizationId) recordScope.organizationId = organizationId
@@ -198,7 +229,7 @@ const crud = makeCrudRoute({
         )
         if (record) {
           await assertAvailabilityWriteAccess(
-            ctx,
+            writeScope.ctx,
             {
               subjectType: record.subjectType,
               subjectId: record.subjectId,

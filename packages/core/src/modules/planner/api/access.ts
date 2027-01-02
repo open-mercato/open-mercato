@@ -2,6 +2,7 @@ import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { normalizeScopeId } from '../lib/authorizedOrgScope'
 
 const logger = createLogger('planner').child({ component: 'access' })
 
@@ -43,8 +44,8 @@ function buildStaffModuleNotLoadedError() {
 export async function resolveAvailabilityWriteAccess(
   ctx: AvailabilityAccessContext,
 ): Promise<AvailabilityWriteAccess> {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const tenantId = normalizeScopeId(ctx.auth?.tenantId)
+  const organizationId = normalizeScopeId(ctx.organizationId) ?? normalizeScopeId(ctx.selectedOrganizationId)
   const resolver = ctx.container.resolve<AvailabilityAccessResolver | undefined>(
     'availabilityAccessResolver',
     { allowUnregistered: true },
@@ -61,7 +62,23 @@ export async function resolveAvailabilityWriteAccess(
       unregistered: true,
     }
   }
-  const resolvedCtx = ctx.organizationId ? { ...ctx, selectedOrganizationId: ctx.organizationId } : ctx
+  if (!organizationId && ctx.auth?.isSuperAdmin !== true) {
+    return {
+      canManageAll: false,
+      canManageSelf: false,
+      canManageUnavailability: false,
+      memberId: null,
+      tenantId,
+      organizationId: null,
+    }
+  }
+  const scopedAuth = ctx.auth ? { ...ctx.auth, orgId: organizationId } : null
+  const resolvedCtx: AvailabilityAccessContext = {
+    ...ctx,
+    auth: scopedAuth,
+    organizationId,
+    selectedOrganizationId: organizationId,
+  }
   return resolver.resolveAvailabilityWriteAccess(resolvedCtx)
 }
 
@@ -75,9 +92,14 @@ export async function assertAvailabilityWriteAccess(
   },
   translate: TranslateFn,
 ): Promise<AvailabilityWriteAccess> {
-  const accessCtx: AvailabilityAccessContext = params.organizationId
-    ? { ...ctx, organizationId: params.organizationId, selectedOrganizationId: params.organizationId }
-    : ctx
+  const targetOrganizationId = normalizeScopeId(params.organizationId)
+    ?? normalizeScopeId(ctx.organizationId)
+    ?? normalizeScopeId(ctx.selectedOrganizationId)
+  const accessCtx: AvailabilityAccessContext = {
+    ...ctx,
+    organizationId: targetOrganizationId,
+    selectedOrganizationId: targetOrganizationId,
+  }
   const access = await resolveAvailabilityWriteAccess(accessCtx)
   if (access.unregistered) throw buildStaffModuleNotLoadedError()
   if (access.canManageAll) return access

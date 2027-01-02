@@ -22,7 +22,12 @@ import {
   plannerAvailabilityDateSpecificReplaceSchema,
   type PlannerAvailabilityDateSpecificReplaceInput,
 } from '../data/validators'
-import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
+import {
+  assertValidCommandOrganizationScope,
+  ensureOrganizationScope,
+  ensureTenantScope,
+  extractUndoPayload,
+} from './shared'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { PlannerAvailabilityKind, PlannerAvailabilitySubjectType } from '../data/entities'
 
@@ -459,6 +464,7 @@ const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailability
   authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityDateSpecificReplaceInput>) =>
     authorizeDateSpecificAvailabilityReplay(params),
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const parsed = await parseDateSpecificReplaceInput(input)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
@@ -474,6 +480,7 @@ const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailability
     return { before }
   },
   async execute(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const parsed = await parseDateSpecificReplaceInput(input)
     warnOnUnresolvableTimeZone(parsed.timezone, 'planner.availability.date-specific.replace')
     ensureTenantScope(ctx, parsed.tenantId)

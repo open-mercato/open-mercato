@@ -20,6 +20,7 @@ import { assertAvailabilityWriteAccess } from '../api/access'
 import { warnOnUnresolvableTimeZone } from '../lib/availabilityTimezone'
 import {
   applyScopeToWhere,
+  assertValidCommandOrganizationScope,
   commandActorScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -385,6 +386,7 @@ const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreat
   authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityRuleCreateInput>) =>
     authorizeAvailabilityRuleReplay('create', params),
   async execute(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const parsed = plannerAvailabilityRuleCreateSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
@@ -432,8 +434,8 @@ const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreat
       actionLabel: translate('planner.audit.availability.create', 'Create availability rule'),
       resourceKind: AVAILABILITY_RULE_RESOURCE_KIND,
       resourceId: result?.ruleId ?? null,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? snapshot?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? snapshot?.organizationId ?? ctx.selectedOrganizationId ?? null,
       snapshotAfter: snapshot ?? null,
       payload: {
         undo: {
@@ -483,12 +485,14 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
   authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityRuleUpdateInput>) =>
     authorizeAvailabilityRuleReplay('update', params),
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const parsed = plannerAvailabilityRuleUpdateSchema.parse(input)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadAvailabilityRuleSnapshot(em, parsed.id, commandActorScope(ctx))
     return snapshot ? { before: snapshot } : {}
   },
   async execute(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const parsed = plannerAvailabilityRuleUpdateSchema.parse(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(
@@ -543,8 +547,8 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
       actionLabel: translate('planner.audit.availability.update', 'Update availability rule'),
       resourceKind: AVAILABILITY_RULE_RESOURCE_KIND,
       resourceId: result?.ruleId ?? input?.id ?? null,
-      tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: before?.tenantId ?? afterSnapshot?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: before?.organizationId ?? afterSnapshot?.organizationId ?? ctx.selectedOrganizationId ?? null,
       snapshotBefore: before ?? null,
       snapshotAfter: afterSnapshot ?? null,
       payload: {
@@ -575,6 +579,7 @@ const deleteAvailabilityRuleCommand: CommandHandler<{ id?: string }, { ruleId: s
   authorizeReplay: (params: CommandReplayAuthorizationArgs<{ id?: string }>) =>
     authorizeAvailabilityRuleReplay('delete', params),
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const id = input?.id
     if (!id) return {}
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -582,6 +587,7 @@ const deleteAvailabilityRuleCommand: CommandHandler<{ id?: string }, { ruleId: s
     return snapshot ? { before: snapshot } : {}
   },
   async execute(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Availability rule id is required.' })
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -603,8 +609,8 @@ const deleteAvailabilityRuleCommand: CommandHandler<{ id?: string }, { ruleId: s
       actionLabel: translate('planner.audit.availability.delete', 'Delete availability rule'),
       resourceKind: AVAILABILITY_RULE_RESOURCE_KIND,
       resourceId: result?.ruleId ?? input?.id ?? null,
-      tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: before?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: before?.organizationId ?? ctx.selectedOrganizationId ?? null,
       snapshotBefore: before ?? null,
       payload: {
         undo: {

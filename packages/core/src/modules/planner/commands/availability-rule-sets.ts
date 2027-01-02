@@ -20,6 +20,7 @@ import { warnOnUnresolvableTimeZone } from '../lib/availabilityTimezone'
 import { makeCreateRedo, resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import {
   applyScopeToWhere,
+  assertValidCommandOrganizationScope,
   commandActorScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -112,6 +113,7 @@ const createAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSe
     features: ['planner.manage_availability'],
   },
   async execute(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const { parsed, custom } = parseWithCustomFields(plannerAvailabilityRuleSetCreateSchema, input)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
@@ -238,6 +240,7 @@ const updateAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSe
     features: ['planner.manage_availability'],
   },
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const { parsed } = parseWithCustomFields(plannerAvailabilityRuleSetUpdateSchema, input)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadAvailabilityRuleSetSnapshot(em, parsed.id, commandActorScope(ctx))
@@ -245,6 +248,7 @@ const updateAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSe
     return { before: snapshot }
   },
   async execute(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const { parsed, custom } = parseWithCustomFields(plannerAvailabilityRuleSetUpdateSchema, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
@@ -383,6 +387,7 @@ const deleteAvailabilityRuleSetCommand: CommandHandler<{ id?: string }, { ruleSe
     features: ['planner.manage_availability'],
   },
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Availability rule set id is required.' })
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -391,6 +396,7 @@ const deleteAvailabilityRuleSetCommand: CommandHandler<{ id?: string }, { ruleSe
     return { before: snapshot }
   },
   async execute(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Availability rule set id is required.' })
     const em = (ctx.container.resolve('em') as EntityManager).fork()

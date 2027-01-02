@@ -4,7 +4,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -22,6 +21,7 @@ import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/op
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { PlannerAvailabilityRule } from '../data/entities'
 import { parseAvailabilityRuleWindow } from '../lib/availabilitySchedule'
+import { resolveAuthorizedPlannerRequestContext } from '../lib/authorizedOrgScope'
 import { assertAvailabilityWriteAccess, resolveAvailabilityActorId } from './access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -43,21 +43,13 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, {
-      error: translate('planner.availability.errors.organizationRequired', 'Organization context is required'),
-    })
-  }
-
-  const ctx: CommandRuntimeContext = {
+  const ctx = await resolveAuthorizedPlannerRequestContext({
     container,
     auth,
-    organizationScope: scope,
-    selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    scope,
     request: req,
-  }
+    translate,
+  })
 
   return { ctx }
 }
@@ -162,7 +154,10 @@ export async function POST(req: Request) {
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, {
+        status: err.status,
+        ...(err.headers ? { headers: err.headers } : {}),
+      })
     }
     const { translate } = await resolveTranslations()
     if (err instanceof z.ZodError && isDateSpecificReplacementLimitError(err)) {

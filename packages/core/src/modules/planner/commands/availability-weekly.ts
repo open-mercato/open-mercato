@@ -25,7 +25,12 @@ import {
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { PlannerAvailabilityKind, PlannerAvailabilitySubjectType } from '../data/entities'
-import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
+import {
+  assertValidCommandOrganizationScope,
+  ensureOrganizationScope,
+  ensureTenantScope,
+  extractUndoPayload,
+} from './shared'
 import { plannerAvailabilityRuleSetCrudEvents } from '../lib/crud'
 import { E } from '#generated/entities.ids.generated'
 
@@ -336,6 +341,7 @@ const replaceWeeklyAvailabilityCommand: CommandHandler<PlannerAvailabilityWeekly
   authorizeReplay: (params: CommandReplayAuthorizationArgs<PlannerAvailabilityWeeklyReplaceInput>) =>
     authorizeWeeklyAvailabilityReplay(params),
   async prepare(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const parsed = plannerAvailabilityWeeklyReplaceSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
@@ -349,6 +355,7 @@ const replaceWeeklyAvailabilityCommand: CommandHandler<PlannerAvailabilityWeekly
     return { before }
   },
   async execute(input, ctx) {
+    assertValidCommandOrganizationScope(ctx)
     const parsed = plannerAvailabilityWeeklyReplaceSchema.parse(input)
     warnOnUnresolvableTimeZone(parsed.timezone, 'planner.availability.weekly.replace')
     ensureTenantScope(ctx, parsed.tenantId)
