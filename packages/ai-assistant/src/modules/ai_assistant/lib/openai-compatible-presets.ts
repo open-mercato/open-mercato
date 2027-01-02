@@ -343,6 +343,36 @@ const CHEAPER_INFERENCE_PRESET: OpenAICompatiblePreset = {
 }
 
 /**
+ * AI API (aiapi.network) — OpenAI-compatible API for models from several
+ * labs, paid from prepaid credit. Model ids are bare (e.g. `glm-5.3-flash`),
+ * so no vendor prefix handling is needed.
+ */
+const AIAPI_NETWORK_PRESET: OpenAICompatiblePreset = {
+  id: 'aiapi-network',
+  name: 'AI API (aiapi.network)',
+  baseURL: 'https://api.aiapi.network/v1',
+  baseURLEnvKeys: ['AIAPI_NETWORK_BASE_URL'],
+  envKeys: ['AIAPI_NETWORK_API_KEY'],
+  defaultModel: 'glm-5.3-flash',
+  defaultModels: [
+    {
+      id: 'glm-5.3-flash',
+      name: 'GLM 5.3 Flash',
+      contextWindow: 1048576,
+      tags: ['budget'],
+      inputModalities: ['text', 'image'],
+    },
+    {
+      id: 'gpt-6.1-terra',
+      name: 'GPT-6.1 Terra',
+      contextWindow: 1050000,
+      tags: ['flagship'],
+      inputModalities: ['text', 'image'],
+    },
+  ],
+}
+
+/**
  * LM Studio — local model server for development and offline use.
  * Default port 1234 can be overridden via `LM_STUDIO_BASE_URL`.
  * `defaultModel` is intentionally empty — LM Studio auto-detects
@@ -377,4 +407,5 @@ export const OPENAI_COMPATIBLE_PRESETS: readonly OpenAICompatiblePreset[] = [
   REQUESTY_PRESET,
   LM_STUDIO_PRESET,
   CHEAPER_INFERENCE_PRESET,
+  AIAPI_NETWORK_PRESET,
 ]

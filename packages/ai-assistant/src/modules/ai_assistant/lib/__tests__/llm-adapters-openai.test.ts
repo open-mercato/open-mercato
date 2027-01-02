@@ -66,7 +66,7 @@ describe('OpenAIAdapter (OpenAI-compatible provider factory)', () => {
     )
     expect(flagged).toEqual(new Set(['openrouter', 'requesty', 'litellm']))
     // Non-gateway backends stay unflagged.
-    for (const id of ['openai', 'deepinfra', 'atlas-cloud', 'together', 'fireworks', 'groq', 'cheaperinference']) {
+    for (const id of ['openai', 'deepinfra', 'atlas-cloud', 'together', 'fireworks', 'groq', 'cheaperinference', 'aiapi-network']) {
       const preset = OPENAI_COMPATIBLE_PRESETS.find((p) => p.id === id)!
       expect(preset.usesVendorPrefixedModelIds).toBeFalsy()
     }
@@ -211,6 +211,7 @@ describe('OPENAI_COMPATIBLE_PRESETS built-in catalog', () => {
     expect(ids).toContain('openrouter')
     expect(ids).toContain('lm-studio')
     expect(ids).toContain('cheaperinference')
+    expect(ids).toContain('aiapi-network')
   })
 
   it('every preset has at least one env key', () => {
@@ -463,6 +464,69 @@ describe('Cheaper Inference preset', () => {
         baseURL: 'https://per-call-proxy.example.com/v1',
       }),
     ).resolves.toBe('https://per-call-proxy.example.com/v1/chat/completions')
+  })
+})
+
+describe('AI API preset', () => {
+  const aiapiPreset = OPENAI_COMPATIBLE_PRESETS.find((preset) => preset.id === 'aiapi-network')!
+
+  type GenerateModel = {
+    doGenerate: (options: {
+      prompt: Array<{ role: 'user'; content: Array<{ type: 'text'; text: string }> }>
+    }) => Promise<unknown>
+  }
+
+  it('is configured only by AIAPI_NETWORK_API_KEY', () => {
+    const provider = createOpenAICompatibleProvider(aiapiPreset)
+    expect(provider.isConfigured({ AIAPI_NETWORK_API_KEY: 'ci-key' })).toBe(true)
+    expect(provider.isConfigured({ OPENAI_API_KEY: 'unrelated' })).toBe(false)
+    expect(provider.isConfigured({})).toBe(false)
+  })
+
+  it.each([
+    [undefined, 'https://api.aiapi.network/v1/chat/completions'],
+    ['https://aiapi-proxy.example.com/v1', 'https://aiapi-proxy.example.com/v1/chat/completions'],
+  ])('posts the bare model id and its own key to chat completions (base URL env: %s)', async (envBaseURL, expectedUrl) => {
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: 'chatcmpl-1',
+          object: 'chat.completion',
+          created: 0,
+          model: 'glm-5.3-flash',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    const originalBaseURL = process.env.AIAPI_NETWORK_BASE_URL
+    try {
+      if (envBaseURL === undefined) {
+        delete process.env.AIAPI_NETWORK_BASE_URL
+      } else {
+        process.env.AIAPI_NETWORK_BASE_URL = envBaseURL
+      }
+      const model = createOpenAICompatibleProvider(aiapiPreset).createModel({
+        apiKey: 'test-key',
+        modelId: aiapiPreset.defaultModel,
+      }) as GenerateModel
+      await model.doGenerate({
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      })
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      const [url, init] = fetchSpy.mock.calls[0]
+      expect(String(url)).toBe(expectedUrl)
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-key')
+      expect(JSON.parse(String(init?.body)).model).toBe('glm-5.3-flash')
+    } finally {
+      if (originalBaseURL === undefined) {
+        delete process.env.AIAPI_NETWORK_BASE_URL
+      } else {
+        process.env.AIAPI_NETWORK_BASE_URL = originalBaseURL
+      }
+      fetchSpy.mockRestore()
+    }
   })
 })
 
