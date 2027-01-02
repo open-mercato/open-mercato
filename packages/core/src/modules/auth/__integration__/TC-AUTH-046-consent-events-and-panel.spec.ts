@@ -9,10 +9,12 @@ import {
   withClient,
 } from '@open-mercato/core/helpers/integration/dbFixtures'
 import {
+  apiRequestWithSelectedOrg,
   createRoleFixture,
   createUserFixture,
   deleteRoleIfExists,
   deleteUserIfExists,
+  setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { ENTERPRISE_GDPR_NOTICE_ACK_COOKIE } from '@open-mercato/shared/lib/enterprise/gdpr-warning'
@@ -41,10 +43,18 @@ test.describe('TC-AUTH-046: Consent events API, legacy v1 stability, org scoping
     const stamp = uniqueStamp()
     const password = 'StrongSecret123!'
     const restrictedEmail = `qa-tc-auth-046-restricted-${stamp}@example.test`
+    const homeOnlyAdminEmail = `qa-tc-auth-046-home-only-${stamp}@example.test`
+    const nonHomeAdminEmail = `qa-tc-auth-046-non-home-edit-${stamp}@example.test`
+    const otherOrgTargetEmail = `qa-tc-auth-046-other-target-${stamp}@example.test`
 
     let targetUserId: string | null = null
+    let otherOrgTargetUserId: string | null = null
     let restrictedUserId: string | null = null
     let restrictedRoleId: string | null = null
+    let homeOnlyAdminUserId: string | null = null
+    let nonHomeAdminUserId: string | null = null
+    let homeEditRoleId: string | null = null
+    let targetOrgOtherRoleId: string | null = null
     let otherOrgId: string | null = null
     const recordedSubjectRefs: string[] = []
     const acknowledgeGdprNotice = (context: BrowserContext = page.context()) => context.addCookies([{
@@ -222,6 +232,139 @@ test.describe('TC-AUTH-046: Consent events API, legacy v1 stability, org scoping
       })
       expect(crossOrgWithdrawal.status()).toBe(403)
 
+      // 5b. Regression (#14642): caller with auth.users.edit ONLY in their home org (otherOrgId)
+      // and a different non-edit role in the target's org (organizationId) must get 403 when
+      // selecting the target's org and attempting to withdraw the target's marketing consent.
+      homeEditRoleId = await createRoleFixture(request, superadminToken, {
+        name: `qa-tc-auth-046-home-edit-${stamp}`,
+        tenantId,
+      })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: homeEditRoleId,
+        features: ['auth.users.edit'],
+        organizations: [otherOrgId],
+      })
+      targetOrgOtherRoleId = await createRoleFixture(request, superadminToken, {
+        name: `qa-tc-auth-046-target-view-${stamp}`,
+        tenantId,
+      })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: targetOrgOtherRoleId,
+        features: ['auth.users.list'],
+        organizations: [organizationId],
+      })
+      homeOnlyAdminUserId = await createUserFixture(request, superadminToken, {
+        email: homeOnlyAdminEmail,
+        password,
+        organizationId: otherOrgId,
+        roles: [homeEditRoleId, targetOrgOtherRoleId],
+        name: 'QA Home-Only Admin',
+      })
+      const homeOnlyAdminToken = await withCredentialIsolatedRequest((ctx) =>
+        getAuthToken(ctx, homeOnlyAdminEmail, password),
+      )
+
+      const homeOnlyCrossOrgWithdrawal = await apiRequestWithSelectedOrg(
+        request,
+        'POST',
+        '/api/auth/users/consents/withdrawal',
+        {
+          token: homeOnlyAdminToken,
+          selectedOrgId: organizationId,
+          data: { userId: targetUserId },
+        },
+      )
+      expect(
+        homeOnlyCrossOrgWithdrawal.status(),
+        'caller with auth.users.edit only in home org must receive 403 for target in selected org',
+      ).toBe(403)
+
+      const consentsAfterDenied = await apiRequest(
+        request,
+        'GET',
+        `/api/auth/users/consents?userId=${encodeURIComponent(targetUserId)}`,
+        { token: superadminToken },
+      )
+      expect(consentsAfterDenied.status()).toBe(200)
+      const consentsAfterDeniedBody = await readJsonSafe<{
+        items?: Array<{ consentType: string; isGranted: boolean }>
+      }>(consentsAfterDenied)
+      expect(
+        consentsAfterDeniedBody?.items?.find((i) => i.consentType === 'marketing_email')?.isGranted,
+        'marketing_email consent must remain granted after 403 withdrawal attempt',
+      ).toBe(true)
+
+      const eventsAfterDenied = await apiRequest(
+        request,
+        'GET',
+        `/api/auth/users/consents/events?userId=${encodeURIComponent(targetUserId)}`,
+        { token: superadminToken },
+      )
+      expect(eventsAfterDenied.status()).toBe(200)
+      const eventsAfterDeniedBody = await readJsonSafe<{
+        total?: number
+        items?: Array<{ action: string }>
+      }>(eventsAfterDenied)
+      expect(eventsAfterDeniedBody?.total).toBe(2)
+      expect(
+        eventsAfterDeniedBody?.items?.some((item) => item.action === 'withdrawn'),
+        'no withdrawn consent event may be recorded after 403 withdrawal attempt',
+      ).toBe(false)
+
+      // 5c. Positive counterpart: caller whose home org (organizationId) lacks auth.users.edit
+      // but holds auth.users.edit in otherOrgId can withdraw a target in otherOrgId when selected.
+      otherOrgTargetUserId = await createUserFixture(request, superadminToken, {
+        email: otherOrgTargetEmail,
+        password,
+        organizationId: otherOrgId,
+        roles: [],
+        name: `QA Other Org Consent Target ${stamp}`,
+      })
+      const otherOrgGrant = await withConsentLogService((svc) => svc.record({
+        userId: otherOrgTargetUserId!,
+        tenantId,
+        organizationId: otherOrgId,
+        consentType: 'marketing_email',
+        action: 'granted',
+        idempotencyKey: `tc-auth-046:${stamp}:other-org-target`,
+      }))
+      recordedSubjectRefs.push(otherOrgGrant.subjectRef)
+      nonHomeAdminUserId = await createUserFixture(request, superadminToken, {
+        email: nonHomeAdminEmail,
+        password,
+        organizationId,
+        roles: [homeEditRoleId, targetOrgOtherRoleId],
+        name: 'QA Non-Home Edit Admin',
+      })
+      const nonHomeAdminToken = await withCredentialIsolatedRequest((ctx) =>
+        getAuthToken(ctx, nonHomeAdminEmail, password),
+      )
+      const nonHomeAllowedWithdrawal = await apiRequestWithSelectedOrg(
+        request,
+        'POST',
+        '/api/auth/users/consents/withdrawal',
+        {
+          token: nonHomeAdminToken,
+          selectedOrgId: otherOrgId,
+          data: { userId: otherOrgTargetUserId },
+        },
+      )
+      expect(
+        nonHomeAllowedWithdrawal.status(),
+        'caller with auth.users.edit in selected non-home org must succeed with 200',
+      ).toBe(200)
+      expect(await nonHomeAllowedWithdrawal.json()).toEqual({ isGranted: false })
+      const otherOrgTargetEvents = await apiRequest(
+        request,
+        'GET',
+        `/api/auth/users/consents/events?userId=${encodeURIComponent(otherOrgTargetUserId)}`,
+        { token: superadminToken },
+      )
+      expect(otherOrgTargetEvents.status()).toBe(200)
+      expect(await otherOrgTargetEvents.json()).toMatchObject({
+        items: expect.arrayContaining([expect.objectContaining({ action: 'withdrawn', source: 'admin' })]),
+      })
+
       const selfGrant = await withConsentLogService((svc) => svc.record({
         userId: restrictedUserId!,
         tenantId,
@@ -282,11 +425,17 @@ test.describe('TC-AUTH-046: Consent events API, legacy v1 stability, org scoping
       }
     } finally {
       await cleanupConsentDataForUser(targetUserId, recordedSubjectRefs)
+      await cleanupConsentDataForUser(otherOrgTargetUserId, [])
       await cleanupConsentDataForUser(restrictedUserId, [])
       if (restrictedUserId) await deleteUserAclInDb(restrictedUserId).catch(() => undefined)
       await deleteUserIfExists(request, superadminToken, targetUserId).catch(() => undefined)
+      await deleteUserIfExists(request, superadminToken, otherOrgTargetUserId).catch(() => undefined)
       await deleteUserIfExists(request, superadminToken, restrictedUserId).catch(() => undefined)
+      await deleteUserIfExists(request, superadminToken, homeOnlyAdminUserId).catch(() => undefined)
+      await deleteUserIfExists(request, superadminToken, nonHomeAdminUserId).catch(() => undefined)
       await deleteRoleIfExists(request, superadminToken, restrictedRoleId).catch(() => undefined)
+      await deleteRoleIfExists(request, superadminToken, homeEditRoleId).catch(() => undefined)
+      await deleteRoleIfExists(request, superadminToken, targetOrgOtherRoleId).catch(() => undefined)
       await deleteOrganizationInDb(otherOrgId).catch(() => undefined)
     }
   })
