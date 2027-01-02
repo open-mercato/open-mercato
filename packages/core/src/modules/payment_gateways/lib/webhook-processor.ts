@@ -117,6 +117,7 @@ export async function processPaymentGatewayWebhookJob(
       unifiedStatus,
       providerStatus: event.eventType,
       providerData: sanitizeWebhookProviderData(event.data),
+      refundedTotal: event.refundedTotal,
       webhookEvent: {
         eventType: event.eventType,
         idempotencyKey: event.idempotencyKey,

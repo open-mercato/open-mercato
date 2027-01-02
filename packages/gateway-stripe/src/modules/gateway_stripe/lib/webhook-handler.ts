@@ -1,5 +1,6 @@
 import Stripe from 'stripe'
 import { fromCentsExact } from './shared'
+import { resolveStripeRefundedTotal } from './status-map'
 import type { VerifyWebhookInput, WebhookEvent } from '@open-mercato/shared/modules/payment_gateways/types'
 
 /**
@@ -111,12 +112,16 @@ export async function verifyStripeWebhook(input: VerifyWebhookInput): Promise<We
     webhookSecret,
   )
 
+  const data = sanitizeStripeWebhookData(event.data.object)
+  const refundedTotal = resolveStripeRefundedTotal(event.type, data, event.api_version)
+
   return {
     eventType: event.type,
     eventId: event.id,
-    data: sanitizeStripeWebhookData(event.data.object),
+    data,
     idempotencyKey: event.id,
     timestamp: new Date(event.created * 1000),
     ...(typeof event.api_version === 'string' ? { apiVersion: event.api_version } : {}),
+    ...(refundedTotal ? { refundedTotal } : {}),
   }
 }

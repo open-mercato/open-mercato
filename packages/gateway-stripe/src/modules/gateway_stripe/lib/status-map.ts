@@ -1,4 +1,7 @@
+import { resolveIsoCurrencyDecimalPlaces } from '@open-mercato/shared/lib/decimal'
+import type { MoneySnapshot } from '@open-mercato/shared/lib/money'
 import type { UnifiedPaymentStatus, WebhookEvent } from '@open-mercato/shared/modules/payment_gateways/types'
+import { fromCentsExact } from './shared'
 
 const STRIPE_STATUS_MAP: Record<string, UnifiedPaymentStatus> = {
   requires_payment_method: 'pending',
@@ -46,36 +49,45 @@ function countsUncapturedRemainderAsRefunded(apiVersion: string | null | undefin
   return versionDate < STRIPE_BASIL_API_VERSION_DATE
 }
 
-function resolveChargeRefundStatus(
+type ChargeRefund = {
+  status: UnifiedPaymentStatus
+  /** Refunded part of the capture, in Stripe minor units. */
+  refundedMinorUnits?: number
+}
+
+function resolveChargeRefund(
   charge: Record<string, unknown>,
   apiVersion: string | null | undefined,
-): UnifiedPaymentStatus {
-  if (charge.captured === false) return 'unknown'
+): ChargeRefund {
+  if (charge.captured === false) return { status: 'unknown' }
   const amountCaptured = readFiniteNumber(charge.amount_captured)
-  if (amountCaptured !== null && amountCaptured <= 0) return 'unknown'
-  if (charge.refunded === true) return 'refunded'
+  if (amountCaptured !== null && amountCaptured <= 0) return { status: 'unknown' }
+  if (charge.refunded === true) return { status: 'refunded' }
   const amount = readFiniteNumber(charge.amount)
   const amountRefunded = readFiniteNumber(charge.amount_refunded)
-  if (amount === null || amountRefunded === null) return 'unknown'
+  if (amount === null || amountRefunded === null) return { status: 'unknown' }
   const uncaptured = amountCaptured === null ? 0 : Math.max(amount - amountCaptured, 0)
   const captured = amount - uncaptured
-  if (captured <= 0) return 'unknown'
+  if (captured <= 0) return { status: 'unknown' }
   let remainderInRefunded = false
   if (uncaptured > 0) {
     const fitsLegacy = amountRefunded >= uncaptured
     const fitsBasil = amountRefunded <= captured
-    if (!fitsLegacy && !fitsBasil) return 'unknown'
+    if (!fitsLegacy && !fitsBasil) return { status: 'unknown' }
     if (fitsLegacy && fitsBasil) {
       const legacySemantics = countsUncapturedRemainderAsRefunded(apiVersion)
-      if (legacySemantics === null) return 'unknown'
+      if (legacySemantics === null) return { status: 'unknown' }
       remainderInRefunded = legacySemantics
     } else {
       remainderInRefunded = fitsLegacy
     }
   }
   const refundedOfCaptured = amountRefunded - (remainderInRefunded ? uncaptured : 0)
-  if (refundedOfCaptured <= 0) return 'unknown'
-  return refundedOfCaptured < captured ? 'partially_refunded' : 'refunded'
+  if (refundedOfCaptured <= 0) return { status: 'unknown' }
+  return {
+    status: refundedOfCaptured < captured ? 'partially_refunded' : 'refunded',
+    refundedMinorUnits: refundedOfCaptured,
+  }
 }
 
 /**
@@ -101,8 +113,27 @@ export function resolveStripeWebhookStatus(
     const providerStatus = typeof data.status === 'string' ? data.status : ''
     return mapWebhookEventToStatus(eventType) ?? mapStripeStatus(providerStatus)
   }
-  if (eventType === 'charge.refunded') return resolveChargeRefundStatus(data, apiVersion)
+  if (eventType === 'charge.refunded') return resolveChargeRefund(data, apiVersion).status
   return 'unknown'
+}
+
+/**
+ * The refunded part of the capture behind a `charge.refunded` event, so a partial refund made
+ * outside the app can be recorded. `undefined` when the Charge does not show it unambiguously.
+ * A full refund needs no figure: `refunded` already stands for the captured total.
+ */
+export function resolveStripeRefundedTotal(
+  eventType: string,
+  data: Record<string, unknown>,
+  apiVersion?: string | null,
+): MoneySnapshot | undefined {
+  if (eventType !== 'charge.refunded' || typeof data.currency !== 'string') return undefined
+  const { refundedMinorUnits } = resolveChargeRefund(data, apiVersion)
+  if (refundedMinorUnits === undefined || !Number.isSafeInteger(refundedMinorUnits)) return undefined
+  const currencyCode = data.currency.toUpperCase()
+  const currencyDecimalPlaces = resolveIsoCurrencyDecimalPlaces(currencyCode)
+  if (currencyDecimalPlaces === null) return undefined
+  return { amount: fromCentsExact(refundedMinorUnits, currencyCode), currencyCode, currencyDecimalPlaces }
 }
 
 /**

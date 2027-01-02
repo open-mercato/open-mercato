@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
+import { restoreMoney, type MoneySnapshot } from '@open-mercato/shared/lib/money'
 import type { UnifiedPaymentStatus } from '@open-mercato/shared/modules/payment_gateways/types'
 import { decimalToString, parseDecimal, toDecimal, type DecimalValue } from '@open-mercato/shared/lib/decimal'
 import { canApplyManualAction } from './status-machine'
@@ -430,18 +431,30 @@ export function settleRefundedAmountExact(
 }
 
 /**
- * Keeps the refund ledger honest when a webhook or status poll reports a completed refund
- * without an amount. Only `refunded` can be translated into a number: the captured total.
- * The ledger is raised, never lowered. `partially_refunded` carries no recoverable amount.
+ * Keeps the refund ledger honest when a webhook or status poll reports a refund made outside the
+ * app. `refunded` stands for the captured total. `partially_refunded` is only translated into a
+ * number when the adapter reports the provider's refunded total. The ledger is raised to that
+ * figure, never added to or lowered, so a refund already reserved here is not counted twice.
  */
 export function alignRefundedAmountWithStatus(
   transaction: GatewayTransaction,
   status: UnifiedPaymentStatus,
+  refundedTotal?: MoneySnapshot,
 ): void {
-  if (status !== 'refunded') return
-  const capturedAmount = resolveRefundableCapturedAmount(transaction)
-  if (toLedgerAmount(transaction.refundedAmount ?? '0').gte(capturedAmount)) return
-  transaction.refundedAmount = decimalToString(capturedAmount)
+  const target = status === 'refunded'
+    ? resolveRefundableCapturedAmount(transaction)
+    : status === 'partially_refunded' ? readReportedRefundTotal(transaction, refundedTotal) : null
+  if (!target || toLedgerAmount(transaction.refundedAmount ?? '0').gte(target)) return
+  transaction.refundedAmount = decimalToString(target)
+}
+
+function readReportedRefundTotal(
+  transaction: GatewayTransaction,
+  refundedTotal: MoneySnapshot | undefined,
+): DecimalValue | null {
+  if (!refundedTotal) return null
+  const { amount, currency } = restoreMoney(refundedTotal)
+  return currency.code === transaction.currencyCode.trim().toUpperCase() ? amount : null
 }
 
 /**
