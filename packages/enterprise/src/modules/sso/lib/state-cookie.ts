@@ -8,8 +8,15 @@ const TTL_MS = 5 * 60 * 1000
 const HKDF_SALT = Buffer.from('open-mercato-sso-state-v1')
 const HKDF_INFO = Buffer.from('sso-state-cookie')
 
+let cachedDerivedKey: { secret: string; key: Buffer } | null = null
+
 function deriveKey(secret: string): Buffer {
-  return Buffer.from(crypto.hkdfSync('sha256', secret, HKDF_SALT, HKDF_INFO, 32))
+  if (cachedDerivedKey && cachedDerivedKey.secret === secret) {
+    return cachedDerivedKey.key
+  }
+  const key = Buffer.from(crypto.hkdfSync('sha256', secret, HKDF_SALT, HKDF_INFO, 32))
+  cachedDerivedKey = { secret, key }
+  return key
 }
 
 function getSecret(): string {
