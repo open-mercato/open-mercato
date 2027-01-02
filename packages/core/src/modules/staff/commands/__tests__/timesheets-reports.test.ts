@@ -72,7 +72,10 @@ type Rows = Map<unknown, Array<Record<string, unknown>>>
 type Entities = Awaited<typeof import('../../data/entities')>
 
 type Loaded = {
-  commands: Record<string, { execute: (input: unknown, ctx: unknown) => Promise<unknown> }>
+  commands: Record<string, {
+    execute: (input: unknown, ctx: unknown) => Promise<unknown>
+    undo?: (params: { logEntry: unknown; ctx: unknown }) => Promise<void>
+  }>
   entities: Entities
 }
 
@@ -1332,6 +1335,102 @@ describe('staff.timesheets.reports.unlock — an hour another closed report re-i
     expect(fixture.entries[0].lockedReportId).toBe(REPORT_ID)
     expect(fixture.removed).toHaveLength(0)
     expect(fixture.em.rollback).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('undoing a report creation while the report is being closed (#14975)', () => {
+  async function undoFixture(overrides: Record<string, unknown> = {}) {
+    const { commands, entities } = await load()
+    const reportRow = report(overrides)
+    const rows: Rows = new Map([
+      [entities.StaffTimeReport, [reportRow]],
+      [entities.StaffTimeReportProject, []],
+    ])
+    const fixture = makeEm(rows)
+    const logEntry = { commandPayload: { undo: { after: { id: REPORT_ID, tenantId: TENANT_ID, organizationId: ORG_ID } } } }
+    const undo = () =>
+      commands['staff.timesheets.reports.create'].undo!({ logEntry, ctx: createCtx(fixture.em) })
+    return { commands, entities, reportRow, undo, ...fixture }
+  }
+
+  it('deletes a draft report inside a transaction, after re-reading it under the row lock', async () => {
+    const { reportRow, undo, em, entities } = await undoFixture()
+
+    await undo()
+
+    expect(reportRow.deletedAt).toBeInstanceOf(Date)
+    const lockedRead = em.findOne.mock.calls.find(
+      ([cls, , options]) => cls === entities.StaffTimeReport && options?.lockMode,
+    )
+    expect(lockedRead?.[1]).toMatchObject({ id: REPORT_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null })
+    expect(lockedRead?.[2]).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    expect(em.begin).toHaveBeenCalledTimes(1)
+    expect(em.commit).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the report alone when a close committed between the first read and the row lock', async () => {
+    const { reportRow, undo, em, entities } = await undoFixture()
+    const originalFindOne = em.findOne.getMockImplementation()
+    em.findOne.mockImplementation(async (cls: unknown, where: Record<string, unknown>, options?: { lockMode?: unknown }) => {
+      if (cls === entities.StaffTimeReport && options?.lockMode) reportRow.status = 'closed'
+      return originalFindOne?.(cls, where, options)
+    })
+
+    await undo()
+
+    expect(reportRow.status).toBe('closed')
+    expect(reportRow.deletedAt).toBeNull()
+  })
+
+  it('does nothing for a report that is already closed', async () => {
+    const { reportRow, undo } = await undoFixture({ status: 'closed' })
+
+    await undo()
+
+    expect(reportRow.deletedAt).toBeNull()
+  })
+})
+
+describe('unlocking a report left closed and deleted by the #14975 race', () => {
+  async function strandedFixture(statusValue: 'draft' | 'closed') {
+    const { commands, entities } = await load()
+    const reportRow = report({
+      status: statusValue,
+      closedAt: statusValue === 'closed' ? new Date('2026-07-20T16:40:00.000Z') : null,
+      deletedAt: new Date('2026-07-20T16:40:00.010Z'),
+    })
+    const locked = [entry({ id: 'e1', lockedReportId: REPORT_ID, lockedAt: new Date() })]
+    const freezes = [
+      { id: 'f1', reportId: REPORT_ID, timeEntryId: 'e1', tenantId: TENANT_ID, organizationId: ORG_ID },
+    ]
+    const rows: Rows = new Map([
+      [entities.StaffTimeReport, [reportRow]],
+      [entities.StaffTimeReportEntry, freezes],
+      [entities.StaffTimeEntry, locked],
+      [entities.StaffTimeReportProject, []],
+    ])
+    return { commands, reportRow, locked, ...makeEm(rows) }
+  }
+
+  it('frees the entries a closed-and-deleted report still locks', async () => {
+    const { commands, locked, reportRow, em } = await strandedFixture('closed')
+
+    const result = (await commands['staff.timesheets.reports.unlock'].execute(
+      { id: REPORT_ID, reason: 'Stranded by a concurrent undo.' },
+      createCtx(em),
+    )) as { unlockedEntryCount: number }
+
+    expect(result.unlockedEntryCount).toBe(1)
+    expect(locked[0].lockedReportId).toBeNull()
+    expect(reportRow.status).toBe('draft')
+  })
+
+  it('still treats a deleted draft report as not found', async () => {
+    const { commands, em } = await strandedFixture('draft')
+
+    await expect(
+      commands['staff.timesheets.reports.unlock'].execute({ id: REPORT_ID, reason: 'why' }, createCtx(em)),
+    ).rejects.toMatchObject({ status: 404 })
   })
 })
 
