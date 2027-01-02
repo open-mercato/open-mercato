@@ -5,15 +5,21 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { assertCommandFeatures } from '../../../commands/featureGuard'
 import { putawayTaskCompleteSchema, scanPutawaySchema } from '../../../data/validators'
 import { PUTAWAY_EXECUTION_FEATURES } from '../../../lib/putaway'
 import { resolveScanPutawayCommandInput } from '../../../lib/scanResolve'
+import {
+  assertScanBodyTenantId,
+  buildScanDashboardCrudErrorResponse,
+  buildScopedWmsCommandContext,
+  resolveAuthorizedScanDashboardSingleOrgScope,
+} from '../../../lib/scanDashboardOrgScope'
 import { executeWmsCustomPostRoute } from '../../inventory/helpers'
 
 const logger = createLogger('wms')
@@ -31,44 +37,46 @@ const successSchema = z.object({
 const errorSchema = z.object({ error: z.string() })
 
 export async function POST(request: Request) {
+  let translate = (key: string, fallback?: string) => fallback ?? key
   try {
+    translate = (await resolveTranslations()).translate
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(request)
-    if (!auth?.tenantId) {
-      throw new CrudHttpError(401, { error: 'Unauthorized' })
-    }
-    const organizationScope = await resolveOrganizationScopeForRequest({
+    const organizationScope = auth
+      ? await resolveOrganizationScopeForRequest({
+          container,
+          auth,
+          request,
+        })
+      : null
+    const resolved = await resolveAuthorizedScanDashboardSingleOrgScope({
       container,
       auth,
+      scope: organizationScope,
+      request,
+      translate,
+    })
+    const authCtx = buildScopedWmsCommandContext({
+      container,
+      resolved,
       request,
     })
-    const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
-    const authCtx: CommandRuntimeContext = {
-      container,
-      auth,
-      organizationScope,
-      selectedOrganizationId: organizationId,
-      organizationIds: organizationScope?.filterIds ?? (organizationId ? [organizationId] : null),
-      request,
-    }
     await assertCommandFeatures(authCtx, PUTAWAY_EXECUTION_FEATURES, {
-      tenantId: auth.tenantId,
-      organizationId,
+      tenantId: resolved.tenantId,
+      organizationId: resolved.organizationId,
     })
-    if (!organizationId) {
-      throw new CrudHttpError(400, { error: 'organization_scope_required' })
-    }
     const body = await readJsonSafe<Record<string, unknown>>(request, {})
+    assertScanBodyTenantId(body, resolved.tenantId, translate)
     const parsed = scanPutawaySchema.parse(body)
-    if (parsed.tenantId !== auth.tenantId && !auth.isSuperAdmin) {
-      throw new CrudHttpError(403, { error: 'Forbidden' })
+    if (parsed.tenantId !== resolved.tenantId) {
+      throw new CrudHttpError(403, { error: translate('wms.errors.forbidden', 'Forbidden') })
     }
     // Scope organization from auth/session — never trust body organizationId for
     // task/location resolve (same contract as scan/receive and resolve-location/lot).
     const scoped = {
       ...parsed,
-      tenantId: auth.tenantId,
-      organizationId,
+      tenantId: resolved.tenantId,
+      organizationId: resolved.organizationId,
     }
     // Isolate read-only scan resolution from the command's EntityManager identity map.
     const em = (container.resolve('em') as EntityManager).fork()
@@ -77,6 +85,11 @@ export async function POST(request: Request) {
       method: 'POST',
       headers: request.headers,
       body: JSON.stringify(commandInput),
+    })
+    const commandCtx = buildScopedWmsCommandContext({
+      container,
+      resolved,
+      request: scopedRequest,
     })
     return executeWmsCustomPostRoute({
       request: scopedRequest,
@@ -87,8 +100,8 @@ export async function POST(request: Request) {
       requiredFeatureSets: PUTAWAY_EXECUTION_FEATURES,
       resolvedContext: {
         container,
-        auth,
-        ctx: authCtx,
+        auth: resolved.scopedAuth,
+        ctx: commandCtx,
         featureCheckDone: true,
       },
       describeResource: (input) => ({
@@ -102,13 +115,20 @@ export async function POST(request: Request) {
     })
   } catch (error) {
     if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status })
+      return buildScanDashboardCrudErrorResponse(error, translate)
     }
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: error.issues }, { status: 400 })
+      return NextResponse.json(
+        { error: translate('wms.errors.validationFailed', 'Validation failed'), details: error.issues },
+        { status: 400 },
+      )
     }
     logger.error('scan putaway failed', { err: error })
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    reportTelemetryError(error, { module: 'wms', code: 'wms.scan_putaway_failed' })
+    return NextResponse.json(
+      { error: translate('wms.errors.internalServerError', 'Internal server error') },
+      { status: 500 },
+    )
   }
 }
 

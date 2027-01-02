@@ -5,12 +5,19 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { asnReceiveLineSchema, scanReceiveSchema } from '../../../data/validators'
 import { resolveScanReceiveCommandInput } from '../../../lib/scanResolve'
+import {
+  assertScanBodyTenantId,
+  buildScanDashboardCrudErrorResponse,
+  buildScopedWmsCommandContext,
+  resolveAuthorizedScanDashboardSingleOrgScope,
+} from '../../../lib/scanDashboardOrgScope'
 import { executeWmsCustomPostRoute } from '../../inventory/helpers'
 
 const logger = createLogger('wms')
@@ -31,32 +38,37 @@ const successSchema = z.object({
 const errorSchema = z.object({ error: z.string() })
 
 export async function POST(request: Request) {
+  let translate = (key: string, fallback?: string) => fallback ?? key
   try {
+    translate = (await resolveTranslations()).translate
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(request)
-    if (!auth?.tenantId) {
-      throw new CrudHttpError(401, { error: 'Unauthorized' })
-    }
-    const organizationScope = await resolveOrganizationScopeForRequest({
+    const organizationScope = auth
+      ? await resolveOrganizationScopeForRequest({
+          container,
+          auth,
+          request,
+        })
+      : null
+    const resolved = await resolveAuthorizedScanDashboardSingleOrgScope({
       container,
       auth,
+      scope: organizationScope,
       request,
+      translate,
     })
-    const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
-    if (!organizationId) {
-      throw new CrudHttpError(400, { error: 'organization_scope_required' })
-    }
     const body = await readJsonSafe<Record<string, unknown>>(request, {})
+    assertScanBodyTenantId(body, resolved.tenantId, translate)
     const parsed = scanReceiveSchema.parse(body)
-    if (parsed.tenantId !== auth.tenantId && !auth.isSuperAdmin) {
-      throw new CrudHttpError(403, { error: 'Forbidden' })
+    if (parsed.tenantId !== resolved.tenantId) {
+      throw new CrudHttpError(403, { error: translate('wms.errors.forbidden', 'Forbidden') })
     }
     // Scope organization from auth/session — never trust body organizationId for
     // ASN/location resolve (same contract as resolve-location / resolve-lot).
     const scoped = {
       ...parsed,
-      tenantId: auth.tenantId,
-      organizationId,
+      tenantId: resolved.tenantId,
+      organizationId: resolved.organizationId,
     }
     const em = (container.resolve('em') as EntityManager).fork()
     const commandInput = await resolveScanReceiveCommandInput(em, scoped)
@@ -65,6 +77,11 @@ export async function POST(request: Request) {
       headers: request.headers,
       body: JSON.stringify(commandInput),
     })
+    const commandCtx = buildScopedWmsCommandContext({
+      container,
+      resolved,
+      request: scopedRequest,
+    })
     return executeWmsCustomPostRoute({
       request: scopedRequest,
       routePath: 'wms/scan/receive',
@@ -72,6 +89,11 @@ export async function POST(request: Request) {
       stampAuthenticatedActor: true,
       commandId: 'wms.asns.receive-line',
       requiredFeatureSets: [['wms.receive_inventory']],
+      resolvedContext: {
+        container,
+        auth: resolved.scopedAuth,
+        ctx: commandCtx,
+      },
       describeResource: (input) => ({
         resourceKind: 'wms.asn',
         resourceId: input.asnId,
@@ -95,13 +117,20 @@ export async function POST(request: Request) {
     })
   } catch (error) {
     if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status })
+      return buildScanDashboardCrudErrorResponse(error, translate)
     }
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: error.issues }, { status: 400 })
+      return NextResponse.json(
+        { error: translate('wms.errors.validationFailed', 'Validation failed'), details: error.issues },
+        { status: 400 },
+      )
     }
     logger.error('scan receive failed', { err: error })
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    reportTelemetryError(error, { module: 'wms', code: 'wms.scan_receive_failed' })
+    return NextResponse.json(
+      { error: translate('wms.errors.internalServerError', 'Internal server error') },
+      { status: 500 },
+    )
   }
 }
 

@@ -5,9 +5,10 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   operationalDashboardQuerySchema,
   operationalDashboardResponseSchema,
@@ -16,6 +17,10 @@ import {
   loadOperationalDashboard,
   OperationalDashboardWarehouseNotFoundError,
 } from '../../../lib/loadOperationalDashboard'
+import {
+  buildScanDashboardCrudErrorResponse,
+  resolveAuthorizedScanDashboardSingleOrgScope,
+} from '../../../lib/scanDashboardOrgScope'
 
 const logger = createLogger('wms')
 
@@ -24,28 +29,32 @@ export const metadata = {
 }
 
 export async function GET(request: Request) {
+  let translate = (key: string, fallback?: string) => fallback ?? key
   try {
+    translate = (await resolveTranslations()).translate
     const url = new URL(request.url)
     const parsedQuery = operationalDashboardQuerySchema.parse(Object.fromEntries(url.searchParams.entries()))
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(request)
-    if (!auth?.tenantId) {
-      throw new CrudHttpError(401, { error: 'Unauthorized' })
-    }
-    const organizationScope = await resolveOrganizationScopeForRequest({
+    const organizationScope = auth
+      ? await resolveOrganizationScopeForRequest({
+          container,
+          auth,
+          request,
+        })
+      : null
+    const resolved = await resolveAuthorizedScanDashboardSingleOrgScope({
       container,
       auth,
+      scope: organizationScope,
       request,
+      translate,
     })
-    const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
-    if (!organizationId) {
-      throw new CrudHttpError(401, { error: 'Unauthorized' })
-    }
 
     const em = (container.resolve('em') as EntityManager).fork()
     const payload = await loadOperationalDashboard(em, {
-      organizationId,
-      tenantId: auth.tenantId,
+      organizationId: resolved.organizationId,
+      tenantId: resolved.tenantId,
       warehouseId: parsedQuery.warehouseId ?? null,
     })
 
@@ -55,13 +64,20 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Warehouse not found' }, { status: 404 })
     }
     if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status })
+      return buildScanDashboardCrudErrorResponse(error, translate)
     }
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: error.issues }, { status: 400 })
+      return NextResponse.json(
+        { error: translate('wms.errors.validationFailed', 'Validation failed'), details: error.issues },
+        { status: 400 },
+      )
     }
     logger.error('GET operational dashboard failed', { err: error })
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    reportTelemetryError(error, { module: 'wms', code: 'wms.operational_dashboard_failed' })
+    return NextResponse.json(
+      { error: translate('wms.errors.internalServerError', 'Internal server error') },
+      { status: 500 },
+    )
   }
 }
 
@@ -76,9 +92,11 @@ export const openApi: OpenApiRouteDoc = {
       query: operationalDashboardQuerySchema,
       responses: [
         { status: 200, description: 'Dashboard payload', schema: operationalDashboardResponseSchema },
+        { status: 400, description: 'Validation failed or organization scope required' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Forbidden' },
         { status: 404, description: 'Warehouse not found' },
+        { status: 422, description: 'Selected organization is no longer available' },
       ],
     },
   },
