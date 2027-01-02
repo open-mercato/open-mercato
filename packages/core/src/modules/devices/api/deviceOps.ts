@@ -47,7 +47,9 @@ function commandCtx(mctx: DeviceMutationContext) {
     auth: mctx.auth,
     organizationScope: mctx.scope ?? null,
     selectedOrganizationId: mctx.organizationId,
-    organizationIds: mctx.scope?.filterIds ?? (mctx.auth.orgId ? [mctx.auth.orgId] : null),
+    organizationIds: mctx.scope
+      ? (mctx.scope.filterIds ?? null)
+      : (mctx.organizationId ? [mctx.organizationId] : null),
     request: mctx.request,
   }
 }
@@ -62,8 +64,9 @@ async function runGuards(
     container: mctx.container,
     req: mctx.request,
     auth: {
-      tenantId: mctx.auth.tenantId!,
+      tenantId: mctx.scope?.tenantId ?? mctx.auth.tenantId!,
       organizationId: mctx.organizationId,
+      organizationScope: mctx.scope,
       userId: mctx.actorUserId,
     },
     legacyOperation: operation,

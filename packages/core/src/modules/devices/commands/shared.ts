@@ -391,7 +391,7 @@ async function verifyDeviceReplayAccess(
       rbacService,
       actorUserId: auth.sub,
       tenantId: auth.tenantId,
-      organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
+      organizationId: targetOrganizationId,
       targetUserId,
     })
   }

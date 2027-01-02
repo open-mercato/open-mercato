@@ -190,6 +190,34 @@ test('API keys cannot replay user-owned device mutations', async () => {
   expect(mockFindDevice).not.toHaveBeenCalled()
 })
 
+test('replay uses verified device organizationId instead of raw auth.orgId when selectedOrganizationId is null', async () => {
+  const params = args('undo')
+  params.ctx.selectedOrganizationId = null
+  params.ctx.organizationScope = { tenantId: TENANT, selectedId: null, filterIds: null, allowedIds: null }
+  params.ctx.auth = { sub: ACTOR, tenantId: TENANT, orgId: OTHER_ORG }
+  mockFindDevice.mockResolvedValue({ id: DEVICE, tenantId: TENANT, organizationId: ORG, userId: OWNER })
+
+  await expect(authorize('update', params)).resolves.toBeUndefined()
+  expect(mockTargetGuard).toHaveBeenCalledWith(expect.objectContaining({
+    targetUserId: OWNER,
+    organizationId: ORG,
+  }))
+})
+
+test('replay on a null-org device checks superadmin target at null scope rather than selectedOrganizationId or auth.orgId', async () => {
+  const params = args('undo')
+  params.ctx.selectedOrganizationId = ORG
+  params.ctx.organizationScope = { tenantId: TENANT, selectedId: ORG, filterIds: [ORG], allowedIds: null }
+  params.ctx.auth = { sub: ACTOR, tenantId: TENANT, orgId: OTHER_ORG }
+  mockFindDevice.mockResolvedValue({ id: DEVICE, tenantId: TENANT, organizationId: null, userId: OWNER })
+
+  await expect(authorize('update', params)).resolves.toBeUndefined()
+  expect(mockTargetGuard).toHaveBeenCalledWith(expect.objectContaining({
+    targetUserId: OWNER,
+    organizationId: null,
+  }))
+})
+
 test.each(commandKinds)('%s declares replayAuthorization with devices.manage / devices.admin and resolveScope', (kind) => {
   const handler = command(kind)
   expect(handler.replayAuthorization).toMatchObject({
