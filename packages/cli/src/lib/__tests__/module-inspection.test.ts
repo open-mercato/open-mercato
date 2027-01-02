@@ -128,6 +128,68 @@ describe('module artifact inspection', () => {
     expect(fs.readdirSync(root)).toEqual(['candidate.tgz'])
   })
 
+  const routeSource = (segment: string) => `export async function GET() { return new Response(${JSON.stringify(segment)}) }`
+  const packRoutes = (segments: readonly string[]): string => {
+    const packageRoot = path.join(root, 'package')
+    const sources = { 'index.ts': 'export const metadata = {}', ...Object.fromEntries(segments.map((segment) => [`api/${segment}/route.ts`, routeSource(segment)])) }
+    for (const [file, content] of Object.entries(sources)) {
+      for (const relativePath of [`src/modules/example/${file}`, `dist/modules/example/${file.replace(/\.ts$/, '.js')}`]) {
+        fs.mkdirSync(path.dirname(path.join(packageRoot, relativePath)), { recursive: true })
+        fs.writeFileSync(path.join(packageRoot, relativePath), content)
+      }
+    }
+    fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ name: '@vendor/example', version: '1.0.0', exports: { './modules/example/*': './dist/modules/example/*.js' } }))
+    const archive = path.join(root, 'candidate.tgz')
+    childProcess.execFileSync('tar', ['-czf', archive, '-C', root, 'package'])
+    return archive
+  }
+
+  // TAR_OPTIONS stands in for the distribution default of GNU tar (Debian/Ubuntu: no wildcards, Fedora: wildcards); bsdtar ignores it.
+  it.each([
+    ['the tar default', undefined],
+    ['TAR_OPTIONS enables wildcards', '--wildcards'],
+    ['TAR_OPTIONS disables wildcards', '--no-wildcards'],
+  ])('reads tarball entries under dynamic route segments with %s', (_label, tarOptions) => {
+    packRoutes(['[id]', '[...slug]', '[[...opt]]'])
+    const env: NodeJS.ProcessEnv = { ...process.env }
+    if (tarOptions === undefined) delete env.TAR_OPTIONS
+    else env.TAR_OPTIONS = tarOptions
+    jest.replaceProperty(process, 'env', env)
+    expect(inspectNpmModuleTarget('@vendor/example@file:./candidate.tgz', '@vendor/example', root).moduleIds).toEqual(['example'])
+  })
+
+  it.each([
+    ['GNU tar', 'tar (GNU tar) 1.35\n', ['--no-wildcards', 'package/src/modules/example/api/[id]/route.ts']],
+    ['bsdtar', 'bsdtar 3.7.4 - libarchive 3.7.4 zlib/1.2.12\n', ['package/src/modules/example/api/[[]id]/route.ts']],
+    ['an unknown tar', new Error('tar: unrecognized option'), ['package/src/modules/example/api/[id]/route.ts']],
+  ])('pins the member matching mode on the command line for %s', (_label, version, memberOperands) => {
+    const archive = path.join(root, 'candidate.tgz')
+    const listing = ['index.ts', 'api/[id]/route.ts'].flatMap((file) => [`package/src/modules/example/${file}`, `package/dist/modules/example/${file.replace(/\.ts$/, '.js')}`]).join('\n')
+    const execute = jest.spyOn(childProcess, 'execFileSync').mockImplementation((_command, args) => {
+      if (args?.[0] === '--version') { if (version instanceof Error) throw version; return version }
+      if (args?.[0] === '-tf') return listing
+      if (args?.at(-1) === 'package/package.json') return JSON.stringify({ name: '@vendor/example', version: '1.0.0', exports: { './modules/example/*': './dist/modules/example/*.js' } })
+      return routeSource('[id]')
+    })
+    fs.writeFileSync(archive, '')
+    expect(inspectNpmModuleTarget('@vendor/example@file:./candidate.tgz', '@vendor/example', root).moduleIds).toEqual(['example'])
+    expect(execute).toHaveBeenCalledWith('tar', ['-xOf', archive, 'package/package.json'], expect.anything())
+    expect(execute).toHaveBeenCalledWith('tar', ['-xOf', archive, ...memberOperands], expect.anything())
+    expect(execute.mock.calls.filter(([, args]) => args?.[0] === '--version')).toHaveLength(1)
+  })
+
+  it.each([
+    ['[id]', 'i'],
+    ['q?x', 'qYx'],
+    ['b*c', 'bXc'],
+  ])('reads only the %s route entry when the look-alike %s entry is packed next to it', (segment, lookAlike) => {
+    packRoutes([segment, lookAlike])
+    const execute = jest.spyOn(childProcess, 'execFileSync')
+    expect(inspectNpmModuleTarget('@vendor/example@file:./candidate.tgz', '@vendor/example', root).moduleIds).toEqual(['example'])
+    const routeReads = execute.mock.calls.flatMap(([, args], index) => args?.[0] === '-xOf' && String(args.at(-1)).includes('/api/') ? [String(execute.mock.results[index].value)] : [])
+    expect(routeReads.sort()).toEqual([routeSource(segment), routeSource(lookAlike)].sort())
+  })
+
   it('rejects file directories missing compiled descriptors before package installation', () => {
     const packageRoot = path.join(root, 'candidate')
     fs.mkdirSync(path.join(packageRoot, 'src/modules/example'), { recursive: true })
