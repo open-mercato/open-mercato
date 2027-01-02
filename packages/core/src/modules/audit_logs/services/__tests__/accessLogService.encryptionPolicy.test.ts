@@ -100,7 +100,7 @@ describe('AccessLogService encryption-map reads (#8182)', () => {
     for (let row = 0; row < 10; row += 1) {
       const resourceId = params[row * 10 + 4]
       expect(resourceId).not.toBe(entry(row).resourceId)
-      expect(String(resourceId)).toMatch(/:v1$/)
+      expect(String(resourceId)).toMatch(/:v2$/)
     }
   })
 

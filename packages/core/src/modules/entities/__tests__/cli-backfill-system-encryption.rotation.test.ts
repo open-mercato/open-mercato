@@ -202,12 +202,14 @@ describe('entities backfill-system-encryption historical key rotation (GDPR WP3 
 
     // Old-root row was resealed under the current system DEK and its lookup hash recomputed.
     const rotatedOld = rows.get('row-1-old')!
+    const oldEmailAad = { tenantId: keyId, entityId: 'onboarding:onboarding_request', field: 'email', recordId: 'row-1-old' }
+    const oldNameAad = { tenantId: keyId, entityId: 'onboarding:onboarding_request', field: 'first_name', recordId: 'row-1-old' }
     expect(rotatedOld.email).not.toBe(oldRowEmail)
-    expect(decryptWithAesGcm(rotatedOld.email!, newSystemDek)).toBe('old-user@example.test')
-    expect(decryptWithAesGcm(rotatedOld.email!, oldSystemDek)).toBeNull()
+    expect(decryptWithAesGcm(rotatedOld.email!, newSystemDek, { aad: oldEmailAad })).toBe('old-user@example.test')
+    expect(decryptWithAesGcm(rotatedOld.email!, oldSystemDek, { aad: oldEmailAad })).toBeNull()
     expect(rotatedOld.email_hash).toBe(expectedOldHash)
-    expect(decryptWithAesGcm(rotatedOld.first_name!, newSystemDek)).toBe('Ada')
-    expect(decryptWithAesGcm(rotatedOld.first_name!, oldSystemDek)).toBeNull()
+    expect(decryptWithAesGcm(rotatedOld.first_name!, newSystemDek, { aad: oldNameAad })).toBe('Ada')
+    expect(decryptWithAesGcm(rotatedOld.first_name!, oldSystemDek, { aad: oldNameAad })).toBeNull()
 
     // Current-key row was left completely untouched (no UPDATE issued for it).
     expect(updates.some((u) => u.id === 'row-2-current')).toBe(false)
@@ -220,7 +222,9 @@ describe('entities backfill-system-encryption historical key rotation (GDPR WP3 
 
     // Mixed row resealed only the old-key field + recomputed its hash, preserving the current-key field verbatim.
     const rotatedMixed = rows.get('row-3-mixed')!
-    expect(decryptWithAesGcm(rotatedMixed.email!, newSystemDek)).toBe('mixed@example.test')
+    expect(decryptWithAesGcm(rotatedMixed.email!, newSystemDek, {
+      aad: { tenantId: keyId, entityId: 'onboarding:onboarding_request', field: 'email', recordId: 'row-3-mixed' },
+    })).toBe('mixed@example.test')
     expect(rotatedMixed.email_hash).toBe(expectedMixedHash)
     expect(rotatedMixed.first_name).toBe(mixedCurrentName)
     const mixedUpdate = updates.find((u) => u.id === 'row-3-mixed')!
@@ -266,8 +270,12 @@ describe('entities backfill-system-encryption historical key rotation (GDPR WP3 
 
     expect(updates).toHaveLength(1)
     expect(updates[0]!.id).toBe('row-1')
-    expect(decryptWithAesGcm(rows.get('row-1')!.email!, newSystemDek)).toBe('operator@example.test')
-    expect(decryptWithAesGcm(rows.get('row-1')!.first_name!, newSystemDek)).toBe('PlaintextName')
+    expect(decryptWithAesGcm(rows.get('row-1')!.email!, newSystemDek, {
+      aad: { tenantId: keyId, entityId: 'onboarding:onboarding_request', field: 'email', recordId: 'row-1' },
+    })).toBe('operator@example.test')
+    expect(decryptWithAesGcm(rows.get('row-1')!.first_name!, newSystemDek, {
+      aad: { tenantId: keyId, entityId: 'onboarding:onboarding_request', field: 'first_name', recordId: 'row-1' },
+    })).toBe('PlaintextName')
     expect(rows.get('row-1')!.email_hash).toBe(pinnedHash)
     expect(rows.get('row-2')!.email).toBe(currentEmail)
 

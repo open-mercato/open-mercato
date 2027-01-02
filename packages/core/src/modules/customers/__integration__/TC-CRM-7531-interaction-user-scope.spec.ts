@@ -5,7 +5,8 @@ import { setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authF
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
-import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { encryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { createKmsService, resolveReadDeks } from '@open-mercato/shared/lib/encryption/kms'
 
 const INTERACTIONS = '/api/customers/interactions'
 const ACTIVITIES = '/api/customers/activities'
@@ -143,13 +144,32 @@ test('TC-CRM-7531: encrypted list fields are readable only within the caller ten
 
     const legacyActivity = randomUUID()
     try {
+      const readDeks = await resolveReadDeks(createKmsService(), actor.tenantId!)
+      expect(readDeks.length, 'tenant read DEK should be available').toBeGreaterThan(0)
+      const dekKey = readDeks[0]!.key
+      const sealedLegacySubject = encryptWithAesGcm(marker, dekKey, {
+        aad: {
+          tenantId: actor.tenantId!,
+          entityId: 'customers:customer_activity',
+          field: 'subject',
+          recordId: legacyActivity,
+        },
+      }).value
+      const sealedLegacyBody = encryptWithAesGcm(activityBody, dekKey, {
+        aad: {
+          tenantId: actor.tenantId!,
+          entityId: 'customers:customer_activity',
+          field: 'body',
+          recordId: legacyActivity,
+        },
+      }).value
       await withClient(async (client) => {
         const inserted = await client.query(
           `insert into customer_activities
             (id, tenant_id, organization_id, entity_id, activity_type, subject, body, created_at, updated_at)
-           select $1, tenant_id, organization_id, entity_id, interaction_type, title, body, now(), now()
+           select $1, tenant_id, organization_id, entity_id, interaction_type, $5, $6, now(), now()
            from customer_interactions where id = $2 and tenant_id = $3 and organization_id = $4`,
-          [legacyActivity, localActivity, actor.tenantId, actor.organizationId],
+          [legacyActivity, localActivity, actor.tenantId, actor.organizationId, sealedLegacySubject, sealedLegacyBody],
         )
         expect(inserted.rowCount).toBe(1)
       })

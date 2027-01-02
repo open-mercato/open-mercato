@@ -1262,6 +1262,12 @@ export class BasicQueryEngine implements QueryEngine {
       && !requestedFields.includes('tenantId')
       && (encryptedFieldNames === null || encryptedFieldNames.length > 0)
       && await this.columnExists(table, 'tenant_id')
+    const injectsIdForDecrypt =
+      encryptionService != null
+      && requestedFields != null
+      && !requestedFields.includes('id')
+      && (encryptedFieldNames === null || encryptedFieldNames.length > 0)
+      && await this.columnExists(table, 'id')
     const injectsOrganizationIdForCfStrip =
       opts.includeCustomFields === true
       && requestedFields != null
@@ -1429,6 +1435,7 @@ export class BasicQueryEngine implements QueryEngine {
           for (const field of encryptedSortFields) cols.add(field)
         }
         if (injectsTenantIdForDecrypt) cols.add('tenant_id')
+        if (injectsIdForDecrypt) cols.add('id')
         if (injectsOrganizationIdForCfStrip) {
           cols.add('organization_id')
         }
@@ -2197,6 +2204,9 @@ export class BasicQueryEngine implements QueryEngine {
 
     if (injectsTenantIdForDecrypt) {
       for (const row of pagedItems) delete row.tenant_id
+    }
+    if (injectsIdForDecrypt) {
+      for (const row of pagedItems) delete row.id
     }
 
     if (resolvedCustomFieldDefinitions) {

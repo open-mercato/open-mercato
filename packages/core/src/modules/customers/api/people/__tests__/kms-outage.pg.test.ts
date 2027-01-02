@@ -5,7 +5,7 @@ import type { AwilixContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
@@ -185,7 +185,9 @@ describeWithPostgres('people create on a Vault-only instance during a Vault outa
     const [row] = await recovered.orm.em.getConnection().execute('select display_name from customer_entities where id = ?', [id])
     const vaultKey = vault?.keyFor(scope.tenantId)
     expect(row.display_name).not.toBe(`Rita Recovered ${mode}`)
-    expect(vaultKey && decryptWithAesGcm(row.display_name, vaultKey)).toBe(`Rita Recovered ${mode}`)
+    expect(vaultKey && decryptEntityFieldWithAesGcm(row.display_name, vaultKey, {
+      tenantId: scope.tenantId, entityId: 'customers:customer_entity', field: 'display_name', recordId: id,
+    })).toBe(`Rita Recovered ${mode}`)
   }, 60_000)
 
   it.each<FakeVaultMode>(['hang', '5xx'])('fails a cold detail read with EncryptionUnavailableError while Vault is %s, never returning ciphertext (F1)', async (mode) => {

@@ -153,7 +153,8 @@ describe('BasicQueryEngine text negation', () => {
     expect(compiled.sql).toContain('"base"."display_name" not ilike $2')
     expect(compiled.sql).not.toMatch(/is null|coalesce/)
     expect(compiled.sql).toContain('then false else')
-    expect(compiled.parameters[0]).toContain(':v1$')
+    expect(compiled.parameters[0]).toContain(':v1')
+    expect(compiled.parameters[0]).toContain(':v2')
   })
 })
 

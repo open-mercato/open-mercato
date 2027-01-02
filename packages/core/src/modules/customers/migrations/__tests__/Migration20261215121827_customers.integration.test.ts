@@ -9,7 +9,7 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { getTransactionLifetime } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
-import { decryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
@@ -143,10 +143,12 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
       })
       em.create(customers.CustomerCompanyProfile, { ...otherOrg, entity: company, taxId: 'DE999' })
       await em.flush()
-      const [stored] = await em.execute<Array<{ tax_id: string }>>(
-        'select tax_id from customer_companies where entity_id = ?', [profileId],
+      const [stored] = await em.execute<Array<{ id: string; tax_id: string }>>(
+        'select id, tax_id from customer_companies where entity_id = ?', [profileId],
       )
-      expect(decryptWithAesGcm(stored.tax_id, dek)).toBe('DE009')
+      expect(decryptEntityFieldWithAesGcm(stored.tax_id, dek, {
+        tenantId: scope.tenantId, entityId: profileEntity, field: 'tax_id', recordId: stored.id,
+      })).toBe('DE009')
       const deleted = em.create(customers.CustomerEntity, {
         ...scope, kind: 'company', displayName: 'Deleted', deletedAt: new Date(),
       })
@@ -204,12 +206,14 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     await createCompany(scope, null)
     await createCompany(otherOrg, taxId)
     const otherTenantCompanyId = await createCompany(otherTenant, taxId)
-    const readMirror = () => em.execute<Array<{ tax_id: string }>>(
-      'select tax_id from customer_companies where entity_id = ?', [companyEntityId],
+    const readMirror = () => em.execute<Array<{ id: string; tax_id: string }>>(
+      'select id, tax_id from customer_companies where entity_id = ?', [companyEntityId],
     )
     const mirror = await readMirror()
-    const readValue = (stored: string) => encrypted ? decryptWithAesGcm(stored, dek) : stored
-    expect(readValue(mirror[0].tax_id)).toBe(taxId)
+    const readValue = (stored: string, recordId: string, entityId = profileEntity, field = 'tax_id') => encrypted
+      ? decryptEntityFieldWithAesGcm(stored, dek, { tenantId: scope.tenantId, entityId, field, recordId })
+      : stored
+    expect(readValue(mirror[0].tax_id, mirror[0].id)).toBe(taxId)
     await migrate('up')
     const fields = [{ field: 'value' }, { field: 'raw_value' }]
     expect(defaultEncryptionMaps.find((entry) => entry.entityId === identifierEntity)?.fields).toEqual(fields)
@@ -227,8 +231,8 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     const stored = await readStored()
     expect(stored).toHaveLength(1)
     const [identifier] = stored
-    expect(readValue(identifier.value)).toBe(taxId)
-    expect(readValue(identifier.raw_value)).toBe(taxId)
+    expect(readValue(identifier.value, identifier.id, identifierEntity, 'value')).toBe(taxId)
+    expect(readValue(identifier.raw_value, identifier.id, identifierEntity, 'raw_value')).toBe(taxId)
     expect(identifier.value_hash).toBe(keyed ? hashCompanyIdentifier(taxId, scope.organizationId) : null)
     if (!keyed) process.env.LOOKUP_HASH_PEPPER = randomUUID()
     await backfill(scope)
@@ -450,10 +454,12 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     await orm.em.fork().transactional((em) =>
       restoreCompanyIdentifiers(em, owner, JSON.parse(JSON.stringify(snapshots)), 'DE009', translate))
     expect(await read()).toEqual(restored)
-    const persisted = await setup.execute<Array<{ value: string; value_hash: string | null }>>(
-      'select value, value_hash from customer_company_identifiers where company_entity_id = ? and is_primary', [companyEntityId],
+    const persisted = await setup.execute<Array<{ id: string; value: string; value_hash: string | null }>>(
+      'select id, value, value_hash from customer_company_identifiers where company_entity_id = ? and is_primary', [companyEntityId],
     )
-    expect(decryptWithAesGcm(persisted[0].value, dek)).toBe('DE009')
+    expect(decryptEntityFieldWithAesGcm(persisted[0].value, dek, {
+      tenantId: scope.tenantId, entityId: identifierEntity, field: 'value', recordId: persisted[0].id,
+    })).toBe('DE009')
     expect(persisted[0].value_hash).toBe(keyed ? hashCompanyIdentifier('DE009', scope.organizationId) : null)
     await orm.em.fork().transactional(async (em) => writeCompanyTaxId(em, owner, await profile(em), null, translate, system))
     expect((await read()).every((row) => row.deletedAt)).toBe(true)
@@ -481,7 +487,9 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     ))[0]
     const before = await stored()
     expect(before.value_hash).toBe(hashCompanyIdentifier('PL 001', scope.organizationId))
-    expect(decryptWithAesGcm(before.raw_value, dek)).toBe('PL 001')
+    expect(decryptEntityFieldWithAesGcm(before.raw_value, dek, {
+      tenantId: scope.tenantId, entityId: identifierEntity, field: 'raw_value', recordId: before.id,
+    })).toBe('PL 001')
     process.env.LOOKUP_HASH_OLD_PEPPER = previousKey
     process.env.LOOKUP_HASH_PEPPER = randomUUID()
     const container = createContainer().register('tenantEncryptionService', asValue(encryptionService))

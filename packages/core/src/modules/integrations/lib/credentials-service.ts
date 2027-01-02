@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, type AesGcmAadContext } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -267,9 +267,15 @@ function isCurrentKeyInHand(kms: KmsService, tenantId: string): boolean {
   return Boolean(kms.getCachedTenantDek?.(tenantId)?.key)
 }
 
-function openOuterCredentialsLayer(stored: string, keys: string[]): Record<string, unknown> | null {
+function openOuterCredentialsLayer(
+  stored: string,
+  keys: string[],
+  aadContext?: AesGcmAadContext,
+): Record<string, unknown> | null {
   for (const key of keys) {
-    const decrypted = decryptWithAesGcm(stored, key)
+    const decrypted = aadContext
+      ? decryptEntityFieldWithAesGcm(stored, key, aadContext)
+      : decryptWithAesGcm(stored, key)
     if (decrypted === null) continue
     const parsed = parseDecryptedFieldValue(decrypted)
     if (isRecordValue(parsed)) return parsed
@@ -306,6 +312,7 @@ async function openStoredCredentials(
   stored: unknown,
   tenantId: string,
   kms: KmsService,
+  recordId?: string | null,
 ): Promise<StoredCredentialsOutcome> {
   const disabled = resolveEncryptionMode(kms) === 'disabled'
   let readKeys: CredentialsReadKeys | null = null
@@ -324,7 +331,12 @@ async function openStoredCredentials(
     if (disabled) return { kind: 'unavailable', layer: 'outer', reason: 'sealed-while-disabled' }
     const keys = await loadReadKeys()
     if (keys.kind === 'none') return { kind: 'unavailable', layer: 'outer', reason: 'no-dek' }
-    record = openOuterCredentialsLayer(stored as string, keys.keys)
+    record = openOuterCredentialsLayer(stored as string, keys.keys, {
+      tenantId,
+      entityId: 'integrations:integration_credentials',
+      field: 'credentials',
+      recordId: recordId ?? null,
+    })
     if (!record) return unopened('outer')
   } else {
     record = parseStoredCredentialsRecord(stored)
@@ -450,7 +462,7 @@ export async function readCredentialRowLayered<T>(
   )
   if (!row) return { kind: 'none' }
   const rowId = row.id
-  const outcome = await openStoredCredentials(row.credentials, scope.tenantId, options.kms)
+  const outcome = await openStoredCredentials(row.credentials, scope.tenantId, options.kms, row.id ?? null)
   if (outcome.kind === 'not_record') return { kind: 'invalid', rowId, cause: 'parse' }
   if (outcome.kind === 'unavailable') {
     if (outcome.reason === 'undecryptable') return { kind: 'envelope_undecryptable', rowId }
@@ -530,8 +542,9 @@ export function createCredentialsService(
   async function decryptCredentialsBlob(
     credentialsInput: unknown,
     scope: IntegrationScope,
+    recordId?: string | null,
   ): Promise<Record<string, unknown>> {
-    const outcome = await openStoredCredentials(credentialsInput, scope.tenantId, credentialsKms())
+    const outcome = await openStoredCredentials(credentialsInput, scope.tenantId, credentialsKms(), recordId ?? null)
     if (outcome.kind === 'not_record') return {}
     if (outcome.kind === 'unavailable') {
       throw new CredentialsEncryptionUnavailableError(scope.tenantId, outcome.reason)
@@ -629,7 +642,7 @@ export function createCredentialsService(
         row = await loadCredentialRow(integrationId, { ...scope, userId: null }, scope)
       }
       if (!row) return null
-      return decryptCredentialsBlob(row.credentials, scope)
+      return decryptCredentialsBlob(row.credentials, scope, row.id ?? null)
     },
 
     async getRowUpdatedAt(integrationId: string, scope: IntegrationScope): Promise<Date | null> {
@@ -722,7 +735,7 @@ export function createCredentialsService(
         scope,
       ))
       if (!row) return null
-      return decryptCredentialsBlob(row.credentials, scope)
+      return decryptCredentialsBlob(row.credentials, scope, row.id ?? null)
     },
 
     async hasInstance(

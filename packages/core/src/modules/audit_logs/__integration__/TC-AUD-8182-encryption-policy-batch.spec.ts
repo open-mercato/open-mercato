@@ -85,10 +85,10 @@ test('TC-AUD-8182: access-log writes see committed encryption policy changes and
     expect(await service.log(createInput(firstId))).not.toBeNull()
     const firstRow = await orm.em.getConnection().execute<Array<{ resource_id: string }>>(
       'select resource_id from access_logs where tenant_id = ? and resource_kind = ? and resource_id like ?',
-      [tenantId, 'audit_logs.encryption_policy_fixture', '%:v1'],
+      [tenantId, 'audit_logs.encryption_policy_fixture', '%:v2'],
     )
     expect(firstRow).toHaveLength(1)
-    expect(firstRow[0].resource_id).toMatch(/:v1$/)
+    expect(firstRow[0].resource_id).toMatch(/:v2$/)
     expect(firstRow[0].resource_id).not.toBe(firstId)
 
     await orm.em.getConnection().execute(
@@ -104,8 +104,8 @@ test('TC-AUD-8182: access-log writes see committed encryption policy changes and
       [tenantId, 'audit_logs.encryption_policy_fixture'],
     )
     expect(rows).toHaveLength(2 + batchIds.length)
-    expect(rows.filter((row) => row.resource_id.endsWith(':v1'))).toHaveLength(1)
-    expect(rows.map((row) => row.resource_id).filter((resourceId) => !resourceId.endsWith(':v1')).sort())
+    expect(rows.filter((row) => row.resource_id.endsWith(':v2'))).toHaveLength(1)
+    expect(rows.map((row) => row.resource_id).filter((resourceId) => !resourceId.endsWith(':v2')).sort())
       .toEqual([secondId, ...batchIds].sort())
   } finally {
     try {

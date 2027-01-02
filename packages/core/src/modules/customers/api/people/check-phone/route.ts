@@ -121,6 +121,7 @@ export async function GET(req: Request) {
       .select(['person.id', 'person.displayName', 'person.primaryPhone'])
       .where(where)
       .andWhere("person.primary_phone not like '%:%:%:v1'")
+      .andWhere("person.primary_phone not like '%:%:%:%:v2'")
       .andWhere("regexp_replace(person.primary_phone, '\\D', '', 'g') = ?", [digits])
       .limit(1)
       .getSingleResult()

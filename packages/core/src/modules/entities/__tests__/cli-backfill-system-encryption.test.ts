@@ -172,7 +172,7 @@ describe('entities backfill-system-encryption CLI', () => {
       expect.objectContaining({ first_name: looksEncryptedButIsnt }),
       null,
       null,
-      { createMissingDek: true },
+      expect.objectContaining({ createMissingDek: true, recordId: 'row-1' }),
     )
     const updateCalls = execute.mock.calls.filter(([sql]) => String(sql).startsWith('update'))
     expect(updateCalls).toHaveLength(1)
@@ -213,7 +213,7 @@ describe('entities backfill-system-encryption CLI', () => {
       expect.anything(),
       null,
       null,
-      { createMissingDek: false },
+      expect.objectContaining({ createMissingDek: false, recordId: 'row-1' }),
     )
   })
 
@@ -228,7 +228,7 @@ describe('entities backfill-system-encryption CLI', () => {
       expect.anything(),
       null,
       null,
-      { createMissingDek: true },
+      expect.objectContaining({ createMissingDek: true, recordId: 'row-1' }),
     )
   })
 

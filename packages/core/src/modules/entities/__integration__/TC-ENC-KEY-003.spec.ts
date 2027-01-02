@@ -198,7 +198,7 @@ test.describe('TC-ENC-KEY-003: tenant key rotation with vector:vector_search map
       // Verifies lookup by email_hash and decryption under the new derived key.
       const verifyScript = [
         "import { Client } from 'pg'",
-        "import { decryptWithAesGcm, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'",
+        "import { decryptEntityFieldWithAesGcm, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'",
         "import { createKmsService, resolveReadDeks } from '@open-mercato/shared/lib/encryption/kms'",
         'const tenantId = process.env.TC_TENANT_ID',
         'const expectedEmail = process.env.TC_EMAIL',
@@ -215,7 +215,7 @@ test.describe('TC-ENC-KEY-003: tenant key rotation with vector:vector_search map
         '  const row = rows[0]',
         '  if (row.email === previousCiphertext) throw new Error("Ciphertext was not rotated")',
         '  const deks = await resolveReadDeks(createKmsService(), tenantId)',
-        '  const decrypted = deks.map((dek) => decryptWithAesGcm(row.email, dek.key)).find((v) => v !== null) ?? null',
+        '  const decrypted = deks.map((dek) => decryptEntityFieldWithAesGcm(row.email, dek.key, { tenantId, entityId: "auth:user", field: "email", recordId: String(row.id) })).find((v) => v !== null) ?? null',
         '  if (decrypted !== expectedEmail) throw new Error(`Decrypted email mismatch: ${String(decrypted)}`)',
         '  console.log("TC_VERIFY_RESULT=" + JSON.stringify({ id: row.id, email: decrypted, emailHash: row.email_hash }))',
         '} finally {',

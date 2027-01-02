@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
@@ -64,12 +65,13 @@ export class SignInActivityService {
       const ipAddress = event.ip && isIP(event.ip) ? event.ip : null
       const userAgent = event.userAgent?.slice(0, 512) || null
       const parsedAgent = parseUserAgent(userAgent)
+      const attemptRowId = randomUUID()
       const encrypted = await this.tenantEncryptionService.encryptEntityPayload(
         'security:sign_in_attempt',
-        { email: event.email, emailHash: null, ipAddress, ipHash: null, userAgent },
+        { id: attemptRowId, email: event.email, emailHash: null, ipAddress, ipHash: null, userAgent },
         tenantId,
         organizationId,
-        { em },
+        { em, recordId: attemptRowId },
       )
       if (
         !isEncryptedPayloadShape(encrypted.email) || !isLookupHash(encrypted.emailHash)
@@ -121,6 +123,7 @@ export class SignInActivityService {
         : null
 
       em.persist(em.create(SignInAttempt, {
+        id: attemptRowId,
         ...key,
         organizationId,
         userId,

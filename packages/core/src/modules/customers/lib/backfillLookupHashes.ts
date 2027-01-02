@@ -72,7 +72,7 @@ async function backfillTarget(
       let plaintext: unknown = row.source
       if (isCiphertext(row.source)) {
         const payload = await encryption.decryptEntityPayload(
-          target.entityId, { [target.field]: row.source }, scope.tenantId, scope.organizationId, { em },
+          target.entityId, { [target.field]: row.source }, scope.tenantId, scope.organizationId, { em, recordId: row.id },
         )
         plaintext = payload[target.field]
       }

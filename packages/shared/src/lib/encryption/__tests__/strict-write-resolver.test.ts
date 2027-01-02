@@ -186,9 +186,11 @@ describe('strict write resolver, Vault with the env fallback key', () => {
     const sealed = await requestService().encryptEntityPayload(ENTITY_ID, { ...row, secret: 'new secret' }, tenantId)
     const vaultKey = vault.keyFor(tenantId)
     expect(vaultKey).toEqual(expect.any(String))
-    expect(decryptWithAesGcm(String(sealed.secret), vaultKey!)).toBe('new secret')
-    expect(decryptWithAesGcm(String(sealed.note), vaultKey!)).toBe('old note')
-    expect(decryptWithAesGcm(String(sealed.note), derived)).toBeNull()
+    const secretAad = { tenantId, entityId: ENTITY_ID, field: 'secret' }
+    const noteAad = { tenantId, entityId: ENTITY_ID, field: 'note' }
+    expect(decryptWithAesGcm(String(sealed.secret), vaultKey!, { aad: secretAad })).toBe('new secret')
+    expect(decryptWithAesGcm(String(sealed.note), vaultKey!, { aad: noteAad })).toBe('old note')
+    expect(decryptWithAesGcm(String(sealed.note), derived, { aad: noteAad })).toBeNull()
     expect(await requestService().decryptEntityPayload(ENTITY_ID, row, tenantId)).toEqual({ secret: 'old secret', note: 'old note' })
   })
 

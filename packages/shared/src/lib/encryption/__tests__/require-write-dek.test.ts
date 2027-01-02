@@ -197,12 +197,13 @@ describe('requireWriteDek', () => {
     const kms = stubKms({ 'tenant-a': keyA })
     const { service } = buildService(kms)
     const first = await service.encryptEntityPayload(ENTITY_ID, { secret: 'one' }, 'tenant-a')
-    expect(decryptWithAesGcm(String(first.secret), keyA)).toBe('one')
+    const aadA = { tenantId: 'tenant-a', entityId: ENTITY_ID, field: 'secret' }
+    expect(decryptWithAesGcm(String(first.secret), keyA, { aad: aadA })).toBe('one')
     await expect(service.encryptEntityPayload(ENTITY_ID, { secret: 'b' }, 'tenant-b')).rejects.toMatchObject({ status: 503 })
     expect(kms.isHealthy()).toBe(false)
     const lookupsBefore = kms.getTenantDek.mock.calls.length
     const second = await service.encryptEntityPayload(ENTITY_ID, { secret: 'two' }, 'tenant-a')
-    expect(decryptWithAesGcm(String(second.secret), keyA)).toBe('two')
+    expect(decryptWithAesGcm(String(second.secret), keyA, { aad: aadA })).toBe('two')
     expect(kms.getTenantDek.mock.calls.length).toBe(lookupsBefore)
   })
 
@@ -272,7 +273,7 @@ describe('requireWriteDek', () => {
       const kms = stubKms({ 'tenant-a': keyA })
       const { service } = buildService(kms, { strictProvider: true })
       const sealed = await service.encryptEntityPayload(ENTITY_ID, { secret: 'v' }, 'tenant-a')
-      expect(decryptWithAesGcm(String(sealed.secret), keyA)).toBe('v')
+      expect(decryptWithAesGcm(String(sealed.secret), keyA, { aad: { tenantId: 'tenant-a', entityId: ENTITY_ID, field: 'secret' } })).toBe('v')
       service.invalidateDek('tenant-a')
       kms.getTenantDek.mockResolvedValue(null)
       kms.healthy = false
@@ -316,7 +317,7 @@ describe('requireWriteDek', () => {
       expect((await service.requireWriteDek('tenant-a'))?.key).toBe(overrideKey)
       expect((await service.getWriteDek('tenant-a'))?.key).toBe(overrideKey)
       const sealed = await service.encryptEntityPayload(ENTITY_ID, { secret: 'hello' }, 'tenant-a')
-      expect(decryptWithAesGcm(String(sealed.secret), overrideKey)).toBe('hello')
+      expect(decryptWithAesGcm(String(sealed.secret), overrideKey, { aad: { tenantId: 'tenant-a', entityId: ENTITY_ID, field: 'secret' } })).toBe('hello')
       expect(kms.getTenantDek).not.toHaveBeenCalled()
     })
   })

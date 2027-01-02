@@ -201,4 +201,43 @@ describe('encryption/indexDoc', () => {
       { status, em },
     )
   })
+
+  test('passes parent entity_id as recordId when encrypting and decrypting customer profile index docs (#14953)', async () => {
+    const service = {
+      isEnabled: () => true,
+      encryptEntityPayload: jest.fn(async (_entityId: string, payload: Record<string, unknown>) => payload),
+      decryptEntityPayload: jest.fn(async (_entityId: string, payload: Record<string, unknown>) => payload),
+    }
+
+    const doc = { id: 'profile-row-id', entity_id: 'customer-entity-row-id', display_name: 'sealed-value' }
+    await encryptIndexDocForStorage(
+      'customers:customer_company_profile',
+      doc,
+      { tenantId: 't1', organizationId: 'org1' },
+      service as any,
+    )
+    expect(service.encryptEntityPayload).toHaveBeenNthCalledWith(
+      2,
+      'customers:customer_entity',
+      expect.any(Object),
+      't1',
+      'org1',
+      { recordId: 'customer-entity-row-id' },
+    )
+
+    await decryptIndexDocForSearch(
+      'customers:customer_company_profile',
+      doc,
+      { tenantId: 't1', organizationId: 'org1' },
+      service as any,
+    )
+    expect(service.decryptEntityPayload).toHaveBeenNthCalledWith(
+      2,
+      'customers:customer_entity',
+      expect.any(Object),
+      't1',
+      'org1',
+      { recordId: 'customer-entity-row-id' },
+    )
+  })
 })

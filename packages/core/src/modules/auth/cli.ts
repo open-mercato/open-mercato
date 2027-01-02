@@ -27,7 +27,7 @@ import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptWithAesGcm, type AesGcmAadContext } from '@open-mercato/shared/lib/encryption/aes'
 import { env } from 'process'
 import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import crypto from 'node:crypto'
@@ -185,12 +185,23 @@ function fingerprintDek(dek: TenantDek | null): string | null {
   return crypto.createHash('sha256').update(dek.key).digest('hex').slice(0, 12)
 }
 
-function decryptWithOldKey(
+function isV2EnvelopeString(payload: string): boolean {
+  const parts = payload.split(':')
+  return parts.length === 5 && parts[4] === 'v2'
+}
+
+function decryptAuthEmailValue(
   payload: string,
   dek: TenantDek | null,
+  aadContext: AesGcmAadContext,
 ): string | null {
   if (!dek?.key) return null
-  return decryptWithAesGcm(payload, dek.key)
+  if (!isV2EnvelopeString(payload)) {
+    return decryptWithAesGcm(payload, dek.key)
+  }
+  const exact = decryptWithAesGcm(payload, dek.key, { aad: aadContext })
+  if (exact !== null) return exact
+  return aadContext.recordId ? decryptWithAesGcm(payload, dek.key, { aad: { ...aadContext, recordId: null } }) : null
 }
 
 const seedRoles: ModuleCli = {
@@ -309,7 +320,7 @@ const rotateEncryptionKey: ModuleCli = {
       const isEncryptedPayload = (value: unknown): boolean => {
         if (typeof value !== 'string') return false
         const parts = value.split(':')
-        return parts.length === 4 && parts[3] === 'v1'
+        return (parts.length === 4 && parts[3] === 'v1') || (parts.length === 5 && parts[4] === 'v2')
       }
       const printedDek = new Set<string>()
       const oldDekCache = new Map<string, TenantDek | null>()
@@ -376,10 +387,16 @@ const rotateEncryptionKey: ModuleCli = {
               oldDek = await oldKms.getTenantDek(scopeTenantId)
               oldDekCache.set(scopeTenantId, oldDek)
             }
-            const maybeEmail = decryptWithOldKey(rawEmail, oldDek)
+            const aadContext: AesGcmAadContext = {
+              tenantId: scopeTenantId,
+              entityId: 'auth:user',
+              field: 'email',
+              recordId: row.id,
+            }
+            const maybeEmail = decryptAuthEmailValue(rawEmail, oldDek, aadContext)
             if (typeof maybeEmail !== 'string' || isEncryptedPayload(maybeEmail)) {
               if (currentDek === undefined) currentDek = await encryptionService.getWriteDek(scopeTenantId)
-              if (currentDek && decryptWithAesGcm(rawEmail, currentDek.key) !== null) continue
+              if (currentDek && decryptAuthEmailValue(rawEmail, currentDek, aadContext) !== null) continue
               unrecoverableRows.push({ rowId: row.id, tenantId: scopeTenantId, organizationId: scopeOrganizationId })
               continue
             }
@@ -391,6 +408,7 @@ const rotateEncryptionKey: ModuleCli = {
             { email: plainEmail },
             scopeTenantId,
             scopeOrganizationId,
+            { recordId: row.id },
           )
           const nextEmail = encrypted.email as string | undefined
           if (nextEmail && nextEmail !== rawEmail) {

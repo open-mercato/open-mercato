@@ -11,6 +11,8 @@ import {
   encryptWithAesGcm,
   hashForLookup,
   isEncryptedPayloadShape,
+  parseEncryptedPayload,
+  type AesGcmAadContext,
 } from './aes'
 import {
   createKmsService,
@@ -81,7 +83,12 @@ type ActiveDecryptPlan =
   | (DecryptPlanScope & { kind: 'current'; keyId: string; dek: TenantDek })
 type EntityDecryptPlan = { kind: 'skip' } | ActiveDecryptPlan
 type DecryptTimer = {
-  run: (target: Record<string, unknown>, rules: EncryptedFieldRule[], deks: readonly TenantDek[]) => Record<string, unknown>
+  run: (
+    target: Record<string, unknown>,
+    rules: EncryptedFieldRule[],
+    deks: readonly TenantDek[],
+    context?: { entityId?: string | null; keyId?: string | null; recordId?: string | null },
+  ) => Record<string, unknown>
   record: () => void
   discard: () => void
 }
@@ -302,20 +309,53 @@ export function parseDecryptedFieldValue(decrypted: string): unknown {
   }
 }
 
+function extractRecordId(obj: Record<string, unknown>, explicitRecordId?: string | null): string | null {
+  if (typeof explicitRecordId === 'string') {
+    const trimmed = explicitRecordId.trim()
+    if (trimmed.length > 0) return trimmed
+  }
+  const raw = obj.id
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    return trimmed.length > 0 ? trimmed : null
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw)
+  return null
+}
+
+function buildFieldAadContext(
+  context: { entityId?: string | null; keyId?: string | null; recordId?: string | null } | undefined,
+  field: string,
+  includeRecordId = true,
+): AesGcmAadContext | null {
+  if (!context?.entityId && !context?.keyId) return null
+  return {
+    tenantId: context.keyId ?? null,
+    entityId: context.entityId ?? null,
+    field,
+    recordId: includeRecordId ? (context.recordId ?? null) : null,
+  }
+}
+
 /**
  * A value is only treated as "already encrypted" when it actually decrypts
  * under the tenant DEK — i.e. the AES-GCM authentication tag verifies. A purely
- * structural `<iv>:<ct>:<tag>:v1` shape check is forgeable: attacker-controlled
+ * structural envelope shape check is forgeable: attacker-controlled
  * field values (e.g. their own profile email/phone) could impersonate ciphertext
- * to skip encryption-at-rest and the lookup hash entirely (issue #2720). Binding
- * the check to a successful authenticated decrypt makes forgery infeasible, so a
- * fake payload simply gets encrypted like any other plaintext.
+ * to skip encryption-at-rest and the lookup hash entirely (issue #2720).
+ *
+ * For `v2` envelopes, authentication is additionally bound to the exact AAD context
+ * `(tenant/keyId, entityId, field, recordId)` so a ciphertext copied from another
+ * entity, field, or record cannot be preserved on write (issue #14953).
  */
-function isEncryptedWithDek(value: unknown, dek: TenantDek): boolean {
-  if (typeof value !== 'string') return false
-  const parts = value.split(':')
-  if (parts.length !== 4 || parts[3] !== 'v1') return false
-  return decryptWithAesGcm(value, dek.key) !== null
+function isEncryptedWithDek(value: unknown, dek: TenantDek, aad?: AesGcmAadContext | null): boolean {
+  const parsed = parseEncryptedPayload(value)
+  if (!parsed) return false
+  if (parsed.version === 'v2') {
+    if (!aad) return false
+    return decryptWithAesGcm(value as string, dek.key, { aad }) !== null
+  }
+  return decryptWithAesGcm(value as string, dek.key) !== null
 }
 
 /**
@@ -332,6 +372,73 @@ function isEncryptedWithDek(value: unknown, dek: TenantDek): boolean {
  * The field name is safe to report (it comes from the encryption map, not user input); the
  * value never is, so it stays out of both the error message and the log.
  */
+type ProcessSealReceipt = {
+  entityId: string
+  field: string
+  keyId: string
+  recordId: string | null
+  expiresAt: number
+}
+
+const MAX_PROCESS_SEAL_RECEIPTS = 2048
+const PROCESS_SEAL_RECEIPT_TTL_MS = 60_000
+const recentProcessSeals = new Map<string, ProcessSealReceipt>()
+
+function recordProcessSealReceipt(ciphertext: string, receipt: Omit<ProcessSealReceipt, 'expiresAt'>): void {
+  const now = Date.now()
+  if (recentProcessSeals.has(ciphertext)) {
+    recentProcessSeals.delete(ciphertext)
+  } else if (recentProcessSeals.size >= MAX_PROCESS_SEAL_RECEIPTS) {
+    for (const [k, existing] of recentProcessSeals) {
+      if (existing.expiresAt <= now) recentProcessSeals.delete(k)
+      if (recentProcessSeals.size < MAX_PROCESS_SEAL_RECEIPTS) break
+    }
+    if (recentProcessSeals.size >= MAX_PROCESS_SEAL_RECEIPTS) {
+      const oldest = recentProcessSeals.keys().next().value
+      if (oldest !== undefined) recentProcessSeals.delete(oldest)
+    }
+  }
+  recentProcessSeals.set(ciphertext, { ...receipt, expiresAt: now + PROCESS_SEAL_RECEIPT_TTL_MS })
+}
+
+/**
+ * @internal Checks whether `ciphertext` was freshly sealed in this process by
+ * `TenantDataEncryptionService.encryptEntityPayload` for the exact `(entityId, field, keyId)`
+ * scope (and matching `recordId` or unbound `recordId: null` awaiting ORM flush).
+ */
+export function hasMatchingProcessSealReceipt(
+  ciphertext: unknown,
+  expected: { entityId?: string | null; field: string; keyId?: string | null; recordId?: string | null },
+): boolean {
+  if (typeof ciphertext !== 'string') return false
+  const receipt = recentProcessSeals.get(ciphertext)
+  if (!receipt) return false
+  if (receipt.expiresAt <= Date.now()) {
+    recentProcessSeals.delete(ciphertext)
+    return false
+  }
+  if (!expected.entityId || !expected.keyId) return false
+  if (receipt.entityId !== expected.entityId) return false
+  if (toSnakeCase(receipt.field) !== toSnakeCase(expected.field)) return false
+  if (receipt.keyId !== expected.keyId) return false
+  if (receipt.recordId !== null && receipt.recordId !== (expected.recordId ?? null)) return false
+  return true
+}
+
+/**
+ * @internal Consumes (single-use) a matching in-process seal receipt so a pre-sealed
+ * ciphertext accepted on ORM update cannot be replayed into another record.
+ */
+export function consumeProcessSealReceipt(
+  ciphertext: unknown,
+  expected: { entityId?: string | null; field: string; keyId?: string | null; recordId?: string | null },
+): ProcessSealReceipt | null {
+  if (!hasMatchingProcessSealReceipt(ciphertext, expected) || typeof ciphertext !== 'string') return null
+  const receipt = recentProcessSeals.get(ciphertext) ?? null
+  recentProcessSeals.delete(ciphertext)
+  return receipt
+}
+
 function assertNotSealedUnderAnotherKey(value: unknown, field: string): void {
   if (!isEncryptedPayloadShape(value)) return
   logger.error('Refusing to re-encrypt a value sealed under a different key', { field })
@@ -361,11 +468,16 @@ function isUnopenedEnvelope(
   return value === original[key] && isEncryptedPayloadShape(value)
 }
 
-function isSealedUnderAnotherKey(payload: Record<string, unknown>, field: string, dek: TenantDek): boolean {
+function isSealedUnderAnotherKey(
+  payload: Record<string, unknown>,
+  field: string,
+  dek: TenantDek,
+  aad?: AesGcmAadContext | null,
+): boolean {
   const key = findKey(payload, field)
   if (!key) return false
   const value = payload[key]
-  return isEncryptedPayloadShape(value) && !isEncryptedWithDek(value, dek)
+  return isEncryptedPayloadShape(value) && !isEncryptedWithDek(value, dek, aad)
 }
 
 function normalizeEncryptedFieldRules(
@@ -1707,8 +1819,17 @@ export class TenantDataEncryptionService {
     fields: EncryptedFieldRule[],
     dek: TenantDek,
     keyedHashFields?: ReadonlySet<string>,
+    context?: {
+      entityId?: string | null
+      keyId?: string | null
+      recordId?: string | null
+      rejectPreEncrypted?: boolean
+      recordProcessSeal?: boolean
+    },
   ): Record<string, unknown> {
     const clone: Record<string, unknown> = { ...obj }
+    const recordId = extractRecordId(clone, context?.recordId)
+    const aadScope = context ? { entityId: context.entityId, keyId: context.keyId, recordId } : undefined
     for (const rule of fields) {
       const key = findKey(clone, rule.field)
       if (!key) continue
@@ -1717,23 +1838,50 @@ export class TenantDataEncryptionService {
       const keyedOnly = !!hashField && keyedHashFields?.has(toSnakeCase(hashField))
       if (value === null && hashField && keyedOnly) clone[findKey(clone, hashField) ?? hashField] = null
       if (value === null || value === undefined) continue
-      // Avoid double-encrypting payloads that genuinely decrypt under this DEK.
-      // A forged ciphertext-shaped string fails this check and is encrypted as
-      // plaintext, closing the encryption-at-rest bypass (issue #2720).
-      if (isEncryptedWithDek(value, dek)) continue
+      const exactAad = buildFieldAadContext(aadScope, rule.field, true)
+      if (context?.rejectPreEncrypted && typeof value === 'string' && isEncryptedPayloadShape(value)) {
+        const receipt = consumeProcessSealReceipt(value, {
+          entityId: context.entityId,
+          field: rule.field,
+          keyId: context.keyId,
+          recordId,
+        })
+        if (receipt) {
+          if (receipt.recordId === null && recordId !== null && exactAad) {
+            const unboundAad = buildFieldAadContext(aadScope, rule.field, false)
+            const reopened = unboundAad ? decryptWithAesGcm(value, dek.key, { aad: unboundAad }) : null
+            if (reopened !== null) {
+              clone[key] = encryptWithAesGcm(reopened, dek.key, { version: 'v2', aad: exactAad }).value
+              continue
+            }
+          } else if (isEncryptedWithDek(value, dek, exactAad)) {
+            continue
+          }
+        }
+      }
+      // Avoid double-encrypting payloads that genuinely decrypt under this DEK and,
+      // for v2 envelopes, match the exact (tenant, entity, field, recordId) AAD.
+      // Newly created records reject any pre-encrypted envelope (v1 or v2) unless it carries
+      // a single-use in-process seal receipt for this exact entity/field/key/record scope.
+      if (!context?.rejectPreEncrypted && isEncryptedWithDek(value, dek, exactAad)) continue
       // Failing that check does not prove the value is plaintext. A well-formed
-      // envelope sealed under a *different* key — the previous DEK mid-rotation, or
-      // the derived key the KMS falls back to during a Vault outage — lands here too,
-      // and encrypting it again would nest one envelope inside another: unreadable by
-      // any normal decrypt, indistinguishable from correct ciphertext by inspection,
-      // and it would overwrite the lookup hash with a hash of ciphertext (issue #5951).
-      // Fail the write closed instead. Nothing is ever stored verbatim, so #2720 stays
-      // shut: a forgery whose shape is not length-valid still gets encrypted as plaintext
-      // above, and a length-valid one is rejected rather than persisted.
+      // envelope sealed under a *different* key — or a v2 envelope bound to a different
+      // entity/field/record, or a legacy v1 envelope passed into a rejectPreEncrypted write —
+      // lands here and fails closed instead of silently re-wrapping or replaying it (#5951, #14953).
       assertNotSealedUnderAnotherKey(value, rule.field)
       const serialized = typeof value === 'string' ? value : JSON.stringify(value)
-      const payload = encryptWithAesGcm(serialized, dek.key)
+      const payload = exactAad
+        ? encryptWithAesGcm(serialized, dek.key, { version: 'v2', aad: exactAad })
+        : encryptWithAesGcm(serialized, dek.key)
       clone[key] = payload.value
+      if (context?.recordProcessSeal && context.entityId && context.keyId && typeof payload.value === 'string') {
+        recordProcessSealReceipt(payload.value, {
+          entityId: context.entityId,
+          field: rule.field,
+          keyId: context.keyId,
+          recordId,
+        })
+      }
       if (hashField) {
         const hash = hashForLookup(serialized)
         const missingPepper = keyedOnly && !hash.startsWith('v2:')
@@ -1750,23 +1898,61 @@ export class TenantDataEncryptionService {
   private decryptFields(
     obj: Record<string, unknown>,
     fields: EncryptedFieldRule[],
-    deks: readonly TenantDek[]
+    deks: readonly TenantDek[],
+    context?: { entityId?: string | null; keyId?: string | null; recordId?: string | null },
   ): Record<string, unknown> {
     const clone: Record<string, unknown> = { ...obj }
-    const decryptWithDek = (payload: string, dek: TenantDek): string | null => {
-      const first = decryptWithAesGcm(payload, dek.key)
+    const recordId = extractRecordId(clone, context?.recordId)
+    const aadScope = context ? { entityId: context.entityId, keyId: context.keyId, recordId } : undefined
+    const decryptEnvelopeWithDek = (
+      payload: string,
+      dek: TenantDek,
+      exactAad: AesGcmAadContext | null,
+      fieldOnlyAad: AesGcmAadContext | null,
+    ): string | null => {
+      const parsed = parseEncryptedPayload(payload)
+      if (!parsed) return null
+      if (parsed.version === 'v2') {
+        if (!exactAad) return null
+        const opened = decryptWithAesGcm(payload, dek.key, { aad: exactAad })
+        if (opened !== null) return opened
+        // Allow reading a v2 value sealed before a record ID was assigned (AAD recordId=null).
+        // A value sealed WITH a different recordId still fails GCM authentication.
+        if (fieldOnlyAad && recordId !== null) {
+          return decryptWithAesGcm(payload, dek.key, { aad: fieldOnlyAad })
+        }
+        return null
+      }
+      return decryptWithAesGcm(payload, dek.key)
+    }
+    const decryptWithDek = (
+      payload: string,
+      dek: TenantDek,
+      exactAad: AesGcmAadContext | null,
+      fieldOnlyAad: AesGcmAadContext | null,
+    ): string | null => {
+      const outer = parseEncryptedPayload(payload)
+      if (!outer) return null
+      const first = decryptEnvelopeWithDek(payload, dek, exactAad, fieldOnlyAad)
       if (first === null) return null
-      // Handle accidental double-encryption: if the first pass still looks like a v1 payload, try once more.
-      const parts = first.split(':')
-      if (parts.length === 4 && parts[3] === 'v1') {
-        const second = decryptWithAesGcm(first, dek.key)
+      // Handle accidental double-encryption only within the same envelope version and
+      // never via a weaker recordId:null fallback inside an outer v2 envelope (#14953).
+      const inner = parseEncryptedPayload(first)
+      if (inner && inner.version === outer.version) {
+        const second = inner.version === 'v2'
+          ? (exactAad ? decryptWithAesGcm(first, dek.key, { aad: exactAad }) : null)
+          : decryptWithAesGcm(first, dek.key)
         return second ?? first
       }
       return first
     }
-    const maybeDecrypt = (payload: string): string | null => {
+    const maybeDecrypt = (
+      payload: string,
+      exactAad: AesGcmAadContext | null,
+      fieldOnlyAad: AesGcmAadContext | null,
+    ): string | null => {
       for (const dek of deks) {
-        const decrypted = decryptWithDek(payload, dek)
+        const decrypted = decryptWithDek(payload, dek, exactAad, fieldOnlyAad)
         if (decrypted !== null) return decrypted
       }
       return null
@@ -1776,7 +1962,9 @@ export class TenantDataEncryptionService {
       if (!key) continue
       const value = clone[key]
       if (typeof value !== 'string') continue
-      const decrypted = maybeDecrypt(value)
+      const exactAad = buildFieldAadContext(aadScope, rule.field, true)
+      const fieldOnlyAad = recordId !== null ? buildFieldAadContext(aadScope, rule.field, false) : null
+      const decrypted = maybeDecrypt(value, exactAad, fieldOnlyAad)
       if (decrypted === null) continue
       // Entity fields are typed columns (string/text). Never auto-parse to an object —
       // it triggers React-render crashes when a string value happens to be valid JSON
@@ -1802,7 +1990,13 @@ export class TenantDataEncryptionService {
     payload: Record<string, unknown>,
     tenantId: string | null | undefined,
     organizationId?: string | null,
-    options?: { createMissingDek?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor }
+    options?: {
+      createMissingDek?: boolean
+      em?: EntityManager
+      trx?: KyselyPolicyExecutor
+      recordId?: string | null
+      rejectPreEncrypted?: boolean
+    }
   ): Promise<Record<string, unknown>> {
     if (!isTenantDataEncryptionEnabled()) {
       debug('⚪️ encrypt.skip.disabled', { entityId, tenantId })
@@ -1823,7 +2017,10 @@ export class TenantDataEncryptionService {
       debug('⚠️ encrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
       return payload
     }
-    return this.sealFields(entityId, payload, fields, dek, keyId)
+    return this.sealFields(entityId, payload, fields, dek, keyId, {
+      recordId: options?.recordId,
+      rejectPreEncrypted: options?.rejectPreEncrypted,
+    })
   }
 
   /**
@@ -1870,7 +2067,12 @@ export class TenantDataEncryptionService {
     payload: Record<string, unknown>,
     scope: { tenantId?: string | null; organizationId?: string | null },
     decision: WriteDecision,
-    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
+    options?: {
+      em?: EntityManager
+      trx?: KyselyPolicyExecutor
+      recordId?: string | null
+      rejectPreEncrypted?: boolean
+    },
   ): Promise<Record<string, unknown>> {
     if (!decision.writeDek || !isTenantDataEncryptionEnabled()) return payload
     const { fields } = await this.resolvePolicy(
@@ -1879,7 +2081,11 @@ export class TenantDataEncryptionService {
       options?.trx,
     )
     if (!fields.length) return payload
-    return this.sealFields(entityId, payload, fields, decision.writeDek, decision.keyId)
+    return this.sealFields(entityId, payload, fields, decision.writeDek, decision.keyId, {
+      recordId: options?.recordId,
+      rejectPreEncrypted: options?.rejectPreEncrypted,
+      recordProcessSeal: false,
+    })
   }
 
   private async sealFields(
@@ -1888,10 +2094,19 @@ export class TenantDataEncryptionService {
     fields: EncryptedFieldRule[],
     dek: TenantDek,
     keyId: string | null,
+    options?: { recordId?: string | null; rejectPreEncrypted?: boolean; recordProcessSeal?: boolean },
   ): Promise<Record<string, unknown>> {
     debug('🔒 encrypt_entity', { entityId, fields: fields.length })
-    const reopened = await this.reopenSealedUnderOtherReadKeys(payload, fields, dek, keyId)
-    return this.encryptFields(reopened, fields, dek, this.keyedHashFields.get(entityId))
+    const recordId = extractRecordId(payload, options?.recordId)
+    const context = { entityId, keyId, recordId }
+    const reopened = options?.rejectPreEncrypted
+      ? payload
+      : await this.reopenSealedUnderOtherReadKeys(payload, fields, dek, keyId, context)
+    return this.encryptFields(reopened, fields, dek, this.keyedHashFields.get(entityId), {
+      ...context,
+      rejectPreEncrypted: options?.rejectPreEncrypted,
+      recordProcessSeal: options?.recordProcessSeal ?? true,
+    })
   }
 
   /**
@@ -1905,13 +2120,16 @@ export class TenantDataEncryptionService {
     fields: EncryptedFieldRule[],
     dek: TenantDek,
     keyId: string | null,
+    context?: { entityId?: string | null; keyId?: string | null; recordId?: string | null },
   ): Promise<Record<string, unknown>> {
-    const sealedElsewhere = fields.filter((rule) => isSealedUnderAnotherKey(payload, rule.field, dek))
+    const sealedElsewhere = fields.filter((rule) =>
+      isSealedUnderAnotherKey(payload, rule.field, dek, buildFieldAadContext(context, rule.field, true)),
+    )
     if (!sealedElsewhere.length || !keyId) return payload
     const otherDeks = await this.getOtherReadDeks(keyId, dek)
     if (!otherDeks.length) return payload
     debug('🔒 encrypt_entity.reseal_other_keys', { fields: sealedElsewhere.length })
-    return this.decryptFields(payload, sealedElsewhere, otherDeks)
+    return this.decryptFields(payload, sealedElsewhere, otherDeks, context)
   }
 
   private createDecryptTimer(metricsActive: boolean = isEncryptionMetricsActive()): DecryptTimer {
@@ -1919,13 +2137,13 @@ export class TenantDataEncryptionService {
     let durationMs = 0
     let timed = false
     return {
-      run: (target, rules, deks) => {
-        if (!metricsActive) return this.decryptFields(target, rules, deks)
+      run: (target, rules, deks, context) => {
+        if (!metricsActive) return this.decryptFields(target, rules, deks, context)
         if (shouldTime === undefined) shouldTime = shouldSampleDecryptDuration()
-        if (!shouldTime) return this.decryptFields(target, rules, deks)
+        if (!shouldTime) return this.decryptFields(target, rules, deks, context)
         const startedAt = performance.now()
         try {
-          return this.decryptFields(target, rules, deks)
+          return this.decryptFields(target, rules, deks, context)
         } finally {
           durationMs += Math.max(0, performance.now() - startedAt)
           timed = true
@@ -2004,7 +2222,9 @@ export class TenantDataEncryptionService {
     timer: DecryptTimer,
     status?: DecryptStatus,
     reopen?: () => Promise<Record<string, unknown>>,
+    recordId?: string | null,
   ): TenantFieldDecryptResult {
+    const aadContext = { entityId: plan.entityId, keyId: plan.keyId, recordId }
     const finish = (result: Record<string, unknown>) => {
       const sealed = plan.fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
       if (status) status.readKeyAvailable = !sealed && status.readKeyAvailable !== false
@@ -2024,7 +2244,7 @@ export class TenantDataEncryptionService {
     }
     if (plan.kind === 'kept') return { payload: keepStored(), needsSlowPath: false }
     if (plan.kind === 'read-keys') {
-      const opened = timer.run(payload, plan.fields, plan.deks)
+      const opened = timer.run(payload, plan.fields, plan.deks, aadContext)
       if (reopen && plan.fields.some((rule) => isUnopenedEnvelope(opened, payload, rule.field))) {
         return { payload, needsSlowPath: true, finish: reopen }
       }
@@ -2035,7 +2255,7 @@ export class TenantDataEncryptionService {
       if (plan.fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(plan.keyId)
       return { payload, needsSlowPath: false }
     }
-    const decrypted = timer.run(payload, plan.fields, [plan.dek])
+    const decrypted = timer.run(payload, plan.fields, [plan.dek], aadContext)
     const unopened = plan.fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
     if (!unopened.length) {
       if (status) status.readKeyAvailable = status.readKeyAvailable !== false
@@ -2058,7 +2278,7 @@ export class TenantDataEncryptionService {
           }
           if (!freshDek) return reopen()
           if (freshDek.key !== activeDek.key) {
-            currentResult = timer.run(currentResult, remaining, [freshDek])
+            currentResult = timer.run(currentResult, remaining, [freshDek], aadContext)
             remaining = remaining.filter((rule) => isUnopenedEnvelope(currentResult, payload, rule.field))
             activeDek = freshDek
             if (!remaining.length) {
@@ -2076,7 +2296,7 @@ export class TenantDataEncryptionService {
         }
         if (!otherDeks.length) return finish(currentResult)
         debug('🔓 decrypt_entity.other_keys', { entityId: plan.entityId, tenantId: plan.tenantId, fields: remaining.length })
-        return finish(timer.run(currentResult, remaining, otherDeks))
+        return finish(timer.run(currentResult, remaining, otherDeks, aadContext))
       },
     }
   }
@@ -2153,13 +2373,13 @@ export class TenantDataEncryptionService {
     payload: Record<string, unknown>,
     tenantId: string | null | undefined,
     organizationId?: string | null,
-    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor; status?: DecryptStatus }
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor; status?: DecryptStatus; recordId?: string | null }
   ): Promise<Record<string, unknown>> {
     const plan = await this.prepareEntityDecrypt(entityId, tenantId, organizationId, options)
     if (plan.kind === 'skip') return payload
     const timer = this.createDecryptTimer()
     try {
-      const outcome = this.openEntityRow(plan, payload, timer, options?.status)
+      const outcome = this.openEntityRow(plan, payload, timer, options?.status, undefined, options?.recordId)
       return outcome.needsSlowPath ? await outcome.finish() : outcome.payload
     } finally {
       timer.record()

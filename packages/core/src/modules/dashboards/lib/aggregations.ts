@@ -445,6 +445,8 @@ export type BuildGroupSourceRowsQueryOptions = Omit<BuildAggregationQueryOptions
   groupColumn: string
   /** Hard cap on scanned rows; callers fetch `rowLimit + 1` to detect overflow. */
   rowLimit: number
+  /** When true, also select `id AS record_id` so v2 AAD-bound group values can be decrypted. */
+  includeId?: boolean
 }
 
 /**
@@ -464,9 +466,12 @@ export function buildGroupSourceRowsQuery(options: BuildGroupSourceRowsQueryOpti
   const metricColumn = assertSafeIdentifier(readOwnProperty(metricMapping, 'dbColumn'), 'column name')
   const tableName = resolveTableName(config)
 
+  const selectCols = options.includeId
+    ? `id AS record_id, ${groupColumn} AS group_source, ${metricColumn} AS metric_value`
+    : `${groupColumn} AS group_source, ${metricColumn} AS metric_value`
   const where = buildWhereClause(options)
   const sql = [
-    `SELECT ${groupColumn} AS group_source, ${metricColumn} AS metric_value`,
+    `SELECT ${selectCols}`,
     `FROM ${tableName}`,
     where.clause,
     `LIMIT ${Math.max(1, Math.floor(options.rowLimit)) + 1}`,

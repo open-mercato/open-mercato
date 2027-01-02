@@ -9,7 +9,7 @@ import { fieldNameCandidates } from './encrypted-sort'
 import type { NormalizedFilter } from './join-utils'
 
 const NEGATED_TEXT_CONTEXT = Symbol('negatedTextContext')
-const CIPHERTEXT_ENVELOPE_PATTERN = '^[A-Za-z0-9+/=]{16}:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]{24}:v1$'
+const CIPHERTEXT_ENVELOPE_PATTERN = '^(?:[A-Za-z0-9+/=]{16}:[A-Za-z0-9+/=]*:[A-Za-z0-9+/=]{24}:v1|[A-Za-z0-9._-]{1,32}:[A-Za-z0-9+/=]{16}:[A-Za-z0-9+/=]*:[A-Za-z0-9+/=]{24}:v2)$'
 
 export const ENCRYPTED_NEGATION_UNSUPPORTED_ERROR_CODE = 'ENCRYPTED_NEGATION_UNSUPPORTED'
 

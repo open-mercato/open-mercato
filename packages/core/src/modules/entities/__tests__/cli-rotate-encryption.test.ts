@@ -233,7 +233,7 @@ describe('entities rotate-encryption-key CLI', () => {
       { context_json: plaintext },
       scopeTenantId,
       scopeOrganizationId,
-      { createMissingDek: true },
+      { createMissingDek: true, recordId: 'row-1' },
     )
     expect(execute.mock.calls[2][1][0]).toBe(JSON.stringify(`enc:${plaintext}`))
   })
@@ -441,7 +441,7 @@ describe('entities rotate-encryption-key CLI', () => {
       expect.anything(),
       scopeTenantId,
       scopeOrganizationId,
-      { createMissingDek: false },
+      { createMissingDek: false, recordId: 'row-1' },
     )
     expect(execute).toHaveBeenCalledTimes(2) // still no update on a dry run
 
@@ -463,7 +463,7 @@ describe('entities rotate-encryption-key CLI', () => {
       expect.anything(),
       scopeTenantId,
       scopeOrganizationId,
-      { createMissingDek: true },
+      { createMissingDek: true, recordId: 'row-1' },
     )
     expect(execute).toHaveBeenCalledTimes(3) // select + update
 
@@ -793,7 +793,7 @@ describe('entities rotate-encryption-key CLI', () => {
 
       await rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', scopeTenantId, '--org', scopeOrganizationId])
 
-      expect(encryptEntityPayload).toHaveBeenCalledWith('audit_logs:access_log', { resource_id: 'derived-value' }, scopeTenantId, scopeOrganizationId, { createMissingDek: true })
+      expect(encryptEntityPayload).toHaveBeenCalledWith('audit_logs:access_log', { resource_id: 'derived-value' }, scopeTenantId, scopeOrganizationId, { createMissingDek: true, recordId: 'row-1' })
       const update = execute.mock.calls.find(([sql]) => String(sql).startsWith('UPDATE'))
       expect(update?.[1]).toContain('enc:derived-value')
     })

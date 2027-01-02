@@ -1,7 +1,9 @@
 import {
+  decryptEntityFieldWithAesGcm,
   decryptWithAesGcm,
   isEncryptedPayloadShape,
   looksLikeEncryptedPayload,
+  type AesGcmAadContext,
 } from '@open-mercato/shared/lib/encryption/aes'
 import {
   KMS_READINESS_SOURCE_DI_PREFIX,
@@ -790,9 +792,17 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
     keyId: string | null,
     envelope: string,
     derivedCopy: boolean,
+    aadContext?: AesGcmAadContext | null,
   ): Promise<{ cls: KmsReadinessClass; plaintext: string | null; keyDeleted?: boolean; invalidKey?: boolean }> => {
     if (!keyId) {
       return { cls: derivedCopy ? 'reindex_needed' : 'neither', plaintext: null }
+    }
+    const openEnvelope = (dekKey: string): string | null => {
+      if (aadContext) {
+        const opened = decryptEntityFieldWithAesGcm(envelope, dekKey, aadContext)
+        if (opened !== null) return opened
+      }
+      return decryptWithAesGcm(envelope, dekKey)
     }
     const vaultResult = await vaultReader.readKey(keyId)
     let keyDeleted = false
@@ -801,7 +811,7 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
         tenantStatuses[keyId] = 'invalid_key'
         return { cls: 'neither', plaintext: null, invalidKey: true }
       }
-      const plaintext = decryptWithAesGcm(envelope, vaultResult.key)
+      const plaintext = openEnvelope(vaultResult.key)
       if (plaintext !== null) {
         return { cls: 'vault', plaintext }
       }
@@ -816,7 +826,7 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
       const derivedDeks = await resolveReadDeks(derivedReader, keyId)
       const derivedDek = derivedDeks[0] ?? null
       if (derivedDek) {
-        const plaintext = decryptWithAesGcm(envelope, derivedDek.key)
+        const plaintext = openEnvelope(derivedDek.key)
         if (plaintext !== null) {
           return { cls: derivedCopy ? 'reindex_needed' : 'fallback_only', plaintext, keyDeleted }
         }
@@ -830,6 +840,9 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
     keyId: string | null
     store: string
     entityId: string | null
+    field?: string | null
+    recordId?: string | null
+    altRecordIds?: ReadonlyArray<string>
     derivedCopy: boolean
     deadDataReason?: string
     onClassified?: (cls: KmsReadinessClass, jsonPath: ReadonlyArray<string>, meta: { keyDeleted?: boolean; invalidKey?: boolean }) => Promise<void>
@@ -855,7 +868,40 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
           addDeadData(params.store, 1, params.deadDataReason)
           return
         }
-        const outcome = await classifySingle(params.keyId, strValue, params.derivedCopy)
+        const aadContext: AesGcmAadContext | null = params.entityId && params.field
+          ? {
+              tenantId: params.keyId,
+              entityId: params.entityId,
+              field: params.field,
+              recordId: params.recordId ?? null,
+            }
+          : null
+        let outcome = await classifySingle(params.keyId, strValue, params.derivedCopy, aadContext)
+        if (
+          (outcome.cls === 'neither' || outcome.cls === 'reindex_needed')
+          && aadContext
+          && (
+            params.entityId === 'customers:customer_person_profile'
+            || params.entityId === 'customers:customer_company_profile'
+          )
+        ) {
+          const candidateRecordIds = [
+            aadContext.recordId ?? null,
+            ...(params.altRecordIds ?? []),
+          ]
+          for (const candidateRecordId of candidateRecordIds) {
+            const customerEntityOutcome = await classifySingle(
+              params.keyId,
+              strValue,
+              params.derivedCopy,
+              { ...aadContext, entityId: 'customers:customer_entity', recordId: candidateRecordId },
+            )
+            if (customerEntityOutcome.cls !== 'neither' && customerEntityOutcome.cls !== 'reindex_needed') {
+              outcome = customerEntityOutcome
+              break
+            }
+          }
+        }
         recordBucket(params.keyId, params.store, params.entityId, outcome.cls)
         if (params.onClassified) {
           await params.onClassified(outcome.cls, path, outcome)
@@ -1059,6 +1105,7 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
         for (const row of batch) {
           tableRowsScanned += 1
           rowsScanned += 1
+          const rowRecordId = pkCols.length === 1 && row[pkCols[0]!] != null ? String(row[pkCols[0]!]) : null
           const deadSession = (isCustomerSessions || isApiKeys) && isRowExpiredOrDeleted(row, currentNow)
           const deadReason = deadSession
             ? isApiKeys
@@ -1090,6 +1137,8 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
                   keyId,
                   store,
                   entityId: entityMeta?.entityId ?? null,
+                  field: col.columnName,
+                  recordId: rowRecordId,
                   derivedCopy: isDerivedCopy,
                   deadDataReason: deadReason,
                   onClassified: async (cls, jsonPath, meta) => {
@@ -1129,7 +1178,13 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
                 }
               }
               if (docObj && typeof docObj === 'object' && !Array.isArray(docObj)) {
-                for (const [docKey, docVal] of Object.entries(docObj as Record<string, unknown>)) {
+                const docRecord = docObj as Record<string, unknown>
+                const primaryRecordId = row.entity_id != null ? String(row.entity_id) : rowRecordId
+                const altRecordIds = [
+                  docRecord.entity_id != null ? String(docRecord.entity_id) : null,
+                  docRecord.id != null ? String(docRecord.id) : null,
+                ].filter((id): id is string => Boolean(id && id !== primaryRecordId))
+                for (const [docKey, docVal] of Object.entries(docRecord)) {
                   const keyId = resolveRowKeyId({
                     table,
                     qualifiedKey,
@@ -1143,7 +1198,10 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
                     value: docVal,
                     keyId,
                     store,
-                    entityId: entityMeta?.entityId ?? null,
+                    entityId: typeof row.entity_type === 'string' ? row.entity_type : entityMeta?.entityId ?? null,
+                    field: docKey,
+                    recordId: primaryRecordId,
+                    altRecordIds,
                     derivedCopy: true,
                     jsonPath: [docKey],
                     onClassified: async (cls, _jsonPath, meta) => {
@@ -1173,6 +1231,8 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
               keyId,
               store,
               entityId: entityMeta?.entityId ?? null,
+              field: col.columnName,
+              recordId: rowRecordId,
               derivedCopy: isDerivedCopy,
               deadDataReason: deadReason,
               onClassified: async (cls, jsonPath, meta) => {

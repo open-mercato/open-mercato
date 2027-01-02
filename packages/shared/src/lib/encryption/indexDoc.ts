@@ -59,6 +59,13 @@ export async function decryptIndexDocCustomFields(
   return working
 }
 
+function resolveParentCustomerEntityId(doc: Record<string, unknown>): string | null {
+  const candidate = doc.entity_id ?? doc.entityId
+  if (candidate === null || candidate === undefined) return null
+  const text = String(candidate).trim()
+  return text.length > 0 ? text : null
+}
+
 export async function decryptIndexDocForSearch(
   entityId: string,
   doc: Record<string, unknown>,
@@ -83,17 +90,20 @@ export async function decryptIndexDocForSearch(
         ...(scope.trx ? { trx: scope.trx } : {}),
       }
     : undefined
-  const decryptEntity = async (targetEntityId: string) => {
+  const decryptEntity = async (targetEntityId: string, recordIdOverride?: string | null) => {
     const args = [targetEntityId, working, scope.tenantId ?? null, scope.organizationId ?? null] as const
-    const decrypted = decryptOptions
-      ? await service.decryptEntityPayload(...args, decryptOptions)
+    const effectiveOptions = recordIdOverride
+      ? { ...(decryptOptions ?? {}), recordId: recordIdOverride }
+      : decryptOptions
+    const decrypted = effectiveOptions
+      ? await service.decryptEntityPayload(...args, effectiveOptions)
       : await service.decryptEntityPayload(...args)
     working = { ...working, ...decrypted }
   }
 
   await decryptEntity(entityId)
   if (entityId === 'customers:customer_person_profile' || entityId === 'customers:customer_company_profile') {
-    await decryptEntity('customers:customer_entity')
+    await decryptEntity('customers:customer_entity', resolveParentCustomerEntityId(working))
   }
 
   return decryptIndexDocCustomFields(working, scope, service, cache, kinds, status)
@@ -114,17 +124,20 @@ export async function encryptIndexDocForStorage(
         ...(scope.trx ? { trx: scope.trx } : {}),
       }
     : undefined
-  const encryptEntity = async (targetEntityId: string) => {
+  const encryptEntity = async (targetEntityId: string, recordIdOverride?: string | null) => {
     const args = [targetEntityId, working, scope.tenantId ?? null, scope.organizationId ?? null] as const
-    const encrypted = encryptOptions
-      ? await service.encryptEntityPayload(...args, encryptOptions)
+    const effectiveOptions = recordIdOverride
+      ? { ...(encryptOptions ?? {}), recordId: recordIdOverride }
+      : encryptOptions
+    const encrypted = effectiveOptions
+      ? await service.encryptEntityPayload(...args, effectiveOptions)
       : await service.encryptEntityPayload(...args)
     working = { ...working, ...encrypted }
   }
 
   await encryptEntity(entityId)
   if (entityId === 'customers:customer_person_profile' || entityId === 'customers:customer_company_profile') {
-    await encryptEntity('customers:customer_entity')
+    await encryptEntity('customers:customer_entity', resolveParentCustomerEntityId(working))
   }
 
   return working

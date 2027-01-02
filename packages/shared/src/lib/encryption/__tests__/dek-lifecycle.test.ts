@@ -160,7 +160,9 @@ describe('TenantDataEncryptionService DEK lifecycle (issue #2746)', () => {
     const dek = await service.getDek(tenantId)
     expect(dek).not.toBeNull()
     rows.forEach((row, i) => {
-      expect(decryptWithAesGcm(String(row.secret), (dek as TenantDek).key)).toBe(`value-${i}`)
+      expect(decryptWithAesGcm(String(row.secret), (dek as TenantDek).key, {
+        aad: { tenantId, entityId, field: 'secret' },
+      })).toBe(`value-${i}`)
     })
   })
 
@@ -209,7 +211,9 @@ describe('TenantDataEncryptionService DEK lifecycle (issue #2746)', () => {
     const row = await service.encryptEntityPayload(entityId, { secret: 'value' }, tenantId)
 
     expect((kms.createTenantDek as jest.Mock)).toHaveBeenCalledTimes(1)
-    expect(decryptWithAesGcm(String(row.secret), created[0])).toBe('value')
+    expect(decryptWithAesGcm(String(row.secret), created[0], {
+      aad: { tenantId, entityId, field: 'secret' },
+    })).toBe('value')
   })
 
   it('rejects a strict write resolution invalidated while the provider was resolving it', async () => {

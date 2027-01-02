@@ -97,9 +97,10 @@ it('encrypts the bulk company columns and seals the legacy field mirror and its 
     entityId: COMPANY_ENTITY_ID, fieldKey: 'relationship_health',
   })
   expect(encryptEntityPayload).toHaveBeenCalledWith(CUSTOMER_ENTITY_ID, {
+    id: company?.id,
     relationship_health: token,
     relationship_health_hash: hashForLookup(token),
-  }, scope.tenantId, scope.organizationId)
+  }, scope.tenantId, scope.organizationId, { recordId: company?.id })
   const profileFields = buildDocument.mock.calls.flatMap(([, customFields]) => customFields)
     .filter((field) => field.key === 'relationship_health')
   expect(profileFields).toEqual([expect.objectContaining({ value: `cf-sealed:${token}` })])

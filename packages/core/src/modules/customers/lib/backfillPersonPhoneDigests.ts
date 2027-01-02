@@ -54,7 +54,7 @@ export async function backfillPersonPhoneDigests(
       let phone = row.primary_phone
       if (isEncryptedPayloadShape(phone)) {
         const decrypted = await encryption.decryptEntityPayload(
-          'customers:customer_entity', { primary_phone: phone }, tenantId, organizationId, { em },
+          'customers:customer_entity', { primary_phone: phone }, tenantId, organizationId, { em, recordId: row.id },
         )
         const plaintext = decrypted?.primary_phone
         if (typeof plaintext !== 'string' || isEncryptedPayloadShape(plaintext)) {

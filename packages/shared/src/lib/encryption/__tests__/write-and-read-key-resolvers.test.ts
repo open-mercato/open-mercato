@@ -257,8 +257,9 @@ describe('a subclass that overrides the deprecated getDek', () => {
     const kms = singleKeyKms()
     const service = buildService(kms)
     const sealed = await service.encryptEntityPayload(entityId, { note: 'hello' }, 'tenant-a')
-    expect(decryptWithAesGcm(String(sealed.note), overrideKey)).toBe('hello')
-    expect(decryptWithAesGcm(String(sealed.note), vaultKey)).toBeNull()
+    const aad = { tenantId: 'tenant-a', entityId, field: 'note' }
+    expect(decryptWithAesGcm(String(sealed.note), overrideKey, { aad })).toBe('hello')
+    expect(decryptWithAesGcm(String(sealed.note), vaultKey, { aad })).toBeNull()
     expect(service.lookups).toEqual(['tenant-a'])
     expect(kms.getTenantDek).not.toHaveBeenCalled()
   })

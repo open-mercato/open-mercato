@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
-import { decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -175,17 +175,20 @@ describeWithPostgres('checkout session encryption-map backfill against real Post
   }, CASE_TIMEOUT_MS)
 
   it('stores e-mail, phone and both addresses as ciphertext for the backfilled scope', async () => {
-    const stored = await readStored(await writeSession(encryptedOrganizationId))
+    const sessionId = await writeSession(encryptedOrganizationId)
+    const stored = await readStored(sessionId)
 
     for (const value of Object.values(stored)) {
       expect(isEncryptedPayloadShape(value)).toBe(true)
       expect(value).not.toContain('Jane')
       expect(value).not.toContain('example.com')
     }
-    expect(decryptWithAesGcm(stored.email, dek)).toBe(EMAIL)
-    expect(decryptWithAesGcm(stored.phone, dek)).toBe(PHONE)
-    expect(JSON.parse(decryptWithAesGcm(stored.shipping, dek) ?? 'null')).toEqual(ADDRESS)
-    expect(JSON.parse(decryptWithAesGcm(stored.billing, dek) ?? 'null')).toEqual(ADDRESS)
+    const open = (field: string, value: string) =>
+      decryptEntityFieldWithAesGcm(value, dek, { tenantId, entityId: 'checkout:checkout_session', field, recordId: sessionId })
+    expect(open('email', stored.email)).toBe(EMAIL)
+    expect(open('phone', stored.phone)).toBe(PHONE)
+    expect(JSON.parse(open('shipping_address', stored.shipping) ?? 'null')).toEqual(ADDRESS)
+    expect(JSON.parse(open('billing_address', stored.billing) ?? 'null')).toEqual(ADDRESS)
   }, CASE_TIMEOUT_MS)
 
   it('leaves the encryption-disabled scope in plaintext', async () => {

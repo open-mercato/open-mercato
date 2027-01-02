@@ -5,7 +5,7 @@ import type { AwilixContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape, type AesGcmAadContext } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { createDerivedKeyKmsService, createKmsService, type KmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
@@ -180,11 +180,14 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
     }
   }
 
-  function sealedUnder(value: unknown): SealedUnder {
-    if (typeof value !== 'string' || !value.endsWith(':v1')) return 'plaintext'
+  function sealedUnder(value: unknown, aadContext?: AesGcmAadContext): SealedUnder {
+    if (!isEncryptedPayloadShape(value)) return 'plaintext'
+    const open = (key: string) => aadContext
+      ? decryptEntityFieldWithAesGcm(value, key, aadContext)
+      : decryptWithAesGcm(value, key)
     const vaultKey = vault?.keyFor(scope.tenantId)
-    if (vaultKey && decryptWithAesGcm(value, vaultKey) !== null) return 'vault'
-    if (decryptWithAesGcm(value, derivedKey) !== null) return 'derived'
+    if (vaultKey && open(vaultKey) !== null) return 'vault'
+    if (open(derivedKey) !== null) return 'derived'
     return 'unknown'
   }
 
@@ -197,9 +200,9 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
       [profile.id, 'protected'],
     )
     return {
-      displayName: sealedUnder(entity.display_name),
-      primaryEmail: sealedUnder(entity.primary_email),
-      firstName: sealedUnder(profile.first_name),
+      displayName: sealedUnder(entity.display_name, { tenantId: scope.tenantId, entityId: 'customers:customer_entity', field: 'display_name', recordId: id }),
+      primaryEmail: sealedUnder(entity.primary_email, { tenantId: scope.tenantId, entityId: 'customers:customer_entity', field: 'primary_email', recordId: id }),
+      firstName: sealedUnder(profile.first_name, { tenantId: scope.tenantId, entityId: 'customers:customer_person_profile', field: 'first_name', recordId: String(profile.id) }),
       protected: sealedUnder(field?.value_text),
     }
   }

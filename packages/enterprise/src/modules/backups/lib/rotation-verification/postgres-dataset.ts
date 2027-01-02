@@ -8,7 +8,7 @@ import { getDefaultEncryptionMaps } from '@open-mercato/shared/modules/registry'
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
-import { decryptWithAesGcm, hashForLookup, isRotationCiphertextShape } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, decryptWithAesGcm, hashForLookup, isRotationCiphertextShape, type AesGcmAadContext } from '@open-mercato/shared/lib/encryption/aes'
 import { isCustomEntityDocumentCiphertext } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import type { RotationProtectionContext, RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { parseDecryptedFieldValue, resolveEncryptionKeyId } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -35,7 +35,7 @@ export type PostgresRotationOptions = {
 }
 type Rule = { tenantId: string | null; organizationId: string | null; column: string; hashColumn: string | null; active: boolean; credentialsEnvelope?: true; allowPlaintext?: true }
 type Column = { name: string; type: string }
-type Table = { name: string; columns: Column[]; primaryKeys: string[]; rules: Rule[]; custom: boolean; unmappedColumns?: readonly string[]; systemKeyId?: string; accessLogAggregate?: Record<string, string[]>; withoutOrganizationColumn?: true }
+type Table = { name: string; entityId?: string; columns: Column[]; primaryKeys: string[]; rules: Rule[]; custom: boolean; unmappedColumns?: readonly string[]; systemKeyId?: string; accessLogAggregate?: Record<string, string[]>; withoutOrganizationColumn?: true }
 type SqlRow = Record<string, string | null>
 type PostgresRotationDataset = RotationDataset & {
   /** Read-only comparison iterator: target key only, without intent verification. */
@@ -192,7 +192,7 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
     const name = `${meta.schema ?? 'public'}.${meta.tableName}`
     let table = tables.get(name)
     if (!table) {
-      table = { name, columns: [], primaryKeys: meta.primaryKeys.map((name) => propertyColumn(meta, name)), rules: [], custom: false }
+      table = { name, entityId: map.entityId, columns: [], primaryKeys: meta.primaryKeys.map((name) => propertyColumn(meta, name)), rules: [], custom: false }
       tables.set(name, table)
     }
     table.rules.push(...rules)
@@ -214,6 +214,7 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
     if (tables.has(name)) throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
     tables.set(name, {
       name,
+      entityId: map.entityId,
       columns: [],
       primaryKeys: meta.primaryKeys.map(column => propertyColumn(meta, column)),
       custom: false,
@@ -356,15 +357,18 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
     const schema = digest(JSON.stringify([metadata, policies, ownership, roles, memberships, outputSettings]))
     return { database: digest(JSON.stringify(identity[0])), scope: JSON.stringify({ tenantId: context.tenantId, organizationId: context.organizationId, excludedSystemEntities: [...systemEntities].sort((left, right) => left < right ? -1 : left > right ? 1 : 0), emptyMaps: emptyMaps.sort((left, right) => left < right ? -1 : left > right ? 1 : 0) }), schema, coverage: digest(JSON.stringify([CODEC_VERSION, controls, definitions, orderedTables, hashForLookup('rotation-verification-lookup-configuration-v1')])), provider: options.provider, backupDigest: options.backupDigest }
   }
-  const decode = async (value: string, tenantId: string, phase: 'before' | 'after'): Promise<string> => {
+  const decode = async (value: string, tenantId: string, phase: 'before' | 'after', aadContext?: AesGcmAadContext): Promise<string> => {
+    const open = (dekKey: string) => aadContext
+      ? decryptEntityFieldWithAesGcm(value, dekKey, aadContext, { requireValidUtf8: true })
+      : decryptWithAesGcm(value, dekKey, { requireValidUtf8: true })
     if (phase === 'before') {
       const old = await providers.previousKms?.getTenantDek(tenantId)
-      const original = old ? decryptWithAesGcm(value, old.key, { requireValidUtf8: true }) : null
+      const original = old ? open(old.key) : null
       if (original !== null) return original
     }
     const key = await providers.kms.getTenantDek(tenantId)
     if (!key) throw new Error('[internal] ROTATION_KEY_CHANGED')
-    const plaintext = decryptWithAesGcm(value, key.key, { requireValidUtf8: true })
+    const plaintext = open(key.key)
     if (plaintext === null) throw new Error('[internal] ROTATION_DATA_MISMATCH')
     return plaintext
   }
@@ -460,7 +464,11 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
               if (rule.allowPlaintext) continue
               throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
             }
-            const plaintext = envelope === null ? value : await decode(envelope, tenantId, phase)
+            const rowRecordId = table.primaryKeys.length === 1 && raw[table.primaryKeys[0]!] != null ? String(raw[table.primaryKeys[0]!]) : null
+            const aadContext: AesGcmAadContext | undefined = table.entityId
+              ? { tenantId, entityId: table.entityId, field: rule.column, recordId: rowRecordId }
+              : undefined
+            const plaintext = envelope === null ? value : await decode(envelope, tenantId, phase, aadContext)
             let parsed = logical(parseRotationFieldValue(rule.credentialsEnvelope ? plaintext.trimStart() : plaintext, source => new ExactJsonNumber(source)))
             if (rule.credentialsEnvelope && parsed && typeof parsed === 'object'
               && !Array.isArray(parsed) && !(parsed instanceof ExactJsonNumber)
@@ -491,7 +499,11 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
             const type = table.columns.find(entry => entry.name === column)!.type
             const envelope: unknown = type === 'json' || type === 'jsonb' ? JSON.parse(value) : value
             if (typeof envelope !== 'string' || !isRotationCiphertextShape(envelope)) continue
-            const plaintext = await decode(envelope, tenantId, phase)
+            const rowRecordId = table.primaryKeys.length === 1 && raw[table.primaryKeys[0]!] != null ? String(raw[table.primaryKeys[0]!]) : null
+            const aadContext: AesGcmAadContext | undefined = table.entityId
+              ? { tenantId, entityId: table.entityId, field: column, recordId: rowRecordId }
+              : undefined
+            const plaintext = await decode(envelope, tenantId, phase, aadContext)
             values.set(column, { authenticated: logical(parseRotationFieldValue(plaintext, source => new ExactJsonNumber(source))) })
           }
           for (const column of table.unmappedColumns ?? []) {

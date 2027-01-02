@@ -1411,6 +1411,12 @@ export class HybridQueryEngine implements QueryEngine {
         && !requestedFields.includes('tenant_id')
         && !requestedFields.includes('tenantId')
         && (encryptedFieldNames === null || encryptedFieldNames.length > 0)
+      const injectsIdForDecrypt =
+        encSvc != null
+        && requestedFields != null
+        && !requestedFields.includes('id')
+        && (encryptedFieldNames === null || encryptedFieldNames.length > 0)
+        && await this.columnExists(baseTable, 'id')
       const injectsOrganizationIdForCfStrip =
         opts.includeCustomFields === true
         && hasOrganizationColumn
@@ -1842,6 +1848,7 @@ export class HybridQueryEngine implements QueryEngine {
         for (const field of encryptedSortFields) selectFieldSet.add(field)
       }
       if (injectsTenantIdForDecrypt) selectFieldSet.add('tenant_id')
+      if (injectsIdForDecrypt) selectFieldSet.add('id')
       const cfDefOrgCandidates = resolveCustomFieldQueryOrganizationScope(opts.organizationIds, fallbackOrgId)
       if (opts.includeCustomFields === true) {
         const entityIds = Array.from(new Set(indexSources.map((src) => String(src.entityId))))
@@ -2215,6 +2222,9 @@ export class HybridQueryEngine implements QueryEngine {
       reportDecryptRefusals()
       if (injectsTenantIdForDecrypt) {
         for (const row of items) delete row.tenant_id
+      }
+      if (injectsIdForDecrypt) {
+        for (const row of items) delete row.id
       }
       if (opts.includeCustomFields === true) {
         await this.stripInvisibleCustomFieldKeys(

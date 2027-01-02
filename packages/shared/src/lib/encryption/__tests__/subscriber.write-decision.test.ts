@@ -186,8 +186,9 @@ describe('TenantEncryptionSubscriber write rule without a write key', () => {
     const { subscriber } = setup({ [tenantId]: writeKey })
     const entity: Record<string, unknown> = { id: 'r1', tenantId, secretNote: 'original', label: 'edited' }
     const changeSet = await update(subscriber, entity, { label: 'edited' })
-    expect(decryptWithAesGcm(String(entity.secretNote), writeKey)).toBe('original')
-    expect(decryptWithAesGcm(String(changeSet.payload.secret_note), writeKey)).toBe('original')
+    const aad = { tenantId, entityId: ENTITY_ID, field: 'secretNote', recordId: 'r1' }
+    expect(decryptWithAesGcm(String(entity.secretNote), writeKey, { aad })).toBe('original')
+    expect(decryptWithAesGcm(String(changeSet.payload.secret_note), writeKey, { aad })).toBe('original')
   })
 
   it('rejects new plaintext in the change set', async () => {
@@ -243,7 +244,9 @@ describe('TenantEncryptionSubscriber write rule without a write key', () => {
     it('is decided on its system key: system key available, tenant key not → sealed with the system key', async () => {
       const { subscriber } = setup({ [systemKeyId]: systemKey })
       const entity = await createSystemRow(subscriber)
-      expect(decryptWithAesGcm(String(entity.secretNote), systemKey)).toBe('v')
+      expect(decryptWithAesGcm(String(entity.secretNote), systemKey, {
+        aad: { tenantId: systemKeyId, entityId: SYSTEM_ENTITY_ID, field: 'secretNote', recordId: 's1' },
+      })).toBe('v')
     })
   })
 })

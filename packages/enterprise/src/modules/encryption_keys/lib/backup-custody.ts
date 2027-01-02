@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, decryptWithAesGcm, type AesGcmAadContext } from '@open-mercato/shared/lib/encryption/aes'
 import type { BackupKmsCustodyInventory } from '../../../lib/backup-kms-custody'
 import { assertValidDekBytes, buildCanonicalEnvelopeContext } from './context'
 import { DEFAULT_OPERATION_DEADLINE_MS, type EnterpriseEnvelopeAdapter } from './envelope-runtime'
@@ -18,7 +18,7 @@ export type VerifyRestoredCustodyOptions = {
   adaptersByDriver?: ReadonlyMap<string, EnterpriseEnvelopeAdapter>
   resolveAdapter?: (reference: { driverId: string; profileId: string; settingsRevision: string }) => Promise<EnterpriseEnvelopeAdapter>
   /** Optional sample encrypted payloads per logicalKeyId to prove end-to-end decryptability. */
-  sampleCiphertexts?: ReadonlyMap<string, ReadonlyArray<string>>
+  sampleCiphertexts?: ReadonlyMap<string, ReadonlyArray<string | { ciphertext: string; aad?: AesGcmAadContext }>>
   operationDeadlineMs?: number
   env?: Record<string, string | undefined>
 }
@@ -214,8 +214,14 @@ export async function verifyRestoredKmsCustody(
         && envelope.wrapperRevision === scope.activeWrapperRevision
       ) {
         const samples = options.sampleCiphertexts?.get(scope.logicalKeyId) ?? []
-        for (const ciphertext of samples) {
-          if (decryptWithAesGcm(ciphertext, dekBytes.toString('base64')) === null) {
+        const dekBase64 = dekBytes.toString('base64')
+        for (const sample of samples) {
+          const plaintext = typeof sample === 'string'
+            ? decryptWithAesGcm(sample, dekBase64)
+            : (sample.aad
+                ? decryptEntityFieldWithAesGcm(sample.ciphertext, dekBase64, sample.aad)
+                : decryptWithAesGcm(sample.ciphertext, dekBase64))
+          if (plaintext === null) {
             throw new EnterpriseKmsError(
               'custody_unverified',
               '[internal] Restored application ciphertext failed authenticated decrypt under restored DEK.',

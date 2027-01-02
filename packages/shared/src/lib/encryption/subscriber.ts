@@ -1,10 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import crypto from 'node:crypto'
 import type { EntityMetadata, EventArgs, EventSubscriber, FlushEventArgs, TransactionEventArgs } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { DriverException, ReferenceKind } from '@mikro-orm/core'
+import { isEncryptedPayloadShape, TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
 import { resolveEntityIdFromMetadata } from './entityIds'
 import {
   TenantDataEncryptionService,
+  consumeProcessSealReceipt,
   parseDecryptedFieldValue,
   resolveEncryptionKeyId,
   resetPlaintextWriteWarningsForTests,
@@ -374,11 +377,113 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     return { fields, keyId, writeDek, preChecked: true }
   }
 
+  private resolveSinglePrimaryKey(
+    meta: EntityMetadata<any> | undefined,
+    target: Record<string, unknown>,
+  ): { propName: string; columnName: string; value: string | null; prop: Record<string, unknown> | undefined } | null {
+    const primaryKeys = Array.isArray(meta?.primaryKeys) ? meta.primaryKeys : []
+    if (primaryKeys.length !== 1) return null
+    const propName = String(primaryKeys[0])
+    const prop = (meta?.properties as Record<string, any> | undefined)?.[propName]
+    const columnName = typeof prop?.fieldName === 'string' && prop.fieldName.length
+      ? prop.fieldName
+      : Array.isArray(prop?.fieldNames) && typeof prop.fieldNames[0] === 'string' && prop.fieldNames[0].length
+        ? prop.fieldNames[0]
+        : toSnakeCase(propName)
+    const raw = target[propName]
+    const value = typeof raw === 'string'
+      ? (raw.trim() || null)
+      : (typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : null)
+    return { propName, columnName, value, prop }
+  }
+
+  private ensureCreatePrimaryKey(
+    target: Record<string, unknown>,
+    meta: EntityMetadata<any> | undefined,
+    changeSet?: { payload?: Record<string, unknown> },
+  ): string | null {
+    const pk = this.resolveSinglePrimaryKey(meta, target)
+    if (!pk) return null
+    if (pk.value) return pk.value
+    const prop = pk.prop
+    if (!prop || typeof prop !== 'object') return null
+    const type = typeof prop.type === 'string' ? prop.type.toLowerCase() : ''
+    const columnTypes = Array.isArray(prop.columnTypes) ? prop.columnTypes : []
+    const isUuid = type === 'uuid' || columnTypes.some((entry) => typeof entry === 'string' && entry.toLowerCase() === 'uuid')
+    const defaultRaw = typeof prop.defaultRaw === 'string' ? prop.defaultRaw.toLowerCase() : ''
+    const autoGeneratesUuid =
+      defaultRaw.includes('gen_random_uuid')
+      || defaultRaw.includes('uuid_generate_v4')
+      || (defaultRaw === '' && prop.autoincrement !== true)
+    if (!isUuid || !autoGeneratesUuid) return null
+    const generated = crypto.randomUUID()
+    target[pk.propName] = generated
+    if (changeSet && typeof changeSet === 'object') {
+      const payloadObj = typeof changeSet.payload === 'object' && changeSet.payload
+        ? (changeSet.payload as Record<string, unknown>)
+        : ((changeSet.payload = {}) as Record<string, unknown>)
+      payloadObj[pk.columnName] = generated
+    }
+    return generated
+  }
+
+  private assertNoInjectedCiphertextChange(
+    target: Record<string, unknown>,
+    decided: DecidedWrite,
+    changeSet?: { payload?: Record<string, unknown> },
+  ): void {
+    const changes = changeSet?.payload
+    if (!changes || typeof changes !== 'object') return
+    const original = ((target as any)?.__helper?.__originalEntityData ?? null) as Record<string, unknown> | null
+    const metaProps = (decided.meta?.properties ?? {}) as Record<string, any>
+    for (const field of decided.decision.fields) {
+      const camel = field.replace(/_([a-z])/g, (_, c) => c.toUpperCase())
+      const snake = toSnakeCase(field)
+      const prop = metaProps[field] ?? metaProps[camel] ?? metaProps[snake]
+      const colName = typeof prop?.fieldName === 'string' && prop.fieldName.length
+        ? prop.fieldName
+        : Array.isArray(prop?.fieldNames) && typeof prop.fieldNames[0] === 'string'
+          ? prop.fieldNames[0]
+          : snake
+      const changeKey = Object.prototype.hasOwnProperty.call(changes, colName)
+        ? colName
+        : Object.prototype.hasOwnProperty.call(changes, field)
+          ? field
+          : Object.prototype.hasOwnProperty.call(changes, camel)
+            ? camel
+            : Object.prototype.hasOwnProperty.call(changes, snake)
+              ? snake
+              : null
+      if (!changeKey) continue
+      const nextValue = changes[changeKey]
+      if (!isEncryptedPayloadShape(nextValue)) continue
+      const originalValue = original
+        ? (original[prop?.name ?? field] ?? original[camel] ?? original[snake] ?? original[colName])
+        : undefined
+      if (originalValue === nextValue) continue
+      const recordId = this.resolveSinglePrimaryKey(decided.meta, target)?.value ?? null
+      if (consumeProcessSealReceipt(nextValue, {
+        entityId: decided.entityId,
+        field,
+        keyId: decided.decision.keyId,
+        recordId,
+      })) {
+        continue
+      }
+      logger.error('Refusing to persist a newly supplied encrypted envelope on update', { entityId: decided.entityId, field })
+      throw new TenantDataEncryptionError(
+        TenantDataEncryptionErrorCode.WRONG_KEY,
+        `[internal] Field "${field}" cannot accept an externally supplied encrypted payload.`,
+      )
+    }
+  }
+
   private async encrypt(
     target: Record<string, unknown>,
     decided: DecidedWrite,
     em?: { getMetadata?: () => any; getComparator?: () => any },
     changeSet?: { payload?: Record<string, unknown> },
+    options?: { rejectPreEncrypted?: boolean; recordId?: string | null },
   ) {
     const { entityId, scope } = decided
     const resolvedMeta = decided.meta
@@ -386,12 +491,17 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
       debug('⚪️ subscriber.encrypt.skip.no-write-key', { entityId, keyId: decided.decision.keyId })
       return
     }
+    const recordId = options?.recordId ?? this.resolveSinglePrimaryKey(resolvedMeta, target)?.value ?? null
     const encrypted = decided.legacy
       ? await this.service.encryptEntityPayload(entityId, target, scope.tenantId, scope.organizationId, {
           em: em as EntityManager | undefined,
+          recordId,
+          rejectPreEncrypted: options?.rejectPreEncrypted,
         })
       : await this.service.sealWithWriteDecision(entityId, target, scope, decided.decision, {
           em: em as EntityManager | undefined,
+          recordId,
+          rejectPreEncrypted: options?.rejectPreEncrypted,
         })
     const metaProps: Record<string, unknown> = resolvedMeta?.properties && typeof resolvedMeta.properties === 'object'
       ? resolvedMeta.properties
@@ -544,8 +654,10 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     // drop the pending write (e.g. an undo handler that mutates an entity, then loads a related
     // encrypted entity whose deep-decrypt recurses back into the still-dirty entity before flush).
     const hadPendingChanges = syncOriginal ? this.hasPendingChanges(target, resolvedMeta, em as any) : false
+    const recordId = this.resolveSinglePrimaryKey(resolvedMeta, target)?.value ?? null
     const decrypted = await this.service.decryptEntityPayload(entityId, target, scopedTenantId, scopedOrgId, {
       em: em as EntityManager | undefined,
+      recordId,
     })
     Object.assign(target, decrypted)
     this.restoreDecryptedJsonColumns(target, resolvedMeta)
@@ -636,7 +748,13 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     const entity = args.entity as Record<string, unknown>
     const decided = await this.decideWrite(entity, args.meta, args.em, args.changeSet as any)
     if (!decided) return
-    await this.encrypt(entity, decided, args.em, args.changeSet as any)
+    const recordId = decided.decision.fields.length && mayWrite(decided)
+      ? this.ensureCreatePrimaryKey(entity, decided.meta, args.changeSet as any)
+      : null
+    await this.encrypt(entity, decided, args.em, args.changeSet as any, {
+      rejectPreEncrypted: true,
+      recordId,
+    })
   }
 
   /**
@@ -647,6 +765,7 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     const entity = args.entity as Record<string, unknown>
     const decided = await this.decideWrite(entity, args.meta, args.em, args.changeSet as any)
     if (!decided || !mayWrite(decided)) return
+    this.assertNoInjectedCiphertextChange(entity, decided, args.changeSet as any)
     await this.decrypt(entity, args.meta, args.em)
     await this.encrypt(entity, decided, args.em, args.changeSet as any)
   }

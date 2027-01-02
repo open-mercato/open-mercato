@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { decryptWithAesGcmStrict } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcmStrict, decryptWithAesGcmStrict } from '@open-mercato/shared/lib/encryption/aes'
 import { checksSchema } from './schemas'
 import { restoreBackup, type RestoreBackupOptions } from './restore'
 import { readBackup } from './verify'
@@ -33,7 +33,14 @@ export async function exerciseBackup(options: RestoreBackupOptions & { checksFil
         if (!target.readCanary) throw new BackupError('BACKUP_CANARY_UNSUPPORTED',3)
         try {
           const envelope=await target.readCanary(entity,{field:check.field,key:check.key})
-          const plaintext=decryptWithAesGcmStrict(envelope,keys[check.keyHandle])
+          const plaintext = check.aad
+            ? decryptEntityFieldWithAesGcmStrict(envelope, keys[check.keyHandle], {
+                tenantId: check.aad.tenantId ?? null,
+                entityId: check.aad.entityId ?? null,
+                field: check.aad.field ?? check.field,
+                recordId: check.aad.recordId ?? check.key.id ?? null,
+              })
+            : decryptWithAesGcmStrict(envelope, keys[check.keyHandle])
           if(createHash('sha256').update(plaintext).digest('hex')!==check.expectedSha256) throw new BackupError('BACKUP_CANARY_FAILED',6)
         } catch { throw new BackupError('BACKUP_CANARY_FAILED',6) }
       }

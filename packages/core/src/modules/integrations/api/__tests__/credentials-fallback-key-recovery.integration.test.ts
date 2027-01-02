@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { decryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, decryptWithAesGcm, generateDek, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -126,36 +126,48 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
     }), routeContext(id))
   }
 
-  async function readStoredColumn(id: string): Promise<string> {
-    const [row] = await fork().execute<Array<{ credentials: string }>>(
-      `select "credentials"::text as "credentials" from "integration_credentials"
+  async function readStoredRow(id: string): Promise<{ id: string; credentials: string }> {
+    const [row] = await fork().execute<Array<{ id: string; credentials: string }>>(
+      `select "id", "credentials"::text as "credentials" from "integration_credentials"
        where "integration_id" = ? and "tenant_id" = ? and "organization_id" = ? and "deleted_at" is null`,
       [id, scope.tenantId, scope.organizationId],
     )
     if (!row) throw new Error(`[internal] no credentials row for ${id}`)
-    return row.credentials
+    return row
   }
 
-  function sealedUnder(value: string): SealedUnder {
+  async function readStoredColumn(id: string): Promise<string> {
+    return (await readStoredRow(id)).credentials
+  }
+
+  function sealedUnder(value: string, recordId?: string): SealedUnder {
+    const aad = recordId
+      ? { tenantId: scope.tenantId, entityId: 'integrations:integration_credentials', field: 'credentials', recordId }
+      : null
+    const open = (key: string) => aad ? decryptEntityFieldWithAesGcm(value, key, aad) : decryptWithAesGcm(value, key)
     const vaultKey = fakeVault().keyFor(scope.tenantId)
-    if (vaultKey && decryptWithAesGcm(value, vaultKey) !== null) return 'vault'
-    if (decryptWithAesGcm(value, derivedKey) !== null) return 'derived'
-    return value.endsWith(':v1') ? 'other' : 'plaintext'
+    if (vaultKey && open(vaultKey) !== null) return 'vault'
+    if (open(derivedKey) !== null) return 'derived'
+    return isEncryptedPayloadShape(value) ? 'other' : 'plaintext'
   }
 
-  function openWith(value: string, ...keys: string[]): string {
+  function openWith(value: string, recordId: string | undefined, ...keys: string[]): string {
+    const aad = recordId
+      ? { tenantId: scope.tenantId, entityId: 'integrations:integration_credentials', field: 'credentials', recordId }
+      : null
     for (const key of keys) {
-      const opened = decryptWithAesGcm(value, key)
+      const opened = aad ? decryptEntityFieldWithAesGcm(value, key, aad) : decryptWithAesGcm(value, key)
       if (opened !== null) return opened
     }
     throw new Error('[internal] no fixture key opens the value')
   }
 
   async function storedSealing(id: string): Promise<{ outer: SealedUnder; envelope: SealedUnder }> {
-    const outer = JSON.parse(await readStoredColumn(id)) as string
+    const row = await readStoredRow(id)
+    const outer = JSON.parse(row.credentials) as string
     const keys = [fakeVault().keyFor(scope.tenantId) ?? '', derivedKey].filter(Boolean)
-    const record = JSON.parse(openWith(outer, ...keys)) as Record<string, string>
-    return { outer: sealedUnder(outer), envelope: sealedUnder(record[BLOB_KEY]) }
+    const record = JSON.parse(openWith(outer, row.id, ...keys)) as Record<string, string>
+    return { outer: sealedUnder(outer, row.id), envelope: sealedUnder(record[BLOB_KEY]) }
   }
 
   beforeAll(async () => {

@@ -36,8 +36,9 @@ test('an isolated explicit provider never reuses or replaces another provider ca
   const enabled = jest.spyOn(isolated, 'isEnabled').mockReturnValue(true)
   try {
     const encrypted = await isolated.encryptEntityPayload(entity, { secret: 'synthetic value' }, tenant, null, { createMissingDek: false })
-    expect(decryptWithAesGcm(encrypted.secret as string, secondKey)).toBe('synthetic value')
-    expect(decryptWithAesGcm(encrypted.secret as string, firstKey)).toBeNull()
+    const aad = { tenantId: tenant, entityId: entity, field: 'secret' }
+    expect(decryptWithAesGcm(encrypted.secret as string, secondKey, { aad })).toBe('synthetic value')
+    expect(decryptWithAesGcm(encrypted.secret as string, firstKey, { aad })).toBeNull()
     const thirdKey = Buffer.alloc(32, 33).toString('base64')
     const otherFixture = new TenantDataEncryptionService(em as never, { kms: { ...secondKms, getTenantDek: async id => ({ tenantId: id, key: thirdKey, fetchedAt: Date.now() }) }, isolatedKeyCache: true })
     expect((await otherFixture.getDek(tenant))?.key === thirdKey).toBe(true)
@@ -80,14 +81,15 @@ test('isolated key creation does not join another provider pending process-globa
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const encrypted = await Promise.race([isolated.encryptEntityPayload(entity, { secret: 'synthetic value' }, tenant), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('Different provider creation incorrectly joined')), 2000) })])
-    expect(decryptWithAesGcm(encrypted.secret as string, newKey)).toBe('synthetic value')
-    expect(decryptWithAesGcm(encrypted.secret as string, oldKey)).toBeNull()
+    const aad = { tenantId: tenant, entityId: entity, field: 'secret' }
+    expect(decryptWithAesGcm(encrypted.secret as string, newKey, { aad })).toBe('synthetic value')
+    expect(decryptWithAesGcm(encrypted.secret as string, oldKey, { aad })).toBeNull()
   } finally {
     if (timer) clearTimeout(timer)
     release(); firstEnabled.mockRestore(); nextEnabled.mockRestore()
   }
   const originalCiphertext = await oldEncryption
-  expect(decryptWithAesGcm(originalCiphertext.secret as string, oldKey)).toBe('synthetic value')
+  expect(decryptWithAesGcm(originalCiphertext.secret as string, oldKey, { aad: { tenantId: tenant, entityId: entity, field: 'secret' } })).toBe('synthetic value')
   expect((await original.getDek(tenant))?.key === oldKey).toBe(true)
   expect((await isolated.getDek(tenant))?.key === newKey).toBe(true)
 })
@@ -416,8 +418,8 @@ describe('TenantDataEncryptionService system-scoped maps', () => {
     expect(encrypted.email).not.toBe('person@example.com')
     expect(encrypted.password_hash).not.toBe('bcrypt-value')
     expect(encrypted.email_hash).toBe(hashForLookup('person@example.com'))
-    expect(decryptWithAesGcm(encrypted.email as string, fixedKey)).toBe('person@example.com')
-    expect(decryptWithAesGcm(encrypted.password_hash as string, fixedKey)).toBe('bcrypt-value')
+    expect(decryptWithAesGcm(encrypted.email as string, fixedKey, { aad: { tenantId: systemKeyId, entityId, field: 'email' } })).toBe('person@example.com')
+    expect(decryptWithAesGcm(encrypted.password_hash as string, fixedKey, { aad: { tenantId: systemKeyId, entityId, field: 'password_hash' } })).toBe('bcrypt-value')
   })
 })
 
@@ -484,7 +486,7 @@ describe('module-declared keyed lookup hashes', () => {
     }, tenantId)
     expect(result.addressHash).toBeNull()
     expect(result.name_hash).toBe(hashForLookup('Example'))
-    expect(decryptWithAesGcm(result.address as string, fixedKey)).toBe('mail@example.com')
+    expect(decryptWithAesGcm(result.address as string, fixedKey, { aad: { tenantId, entityId, field: 'address' } })).toBe('mail@example.com')
   })
 
   it('waits for the scoped map to activate a declared hash', async () => {
@@ -492,7 +494,7 @@ describe('module-declared keyed lookup hashes', () => {
     const written = await service({ field: 'address' }).encryptEntityPayload(entityId, { address: 'example.com' }, tenantId)
     expect(written).not.toHaveProperty('addressHash')
     expect(written).not.toHaveProperty('address_hash')
-    expect(decryptWithAesGcm(written.address as string, fixedKey)).toBe('example.com')
+    expect(decryptWithAesGcm(written.address as string, fixedKey, { aad: { tenantId, entityId, field: 'address' } })).toBe('example.com')
   })
 
   it('writes keyed digests, clears explicit nulls, and respects omitted fields', async () => {
@@ -513,12 +515,13 @@ describe('module-declared keyed lookup hashes', () => {
     const encryption = service()
 
     const missingPepper = await encryption.encryptEntityPayload(entityId, stored, tenantId)
-    expect(decryptWithAesGcm(missingPepper.address as string, fixedKey)).toBe(address)
+    const addressAad = { tenantId, entityId, field: 'address' }
+    expect(decryptWithAesGcm(missingPepper.address as string, fixedKey, { aad: addressAad })).toBe(address)
     expect(missingPepper.addressHash).toBeNull()
 
     process.env.LOOKUP_HASH_PEPPER = 'example-lookup-pepper'
     const withPepper = await encryption.encryptEntityPayload(entityId, stored, tenantId)
-    expect(decryptWithAesGcm(withPepper.address as string, fixedKey)).toBe(address)
+    expect(decryptWithAesGcm(withPepper.address as string, fixedKey, { aad: addressAad })).toBe(address)
     expect(withPepper.addressHash).toBe(hashForLookup(address))
   })
 })
@@ -979,7 +982,7 @@ describe('TenantDataEncryptionService per-unit-of-work policy memo', () => {
     table.rows.push({ entity_id: 'test:second', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] })
 
     const payload = await service.encryptEntityPayload('test:second', { secret: 'value' }, tenantId, organizationId, { em })
-    expect(decryptWithAesGcm(String(payload.secret), fixedKey)).toBe('value')
+    expect(decryptWithAesGcm(String(payload.secret), fixedKey, { aad: { tenantId, entityId: 'test:second', field: 'secret' } })).toBe('value')
   })
 
   it('keeps memos of different EntityManagers and transactions independent', async () => {
@@ -1119,11 +1122,11 @@ describe('TenantDataEncryptionService duplicate map fail-safe', () => {
       'org-1',
     )
 
-    expect(decryptWithAesGcm(encrypted.email as string, fixedKey)).toBe('person@example.com')
+    expect(decryptWithAesGcm(encrypted.email as string, fixedKey, { aad: { tenantId, entityId, field: 'email' } })).toBe('person@example.com')
     expect(encrypted.email_hash).toBe(hashForLookup('person@example.com'))
-    expect(decryptWithAesGcm(encrypted.display_name as string, fixedKey)).toBe('Person')
+    expect(decryptWithAesGcm(encrypted.display_name as string, fixedKey, { aad: { tenantId, entityId, field: 'display_name' } })).toBe('Person')
     expect(encrypted.display_name_hash).toBe(hashForLookup('Person'))
-    expect(decryptWithAesGcm(encrypted.phone as string, fixedKey)).toBe('+48123456789')
+    expect(decryptWithAesGcm(encrypted.phone as string, fixedKey, { aad: { tenantId, entityId, field: 'phone' } })).toBe('+48123456789')
   })
 })
 
@@ -1179,9 +1182,9 @@ describe('TenantDataEncryptionService tenant-wide scope parity (issue #5949)', (
       null,
     )
 
-    expect(decryptWithAesGcm(encrypted.display_name as string, fixedKey)).toBe('Acme Corp')
+    expect(decryptWithAesGcm(encrypted.display_name as string, fixedKey, { aad: { tenantId, entityId, field: 'display_name' } })).toBe('Acme Corp')
     expect(encrypted.description).not.toBe('confidential note')
-    expect(decryptWithAesGcm(encrypted.description as string, fixedKey)).toBe('confidential note')
+    expect(decryptWithAesGcm(encrypted.description as string, fixedKey, { aad: { tenantId, entityId, field: 'description' } })).toBe('confidential note')
     expect(encrypted.description_hash).toBe(hashForLookup('confidential note'))
   })
 
@@ -1217,7 +1220,7 @@ describe('TenantDataEncryptionService tenant-wide scope parity (issue #5949)', (
 
     expect(reported).toEqual(['display_name', 'description'])
     const actuallyEncrypted = reported.filter((field) => encrypted[field] !== undefined
-      && decryptWithAesGcm(encrypted[field] as string, fixedKey) !== null)
+      && decryptWithAesGcm(encrypted[field] as string, fixedKey, { aad: { tenantId, entityId, field } }) !== null)
     expect(actuallyEncrypted).toEqual(reported)
   })
 

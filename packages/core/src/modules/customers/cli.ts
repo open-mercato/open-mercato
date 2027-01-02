@@ -2406,9 +2406,10 @@ async function seedCustomerStressTest(
       applyRelationshipHealth(health, relationshipHealth)
       const encryption = container.resolve<TenantDataEncryptionService>('tenantEncryptionService')
       Object.assign(entityRow, await encryption.encryptEntityPayload(CoreEntities.customers.customer_entity, {
+        id: companyId,
         relationship_health: health.relationshipHealth,
         relationship_health_hash: health.relationshipHealthHash,
-      }, tenantId, organizationId))
+      }, tenantId, organizationId, { recordId: companyId }))
       const companyFieldValues: Record<string, Primitive | Primitive[]> = {
         [RELATIONSHIP_HEALTH_LEGACY_CF_KEY]: relationshipHealth,
         renewal_quarter: randomChoice(STRESS_TEST_RENEWAL_QUARTERS),

@@ -20,7 +20,7 @@ import {
   type ActionLogFilterType,
   deriveActionLogProjection,
 } from '@open-mercato/core/modules/audit_logs/lib/projections'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import { canResolveServiceReadDeks, resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -394,7 +394,7 @@ export class ActionLogService {
       const deks = await resolveServiceReadDeks(this.tenantEncryptionService, tenantId)
       const deepDecrypt = (value: unknown): unknown => {
         if (!deks.length) return value
-        if (typeof value === 'string' && value.split(':').length === 4 && value.endsWith(':v1')) {
+        if (typeof value === 'string' && isEncryptedPayloadShape(value)) {
           for (const dek of deks) {
             const decrypted = decryptWithAesGcm(value, dek.key)
             if (decrypted !== null) return parseDecryptedFieldValue(decrypted)
@@ -1163,6 +1163,7 @@ export class ActionLogService {
     }
     try {
       const decrypted = await this.decryptEntryPayload({
+        id: row.id,
         tenantId: row.tenant_id,
         organizationId: row.organization_id,
         changesJson: row.changes_json,
@@ -1873,8 +1874,14 @@ export class ActionLogService {
       }
 
       const deks = await loadReadDeks()
+      const aadContext = {
+        tenantId: row.tenant_id ?? scope.tenantId,
+        entityId: 'audit_logs:action_log',
+        field,
+        recordId: row.id ?? null,
+      }
       for (const dek of deks) {
-        const decrypted = decryptWithAesGcm(rawValue, dek.key, { requireValidUtf8: true })
+        const decrypted = decryptEntityFieldWithAesGcm(rawValue, dek.key, aadContext, { requireValidUtf8: true })
         if (decrypted !== null) return decrypted
       }
 
@@ -1883,6 +1890,7 @@ export class ActionLogService {
         const decryptedPayload = await this.tenantEncryptionService.decryptEntityPayload(
           'audit_logs:action_log',
           {
+            id: row.id,
             tenantId: row.tenant_id ?? scope.tenantId,
             organizationId: row.organization_id ?? null,
             [field]: rawValue,
@@ -1890,7 +1898,7 @@ export class ActionLogService {
           },
           row.tenant_id ?? scope.tenantId,
           row.organization_id ?? null,
-          { em: this.em },
+          { em: this.em, recordId: row.id ?? null },
         )
         const candidate = readString(decryptedPayload, camelField, field)
         if (candidate && candidate !== rawValue && !isEncryptedActionLogEnvelope(candidate)) {
