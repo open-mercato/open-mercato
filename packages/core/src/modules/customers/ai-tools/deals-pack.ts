@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { translateCustomerToolMessage } from './translations'
 /**
  * `customers.list_deals` + `customers.get_deal` (Phase 1 WS-C, Step 3.9).
  * `customers.update_deal_stage` mutation tool (Phase 3 WS-C, Step 5.13).
@@ -16,8 +18,8 @@
  */
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { createHash } from 'node:crypto'
-import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
+import { CrudHttpError, badRequest, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { defineAiTool } from '@open-mercato/shared/lib/ai/tool-definition'
 import {
   createAiApiOperationRunner,
   type AiApiOperationRequest,
@@ -25,17 +27,24 @@ import {
 } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerPipelineStage } from '../data/entities'
+import { CustomerPipelineStage, type CustomerDeal } from '../data/entities'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { dealReopenFeatures } from '../lib/dealReopen'
+import { resolveDealLossReason } from './deal-loss-reasons'
+import activitiesTasksAiTools from './activities-tasks-pack'
 import { loadDealForScope, projectDealStageSnapshot, resolveEm } from './_shared'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import {
-  dealClosureOutcomeFromStatus,
   loadClosurePipelineStageSnapshot,
+  normalizePipelineStageLabel,
+  TERMINAL_PIPELINE_STAGE_LABELS,
 } from '../lib/closureStage'
-import { canonicalDealStatus } from '../lib/dealStatus'
+import { canonicalDealStatus, getDealStatusAliases } from '../lib/dealStatus'
 import { resolveDealClosure } from '../lib/dealClosure'
 import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
-import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
+import { prepareDealStageApproval } from './deal-stage-approval'
+import { dealFilters, dealListQuery, readDealRow, type DealListPage } from './deal-read'
+import { readCustomerPage } from './intake-selection'
 import { buildDealCitationLabel } from '../lib/recordLinks'
 import {
   loadCustomerProfileIds,
@@ -47,142 +56,76 @@ import type { AiCitationCandidate } from '@open-mercato/shared/lib/ai/citations'
 import {
   assertTenantScope,
   type CustomersAiToolDefinition,
+  type CustomersToolContext,
   type CustomersToolLoadBeforeSingleRecord,
 } from './types'
 
 const listDealsInput = z
   .object({
-    q: z.string().trim().optional().describe('Search text matched against deal title / description. Omit or leave empty to list all.'),
+    ...dealFilters,
+    dealIds: z.array(z.string().uuid()).min(1).max(200).optional().describe('Limit results to the provided deal IDs.'),
     limit: z.number().int().min(1).max(100).optional().describe('Maximum rows to return (default 50, max 100).'),
     offset: z.number().int().min(0).optional().describe('Number of rows to skip (default 0).'),
-    personId: z.string().uuid().optional().describe('Return only deals linked to this person entity id.'),
-    companyId: z.string().uuid().optional().describe('Return only deals linked to this company entity id.'),
-    pipelineStageId: z.string().uuid().optional().describe('Return only deals at this pipeline stage.'),
-    status: z.string().optional().describe('Filter by deal status (e.g. "open", "won", "lost").'),
-    dealType: z.string().trim().min(1).max(DEAL_TYPE_MAX_LENGTH).optional().describe(
-      'Exact, case-sensitive stored deal-type token, usually a configured value. Use the dealType returned by customers.list_deals or customers.get_deal.',
-    ),
   })
   .passthrough()
 
 type ListDealsInput = z.infer<typeof listDealsInput>
 
-type ListDealsApiItem = {
-  id?: string
-  title?: string | null
-  description?: string | null
-  status?: string | null
-  deal_type?: string | null
-  pipeline_id?: string | null
-  pipelineId?: string | null
-  pipeline_stage_id?: string | null
-  pipelineStageId?: string | null
-  value_amount?: string | number | null
-  valueAmount?: string | number | null
-  value_currency?: string | null
-  valueCurrency?: string | null
-  probability?: number | null
-  owner_user_id?: string | null
-  ownerUserId?: string | null
-  expected_close_at?: string | null
-  expectedCloseAt?: string | null
-  source?: string | null
-  organization_id?: string | null
-  organizationId?: string | null
-  tenant_id?: string | null
-  tenantId?: string | null
-  created_at?: string | null
-  createdAt?: string | null
-}
-
-type ListDealsApiResponse = {
-  items?: ListDealsApiItem[]
-  total?: number
-}
-
 type ListDealsOutput = {
   items: Array<Record<string, unknown>>
   total: number
+  totalIsCapped: boolean
   limit: number
   offset: number
 }
 
-const listDealsTool = Object.assign(defineApiBackedAiTool<ListDealsInput, ListDealsApiResponse, ListDealsOutput>({
+const listDealsTool = defineAiTool<ListDealsInput, ListDealsOutput>({
   name: 'customers.list_deals',
   displayName: 'List deals',
   description:
     'Search / list deals for the caller tenant + organization. Optional filters include linked person / company / pipeline stage. Returns { items, total, totalIsCapped, limit, offset }. When totalIsCapped is true, total is a floor ("at least N", render it as "N+"), and pagination is exhausted only when a page returns fewer than limit items — never when offset reaches total.',
   inputSchema: listDealsInput,
   requiredFeatures: ['customers.deals.view'],
-  toOperation: (input, ctx) => {
+  tags: ['read', 'customers', 'citations'],
+  isMutation: false,
+  handler: async (input, context) => {
+    const ctx = { ...context, tool: listDealsTool } as AiToolExecutionContext
     assertTenantScope(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-    const page = Math.floor(offset / limit) + 1
-
-    const query: Record<string, string | number | boolean | null | undefined> = {
-      page,
+    const query = {
+      ...(await dealListQuery(input)),
+      ...(input.dealIds ? { ids: input.dealIds.join(',') } : {}),
       pageSize: limit,
     }
-    if (input.q?.trim()) query.search = input.q.trim()
-    if (input.personId) query.personId = input.personId
-    if (input.companyId) query.companyId = input.companyId
-    if (input.pipelineStageId) query.pipelineStageId = input.pipelineStageId
-    if (input.status) query.status = input.status
-    if (input.dealType) query.dealType = input.dealType
-
-    const operation: AiApiOperationRequest = {
-      method: 'GET',
-      path: '/customers/deals',
-      query,
-    }
-    return operation
-  },
-  mapResponse: (response, input, ctx) => {
-    const limit = input.limit ?? 50
-    const offset = input.offset ?? 0
-    const data = (response.data ?? {}) as ListDealsApiResponse
-    const rawItems: ListDealsApiItem[] = Array.isArray(data.items) ? data.items : []
+    const runner = createAiApiOperationRunner(ctx)
+    const data = await readCustomerPage<Record<string, unknown>>(async (page) => {
+      const response = await runner.run<DealListPage>({
+        method: 'GET', path: '/customers/deals', query: { ...query, page },
+      })
+      if (!response.success) {
+        throw new Error(response.error ?? await translateCustomerToolMessage('customers.aiTools.errors.requestFailed', 'CRM request refused'))
+      }
+      return response.data ?? {}
+    }, offset, limit)
+    const rawItems = Array.isArray(data.items) ? data.items.map(readDealRow) : []
     registerCitations(
       ctx,
       rawItems
-        .filter((row): row is ListDealsApiItem & { id: string } => typeof row.id === 'string' && row.id.length > 0)
+        .filter((row): row is ReturnType<typeof readDealRow> & { id: string } => typeof row.id === 'string' && row.id.length > 0)
         .map((row) => toDealCitation({ dealId: row.id, label: buildDealCitationLabel(row) })),
     )
     return {
-      items: rawItems.map((row) => {
-        const expectedCloseRaw = row.expected_close_at ?? row.expectedCloseAt ?? null
-        const expectedCloseAt = expectedCloseRaw ? new Date(String(expectedCloseRaw)).toISOString() : null
-        const createdAtRaw = row.created_at ?? row.createdAt ?? null
-        const createdAt = createdAtRaw ? new Date(String(createdAtRaw)).toISOString() : null
-        return {
-          id: row.id,
-          title: row.title ?? null,
-          description: row.description ?? null,
-          status: row.status ?? null,
-          dealType: row.deal_type ?? null,
-          pipelineId: row.pipeline_id ?? row.pipelineId ?? null,
-          pipelineStageId: row.pipeline_stage_id ?? row.pipelineStageId ?? null,
-          valueAmount: row.value_amount ?? row.valueAmount ?? null,
-          valueCurrency: row.value_currency ?? row.valueCurrency ?? null,
-          probability: row.probability ?? null,
-          ownerUserId: row.owner_user_id ?? row.ownerUserId ?? null,
-          expectedCloseAt,
-          source: row.source ?? null,
-          organizationId: row.organization_id ?? row.organizationId ?? null,
-          tenantId: row.tenant_id ?? row.tenantId ?? null,
-          createdAt,
-        }
-      }),
+      items: rawItems,
       total: typeof data.total === 'number' ? data.total : 0,
       // A capped count reports a floor: phrase the total as "at least N" and
       // never treat it as proof that pagination is exhausted.
-      totalIsCapped: (data as { totalIsCapped?: boolean }).totalIsCapped === true,
+      totalIsCapped: data.totalIsCapped === true,
       limit,
       offset,
     }
   },
-}), { tags: ['read', 'customers', 'citations'] }) as unknown as CustomersAiToolDefinition
+}) as unknown as CustomersAiToolDefinition
 
 const getDealInput = z.object({
   dealId: z.string().uuid().describe('Deal id (UUID).'),
@@ -253,7 +196,7 @@ const getDealTool: CustomersAiToolDefinition = {
     void _tenantId
     const input: GetDealInput = getDealInput.parse(rawInput)
     const includeRelated = !!input.includeRelated
-    const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
+    const runner = createAiApiOperationRunner({ ...ctx, tool: ctx.tool ?? getDealTool } as AiToolExecutionContext)
 
     const detailResponse = await runner.run<Record<string, unknown>>({
       method: 'GET',
@@ -278,28 +221,39 @@ const getDealTool: CustomersAiToolDefinition = {
 
     let related: Record<string, unknown> | null = null
     if (includeRelated) {
+      // These routes have their own activity permission. Keep the primary
+      // deal readable when the caller can only see the deal and its links.
+      const readRelated = (name: string, request: AiApiOperationRequest) => {
+        const tool = activitiesTasksAiTools.find((candidate) => candidate.name === name)
+        if (!tool?.requiredFeatures?.length || !authorizeFeatures(tool.requiredFeatures, {
+          grantedFeatures: ctx.userFeatures, unrestricted: ctx.isSuperAdmin,
+        })) return null
+        return createAiApiOperationRunner({ ...ctx, tool }).run<{ items?: Array<Record<string, unknown>>; total?: number }>(request)
+      }
       const [activitiesResponse, commentsResponse] = await Promise.all([
-        runner.run<{ items?: Array<Record<string, unknown>>; total?: number }>({
+        readRelated('customers.list_activities', {
           method: 'GET',
           path: '/customers/activities',
           query: { dealId: input.dealId, page: 1, pageSize: 100, sortField: 'occurredAt', sortDir: 'desc' },
         }),
-        runner.run<{ items?: Array<Record<string, unknown>>; total?: number }>({
+        readRelated('customers.list_deal_comments', {
           method: 'GET',
           path: '/customers/comments',
           query: { dealId: input.dealId, page: 1, pageSize: 100 },
         }),
       ])
       const activities =
-        activitiesResponse.success && Array.isArray(activitiesResponse.data?.items)
+        activitiesResponse?.success && Array.isArray(activitiesResponse.data?.items)
           ? (activitiesResponse.data!.items as Array<Record<string, unknown>>)
           : []
       const comments =
-        commentsResponse.success && Array.isArray(commentsResponse.data?.items)
+        commentsResponse?.success && Array.isArray(commentsResponse.data?.items)
           ? (commentsResponse.data!.items as Array<Record<string, unknown>>)
           : []
 
       related = {
+        activitiesAvailable: activitiesResponse?.success === true,
+        notesAvailable: commentsResponse?.success === true,
         activities: activities.map((activity) => ({
           id: activity.id,
           activityType: activity.activityType ?? activity.activity_type ?? null,
@@ -391,6 +345,14 @@ const getDealTool: CustomersAiToolDefinition = {
         status: dealRow.status ?? null,
         dealType: dealRow.dealType ?? null,
         pipelineId: dealRow.pipelineId ?? null,
+        pipelineStage: dealRow.pipelineStage ?? null,
+        valueMode: dealRow.valueMode ?? null,
+        calculatedValue: dealRow.calculatedValue ?? null,
+        closedAt: toIsoDeal(dealRow.closedAt),
+        closureOutcome: dealRow.closureOutcome ?? null,
+        lossReasonId: dealRow.lossReasonId ?? null,
+        lossNotes: dealRow.lossNotes ?? null,
+        ...('lastContactedAt' in dealRow ? { lastContactedAt: toIsoDeal(dealRow.lastContactedAt) } : {}),
         pipelineStageId: dealRow.pipelineStageId ?? null,
         valueAmount: dealRow.valueAmount ?? null,
         valueCurrency: dealRow.valueCurrency ?? null,
@@ -404,6 +366,8 @@ const getDealTool: CustomersAiToolDefinition = {
         updatedAt: toIsoDeal(dealRow.updatedAt),
       },
       customFields,
+      linkedPersonIds: detail.linkedPersonIds ?? [],
+      linkedCompanyIds: detail.linkedCompanyIds ?? [],
       related,
     }
   },
@@ -432,8 +396,12 @@ const blankToUndefined = (value: unknown): unknown => {
 }
 
 const updateDealStageInput = z
-  .object({
+  .strictObject({
     dealId: z.string().uuid().describe('Deal id (UUID) to update.'),
+    dealType: dealFilters.dealType.describe('Legacy read-only context. To edit the deal type use customers.update_deal.'),
+    closureOutcome: z.enum(['won', 'lost']).optional().describe('Explicitly close as won or lost when supplying a terminal pipeline stage ID.'),
+    lossReasonId: z.string().uuid().optional().describe('Use customers.list_deal_loss_reasons for the configured ID. Only for a lost outcome.'),
+    lossNotes: z.string().trim().min(1).max(4000).optional().describe('Operator-provided explanation for a loss.'),
     toPipelineStageId: z
       .preprocess(blankToUndefined, z.string().uuid().optional())
       .describe('Target pipeline stage id (UUID). Preferred — tenant-scoped stage record.'),
@@ -446,18 +414,64 @@ const updateDealStageInput = z
   .refine(
     (value) => Boolean(value.toPipelineStageId) !== Boolean(value.toStage),
     {
-      message: 'Provide exactly one of toPipelineStageId or toStage.',
+      message: 'Provide exactly one of toPipelineStageId or toStage.', params: { i18nKey: 'customers.aiTools.errors.stageTargetRequired', i18nFallback: 'Provide exactly one of toPipelineStageId or toStage.' },
       path: ['toPipelineStageId'],
     },
   )
 
 type UpdateDealStageInput = z.infer<typeof updateDealStageInput>
 
-function recordVersionFromUpdatedAt(updatedAt: Date | null | undefined): string | null {
-  if (!updatedAt) return null
-  const value = updatedAt instanceof Date ? updatedAt : new Date(updatedAt)
-  if (Number.isNaN(value.getTime())) return null
-  return value.toISOString()
+async function stageChange(
+  ctx: CustomersToolContext,
+  input: UpdateDealStageInput,
+  deal: CustomerDeal,
+  access: ReturnType<typeof resolveAiToolRecordReadGuard>,
+) {
+  const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, deal.tenantId)
+  const rawStatus = input.toStage ?? input.closureOutcome
+  const status = rawStatus ? canonicalDealStatus(rawStatus, vocabulary) : undefined
+  const closure = status ? resolveDealClosure(deal, { status, closureOutcome: input.closureOutcome }, vocabulary) : null
+  if (status && !closure) throw badRequest(await translateCustomerToolMessage('customers.aiTools.errors.closureConflict', 'The requested deal status conflicts with the closure outcome.'))
+  if (closure?.reopens && !authorizeFeatures(dealReopenFeatures, {
+    grantedFeatures: ctx.userFeatures, unrestricted: ctx.isSuperAdmin,
+  })) throw forbidden(await translateCustomerToolMessage('customers.aiTools.errors.reopenStageAccessRequired', 'Reopening this deal requires sales.reopen. Use customers.reopen_deal.'))
+  if ((input.lossReasonId || input.lossNotes) && closure?.closureOutcome !== 'lost') {
+    throw badRequest(await translateCustomerToolMessage('customers.aiTools.errors.lossOutcomeRequired', 'Loss reason and notes require a lost outcome.'))
+  }
+  const stage = input.toPipelineStageId
+    ? await loadPipelineStage(resolveEm(ctx), deal.tenantId, input.toPipelineStageId, deal.organizationId)
+    : null
+  if (input.toPipelineStageId && (!stage || (deal.pipelineId && stage.pipelineId !== deal.pipelineId))) {
+    throw new CrudHttpError(404, await translateCustomerToolMessage('customers.aiTools.errors.pipelineStageUnavailable', 'Pipeline stage not found in the deal pipeline.'))
+  }
+  if (stage) {
+    const label = normalizePipelineStageLabel(stage.label)
+    const aliases = getDealStatusAliases(vocabulary)
+    const outcomes = (['won', 'lost'] as const).filter((candidate) =>
+      TERMINAL_PIPELINE_STAGE_LABELS[candidate].has(label)
+      || aliases[candidate].some((alias) => normalizePipelineStageLabel(alias) === label),
+    )
+    if (outcomes.length > 1 || outcomes[0] !== input.closureOutcome) {
+      throw new CrudHttpError(422, await translateCustomerToolMessage('customers.aiTools.errors.terminalClosureRequired', 'Specify closureOutcome only for a matching terminal stage.'))
+    }
+  }
+  // The update command resolves a terminal stage when the current stage ID is echoed or omitted.
+  const terminalStage = closure?.closureOutcome && (!stage || stage.id === deal.pipelineStageId)
+    ? await loadClosurePipelineStageSnapshot(resolveEm(ctx), {
+      pipelineId: deal.pipelineId ?? null,
+      closureOutcome: closure.closureOutcome,
+      vocabulary,
+      tenantId: deal.tenantId,
+      organizationId: deal.organizationId,
+    })
+    : null
+  if (stage && terminalStage && stage.id !== terminalStage.id) {
+    throw new CrudHttpError(422, await translateCustomerToolMessage('customers.aiTools.errors.terminalStageConflict', 'The requested closureOutcome would move the deal to a different terminal stage.'))
+  }
+  const target = stage ?? terminalStage
+  const approval = await prepareDealStageApproval(ctx, access, { scope: deal, deal, vocabulary, stage: target })
+  const reason = input.lossReasonId ? await resolveDealLossReason(ctx, deal.organizationId, input.lossReasonId) : null
+  return { status, closure, reason, stage: target, ...approval }
 }
 
 function titleStatus(value: string | null | undefined): string | undefined {
@@ -492,78 +506,43 @@ const updateDealStageTool: CustomersAiToolDefinition = {
   name: 'customers.update_deal_stage',
   displayName: 'Update deal stage',
   description:
-    'Move a deal to a different pipeline stage (by stage id) or change its top-level status (e.g. "open", "won", "lost"). Mutation tool — flows through the AI pending-action approval gate.',
+    'Move by toPipelineStageId from customers.list_pipeline_stages or set a top-level toStage status. For a terminal stage ID include closureOutcome. For lost capture lossReasonId and lossNotes. Reopen through customers.reopen_deal.',
   inputSchema: updateDealStageInput as z.ZodType<unknown>,
   requiredFeatures: ['customers.deals.manage'],
   tags: ['write', 'customers'],
   isMutation: true,
   loadBeforeRecord: async (rawInput, ctx): Promise<CustomersToolLoadBeforeSingleRecord | null> => {
-    const scope = await resolveAiToolScope(ctx)
-    const { tenantId } = scope
+    const scope = await resolveAiToolScope({ ...ctx, tool: updateDealStageTool })
     const input: UpdateDealStageInput = updateDealStageInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const access = resolveAiToolRecordReadGuard(ctx)
+    const access = resolveAiToolRecordReadGuard(ctx, updateDealStageTool.requiredFeatures)
     const deal = await loadDealForScope(em, scope, input.dealId, access)
     if (!deal) return null
-    const resolvedVocabulary = await resolveDealStatusVocabulary(ctx.container, tenantId)
-    const { vocabulary } = resolvedVocabulary
-    const vocabularyVersion = resolvedVocabulary.source === 'default'
-      ? null
-      : createHash('sha256').update(JSON.stringify(vocabulary)).digest('hex')
+    const { status, closure, reason, stage, change, recordVersion } =
+      await stageChange(ctx, input, deal, access)
     const visible = await projectDealStageSnapshot(access, deal)
-    let afterStatus = visible.status
-    let afterPipelineStageId = visible.pipelineStageId
-    let afterPipelineStageLabel = visible.pipelineStage
-    if (input.toPipelineStageId) {
-      const organizationId = deal.organizationId
-      const stage = organizationId
-        ? await loadPipelineStage(em, tenantId, input.toPipelineStageId, organizationId)
-        : null
-      afterPipelineStageId = input.toPipelineStageId
-      afterPipelineStageLabel = stage?.label ?? input.toPipelineStageId
-    } else if (input.toStage) {
-      afterStatus = canonicalDealStatus(input.toStage, vocabulary)
-      // The update command derives a closure outcome from terminal status spellings and
-      // relocates the deal to the pipeline's terminal stage (#5107) — preview that same
-      // projection so the approval card states the full blast radius.
-      const organizationId = deal.organizationId
-      const outcome = dealClosureOutcomeFromStatus(input.toStage, vocabulary)
-      if (outcome && organizationId) {
-        const terminalStage = await loadClosurePipelineStageSnapshot(em, {
-          pipelineId: deal.pipelineId ?? null,
-          closureOutcome: outcome,
-          vocabulary,
-          tenantId,
-          organizationId,
-        })
-        if (terminalStage) {
-          afterPipelineStageId = terminalStage.id
-          afterPipelineStageLabel = terminalStage.label
-        }
-      }
-    }
+    const afterStatus = status ?? visible.status
+    const afterPipelineStageId = stage?.id ?? visible.pipelineStageId
+    const afterPipelineStageLabel = stage?.label ?? visible.pipelineStage
     const beforeStatus = visible.status
     const beforePipelineStageId = visible.pipelineStageId
     const beforePipelineStageLabel = visible.pipelineStage ?? beforePipelineStageId
     const beforeClosureOutcome = visible.closureOutcome
     const beforeLossReasonId = visible.lossReasonId
     const beforeLossNotes = visible.lossNotes
-    const closure = input.toStage !== undefined && !input.toPipelineStageId
-      ? resolveDealClosure(visible, { status: input.toStage }, vocabulary)
-      : null
     const afterClosureOutcome = closure ? closure.closureOutcome : beforeClosureOutcome
     const closureOutcomeCleared = beforeClosureOutcome !== null && afterClosureOutcome === null
-    const afterLossReasonId = closure?.clearLoss ? null : beforeLossReasonId
-    const afterLossNotes = closure?.clearLoss ? null : beforeLossNotes
+    const afterLossReasonId = closure?.clearLoss ? null : input.lossReasonId ?? beforeLossReasonId
+    const afterLossNotes = closure?.clearLoss ? null : input.lossNotes ?? beforeLossNotes
+    const { translate } = await resolveTranslations()
     return {
       recordId: deal.id,
       entityType: 'customers.deal',
-      recordVersion: vocabularyVersion
-        ? `${recordVersionFromUpdatedAt(deal.updatedAt) ?? 'unversioned'}:${vocabularyVersion}`
-        : recordVersionFromUpdatedAt(deal.updatedAt),
+      recordVersion,
       before: {
         status: beforeStatus,
         pipelineStageId: beforePipelineStageId,
+        ...change?.before,
         closureOutcome: beforeClosureOutcome,
         lossReasonId: beforeLossReasonId,
         lossNotes: beforeLossNotes,
@@ -571,21 +550,24 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       after: {
         status: afterStatus,
         pipelineStageId: afterPipelineStageId,
+        ...change?.after,
         closureOutcome: afterClosureOutcome,
         lossReasonId: afterLossReasonId,
         lossNotes: afterLossNotes,
       },
       display: {
         fieldLabels: {
-          status: 'Status',
-          pipelineStageId: 'Pipeline stage',
-          closureOutcome: 'Closure outcome',
-          lossReasonId: 'Loss reason',
-          lossNotes: 'Loss notes',
+          status: translate('customers.deals.list.columns.status', 'Status'),
+          pipelineStageId: translate('customers.deals.list.columns.pipelineStage', 'Pipeline stage'),
+          ...change?.display.fieldLabels,
+          closureOutcome: translate('customers.analytics.filters.closureOutcome', 'Closure outcome'),
+          lossReasonId: translate('customers.deals.detail.lost.reasonLabel', 'Loss reason'),
+          lossNotes: translate('customers.aiTools.fields.lossNotes', 'Loss notes'),
         },
         before: {
           ...(beforeStatus ? { status: titleStatus(beforeStatus) } : {}),
           ...(beforePipelineStageLabel ? { pipelineStageId: beforePipelineStageLabel } : {}),
+          ...change?.display.before,
           ...(beforeClosureOutcome ? { closureOutcome: titleStatus(beforeClosureOutcome) } : {}),
           ...(beforeLossReasonId ? { lossReasonId: beforeLossReasonId } : {}),
           ...(beforeLossNotes ? { lossNotes: beforeLossNotes } : {}),
@@ -593,23 +575,24 @@ const updateDealStageTool: CustomersAiToolDefinition = {
         after: {
           ...(afterStatus ? { status: titleStatus(afterStatus) } : {}),
           ...(afterPipelineStageLabel ? { pipelineStageId: afterPipelineStageLabel } : {}),
+          ...change?.display.after,
           ...(afterClosureOutcome
             ? { closureOutcome: titleStatus(afterClosureOutcome) }
             : closureOutcomeCleared
               ? { closureOutcome: '—' }
               : {}),
-          ...(afterLossReasonId ? { lossReasonId: afterLossReasonId } : {}),
+          ...(afterLossReasonId ? { lossReasonId: reason?.label ?? afterLossReasonId } : {}),
           ...(afterLossNotes ? { lossNotes: afterLossNotes } : {}),
         },
       },
     }
   },
   handler: async (rawInput, ctx) => {
-    const scope = await resolveAiToolScope(ctx)
+    const scope = await resolveAiToolScope({ ...ctx, tool: updateDealStageTool })
     const { tenantId } = scope
     const input: UpdateDealStageInput = updateDealStageInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const access = resolveAiToolRecordReadGuard(ctx)
+    const access = resolveAiToolRecordReadGuard(ctx, updateDealStageTool.requiredFeatures)
     const deal = await loadDealForScope(em, scope, input.dealId, access)
     if (!deal) {
       throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
@@ -619,6 +602,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       throw new Error(`Deal "${input.dealId}" has no organization scope.`)
     }
 
+    const { status, writeOptions } = await stageChange(ctx, input, deal, access)
     const visibleBefore = await projectDealStageSnapshot(access, deal)
     const before = {
       status: visibleBefore.status,
@@ -631,40 +615,32 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       tenantId,
       organizationId,
     }
-    if (input.toPipelineStageId) {
-      const stage = await loadPipelineStage(em, tenantId, input.toPipelineStageId, organizationId)
-      if (!stage) {
-        throw new Error('Pipeline stage not found.')
-      }
-      body.pipelineStageId = input.toPipelineStageId
-    } else if (input.toStage) {
-      const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, tenantId)
-      body.status = canonicalDealStatus(input.toStage, vocabulary)
-    }
+    if (input.toPipelineStageId) body.pipelineStageId = input.toPipelineStageId
+    if (status) body.status = status
+    if (input.closureOutcome) body.closureOutcome = input.closureOutcome
+    if (input.lossReasonId) body.lossReasonId = input.lossReasonId
+    if (input.lossNotes) body.lossNotes = input.lossNotes
 
-    const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
+    const runner = createAiApiOperationRunner({ ...ctx, tool: ctx.tool ?? updateDealStageTool })
     const response = await runner.run({
       method: 'PUT',
       path: '/customers/deals',
+      ...writeOptions,
       body,
     })
     if (!response.success) {
       throw new Error(response.error ?? `Failed to update deal "${deal.id}"`)
     }
 
-    const after = await loadDealForScope(em, scope, deal.id, access)
+    // The in-process route writes through a separate request container. The
+    // preview manager can still have the original deal in its identity map.
+    const after = await loadDealForScope(em.fork?.() ?? em, scope, deal.id, access)
     const visibleAfter = after ? await projectDealStageSnapshot(access, after) : null
     return {
       recordId: deal.id,
       commandName: 'customers.deals.update',
       before,
-      after: visibleAfter
-        ? {
-            status: visibleAfter.status,
-            pipelineStage: visibleAfter.pipelineStage,
-            pipelineStageId: visibleAfter.pipelineStageId,
-          }
-        : null,
+      after: visibleAfter,
     }
   },
 }

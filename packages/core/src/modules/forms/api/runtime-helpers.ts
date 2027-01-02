@@ -2,11 +2,20 @@
  * Shared helpers for forms runtime API routes.
  */
 
+import { isIP } from 'node:net'
 import { NextResponse, type NextRequest } from 'next/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { readRateLimitTrustProxyDepth } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  getRawClientIp,
+  resolveRateLimiterService,
+  type RateLimiterContainer,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { SubmissionServiceError, isSubmissionServiceError } from '../services/submission-service'
 import { DistributionServiceError, isDistributionServiceError } from '../services/distribution-service'
 import { readEmbedSettings } from '../lib/embed-frame-policy'
+import { resolveInitialActorRole, sliceFormDefinition } from '../lib/form-definition-slicing'
 import { isFormCompilationError, type CompiledFormVersion } from '../services/form-version-compiler'
 import type {
   Form,
@@ -20,14 +29,41 @@ import { getCommandInterceptorHttpRejection, isCommandInterceptorError } from '@
 import { isCommandWriteRecoveryError } from '@open-mercato/shared/lib/commands/operation-recovery'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+
+const logger = createLogger('forms').child({ component: 'runtime-api' })
+const INTERNAL_ERROR_FALLBACK = 'Something went wrong. Please try again.'
+
+async function resolveInternalErrorMessage(): Promise<string> {
+  try {
+    const { translate } = await resolveTranslations()
+    return translate('forms.errors.internal', INTERNAL_ERROR_FALLBACK)
+  } catch (translationError) {
+    logger.warn('Forms internal error translation failed', { err: translationError })
+    return INTERNAL_ERROR_FALLBACK
+  }
+}
+
+function reportRuntimeError(
+  error: unknown,
+  code: 'forms.runtime_error' | 'forms.command_runtime_error',
+): void {
+  logger.error('Forms runtime request failed', { err: error })
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'forms', code })
+  } catch (telemetryError) {
+    logger.warn('Forms runtime telemetry reporting failed', { err: telemetryError })
+  }
+}
 
 export async function mapSubmissionError(error: unknown): Promise<NextResponse> {
   if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
   const rejection = getCommandInterceptorHttpRejection(error)
   if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
   if (isCommandWriteRecoveryError(error) || isCommandInterceptorError(error)) {
-    const { translate } = await resolveTranslations()
-    return NextResponse.json({ error: 'INTERNAL_ERROR', message: translate('forms.errors.internal') }, { status: 500 })
+    reportRuntimeError(error, 'forms.command_runtime_error')
+    return NextResponse.json({ error: 'INTERNAL_ERROR', message: await resolveInternalErrorMessage() }, { status: 500 })
   }
   if (isSubmissionServiceError(error)) {
     return NextResponse.json(
@@ -41,8 +77,8 @@ export async function mapSubmissionError(error: unknown): Promise<NextResponse> 
       { status: 422 },
     )
   }
-  const message = error instanceof Error ? error.message : 'Unknown error'
-  return NextResponse.json({ error: 'INTERNAL_ERROR', message }, { status: 500 })
+  reportRuntimeError(error, 'forms.runtime_error')
+  return NextResponse.json({ error: 'INTERNAL_ERROR', message: await resolveInternalErrorMessage() }, { status: 500 })
 }
 
 export function isPortalSubjectForbiddenError(error: unknown): boolean {
@@ -71,13 +107,108 @@ export async function mapDistributionError(error: unknown): Promise<NextResponse
   return mapSubmissionError(error)
 }
 
+export type ResolveTrustedFormsClientIpOptions = {
+  container?: RateLimiterContainer | null
+  trustProxyDepth?: number
+}
+
+const IPV6_ZONE_ID_PATTERN = /^[A-Za-z0-9_.-]+$/
+
+function stripValidatedIpv6Zone(value: string): string | null {
+  const zoneIdx = value.indexOf('%')
+  if (zoneIdx < 0) return value
+  const zone = value.slice(zoneIdx + 1)
+  if (!zone || !IPV6_ZONE_ID_PATTERN.test(zone)) return null
+  return value.slice(0, zoneIdx)
+}
+
+function normalizeValidatedIp(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+
+  if (trimmed.startsWith('[')) {
+    const closing = trimmed.indexOf(']')
+    if (closing <= 1) return null
+    const rest = trimmed.slice(closing + 1)
+    if (rest !== '' && !(/^:\d+$/.test(rest) && Number(rest.slice(1)) <= 65535)) {
+      return null
+    }
+    const inner = stripValidatedIpv6Zone(trimmed.slice(1, closing))
+    return inner && isIP(inner) === 6 ? inner : null
+  }
+
+  let candidate = trimmed
+  const colonCount = candidate.split(':').length - 1
+  if (colonCount === 1) {
+    const colonIdx = candidate.indexOf(':')
+    const host = candidate.slice(0, colonIdx)
+    const port = candidate.slice(colonIdx + 1)
+    if (/^\d+$/.test(port) && Number(port) <= 65535 && isIP(host) === 4) {
+      return host
+    }
+    return null
+  }
+
+  if (candidate.includes(':')) {
+    const stripped = stripValidatedIpv6Zone(candidate)
+    if (!stripped) return null
+    candidate = stripped
+  }
+
+  return isIP(candidate) !== 0 ? candidate : null
+}
+
+/**
+ * Resolves the trusted client IP for forms signing metadata and staff
+ * access-audit rows.
+ *
+ * Uses `getRawClientIp` (preserving full host IPv6 addresses rather than
+ * `/64` rate-limit buckets) with the configured trusted proxy depth
+ * (`rateLimiterService.trustProxyDepth`, falling back to
+ * `RATE_LIMIT_TRUST_PROXY_DEPTH`, default `0`).
+ *
+ * Returns `null` when no trusted proxy is configured (`depth <= 0`), when the
+ * forwarding chain is shorter than `depth`, or when the extracted entry is not
+ * a valid IPv4/IPv6 literal (e.g. `'unknown'` or arbitrary header text).
+ */
+export function resolveTrustedFormsClientIp(
+  req: Request,
+  options?: ResolveTrustedFormsClientIpOptions,
+): string | null {
+  let trustProxyDepth = options?.trustProxyDepth
+  if (trustProxyDepth === undefined) {
+    try {
+      const limiter = resolveRateLimiterService(
+        options?.container !== undefined ? { container: options.container } : undefined,
+      )
+      trustProxyDepth = limiter?.trustProxyDepth
+    } catch (error) {
+      reportTelemetryError(error, {
+        module: 'forms',
+        code: 'forms.trusted_client_ip_resolve_failed',
+      })
+      trustProxyDepth = undefined
+    }
+  }
+  if (trustProxyDepth === undefined) {
+    trustProxyDepth = readRateLimitTrustProxyDepth()
+  }
+  const raw = getRawClientIp(req, trustProxyDepth)
+  return normalizeValidatedIp(raw)
+}
+
 /**
  * Builds the authoritative submit metadata recorded on `form_submission`.
  *
  * Signing audit (CN-3): the IP, user-agent, and UTC submit timestamp are
- * derived SERVER-SIDE here — the client cannot forge them. Any client-supplied
- * `submit_metadata` (e.g. locale, timezone hints) is preserved but the
- * server-derived `ip` / `userAgent` / `serverSubmittedAt` always win.
+ * derived SERVER-SIDE here, never from the request body. The IP is resolved
+ * through `resolveTrustedFormsClientIp` using the configured trusted proxy
+ * depth (`RATE_LIMIT_TRUST_PROXY_DEPTH`, default `0`), recording `null` when
+ * no trusted proxy address is available so a client-sent `X-Forwarded-For` or
+ * `X-Real-IP` cannot forge it. Any client-supplied `submit_metadata` (e.g.
+ * locale, timezone hints) is preserved, while the server-derived `ip`,
+ * `userAgent`, and `serverSubmittedAt` always win.
  *
  * Together with the version-pinned (immutable) schema and the encrypted,
  * append-only revision answers (which carry the signature payload incl. the
@@ -87,12 +218,15 @@ export async function mapDistributionError(error: unknown): Promise<NextResponse
 export function buildSubmitMetadata(
   req: NextRequest,
   clientMetadata: Record<string, unknown> | null | undefined,
+  options?: ResolveTrustedFormsClientIpOptions,
 ): Record<string, unknown> {
-  const forwardedFor = req.headers.get('x-forwarded-for')
-  const ip = forwardedFor?.split(',')[0]?.trim() || req.headers.get('x-real-ip') || null
+  const ip = resolveTrustedFormsClientIp(req, options)
   const userAgent = req.headers.get('user-agent') || null
+  const sanitizedClientMetadata = clientMetadata ? { ...clientMetadata } : {}
+  delete sanitizedClientMetadata.distributionId
+  delete sanitizedClientMetadata.distribution_id
   return {
-    ...(clientMetadata ?? {}),
+    ...sanitizedClientMetadata,
     ip,
     userAgent,
     serverSubmittedAt: new Date().toISOString(),
@@ -102,9 +236,10 @@ export function buildSubmitMetadata(
 /**
  * Serializes the published form version a distribution serves into the same
  * shape the public renderer already understands (mirrors
- * `/api/forms/by-key/:key/active`), exposing the JSON schema, ui schema, and a
- * flattened field index. Anonymous participants are never sliced by caller
- * role here — the distribution carries the default actor role.
+ * `/api/forms/by-key/:key/active`), slicing the JSON schema, ui schema, and
+ * flattened field index to the effective participant role (explicit invitation
+ * role, else the form version's default actor role, else the first declared
+ * role). Staff-only fields not visible or editable by that role are omitted.
  */
 /**
  * Reads the optional `settings.completion.{title,message}` from a distribution
@@ -150,20 +285,33 @@ export function serializeFormContext(args: {
   formVersion: FormVersion
   compiled: CompiledFormVersion
   distribution?: FormDistribution
+  role?: string | null
 }) {
-  const { form, formVersion, compiled, distribution } = args
+  const { form, formVersion, compiled, distribution, role } = args
+  const explicitRole = typeof role === 'string' && role.trim().length > 0 ? role.trim() : null
+  const effectiveRole = resolveInitialActorRole(formVersion, explicitRole)
   const fieldIndex: Record<string, unknown> = {}
-  for (const [fieldKey, descriptor] of Object.entries(compiled.fieldIndex)) {
-    fieldIndex[fieldKey] = {
-      key: descriptor.key,
-      type: descriptor.type,
-      sectionKey: descriptor.sectionKey,
-      sensitive: descriptor.sensitive,
-      editableBy: descriptor.editableBy,
-      visibleTo: descriptor.visibleTo,
-      required: descriptor.required,
+  if (effectiveRole) {
+    for (const [fieldKey, descriptor] of Object.entries(compiled.fieldIndex)) {
+      if (!descriptor.visibleTo.includes(effectiveRole) && !descriptor.editableBy.includes(effectiveRole)) {
+        continue
+      }
+      fieldIndex[fieldKey] = {
+        key: descriptor.key,
+        type: descriptor.type,
+        sectionKey: descriptor.sectionKey,
+        sensitive: descriptor.sensitive,
+        editableBy: descriptor.editableBy,
+        visibleTo: descriptor.visibleTo,
+        required: descriptor.required,
+      }
     }
   }
+  const slicedDefinition = sliceFormDefinition(
+    formVersion.schema,
+    formVersion.uiSchema,
+    new Set(Object.keys(fieldIndex)),
+  )
   return {
     form: {
       key: form.key,
@@ -171,8 +319,8 @@ export function serializeFormContext(args: {
       defaultLocale: form.defaultLocale,
       supportedLocales: form.supportedLocales,
     },
-    schema: formVersion.schema,
-    ui_schema: formVersion.uiSchema,
+    schema: slicedDefinition.schema,
+    ui_schema: slicedDefinition.uiSchema,
     fieldIndex,
     completion: readCompletionCopy(distribution?.settings),
     redirect_url: distribution?.redirectUrl ?? null,

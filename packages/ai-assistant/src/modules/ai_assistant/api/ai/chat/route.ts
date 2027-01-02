@@ -86,6 +86,7 @@ const pageContextSchema = z
     pageId: z.string().nullable().optional(),
     entityType: z.string().nullable().optional(),
     recordId: z.string().nullable().optional(),
+    transientSelection: z.boolean().optional(),
   })
   .strip()
 
@@ -547,7 +548,8 @@ export async function POST(req: NextRequest): Promise<Response> {
 
     let tenantAllowlistSnapshot: TenantAllowlistSnapshot | null = null
     let agentRuntimeOverrideAllowlist: TenantAllowlistSnapshot | null = null
-    let savedProviderModel: AiModelFactoryInput['tenantOverride']
+    let savedAgentOverride: AiModelFactoryInput['agentOverride']
+    let savedTenantOverride: AiModelFactoryInput['tenantOverride']
     if (auth.tenantId) {
       try {
         const em = container.resolve<EntityManager>('em')
@@ -562,13 +564,26 @@ export async function POST(req: NextRequest): Promise<Response> {
           organizationId: auth.orgId ?? null,
           agentId,
         })
+        if (agentRuntimeOverrideRow) {
+          savedAgentOverride = {
+            providerId: agentRuntimeOverrideRow.providerId ?? null,
+            modelId: agentRuntimeOverrideRow.modelId ?? null,
+            baseURL: agentRuntimeOverrideRow.baseUrl ?? null,
+          }
+        }
         if (matchesScopedOrigin || rawModel?.trim()) {
-          const savedOverride = await runtimeOverrideRepo.getDefault({
+          const savedDefaultRow = await runtimeOverrideRepo.getDefault({
             tenantId: auth.tenantId,
             organizationId: auth.orgId ?? null,
-            agentId,
+            agentId: null,
           })
-          savedProviderModel = savedOverride ?? undefined
+          savedTenantOverride = savedDefaultRow
+            ? {
+                providerId: savedDefaultRow.providerId ?? null,
+                modelId: savedDefaultRow.modelId ?? null,
+                baseURL: savedDefaultRow.baseUrl ?? null,
+              }
+            : undefined
         }
         const tenantAgentAllowlist = agentRuntimeOverrideRow
           ? {
@@ -678,7 +693,8 @@ export async function POST(req: NextRequest): Promise<Response> {
         agentDefaultProvider: agentDef.defaultProvider,
         agentDefaultModel: agentDef.defaultModel,
         requestOverride,
-        tenantOverride: savedProviderModel,
+        agentOverride: savedAgentOverride,
+        tenantOverride: savedTenantOverride,
         tenantAllowlist: tenantAllowlistSnapshot,
       })
       if (!isProviderAllowedInEffective(effectiveAllowlist, pair.providerId)) {
@@ -697,7 +713,8 @@ export async function POST(req: NextRequest): Promise<Response> {
         agentDefaultProvider: agentDef.defaultProvider,
         agentDefaultModel: agentDef.defaultModel,
         requestOverride,
-        tenantOverride: savedProviderModel,
+        agentOverride: savedAgentOverride,
+        tenantOverride: savedTenantOverride,
         tenantAllowlist: tenantAllowlistSnapshot,
       })
     }
@@ -719,7 +736,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         userId: auth.sub,
         agentId,
         conversationId: effectiveConversationId,
-        pageContext: bodyResult.data.pageContext,
+        pageContext: bodyResult.data.pageContext?.transientSelection ? undefined : bodyResult.data.pageContext,
         messages: bodyResult.data.messages,
         attachmentIds: bodyResult.data.attachmentIds,
       })

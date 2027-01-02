@@ -9,8 +9,14 @@ import {
   CatalogProductVariant,
   CatalogService,
 } from '../../data/entities'
+import {
+  countByColumnValues,
+  countScopedRows,
+  selectRowsByIds,
+  type PerfSeedDb,
+  type TableSchemaInfo,
+} from '@open-mercato/shared/lib/perfSeed'
 import { buildProductBundle, buildServiceRow, ENCRYPTION_ENTITY_BY_TABLE } from './generator'
-import { countByKeys, countScopedRows, selectRowsByIds, type PerfSeedDb } from './insert'
 import { perfCategorySlugs, perfOptionSchemaCodes, perfPriceKindCodes, perfTagSlugs } from './setup'
 import {
   MANIFEST_COUNT_KEYS,
@@ -70,10 +76,15 @@ export function compareCounts(
   })
 }
 
-export async function captureTableCounts(db: PerfSeedDb, ctx: Pick<GeneratorContext, 'scope'>): Promise<ManifestCounts> {
+export async function captureTableCounts(
+  db: PerfSeedDb,
+  ctx: Pick<GeneratorContext, 'scope'>,
+  schema?: TableSchemaInfo | null,
+): Promise<ManifestCounts> {
   const counts = {} as ManifestCounts
+  const queryOptions = schema ? { schema } : undefined
   for (const key of MANIFEST_COUNT_KEYS) {
-    counts[key] = await countScopedRows(db, MANIFEST_TABLE_BY_KEY[key], ctx.scope)
+    counts[key] = await countScopedRows(db, MANIFEST_TABLE_BY_KEY[key], ctx.scope, queryOptions)
   }
   return counts
 }
@@ -110,6 +121,7 @@ async function assertCiphertextAtRest(
   table: CatalogSeedTable,
   expectedRows: SqlRow[],
   failures: string[],
+  schema?: TableSchemaInfo | null,
 ): Promise<void> {
   if (!isTenantDataEncryptionEnabled() || !expectedRows.length) return
   if (!service) {
@@ -123,16 +135,26 @@ async function assertCiphertextAtRest(
     { ignoreRuntimeHealth: true, em },
   )
   if (!fields.length) return
-  const rawRows = await selectRowsByIds(db, table, ctx.scope, expectedRows.map((row) => String(row.id)))
+  const rawRows = await selectRowsByIds(
+    db,
+    table,
+    ctx.scope,
+    expectedRows.map((row) => String(row.id)),
+    schema ? { schema } : undefined,
+  )
   const rawById = new Map(rawRows.map((row) => [String(row.id), row]))
   for (const expected of expectedRows) {
     const raw = rawById.get(String(expected.id))
     if (!raw) continue
     for (const field of fields) {
-      const column = field.replace(/([A-Z])/g, '_$1').toLowerCase()
+      const column = field.replace(/([A-Z])/g, '_$1').replace(/__/g, '_').toLowerCase()
       const plaintext = expected[column]
       if (typeof plaintext !== 'string' || !plaintext.length) continue
-      if (raw[column] === plaintext) {
+      const rawValue = raw[column]
+      if (
+        rawValue === plaintext
+        || (rawValue !== null && typeof rawValue === 'object' && JSON.stringify(rawValue) === plaintext)
+      ) {
         failures.push(`${table}.${column}: stored as plaintext for ${String(expected.id)} while encryption is enabled`)
       }
     }
@@ -146,16 +168,21 @@ export async function verifySeed(input: {
   service: TenantDataEncryptionService | null
   expected: ManifestCounts
   baseline: ManifestCounts
+  schema?: TableSchemaInfo | null
 }): Promise<VerifyResult> {
-  const { ctx, db, em, service } = input
+  const { ctx, db, em, service, schema } = input
   const failures: string[] = []
+  const queryOptions = schema ? { schema } : undefined
 
-  const current = await captureTableCounts(db, ctx)
+  const current = await captureTableCounts(db, ctx, schema)
   const setupCounts: SetupKeyCounts = {
-    categories: await countByKeys(db, 'catalog_product_categories', 'slug', ctx.scope, perfCategorySlugs(ctx.profile)),
-    tags: await countByKeys(db, 'catalog_product_tags', 'slug', ctx.scope, perfTagSlugs(ctx.profile)),
-    optionSchemas: await countByKeys(db, 'catalog_product_option_schemas', 'code', ctx.scope, perfOptionSchemaCodes(ctx.profile)),
-    priceKinds: await countByKeys(db, 'catalog_price_kinds', 'code', ctx.scope, perfPriceKindCodes(ctx.profile), { tenantOnly: true }),
+    categories: await countByColumnValues(db, 'catalog_product_categories', 'slug', ctx.scope, perfCategorySlugs(ctx.profile), queryOptions),
+    tags: await countByColumnValues(db, 'catalog_product_tags', 'slug', ctx.scope, perfTagSlugs(ctx.profile), queryOptions),
+    optionSchemas: await countByColumnValues(db, 'catalog_product_option_schemas', 'code', ctx.scope, perfOptionSchemaCodes(ctx.profile), queryOptions),
+    priceKinds: await countByColumnValues(db, 'catalog_price_kinds', 'code', ctx.scope, perfPriceKindCodes(ctx.profile), {
+      ...queryOptions,
+      scopeMode: 'tenant',
+    }),
   }
 
   const comparisons = compareCounts(input.expected, input.baseline, current, setupCounts)
@@ -245,11 +272,11 @@ export async function verifySeed(input: {
     }, failures)
   }
 
-  await assertCiphertextAtRest(db, em, service, ctx, 'catalog_products', productRows, failures)
-  await assertCiphertextAtRest(db, em, service, ctx, 'catalog_product_variants', variantRows, failures)
-  await assertCiphertextAtRest(db, em, service, ctx, 'catalog_product_offers', offerRows, failures)
-  await assertCiphertextAtRest(db, em, service, ctx, 'catalog_product_variant_prices', priceRows, failures)
-  await assertCiphertextAtRest(db, em, service, ctx, 'catalog_services', serviceRows, failures)
+  await assertCiphertextAtRest(db, em, service, ctx, 'catalog_products', productRows, failures, schema)
+  await assertCiphertextAtRest(db, em, service, ctx, 'catalog_product_variants', variantRows, failures, schema)
+  await assertCiphertextAtRest(db, em, service, ctx, 'catalog_product_offers', offerRows, failures, schema)
+  await assertCiphertextAtRest(db, em, service, ctx, 'catalog_product_variant_prices', priceRows, failures, schema)
+  await assertCiphertextAtRest(db, em, service, ctx, 'catalog_services', serviceRows, failures, schema)
 
   return {
     ok: failures.length === 0,

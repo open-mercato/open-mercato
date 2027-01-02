@@ -13,14 +13,13 @@ import {
 } from '../../primitives/select'
 import { Switch } from '../../primitives/switch'
 import { SwitchField } from '../../primitives/switch-field'
+import { Tag } from '../../primitives/tag'
 import { AttachmentsSection } from '../detail/AttachmentsSection'
 import { SwitchableMarkdownInput } from '../inputs/SwitchableMarkdownInput'
 import { TagsInput } from '../inputs/TagsInput'
 import { MessagePrioritySelector } from './MessagePrioritySelector'
 import type { UseMessageComposeResult } from './useMessageCompose'
-import { isValidEmailAddress } from './useMessageComposeOperations'
-
-const MAX_EXTERNAL_EMAILS = 50
+import { isValidEmailAddress, MAX_EXTERNAL_EMAILS } from './useMessageComposeOperations'
 
 type ComposeProps = {
   compose: UseMessageComposeResult
@@ -42,18 +41,39 @@ function RecipientTagsInput({ compose }: ComposeProps) {
 }
 
 function ExternalEmailsInput({ compose }: ComposeProps) {
-  const handleChange = React.useCallback((next: string[]) => {
-    const seen = new Set<string>()
-    const accepted = next
-      .map((value) => value.trim())
-      .filter((value) => {
-        const key = value.toLowerCase()
-        if (!isValidEmailAddress(value) || seen.has(key)) return false
-        seen.add(key)
-        return true
-      })
-      .slice(0, MAX_EXTERNAL_EMAILS)
-    compose.setExternalEmails(accepted)
+  const inputRef = React.useRef<HTMLInputElement>(null)
+  const errorId = 'messages-compose-external-emails-error'
+  const hasError = Boolean(compose.externalEmailsError)
+
+  const handleKeyDown = React.useCallback((event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return
+    if ((event.key === 'Enter' && !event.metaKey && !event.ctrlKey) || event.key === ',' || event.key === ';') {
+      event.preventDefault()
+      if (compose.externalEmailInput.trim().length > 0) {
+        compose.commitExternalEmailInput()
+      }
+    } else if (event.key === 'Backspace' && compose.externalEmailInput === '' && compose.externalEmails.length > 0) {
+      compose.removeExternalEmail(compose.externalEmails[compose.externalEmails.length - 1])
+    }
+  }, [compose])
+
+  const handleBlur = React.useCallback(() => {
+    if (compose.externalEmailInput.trim().length > 0) {
+      compose.commitExternalEmailInput()
+    } else if (compose.externalEmailInput.length > 0) {
+      compose.setExternalEmailInput('')
+    }
+  }, [compose])
+
+  const handlePaste = React.useCallback((event: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = event.clipboardData.getData('text')
+    if (!pasted || !/[\s,;]/.test(pasted.trim())) return
+    event.preventDefault()
+    const target = event.currentTarget
+    const start = target.selectionStart ?? compose.externalEmailInput.length
+    const end = target.selectionEnd ?? compose.externalEmailInput.length
+    const combined = `${compose.externalEmailInput.slice(0, start)}${pasted}${compose.externalEmailInput.slice(end)}`
+    compose.commitExternalEmailInput(combined)
   }, [compose])
 
   return (
@@ -67,13 +87,51 @@ function ExternalEmailsInput({ compose }: ComposeProps) {
           })}
         </span>
       </div>
-      <div id="messages-compose-external-emails">
-        <TagsInput
-          value={compose.externalEmails}
-          onChange={handleChange}
-          placeholder={compose.t('messages.compose.toPlaceholder', 'Type an email address and press Enter')}
-        />
+      <div
+        className={[
+          'w-full rounded-field border bg-control px-2 py-1 transition-colors focus-within:outline-none focus-within:shadow-focus',
+          hasError ? 'border-destructive' : 'border-input',
+        ].join(' ')}
+        onClick={() => inputRef.current?.focus()}
+      >
+        <div className="flex flex-wrap items-center gap-1">
+          {compose.externalEmails.map((email, index) => (
+            <Tag
+              key={`${email}-${index}`}
+              shape="square"
+              variant={isValidEmailAddress(email) ? 'default' : 'error'}
+              onRemove={() => compose.removeExternalEmail(email)}
+              removeAriaLabel={compose.t('ui.inputs.tagsInput.removeTag', 'Remove {label}', { label: email })}
+              className="h-auto min-h-6 max-w-full"
+            >
+              <span className="wrap-anywhere">{email}</span>
+            </Tag>
+          ))}
+          <input
+            id="messages-compose-external-emails"
+            ref={inputRef}
+            type="text"
+            inputMode="email"
+            autoComplete="off"
+            spellCheck={false}
+            data-crud-focus-target=""
+            className="flex-1 min-w-24 sm:min-w-32 border-0 bg-transparent py-1 text-sm text-foreground placeholder:text-muted-foreground outline-none"
+            value={compose.externalEmailInput}
+            placeholder={compose.t('messages.compose.toPlaceholder', 'Type an email address and press Enter')}
+            aria-invalid={hasError ? true : undefined}
+            aria-describedby={hasError ? errorId : undefined}
+            onChange={(event) => compose.setExternalEmailInput(event.target.value)}
+            onKeyDown={handleKeyDown}
+            onBlur={handleBlur}
+            onPaste={handlePaste}
+          />
+        </div>
       </div>
+      {hasError ? (
+        <p id={errorId} className="text-xs text-status-error-text wrap-anywhere" role="alert">
+          {compose.externalEmailsError}
+        </p>
+      ) : null}
     </>
   )
 }
@@ -287,7 +345,7 @@ function ComposeModeFields({ compose }: ComposeProps) {
     <>
       <div className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             {compose.visibility === 'public' ? (
               <ExternalEmailsInput compose={compose} />
             ) : (
@@ -366,9 +424,15 @@ function ComposeAttachmentsField({ compose }: ComposeProps) {
 }
 
 function ReplyModeFields({ compose }: ComposeProps) {
+  const showExternalEmails = compose.replyAll && (
+    compose.hasReplyAllExternalAudience
+    || compose.externalEmails.length > 0
+    || compose.externalEmailInput.trim().length > 0
+    || Boolean(compose.externalEmailsError)
+  )
   return (
     <>
-      {compose.replyAll && compose.externalEmails.length > 0 ? (
+      {showExternalEmails ? (
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
           <div className="min-w-0 flex-1 space-y-2">
             <ExternalEmailsInput compose={compose} />
@@ -525,7 +589,9 @@ function MessageComposeFormBody({ compose }: ComposeProps) {
       {compose.variant === 'forward' ? <ForwardModeFields compose={compose} /> : null}
       <ReplyForwardOptionsRow compose={compose} />
       <EmailDeliverySection compose={compose} />
-      {compose.submitError ? <p className="text-sm text-destructive">{compose.submitError}</p> : null}
+      {compose.submitError && compose.submitError !== compose.externalEmailsError ? (
+        <p className="text-sm text-status-error-text">{compose.submitError}</p>
+      ) : null}
     </div>
   )
 }

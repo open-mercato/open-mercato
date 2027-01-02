@@ -271,6 +271,36 @@ describe('/api/customers/companies/[id]/roles', () => {
     }
   })
 
+  it('keeps the parent version on the DELETE guard and passes the separate assignment version to the command', async () => {
+    const parentVersion = '2026-12-19T20:37:25.411Z'
+    const expectedRoleUpdatedAt = '2026-12-20T08:13:52.937Z'
+    const request = new Request(`http://localhost/api/customers/companies/${companyId}/roles?roleId=${roleId}&expectedRoleUpdatedAt=${expectedRoleUpdatedAt}`, {
+      method: 'DELETE', headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: parentVersion },
+    })
+    findOneWithDecryptionMock.mockResolvedValueOnce({
+      id: roleId, entityType: 'company', entityId: companyId, organizationId, tenantId, deletedAt: null,
+    })
+    const { DELETE } = await import('../route')
+    const response = await DELETE(request, { params: { id: companyId } })
+    expect(response.status).toBe(200)
+    const guard = mutationGuard.validateMutation.mock.calls[0][0]
+    expect(guard).toMatchObject({ resourceKind: 'customers.company', resourceId: companyId })
+    expect(guard.requestHeaders.get(OPTIMISTIC_LOCK_HEADER_NAME)).toBe(parentVersion)
+    expect(mockCommandBus.execute).toHaveBeenCalledWith(
+      'customers.entityRoles.delete', expect.objectContaining({ input: { id: roleId, organizationId, tenantId, expectedRoleUpdatedAt } }),
+    )
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a malformed role version before running the DELETE command', async () => {
+    const { DELETE } = await import('../route')
+    const response = await DELETE(new Request(
+      `http://localhost/api/customers/companies/${companyId}/roles?roleId=${roleId}&expectedRoleUpdatedAt=unknown`, { method: 'DELETE' },
+    ), { params: { id: companyId } })
+    expect(response.status).toBe(400)
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
   it('denies non-super-admin principals with null tenantId before querying entity roles (#2825)', async () => {
     const originalAuth = mockContext.auth
     mockContext.auth = {

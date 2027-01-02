@@ -7,7 +7,7 @@
  *   this flag to intercept the call and emit a `mutation-preview-card`).
  * - `requiredFeatures` matches an existing ACL feature (`customers.deals.manage`).
  * - `loadBeforeRecord` snapshots raw status/stage ids plus display labels
- *   with the deal's `updatedAt` as the recordVersion — the Step 5.8 confirm
+ *   with the deal's `updatedAt` and stage settings as the recordVersion — the Step 5.8 confirm
  *   route uses that version to reject stale writes (`stale_version` 412).
  * - `loadBeforeRecord` returns `null` when the deal is outside the caller's
  *   tenant / organization scope — the Step 5.8 route turns that into a 404.
@@ -27,9 +27,9 @@
  * are unchanged.
  */
 const findOneWithDecryptionMock = jest.fn()
-const findWithDecryptionMock = jest.fn(async () => [])
+const findWithDecryptionMock = jest.fn(async (..._args: unknown[]): Promise<Record<string, unknown>[]> => [])
 const runMock = jest.fn()
-const createRunnerMock = jest.fn(() => ({ run: runMock }))
+const createRunnerMock = jest.fn((..._args: unknown[]) => ({ run: runMock }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
@@ -55,6 +55,8 @@ jest.mock(
 
 import './scope-fixture'
 import dealsAiTools from '../../ai-tools/deals-pack'
+import { CustomerDeal, CustomerPipeline, CustomerPipelineStage } from '../../data/entities'
+import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import { knownFeatureIds } from './shared'
 
 function findTool(name: string) {
@@ -152,6 +154,10 @@ describe('customers.update_deal_stage — contract', () => {
     const result = tool.inputSchema.safeParse({ dealId: DEAL_ID, toPipelineStageId: STAGE_ID })
     expect(result.success).toBe(true)
   })
+
+  it('refuses to discard unknown closure fields', () => {
+    expect(tool.inputSchema.safeParse({ dealId: DEAL_ID, toStage: 'lost', lossReason: 'Unknown' }).success).toBe(false)
+  })
 })
 
 describe('customers.update_deal_stage — loadBeforeRecord', () => {
@@ -165,7 +171,7 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
     createRunnerMock.mockClear()
   })
 
-  it('returns current and proposed stage snapshots keyed to updatedAt as recordVersion', async () => {
+  it('returns current and proposed stage snapshots keyed to updatedAt and stage configuration', async () => {
     const updatedAt = new Date('2026-04-18T12:00:00Z')
     findOneWithDecryptionMock
       .mockResolvedValueOnce({
@@ -187,7 +193,7 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
     expect(before).toEqual({
       recordId: DEAL_ID,
       entityType: 'customers.deal',
-      recordVersion: updatedAt.toISOString(),
+      recordVersion: expect.stringMatching(/^2026-04-18T12:00:00\.000Z:[0-9a-f]{64}$/),
       before: {
         status: 'open',
         pipelineStageId: STAGE_ID,
@@ -222,6 +228,20 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
     })
   })
 
+  it('previews the canonical stage for an explicit outcome on a neutral closed status', async () => {
+    const pipelineId = 'c1b2c3d4-e5f6-4f01-8f02-0123456789ab'
+    findOneWithDecryptionMock.mockResolvedValueOnce({
+      id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open',
+      pipelineStage: 'Prospect', pipelineStageId: STAGE_ID, pipelineId,
+    })
+    findWithDecryptionMock.mockResolvedValueOnce([{ id: WIN_STAGE_ID, pipelineId, label: 'Won', order: 7 }])
+    const input = { dealId: DEAL_ID, toStage: 'closed', closureOutcome: 'won' }
+    const preview = await tool.loadBeforeRecord!(input, makeMutationCtx() as never)
+    expect(preview?.after).toMatchObject({ status: 'closed', closureOutcome: 'won', pipelineStageId: WIN_STAGE_ID })
+    expect(preview?.display?.after?.pipelineStageId).toBe('Won')
+    expect(runMock).not.toHaveBeenCalled()
+  })
+
   it('previews the terminal stage and derived closure outcome for a won status flip', async () => {
     const updatedAt = new Date('2026-04-18T12:00:00Z')
     const winStage = {
@@ -252,7 +272,7 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
     expect(before).toEqual({
       recordId: DEAL_ID,
       entityType: 'customers.deal',
-      recordVersion: updatedAt.toISOString(),
+      recordVersion: expect.stringMatching(/^2026-04-18T12:00:00\.000Z:[0-9a-f]{64}$/),
       before: {
         status: 'open',
         pipelineStageId: STAGE_ID,
@@ -304,7 +324,7 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
       updatedAt,
     }
     findOneWithDecryptionMock.mockResolvedValueOnce(deal)
-    const ctx = makeMutationCtx()
+    const ctx = makeMutationCtx({ userFeatures: ['customers.deals.manage', 'sales.reopen'] })
     const before = await tool.loadBeforeRecord!(
       { dealId: DEAL_ID, toStage: 'open' } as any,
       ctx as any,
@@ -323,7 +343,7 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
       lossReasonId: null,
       lossNotes: null,
     })
-    expect(before?.display.after).toEqual({
+    expect(before?.display?.after).toEqual({
       status: 'Open',
       pipelineStageId: 'Win',
       closureOutcome: '—',
@@ -488,6 +508,7 @@ describe('customers.update_deal_stage — handler delegates to API runner', () =
         updatedAt: initialUpdatedAt,
       })
       .mockResolvedValueOnce({ id: STAGE_ID, label: 'Negotiation' })
+      .mockResolvedValueOnce({ id: STAGE_ID, defaultProbability: null })
       .mockResolvedValueOnce({
         id: DEAL_ID,
         tenantId: 'tenant-1',
@@ -562,6 +583,108 @@ describe('customers.update_deal_stage — handler delegates to API runner', () =
     expect(operation.body.organizationId).toBe('org-1')
   })
 
+  it('previews and executes the same loss reason, notes and version for a canonical stage ID', async () => {
+    const pipelineId = 'c1b2c3d4-e5f6-4f01-8f02-0123456789ab'
+    const reasonId = 'e1b2c3d4-e5f6-4f01-8f02-0123456789ab'
+    const version = '2026-04-18T12:00:00.000Z'
+    const deal = {
+      id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open',
+      updatedAt: new Date(version), pipelineId,
+    }
+    const input = {
+      dealId: DEAL_ID, toPipelineStageId: STAGE_ID, closureOutcome: 'lost',
+      lossReasonId: reasonId, lossNotes: 'Budget frozen',
+    }
+    const stage = { id: STAGE_ID, pipelineId, label: 'Lost', defaultProbability: 0 }
+    const pipeline = { id: pipelineId, stageProbabilitiesEnabled: true }
+    findOneWithDecryptionMock.mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+      .mockResolvedValueOnce(stage).mockResolvedValueOnce(pipeline)
+      .mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+      .mockResolvedValueOnce(stage).mockResolvedValueOnce(pipeline)
+      .mockResolvedValueOnce({ ...deal, ...input, status: 'lost', pipelineStageId: STAGE_ID })
+    const dictionary = { id: WIN_STAGE_ID, key: 'sales.deal_loss_reason', organizationId: 'org-1' }
+    runMock.mockImplementation(async ({ path, method }: { path: string; method: string }) => ({
+      success: true,
+      data: method === 'PUT' ? { ok: true } : {
+        items: path === '/dictionaries' ? [dictionary] : [{ id: reasonId, value: 'no_budget', label: 'No budget' }],
+        total: 1, hasMore: false,
+      },
+    }))
+    const ctx = makeMutationCtx({ userFeatures: ['customers.deals.manage', 'dictionaries.view'] })
+    const preview = await tool.loadBeforeRecord!(input, ctx as never)
+    expect(preview?.after).toMatchObject({
+      closureOutcome: 'lost', lossReasonId: reasonId, lossNotes: 'Budget frozen', pipelineStageId: STAGE_ID,
+    })
+    expect(preview?.display?.after?.lossReasonId).toBe('No budget')
+    expect(runMock.mock.calls.every(([request]) => request.method === 'GET')).toBe(true)
+    expect(preview?.before.probability).toBeNull()
+    expect(preview?.after?.probability).toBe(0)
+    expect(preview?.display?.after?.probability).toBe('0%')
+    await tool.handler(input, {
+      ...ctx, approvedPendingActionId: 'approved', expectedRecordVersions: { [DEAL_ID]: preview?.recordVersion },
+    } as never)
+    expect(runMock).toHaveBeenLastCalledWith({
+      method: 'PUT', path: '/customers/deals', expectedUpdatedAt: version,
+      query: { expectedDealStageVersion: preview?.recordVersion?.slice(version.length + 1) },
+      body: { id: DEAL_ID, tenantId: deal.tenantId, organizationId: deal.organizationId,
+        status: 'lost', closureOutcome: 'lost', lossReasonId: reasonId, lossNotes: 'Budget frozen', pipelineStageId: STAGE_ID },
+    })
+  })
+
+  it('refuses loss metadata on a win and a generic reopen without sales.reopen', async () => {
+    const deal = { id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'lost', closureOutcome: 'lost' }
+    findOneWithDecryptionMock.mockResolvedValue(deal)
+    const ctx = makeMutationCtx()
+    await expect(tool.handler({ dealId: DEAL_ID, toStage: 'win', lossNotes: 'Discarded' }, ctx as never)).rejects.toThrow(/lost outcome/)
+    await expect(tool.handler({ dealId: DEAL_ID, toStage: 'open' }, ctx as never)).rejects.toThrow(/sales.reopen/)
+    expect(runMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a missing or conflicting outcome on a canonical terminal stage', async () => {
+    const deal = { id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open' }
+    const stage = { id: STAGE_ID, label: 'Closed Lost' }
+    const ctx = makeMutationCtx()
+    const raw = { dealId: DEAL_ID, toPipelineStageId: STAGE_ID }
+    findOneWithDecryptionMock.mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+      .mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+    await expect(tool.loadBeforeRecord!(raw, ctx as never)).rejects.toThrow(/closureOutcome/)
+    await expect(tool.handler({ ...raw, closureOutcome: 'won' }, ctx as never)).rejects.toThrow(/closureOutcome/)
+    expect(runMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['current nonterminal stage', STAGE_ID, 'Prospect'],
+    ['new nonterminal stage', null, 'Negotiation'],
+    ['current terminal stage that would be replaced by a different canonical stage', STAGE_ID, 'Closed Won'],
+  ])('refuses a win on a %s in both preview and execution', async (_scenario, pipelineStageId, label) => {
+    const pipelineId = 'c1b2c3d4-e5f6-4f01-8f02-0123456789ab'
+    const deal = {
+      id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open', pipelineId, pipelineStageId,
+    }
+    const stage = { id: STAGE_ID, label, pipelineId }
+    const input = { dealId: DEAL_ID, toPipelineStageId: STAGE_ID, closureOutcome: 'won' }
+    findOneWithDecryptionMock.mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+      .mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+    findWithDecryptionMock.mockResolvedValue([{ id: WIN_STAGE_ID, pipelineId, label: 'Won', order: 7 }, stage])
+    const ctx = makeMutationCtx()
+    await expect(tool.loadBeforeRecord!(input, ctx as never)).rejects.toThrow(/closureOutcome/)
+    await expect(tool.handler(input, ctx as never)).rejects.toThrow(/closureOutcome/)
+    expect(runMock).not.toHaveBeenCalled()
+  })
+
+  it('will not use a loss reason belonging to a different organization', async () => {
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open',
+    })
+    runMock.mockResolvedValue({ success: true, data: { items: [
+      { id: WIN_STAGE_ID, key: 'sales.deal_loss_reason', organizationId: 'org-2' },
+    ] } })
+    const ctx = makeMutationCtx({ userFeatures: ['customers.deals.manage', 'dictionaries.view'] })
+    await expect(tool.loadBeforeRecord!({ dealId: DEAL_ID, toStage: 'lost', lossReasonId: STAGE_ID }, ctx as never))
+      .rejects.toThrow(/configured reason/)
+    expect(runMock).toHaveBeenCalledTimes(1)
+  })
+
   it('uses the same tenant canonical spelling in preview and API mutation', async () => {
     const deal = { id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open', updatedAt: new Date() }
     findOneWithDecryptionMock.mockResolvedValue(deal)
@@ -581,6 +704,80 @@ describe('customers.update_deal_stage — handler delegates to API runner', () =
     expect(before?.after?.closureOutcome).toBe('won')
     expect(runMock.mock.calls[0]![0].body.status).toBe('accepted')
   })
+
+  it('refuses an approved action without the captured record version', async () => {
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open', updatedAt: new Date(),
+    })
+    await expect(tool.handler({ dealId: DEAL_ID, toStage: 'won' }, {
+      ...makeMutationCtx(), approvedPendingActionId: 'approved', expectedRecordVersions: {},
+    } as never)).rejects.toMatchObject({ status: 412, body: { code: 'stale_version' } })
+    expect(runMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['hidden', 'masked'] as const)('refuses a stage move when its probability change is %s', async (level) => {
+    const { fieldHook, queryHook } = createRecordAccessFixture({ fieldLevels: { 'customers:customer_deal': { probability: level } } })
+    const ctx = makeMutationCtx()
+    const resolve = ctx.container.resolve
+    ctx.container.resolve = jest.fn((name: string) => {
+      if (name === 'accessScopeFieldHook') return fieldHook
+      if (name === 'accessScopeQueryHook') return queryHook
+      return resolve(name)
+    })
+    const stage = { id: STAGE_ID, label: 'Negotiation', pipelineId: 'sales', defaultProbability: 70 }
+    findOneWithDecryptionMock.mockResolvedValueOnce({
+      id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open', probability: 20,
+    }).mockResolvedValueOnce(stage).mockResolvedValueOnce(stage).mockResolvedValueOnce({ stageProbabilitiesEnabled: true })
+    await expect(tool.loadBeforeRecord!({ dealId: DEAL_ID, toPipelineStageId: STAGE_ID }, ctx as never))
+      .rejects.toMatchObject({ status: 403 })
+    expect(runMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['id', 'label', 'default probability', 'pipeline setting'])(
+    'rejects raw MCP approval if the resolved terminal stage %s changes without a deal edit',
+    async (change) => {
+      const { checkRecordVersion } = await import('@open-mercato/ai-assistant/modules/ai_assistant/lib/pending-action-recheck')
+      const pipelineId = 'c1b2c3d4-e5f6-4f01-8f02-0123456789ab'
+      const deal = {
+        id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open', pipelineId,
+        pipelineStageId: STAGE_ID, probability: 35, updatedAt: new Date('2026-04-18T12:00:00Z'),
+      }
+      const stage = { id: WIN_STAGE_ID, pipelineId, label: 'Won', order: 7, defaultProbability: 100 }
+      const pipeline = { id: pipelineId, stageProbabilitiesEnabled: true }
+      findWithDecryptionMock.mockResolvedValue([stage])
+      findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === CustomerDeal) return deal
+        if (entity === CustomerPipelineStage) return stage
+        if (entity === CustomerPipeline) return pipeline
+        throw new Error('[internal] Unexpected stage lookup')
+      })
+      const ctx = makeMutationCtx()
+      const normalizedInput = { dealId: DEAL_ID, toStage: 'won' }
+      const preview = await tool.loadBeforeRecord!(normalizedInput, ctx as never)
+      expect(preview?.before.probability).toBe(35)
+      expect(preview?.after?.probability).toBe(100)
+      expect(preview?.display?.before?.probability).toBe('35%')
+      expect(preview?.display?.after?.probability).toBe('100%')
+      const action = {
+        channel: 'mcp', agentId: 'ai_assistant.raw_tool', normalizedInput, targetRecordId: DEAL_ID,
+        recordVersion: preview?.recordVersion, records: null,
+      } as unknown as import('@open-mercato/ai-assistant/modules/ai_assistant/data/entities').AiPendingAction
+      const recheck = () => checkRecordVersion(
+        action, tool as unknown as import('@open-mercato/ai-assistant/modules/ai_assistant/lib/types').AiToolDefinition,
+        { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1', container: ctx.container, userFeatures: ctx.userFeatures, isSuperAdmin: false },
+      )
+      await expect(recheck()).resolves.toMatchObject({ ok: true })
+      if (change === 'id') stage.id = 'b1b2c3d4-e5f6-4f01-8f02-0123456789ab'
+      if (change === 'label') stage.label = 'Closed Won'
+      if (change === 'default probability') stage.defaultProbability = 90
+      if (change === 'pipeline setting') pipeline.stageProbabilitiesEnabled = false
+      await expect(recheck()).resolves.toMatchObject({ ok: false, status: 412, code: 'stale_version' })
+      await expect(tool.handler(normalizedInput, {
+        ...ctx, approvedPendingActionId: 'approved', expectedRecordVersions: { [DEAL_ID]: preview?.recordVersion },
+      } as never)).rejects.toMatchObject({ status: 412 })
+      expect(runMock).not.toHaveBeenCalled()
+    },
+  )
 
   it('rejects confirmation when vocabulary semantics change after the approval preview', async () => {
     const { checkRecordVersion } = await import('@open-mercato/ai-assistant/modules/ai_assistant/lib/pending-action-recheck')

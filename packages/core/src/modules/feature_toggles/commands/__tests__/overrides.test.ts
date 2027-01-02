@@ -4,6 +4,12 @@ import type { JsonValue } from '@open-mercato/shared/lib/json'
 import type { FeatureToggle, FeatureToggleOverride } from '../../data/entities'
 import type { ProcessedChangeOverrideStateInput } from '../../data/validators'
 
+async function transactional<Result>(this: { flush?: () => Promise<void> }, work: (manager: unknown) => Promise<Result>) {
+    const result = await work(this)
+    await this.flush?.()
+    return result
+}
+
 const registerCommand = jest.fn()
 const invalidateIsEnabledCacheByKey = jest.fn().mockResolvedValue(undefined)
 
@@ -40,10 +46,11 @@ describe('feature_toggles.overrides commands', () => {
 
             const existingToggle = {
                 id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
-                identifier: 'test_feature',
+                identifier: 'test_feature', type: 'string',
             }
 
             const em = {
+                transactional,
                 fork: jest.fn().mockReturnThis(),
                 nativeDelete: jest.fn(),
                 flush: jest.fn().mockResolvedValue(undefined),
@@ -96,7 +103,7 @@ describe('feature_toggles.overrides commands', () => {
                 id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33',
                 toggle: {
                     id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
-                    identifier: 'test_feature',
+                    identifier: 'test_feature', type: 'string',
                 },
                 tenantId: 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22',
                 value: 'enabled',
@@ -104,6 +111,7 @@ describe('feature_toggles.overrides commands', () => {
             const existingToggle = existingOverride.toggle
 
             const em = {
+                transactional,
                 fork: jest.fn().mockReturnThis(),
                 findOne: jest.fn((_entity, query) => {
                     if (query.id === existingToggle.id && query.deletedAt === null) return Promise.resolve(existingToggle)
@@ -130,6 +138,8 @@ describe('feature_toggles.overrides commands', () => {
                 isOverride: true,
             }
 
+            await expect(changeStateCommand.execute({ ...input, overrideValue: false }, ctx)).rejects.toMatchObject({ status: 400 })
+            expect(em.flush).not.toHaveBeenCalled()
             const result = await changeStateCommand.execute(input, ctx)
 
             expect(result).toEqual({ overrideToggleId: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33', updatedAt: null })
@@ -147,7 +157,7 @@ describe('feature_toggles.overrides commands', () => {
 
             const existingToggle = {
                 id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
-                identifier: 'test_feature',
+                identifier: 'test_feature', type: 'string',
             }
             const newOverride = {
                 id: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33',
@@ -156,6 +166,7 @@ describe('feature_toggles.overrides commands', () => {
             }
 
             const em = {
+                transactional,
                 fork: jest.fn().mockReturnThis(),
                 findOne: jest.fn((_entity, query) => {
                     if (query.id === existingToggle.id && query.deletedAt === null) return Promise.resolve(existingToggle)
@@ -183,6 +194,8 @@ describe('feature_toggles.overrides commands', () => {
                 isOverride: true,
             }
 
+            await expect(changeStateCommand.execute({ ...input, overrideValue: false }, ctx)).rejects.toMatchObject({ status: 400 })
+            expect(em.flush).not.toHaveBeenCalled()
             const result = await changeStateCommand.execute(input, ctx)
 
             expect(result).toEqual({ overrideToggleId: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33', updatedAt: null })
@@ -200,7 +213,7 @@ describe('feature_toggles.overrides commands', () => {
         const toggleId = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
         const tenantId = 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22'
         const overrideId = 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33'
-        const loadedToggle = { id: toggleId, identifier: 'test_feature' }
+        const loadedToggle = { id: toggleId, identifier: 'test_feature', type: 'string' }
 
         function loadCommand(): any {
             let changeStateCommand: any
@@ -413,10 +426,11 @@ describe('feature_toggles.overrides commands', () => {
 
         function buildRedoContext() {
             const state = {
-                toggle: { id: toggleId, identifier: 'test_feature', deletedAt: null } as FeatureToggle | null,
+                toggle: { id: toggleId, identifier: 'test_feature', type: 'json', deletedAt: null } as FeatureToggle | null,
                 override: null as FeatureToggleOverride | null,
             }
             const em = {
+                transactional,
                 fork: jest.fn().mockReturnThis(),
                 findOne: jest.fn(async (entity: { name: string }, query: Record<string, unknown>) => {
                     if (entity.name === 'FeatureToggle' && query.id === toggleId) {
@@ -454,6 +468,15 @@ describe('feature_toggles.overrides commands', () => {
             return { em, ctx, state }
         }
 
+        it('refuses to replay an override after an incompatible parent type change', async () => {
+            const command = loadRedoCommand()
+            const { ctx, em, state } = buildRedoContext()
+            state.toggle!.type = 'number'
+            const logEntry = { commandPayload: { undo: { before, after } } }
+            await expect(command.redo!({ input, ctx, logEntry })).rejects.toMatchObject({ status: 400 })
+            expect(em.create).not.toHaveBeenCalled()
+        })
+
         it.each<JsonValue>([false, 0, 'snapshot-value', { nested: [false, 0, { enabled: true }] }])('restores the original override id and snapshot value %j', async (value) => {
             const command = loadRedoCommand()
             const { em, ctx, state } = buildRedoContext()
@@ -468,7 +491,7 @@ describe('feature_toggles.overrides commands', () => {
                 tenantId,
                 value,
             })
-            expect(em.findOne).toHaveBeenCalledWith(expect.any(Function), { id: toggleId, deletedAt: null }, undefined)
+            expect(em.findOne).toHaveBeenCalledWith(expect.any(Function), { id: toggleId, deletedAt: null }, expect.objectContaining({ refresh: true }))
             expect(em.nativeDelete).not.toHaveBeenCalled()
             expect(em.flush).toHaveBeenCalledTimes(1)
             expect(invalidateIsEnabledCacheByKey).toHaveBeenCalledWith('test_feature', tenantId)
@@ -681,6 +704,86 @@ describe('feature_toggles.overrides commands', () => {
             expect(state.override).toBeNull()
             expect(em.nativeDelete).toHaveBeenCalledWith(expect.any(Function), { toggle: toggleId, tenantId })
             expect(em.rollback).not.toHaveBeenCalled()
+        })
+
+        it('declares tenant-wide replayAuthorization and enforces requireTenantWideWriteAccess on creation redo', async () => {
+            const command = loadRedoCommand()
+            expect(command.replayAuthorization).toEqual({
+                features: ['feature_toggles.manage'],
+                tenantWide: true,
+            })
+
+            const { em } = buildRedoContext()
+            const resolveFeatureOrganizationAccess = jest.fn(async () => ({ unrestricted: false }))
+            const restrictedCtx = {
+                container: {
+                    resolve: jest.fn((token: string) => {
+                        if (token === 'em') return em
+                        if (token === 'featureTogglesService') return { invalidateIsEnabledCacheByKey }
+                        if (token === 'rbacService') return { resolveFeatureOrganizationAccess }
+                        return undefined
+                    }),
+                },
+                auth: { sub: 'org-limited-user', tenantId, orgId: 'org-1' },
+                systemActor: false,
+            } as unknown as CommandRuntimeContext
+
+            await expect(
+                command.redo!({ input, ctx: restrictedCtx, logEntry: { commandPayload: { undo: { before, after } } } }),
+            ).rejects.toMatchObject({ status: 403 })
+            await expect(
+                command.redo!({
+                    input,
+                    ctx: { ...restrictedCtx, systemActor: true } as unknown as CommandRuntimeContext,
+                    logEntry: { commandPayload: { undo: { before, after } } },
+                }),
+            ).rejects.toMatchObject({ status: 403 })
+            expect(resolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+                'org-limited-user',
+                ['feature_toggles.manage'],
+                { tenantId },
+            )
+            expect(em.create).not.toHaveBeenCalled()
+            expect(em.flush).not.toHaveBeenCalled()
+        })
+
+        it('authorizeReplay rejects mismatched log/snapshot/input tenantId with 403', async () => {
+            const command = loadRedoCommand()
+            const { ctx } = buildRedoContext()
+            const otherTenantId = 'd0eebc99-9c0b-4ef8-bb6d-6bb9bd380a44'
+            const authedCtx = {
+                ...ctx,
+                auth: { sub: 'admin-user', tenantId, orgId: null },
+            } as unknown as CommandRuntimeContext
+
+            await expect(
+                command.authorizeReplay!({
+                    operation: 'undo',
+                    input: undefined,
+                    ctx: authedCtx,
+                    logEntry: {
+                        tenantId,
+                        commandPayload: {
+                            undo: {
+                                before: { ...before, tenantId: otherTenantId },
+                                after,
+                            },
+                        },
+                    },
+                }),
+            ).rejects.toMatchObject({ status: 403 })
+
+            await expect(
+                command.authorizeReplay!({
+                    operation: 'redo',
+                    input: { ...input, tenantId: otherTenantId },
+                    ctx: authedCtx,
+                    logEntry: {
+                        tenantId,
+                        commandPayload: { undo: { before, after } },
+                    },
+                }),
+            ).rejects.toMatchObject({ status: 403 })
         })
     })
 

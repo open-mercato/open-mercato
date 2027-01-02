@@ -143,6 +143,7 @@ jest.mock('../../commands/shared', () => ({
 import activitiesTasksAiTools from '../../ai-tools/activities-tasks-pack'
 import { CustomerActivity, CustomerDeal, CustomerDealPersonLink, CustomerEntity, CustomerInteraction } from '../../data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { POST, PUT, DELETE } from '../../api/activities/route'
 import { POST as canonicalPost, PUT as canonicalPut, DELETE as canonicalDelete } from '../../api/interactions/route'
@@ -150,6 +151,7 @@ import '../../commands/interactions'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORGANIZATION_ID = '22222222-2222-4222-8222-222222222222'
+const OWNER_ID = 'cce908f6-e484-4390-9a7e-45bdcf6c0b29'
 const PERSON_ID = '33333333-3333-4333-8333-333333333333'
 const DEAL_ID = '44444444-4444-4444-8444-444444444444'
 const LEGACY_ID = '55555555-5555-4555-8555-555555555555'
@@ -210,6 +212,7 @@ function makeHarness() {
         : entity === CustomerEntity ? [person]
           : entity === CustomerDeal ? [deal]
             : entity === CustomerDealPersonLink ? [{ id: 'person-link', deal: DEAL_ID, person }]
+              : entity === User ? [{ id: OWNER_ID, tenantId: TENANT_ID, deletedAt: null }]
               : entity === Organization ? [{ id: ORGANIZATION_ID, tenant: TENANT_ID, deletedAt: null }]
                 : []
     const result = records.filter((row) => matches(asRecord(row), where))
@@ -341,6 +344,34 @@ beforeEach(() => {
 })
 
 describe.each([false, true])('activity tools with unified=%s', (unified) => {
+  it.each(['customers.manage_record_activity', 'customers.manage_deal_activity'])('%s keeps ownership and schedule in previews, canonical commands and reads', async (toolName) => {
+    mockFlags.unified = unified
+    const harness = makeHarness()
+    const tool = findTool(toolName)
+    const input = {
+      operation: 'create',
+      ...(toolName === 'customers.manage_record_activity' ? { personId: PERSON_ID } : { dealId: DEAL_ID }),
+      activityType: 'call', subject: 'Follow up', ownerUserId: OWNER_ID,
+      scheduledAt: '2027-03-20T14:30:00+01:00', timezone: 'Europe/Warsaw',
+    }
+    const schedule = { ownerUserId: OWNER_ID, scheduledAt: '2027-03-20T13:30:00.000Z', timezone: 'Europe/Warsaw' }
+    expect(await tool.loadBeforeRecord?.(input, harness.ctx)).toMatchObject({ after: { ...schedule, scheduledAt: input.scheduledAt } })
+    const created = asRecord(await tool.handler(input, harness.ctx))
+    expect(created).toMatchObject({ after: schedule })
+    expect(mockOperations[0]).toMatchObject({ method: 'POST', path: '/customers/interactions', body: { ...schedule, scheduledAt: input.scheduledAt, status: 'planned', interactionType: 'call' } })
+    expect(asRecord(await findTool('customers.list_activities').handler({}, harness.ctx))).toMatchObject({ items: [schedule] })
+    const activityId = String(created.activityId)
+    const update = { operation: 'update', activityId, scheduledAt: null, ownerUserId: null }
+    const preview = await tool.loadBeforeRecord?.(update, harness.ctx)
+    expect(preview).toMatchObject({ before: schedule, after: { scheduledAt: null, ownerUserId: null } })
+    await tool.handler(update, { ...harness.ctx, expectedRecordVersions: { [activityId]: preview!.recordVersion! } })
+    expect(mockOperations[1]).toMatchObject({
+      method: 'PUT', path: '/customers/interactions', expectedUpdatedAt: preview!.recordVersion,
+      body: { id: activityId, scheduledAt: null, ownerUserId: null },
+    })
+    expect(harness.interactions.get(activityId)).toMatchObject({ scheduledAt: null, ownerUserId: null, timezone: 'Europe/Warsaw' })
+  })
+
   it.each(['customers.manage_record_activity', 'customers.manage_deal_activity'])('%s reads and mutates its canonical creation through the actual activity route and commands', async (toolName) => {
     mockFlags.unified = unified
     const harness = makeHarness()
@@ -380,6 +411,20 @@ describe.each([false, true])('activity tools with unified=%s', (unified) => {
 })
 
 describe('canonical activity dispatch when compatibility adapters are disabled', () => {
+  it.each(['customers.append_record_comment', 'customers.log_activity'])('%s cannot select a destructive operation, including at preview and dispatch', async (name) => {
+    const harness = makeHarness()
+    const tool = findTool(name)
+    const input = name === 'customers.log_activity'
+      ? { personId: PERSON_ID, activityType: 'call', occurredAt: OCCURRED_AT }
+      : { personId: PERSON_ID, body: 'Call notes' }
+    expect(tool.inputSchema.safeParse(input).success).toBe(true)
+    for (const operation of ['update', 'delete']) {
+      await expect(tool.loadBeforeRecord?.({ ...input, operation }, harness.ctx)).rejects.toThrow()
+      await expect(tool.handler({ ...input, operation }, harness.ctx)).rejects.toThrow()
+    }
+    expect(mockOperations).toEqual([])
+  })
+
   it.each(['customers.manage_record_activity', 'customers.manage_deal_activity'])('%s uses the canonical route configuration and real commands', async (toolName) => {
     mockFlags.legacyAdapters = false
     const harness = makeHarness()
@@ -407,6 +452,22 @@ describe('canonical activity dispatch when compatibility adapters are disabled',
     const harness = makeHarness()
     harness.ctx.userFeatures = ['customers.activities.manage']
     await expect(findTool('customers.manage_record_activity').handler({ operation: 'create', personId: PERSON_ID, activityType: 'call' }, harness.ctx)).rejects.toThrow(/permission/i)
+    expect(mockRunnerContexts).toHaveLength(0)
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('checks canonical grants before offering activity approval with legacyAdapters=%s', async legacy => {
+    mockFlags.legacyAdapters = legacy
+    const harness = makeHarness()
+    harness.ctx.userFeatures = ['customers.activities.manage']
+    const log = findTool('customers.log_activity')
+    const fields = { personId: PERSON_ID, activityType: 'call', occurredAt: OCCURRED_AT }
+    if (legacy) await expect(log.loadBeforeRecord?.(fields, harness.ctx)).resolves.toMatchObject({ recordId: PERSON_ID })
+    const input = legacy ? { ...fields, ownerUserId: OWNER_ID } : fields
+    await expect(log.loadBeforeRecord?.(input, harness.ctx)).rejects.toThrow(/permission/i)
+    await expect(findTool('customers.manage_record_activity').loadBeforeRecord?.({
+      ...input, operation: 'create',
+    }, harness.ctx)).rejects.toThrow(/permission/i)
     expect(mockRunnerContexts).toHaveLength(0)
     expect(harness.commandBus.execute).not.toHaveBeenCalled()
   })

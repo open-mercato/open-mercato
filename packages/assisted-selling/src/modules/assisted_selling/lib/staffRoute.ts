@@ -46,7 +46,17 @@ export async function parseThreadIdParam(routeCtx: StaffRouteContext | undefined
   return parsed.data
 }
 
-const MESSAGE_LENGTH_FIELDS = new Set(['body', 'message'])
+/** A non-uuid proposal `:id` answers `400 invalid_proposal_id` (spec §6.10, rev 6.10). */
+export async function parseProposalIdParam(routeCtx: StaffRouteContext | undefined): Promise<string> {
+  const params = await routeCtx?.params
+  const parsed = z.string().uuid().safeParse(params?.id)
+  if (!parsed.success) {
+    throw new CrudHttpError(400, { error: 'assisted_selling.errors.invalid_proposal_id', code: 'invalid_proposal_id' })
+  }
+  return parsed.data
+}
+
+const MESSAGE_LENGTH_FIELDS = new Set(['body', 'message', 'note'])
 
 function findMessageTooLongMax(issues: z.ZodError['issues']): number | null {
   for (const issue of issues) {

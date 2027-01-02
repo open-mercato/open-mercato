@@ -1,7 +1,9 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isDecimalInput, isNegativeDecimal } from '@open-mercato/shared/lib/decimal'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   createMoney,
@@ -13,9 +15,11 @@ import {
   roundMoney,
   type Currency,
   type Money,
+  type MoneySnapshot,
 } from '@open-mercato/shared/lib/money'
 import { getAllIntegrations } from '@open-mercato/shared/modules/integrations/types'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { CheckoutLink } from '../data/entities'
 import type { CheckoutSessionAddress } from '../data/validators'
 import type { CheckoutStoreContext } from './cartSessionConsistency'
 import {
@@ -53,6 +57,7 @@ export type DeliveryQuoteSession = {
   tenantId: string
   organizationId: string
   storeId: string | null
+  linkId?: string | null
   currencyCode: string
   shippingAddress: CheckoutSessionAddress | null
 }
@@ -112,6 +117,13 @@ const storeShippingSettingsSchema = z.object({
 })
 
 type StoreShippingSettings = z.infer<typeof storeShippingSettingsSchema>['shipping']
+
+type SessionShipping = {
+  origin: 'store' | 'link'
+  flatRate: MoneySnapshot | null
+  taxRate: string | null
+  label: string | null
+}
 
 export const CHECKOUT_DEFAULT_PACKAGES: readonly CarrierPackage[] = Object.freeze([
   Object.freeze({
@@ -316,29 +328,40 @@ async function quoteCarriers(
   return options
 }
 
-function readSessionStoreShipping(session: DeliveryQuoteSession, storeContext: CheckoutStoreContext | null): StoreShippingSettings | null {
-  if (!session.storeId || !storeContext || storeContext.store?.id !== session.storeId) return null
-  const parsed = storeShippingSettingsSchema.safeParse(storeContext.store.settings ?? {})
-  if (!parsed.success) return null
-  return parsed.data.shipping ?? null
-}
-
-function readTaxRate(shipping: StoreShippingSettings | null): string | null {
-  const value = shipping?.taxRate
+function readTaxRate(value: unknown): string | null {
   if (typeof value !== 'string' || !isDecimalInput(value) || isNegativeDecimal(value)) return null
   return value.trim()
 }
 
-function resolveFlatRateOption(
-  shipping: StoreShippingSettings | null,
-  currency: Currency,
-  taxRate: string | null,
-  session: DeliveryQuoteSession,
-): QuotedDeliveryOption | null {
-  const flatRate = shipping?.flatRate
+function readSessionStoreShipping(session: DeliveryQuoteSession, storeContext: CheckoutStoreContext | null): SessionShipping {
+  const none: SessionShipping = { origin: 'store', flatRate: null, taxRate: null, label: null }
+  if (!session.storeId || !storeContext || storeContext.store?.id !== session.storeId) return none
+  const parsed = storeShippingSettingsSchema.safeParse(storeContext.store.settings ?? {})
+  if (!parsed.success) return none
+  const shipping: StoreShippingSettings | null = parsed.data.shipping ?? null
+  return { ...none, flatRate: shipping?.flatRate ?? null, taxRate: readTaxRate(shipping?.taxRate) }
+}
+
+async function readSessionLinkShipping(container: SoftResolver, session: DeliveryQuoteSession, linkId: string): Promise<SessionShipping> {
+  const scope: QuoteScope = { tenantId: session.tenantId, organizationId: session.organizationId }
+  const em = container.resolve('em') as EntityManager
+  const link = await findOneWithDecryption(em, CheckoutLink, { id: linkId, ...scope, deletedAt: null }, undefined, scope)
+  const flatRate = moneySnapshotSchema.safeParse(link?.flatRateShipping ? { ...link.flatRateShipping } : null)
+  const label = link?.flatRateShippingLabel?.trim()
+  return {
+    origin: 'link',
+    flatRate: flatRate.success ? flatRate.data : null,
+    taxRate: readTaxRate(link?.flatRateShippingTaxRate),
+    label: label ? label : null,
+  }
+}
+
+function resolveFlatRateOption(shipping: SessionShipping, currency: Currency, session: DeliveryQuoteSession): QuotedDeliveryOption | null {
+  const { flatRate, origin } = shipping
   if (!flatRate) return null
   if (flatRate.currencyCode !== currency.code) {
-    logger.warn('[internal] the store flat rate is in another currency than the session and is dropped', {
+    logger.warn('[internal] the flat rate is in another currency than the session and is dropped', {
+      flatRateOrigin: origin,
       flatRateCurrencyCode: flatRate.currencyCode,
       sessionCurrencyCode: currency.code,
       sessionId: session.id,
@@ -347,12 +370,13 @@ function resolveFlatRateOption(
   }
   const stored = restoreMoney(flatRate)
   if (isNegativeMoney(stored)) {
-    logger.warn('[internal] the store flat rate amount is negative and is dropped', { sessionId: session.id })
+    logger.warn('[internal] the flat rate amount is negative and is dropped', { flatRateOrigin: origin, sessionId: session.id })
     return null
   }
   const cost = createMoney(stored.amount, currency)
   if (!fitsCurrencyPrecision(cost)) {
-    logger.warn('[internal] the store flat rate has more decimal places than its currency allows and is dropped', {
+    logger.warn('[internal] the flat rate has more decimal places than its currency allows and is dropped', {
+      flatRateOrigin: origin,
       currencyCode: currency.code,
       sessionId: session.id,
     })
@@ -362,29 +386,40 @@ function resolveFlatRateOption(
     deliveryMethodCode: CHECKOUT_FLAT_RATE_DELIVERY_METHOD_CODE,
     providerKey: null,
     serviceCode: null,
-    label: CHECKOUT_FLAT_RATE_LABEL_KEY,
+    label: shipping.label ?? CHECKOUT_FLAT_RATE_LABEL_KEY,
     labelKey: CHECKOUT_FLAT_RATE_LABEL_KEY,
     cost,
     estimatedDays: null,
     source: 'flat_rate',
-    taxRate,
+    taxRate: shipping.taxRate,
   }
+}
+
+/** The buyer-facing label: a translation key is translated unless a merchant label replaced it. */
+export function resolveDeliveryOptionLabel(
+  option: Pick<QuotedDeliveryOption, 'label' | 'labelKey'>,
+  translate: (key: string, fallback?: string) => string,
+): string {
+  return option.labelKey && option.label === option.labelKey ? translate(option.labelKey, option.labelKey) : option.label
 }
 
 /**
  * §5.3: carrier rates from the organization's enabled shipping integrations, quoted from the
- * primary warehouse to the shipping address with one default parcel; otherwise the store flat
- * rate of the session's own store. A rate or flat rate in another currency is dropped, and one
- * carrier's failure never fails the quote. Nothing left answers `422 delivery_unavailable`.
+ * primary warehouse to the shipping address with one default parcel; otherwise the flat rate of
+ * the session's own store, or of its link for a link session (which never reads store settings;
+ * the link's tax rate and label apply to every option). A rate or flat rate in another currency
+ * is dropped, and one carrier's failure never fails the quote. Nothing left answers
+ * `422 delivery_unavailable`.
  */
 export async function computeDeliveryOptions(container: SoftResolver, input: DeliveryQuoteInput): Promise<QuotedDeliveryOption[]> {
   const { session, storeContext } = input
   const currency = await resolveSessionCurrency(container, session)
-  const shipping = readSessionStoreShipping(session, storeContext)
-  const taxRate = readTaxRate(shipping)
-  const carrierOptions = await quoteCarriers(container, session, currency, taxRate)
+  const shipping = session.linkId
+    ? await readSessionLinkShipping(container, session, session.linkId)
+    : readSessionStoreShipping(session, storeContext)
+  const carrierOptions = await quoteCarriers(container, session, currency, shipping.taxRate)
   if (carrierOptions.length > 0) return carrierOptions
-  const flatRate = resolveFlatRateOption(shipping, currency, taxRate, session)
+  const flatRate = resolveFlatRateOption(shipping, currency, session)
   if (flatRate) return [flatRate]
   throw deliveryUnavailableError()
 }

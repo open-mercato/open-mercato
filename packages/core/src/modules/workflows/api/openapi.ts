@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { WORKFLOW_LIST_MAX_OFFSET } from '../data/pagination'
+import { workflowApiMocksInputSchema } from '../lib/api-mock-schemas'
 import {
   taskLocalizedStringSchema,
   workflowDefinitionDataSchema,
@@ -48,6 +49,11 @@ export const userTaskSchema = z.object({
   dueDate: z.string().nullable().optional(),
   escalatedAt: z.string().nullable().optional(),
   escalatedTo: z.string().nullable().optional(),
+  remindersSent: z
+    .record(z.string(), z.string())
+    .nullable()
+    .optional()
+    .describe('Map of scheduled reminder fireAt ISO timestamps to claimed sent-at ISO timestamps'),
   completedBy: z.string().nullable().optional(),
   completedAt: z.string().nullable().optional(),
   comments: z.string().nullable().optional(),
@@ -752,6 +758,11 @@ export const workflowStepInstanceRowSchema = z.object({
   stepName: z.string(),
   stepType: z.string(),
   status: z.string(),
+  subStatus: z
+    .string()
+    .nullable()
+    .optional()
+    .describe('Last progress key an external activity reported for this attempt (e.g. `ringing`, `on_call`); null when none was reported.'),
   inputData: z.unknown().nullable().optional(),
   outputData: z.unknown().nullable().optional(),
   errorData: z.unknown().nullable().optional(),
@@ -971,9 +982,11 @@ export const workflowContextSchemaResponseSchema = z.object({
 
 export const workflowTestStepRequestSchema = z.object({
   stepId: z.string().optional().describe('Editor step the test targets; used as the synthetic currentStepId during interpolation'),
+  activityId: z.string().optional().describe('Optional activity id used when matching scoped CALL_API mocks'),
   activityType: z.string().describe('Registered activity type id (e.g. SEND_EMAIL)'),
   config: z.record(z.string(), z.unknown()).describe('Raw activity config, possibly containing {{...}} templates'),
   context: z.record(z.string(), z.unknown()).optional().describe('Caller-supplied sample workflow context interpolated into the config'),
+  apiMocks: workflowApiMocksInputSchema.optional().describe('Optional inline HTTP mock rules used when testing a CALL_API activity without live network calls'),
 })
 
 export const workflowTestStepSimulatedResponseSchema = z.object({
@@ -996,8 +1009,17 @@ export const workflowTestStepInterpolationFailedResponseSchema = z.object({
   activityType: z.string(),
 })
 
+export const workflowTestStepMockFailedResponseSchema = z.object({
+  mockFailed: z.literal(true),
+  code: z.enum(['workflow_api_mock_miss', 'workflow_api_mock_error', 'workflow_api_fixture_missing', 'invalid_endpoint']),
+  message: z.string().describe('Why the mocked CALL_API test step did not produce a successful response'),
+  activityType: z.string(),
+  interpolatedConfig: z.record(z.string(), z.unknown()),
+})
+
 export const workflowTestStepResponseSchema = z.union([
   workflowTestStepSimulatedResponseSchema,
   workflowTestStepRefusedResponseSchema,
   workflowTestStepInterpolationFailedResponseSchema,
+  workflowTestStepMockFailedResponseSchema,
 ])

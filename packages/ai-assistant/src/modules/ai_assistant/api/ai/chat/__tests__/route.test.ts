@@ -310,6 +310,27 @@ describe('POST /api/ai/chat', () => {
     expect(json.code).toBe('execution_mode_not_supported')
   })
 
+  it.each([null, Array(100).fill('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa').join(',')])(
+    'passes a transient selection to the current turn without saving it on the conversation %#',
+    async (recordId) => {
+      const agent = 'customers.deal_analyzer'
+      seedAgentRegistryForTests([makeAgent({ id: agent, moduleId: 'customers' })])
+      const pageContext = { entityType: 'customers.deal', recordId, transientSelection: true }
+      const response = await POST(buildRequest({
+        agent,
+        body: {
+          conversationId: 'conv-deals',
+          messages: [{ id: 'm1', role: 'user', content: 'Analyze' }],
+          pageContext: { ...pageContext, extra: { selectedCount: 123 }, recordType: null },
+        },
+      }) as Parameters<typeof POST>[0])
+      expect(response.status).toBe(200)
+      await response.text()
+      expect(runAiAgentTextMock.mock.calls[0][0].pageContext).toEqual(pageContext)
+      expect(createOrGetConversationMock.mock.calls[0][0].pageContext).toBeNull()
+    },
+  )
+
   it('delegates to runAiAgentText with the resolved auth and body payload', async () => {
     registerMcpTool(
       makeTool({ name: 'customers.list_people', requiredFeatures: ['customers.people.view'] }),

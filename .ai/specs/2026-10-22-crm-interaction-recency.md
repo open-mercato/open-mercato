@@ -474,3 +474,7 @@ Reviewed root, core/customers, shared, UI/backend, cache/events, QA/specs guides
 3. **Expose read-only UI.** Add detail summary values and optional list columns with i18n, help text and unsupported-sort guard. Run browser hydration, refresh and failure-state tests.
 4. **Verify every source mutation.** Exercise direct interaction create/update/action/delete/relink, compatibility bridge, sharing changes and undo/redo; prove no event/queue dependency.
 5. **Measure and release.** Run query benchmark and client/bundle evidence, scoped suites and configured gates with selected runner. Publish canonical/visible-only semantics and keep existing contracts intact.
+
+## Changelog
+
+- 2026-12-27 — The [supervised CRM workflow](./2026-12-27-crm-agent-workflows.md) uses the scoped CRM last-contact timestamp to rank deals. A completed interaction resets recency. Missing visibility must be disclosed to the reviewer.

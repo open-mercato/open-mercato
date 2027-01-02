@@ -5,6 +5,10 @@ import {
   createEmptyHistogram,
   mergeHistograms,
 } from './histogram'
+import {
+  evaluateOverviewRateLimitsSummary,
+  type ApmOverviewRateLimitsSummary,
+} from './rateLimitHealth'
 import type {
   ApmInstanceRole,
   ApmNormalizedSignalSummaryRow,
@@ -149,6 +153,7 @@ export type ApmOverviewResponse = {
     isolationViolation: boolean
     clusterIdentityUnverified: boolean
   }
+  rateLimits?: ApmOverviewRateLimitsSummary
 }
 
 const SLICE_COUNT = 24
@@ -197,6 +202,25 @@ function pickSignalGaugeMean(
     count += row.sampleCount
   }
   return count > 0 ? sum / count : null
+}
+
+function pickBusiestPool(signals: readonly ApmNormalizedSignalSummaryRow[]) {
+  const capacityByPool = new Map<string, number>()
+  for (const row of signals) {
+    if (row.metricName === 'om.db.pool.max' && row.sampleCount > 0) {
+      capacityByPool.set(row.targetKey, row.valSum / row.sampleCount)
+    }
+  }
+  let busiest: { used: number; capacity: number; utilization: number } | null = null
+  for (const row of signals) {
+    if (row.metricName !== 'om.db.pool.connections' || row.variant !== 'used' || row.sampleCount <= 0) continue
+    const capacity = capacityByPool.get(row.targetKey)
+    if (!capacity || capacity <= 0) continue
+    const used = row.valSum / row.sampleCount
+    const utilization = used / capacity
+    if (!busiest || utilization > busiest.utilization) busiest = { used, capacity, utilization }
+  }
+  return busiest
 }
 
 function pickSignalMax(
@@ -365,21 +389,12 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
   const cpuPctRaw = pickSignalGaugeMean(gaugeSignals, 'apm.runtime.cpu.pct')
   const cpuPct = cpuPctRaw !== null ? round1(cpuPctRaw) : null
 
-  // PG Pool saturation: om.db.pool.connections with state === 'used'
-  const pgPoolUsedRaw = pickSignalGaugeMean(
-    gaugeSignals,
-    'om.db.pool.connections',
-    (r) => r.variant === 'used',
-  )
-  const pgPoolMaxRaw = pickSignalMax(gaugeSignals, 'om.db.pool.max')
+  const busiestPool = pickBusiestPool(gaugeSignals)
+  const pgPoolUsed = busiestPool?.used ?? null
+  const pgPoolMax = busiestPool?.capacity ?? null
+  const pgPoolUtilizationPct = busiestPool ? busiestPool.utilization * 100 : null
   const pgPoolPendingRaw = pickSignalMax(gaugeSignals, 'om.db.pool.pending_requests')
-  const pgPoolUsed = pgPoolUsedRaw !== null ? round1(pgPoolUsedRaw) : null
-  const pgPoolMax = pgPoolMaxRaw !== null ? Math.round(pgPoolMaxRaw) : null
   const pgPoolPending = pgPoolPendingRaw !== null ? Math.round(pgPoolPendingRaw) : null
-  const pgPoolUtilizationPct =
-    pgPoolUsed !== null && pgPoolMax !== null && pgPoolMax > 0
-      ? (pgPoolUsed / pgPoolMax) * 100
-      : null
 
   // Read-replicas: om.db.replica.healthy (0/1) & om.db.replica.lag_ms
   const replicaPools = new Set<string>()
@@ -702,6 +717,24 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
     degradedReasons.push('no_active_reporters')
   }
 
+  // 8b. Additive rate-limit summary (only fail-closed 503 and fail-open store degradation affect main SRE health)
+  let rateLimitsSummary: ApmOverviewRateLimitsSummary | undefined
+  if (raw.rateLimits && raw.rateLimits.schemaReady) {
+    const rlEval = evaluateOverviewRateLimitsSummary({
+      raw: raw.rateLimits,
+      config,
+      collectionEnabled,
+      hideTenants: hideTenantHealth,
+    })
+    rateLimitsSummary = rlEval.summary
+    if (rlEval.mainHealthCritical503) {
+      criticalReasons.push('rate_limit_store_fail_closed_503')
+    }
+    if (rlEval.mainHealthDegradedFailOpen) {
+      degradedReasons.push('rate_limit_store_degraded')
+    }
+  }
+
   let status: ApmHealthStatus
   let reasons: string[]
 
@@ -796,6 +829,7 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
       isolationViolation,
       clusterIdentityUnverified,
     },
+    ...(rateLimitsSummary ? { rateLimits: rateLimitsSummary } : {}),
   }
 }
 
@@ -843,6 +877,14 @@ export function enforceRuntimeTenantAttribution(
       hidden: true,
       items: [],
     },
+    ...(overview.rateLimits
+      ? {
+          rateLimits: {
+            ...overview.rateLimits,
+            patterns: overview.rateLimits.patterns.filter((p) => p !== 'tenant_concentrated'),
+          },
+        }
+      : {}),
   }
 }
 
@@ -915,6 +957,14 @@ export function enforceRuntimeCollectionState(
       isolationViolation: Boolean(overview.warnings?.isolationViolation),
       clusterIdentityUnverified: Boolean(overview.warnings?.clusterIdentityUnverified),
     },
+    ...(overview.rateLimits
+      ? {
+          rateLimits: {
+            ...overview.rateLimits,
+            level: 'paused',
+          },
+        }
+      : {}),
   }
 }
 

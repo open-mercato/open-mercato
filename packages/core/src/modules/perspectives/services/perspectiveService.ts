@@ -1,5 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { getTransactionLifetime, onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   buildOptimisticLockConflictBody,
@@ -117,6 +119,17 @@ const roleTag = (roleId: string, tableId?: string, tenantId?: string | null) => 
   return tableId ? `perspectives:role:${roleId}:${tenant}:${tableId}` : `perspectives:role:${roleId}:${tenant}`
 }
 
+async function invalidatePerspectives(em: EntityManager, cache: CacheStrategy | null | undefined, tags: string[]) {
+  if (!cache?.deleteByTags || !tags.length) return
+  if (getTransactionLifetime(em)) {
+    onTransactionLifetimeComplete(em, async (outcome) => {
+      if (outcome === 'committed') await cache.deleteByTags(tags)
+    })
+  } else {
+    await cache.deleteByTags(tags)
+  }
+}
+
 function isResolvedPerspective(value: unknown): value is ResolvedPerspective {
   if (typeof value !== 'object' || value === null) return false
   const record = value as Partial<ResolvedPerspective>
@@ -207,14 +220,23 @@ export async function loadPerspectivesState(
   const { scope, tableId } = options
   const roleIds = Array.isArray(options.roleIds) ? options.roleIds.filter((id) => id && id.length > 0) : []
   const uniqueRoles = Array.from(new Set(roleIds))
-  const cacheKey = cache && uniqueRoles.length <= 16 ? userCacheKey(scope, tableId, uniqueRoles) : null
-
-  if (cache && cacheKey) {
-    const cached = await cache.get(cacheKey)
-    if (cached && isPerspectivesState(cached)) return cached
+  const tenantId = scope.tenantId ?? null
+  const tags = [userTag(scope, tableId), ...uniqueRoles.map((roleId) => roleTag(roleId, tableId, tenantId))]
+  let cacheKey: string | null = null
+  if (cache && uniqueRoles.length <= 16 && !em.isInTransaction?.()) {
+    const generationKey = `${userCacheKey(scope, tableId, uniqueRoles)}:generation`
+    const generation = await cache.get(generationKey)
+    if (typeof generation === 'string') {
+      cacheKey = `${generationKey}:${generation}`
+      const cached = await cache.get(cacheKey)
+      if (cached && isPerspectivesState(cached)) return cached
+    } else {
+      const fresh = crypto.randomUUID()
+      await cache.set(generationKey, fresh, { ttl: CACHE_TTL_MS, tags })
+      cacheKey = `${generationKey}:${fresh}`
+    }
   }
 
-  const tenantId = scope.tenantId ?? null
   const organizationId = scope.organizationId ?? null
 
   const [personal, roleRecords] = await Promise.all([
@@ -250,13 +272,7 @@ export async function loadPerspectivesState(
   }
 
   if (cache && cacheKey) {
-    await cache.set(cacheKey, state, {
-      ttl: CACHE_TTL_MS,
-      tags: [
-        userTag(scope, tableId),
-        ...uniqueRoles.map((roleId) => roleTag(roleId, tableId, tenantId)),
-      ],
-    })
+    await cache.set(cacheKey, state, { ttl: CACHE_TTL_MS, tags })
   }
 
   return state
@@ -369,9 +385,7 @@ export async function saveUserPerspective(
 
   await em.flush()
 
-  if (cache?.deleteByTags) {
-    await cache.deleteByTags([userTag(scope, tableId)])
-  }
+  await invalidatePerspectives(em, cache, [userTag(scope, tableId)])
 
   return toResolvedPerspective(entity)
 }
@@ -418,9 +432,7 @@ export async function deleteUserPerspective(
   existing.isDefault = false
   await em.flush()
 
-  if (cache?.deleteByTags) {
-    await cache.deleteByTags([userTag(scope, tableId)])
-  }
+  await invalidatePerspectives(em, cache, [userTag(scope, tableId)])
 
   return true
 }
@@ -557,10 +569,7 @@ export async function saveRolePerspectives(
     await em.flush()
   }
 
-  if (cache?.deleteByTags && touchedRoleIds.size > 0) {
-    const tags = Array.from(touchedRoleIds).map((roleId) => roleTag(roleId, tableId, tenantId))
-    await cache.deleteByTags(tags)
-  }
+  await invalidatePerspectives(em, cache, Array.from(touchedRoleIds, (roleId) => roleTag(roleId, tableId, tenantId)))
 
   return resultRecords.map(toResolvedRolePerspective)
 }
@@ -584,12 +593,12 @@ export async function clearRolePerspectives(
   if (!roleIds.length) return 0
 
   const existingRecords = await em.find(RolePerspective, {
-    roleId: { $in: roleIds as any },
+    roleId: { $in: roleIds },
     tableId,
     tenantId,
     organizationId,
     deletedAt: null,
-  })
+  }, { refresh: true })
   const recordsByRole = new Map<string, RolePerspective[]>()
   for (const record of existingRecords) {
     const records = recordsByRole.get(record.roleId) ?? []
@@ -631,22 +640,25 @@ export async function clearRolePerspectives(
     }
   }
 
-  const affected = await em.nativeUpdate(
-    RolePerspective,
-    {
-      roleId: { $in: roleIds as any },
-      tableId,
-      tenantId,
-      organizationId,
-      deletedAt: null,
-    },
-    { deletedAt: new Date(), isDefault: false },
-  )
-
-  if (cache?.deleteByTags) {
-    const tags = roleIds.map((roleId) => roleTag(roleId, tableId, tenantId))
-    await cache.deleteByTags(tags)
+  let affected = 0
+  if (existingRecords.length) {
+    await withAtomicFlush(em, [async () => {
+      affected = await em.nativeUpdate(
+        RolePerspective,
+        {
+          roleId: { $in: roleIds },
+          tableId,
+          tenantId,
+          organizationId,
+          deletedAt: null,
+          $or: existingRecords.map(({ id, updatedAt }) => ({ id, updatedAt: updatedAt ?? null })),
+        },
+        { deletedAt: new Date(), isDefault: false },
+      )
+      if (affected !== existingRecords.length) throwMissingRoleRecordVersionConflict(existingRecords[0])
+    }], { transaction: true })
   }
 
+  await invalidatePerspectives(em, cache, roleIds.map((roleId) => roleTag(roleId, tableId, tenantId)))
   return affected
 }

@@ -1,8 +1,10 @@
 import { z } from 'zod'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AwilixContainer } from 'awilix'
 import {
   checkAgentAndFeatures,
   checkAttachmentScope,
+  checkRawToolExposure,
   checkRecordVersion,
   checkStatusAndExpiry,
   checkToolFeatures,
@@ -11,6 +13,7 @@ import {
   runPendingActionRechecks,
   type PendingActionAuthContext,
 } from '../pending-action-recheck'
+import { resolveMcpExposureConfig } from '../mcp-exposure'
 import type { AiAgentDefinition } from '../ai-agent-definition'
 import type { AiToolDefinition } from '../types'
 import type { AiPendingAction } from '../../data/entities'
@@ -279,6 +282,21 @@ describe('pending-action-recheck guards', () => {
   })
 
   describe('checkRecordVersion (single-record)', () => {
+    it.each([403, 404, 409, 410, 412, 422])('refuses a target that became unavailable (HTTP %i)', async status => {
+      const result = await checkRecordVersion(makeAction(), makeTool({
+        loadBeforeRecord: async () => { throw new CrudHttpError(status, 'private target diagnostic') },
+      }), makeCtx())
+      expect(result).toMatchObject({ ok: false, status: 412, code: 'stale_version' })
+      expect(JSON.stringify(result)).not.toContain('private target diagnostic')
+    })
+
+    it.each([408, 429, 503])('does not turn a transient HTTP %i failure into a stale preview', async status => {
+      const failure = new CrudHttpError(status, 'dependency offline')
+      await expect(checkRecordVersion(makeAction(), makeTool({
+        loadBeforeRecord: async () => { throw failure },
+      }), makeCtx())).rejects.toBe(failure)
+    })
+
     it('rejects a stored preview if its resolver disappeared', async () => {
       const result = await checkRecordVersion(makeAction(), makeTool({ loadBeforeRecord: undefined }), makeCtx())
       expect(result).toMatchObject({ ok: false, status: 412, code: 'schema_drift' })
@@ -480,6 +498,19 @@ describe('pending-action-recheck guards', () => {
         now: new Date('2026-04-18T12:00:00.000Z'),
       })
       expect(result).toMatchObject({ ok: false, code: 'expired' })
+    })
+  })
+
+  describe('characterization: checkRawToolExposure scalar baseline', () => {
+    it('allows mutation tool under approval/direct scalar config and rejects under deny', () => {
+      const approvalCfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'approval' })
+      const denyCfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'deny' })
+      expect(checkRawToolExposure(makeTool(), makeAction(), approvalCfg)).toEqual({ ok: true })
+      expect(checkRawToolExposure(makeTool(), makeAction(), denyCfg)).toMatchObject({
+        ok: false,
+        status: 403,
+        code: 'tool_not_exposed',
+      })
     })
   })
 })

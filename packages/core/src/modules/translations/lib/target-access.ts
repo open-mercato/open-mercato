@@ -1,8 +1,14 @@
 import { sql, type Kysely } from 'kysely'
 import { z } from 'zod'
+import type { AwilixContainer } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { assertEntityAclForRequest } from '@open-mercato/core/modules/entities/lib/entityAcl'
+import {
+  assertEntityAclForRequest,
+  resolveEntityAclRequirement,
+} from '@open-mercato/core/modules/entities/lib/entityAcl'
 import { classifyRecordsEntity } from '@open-mercato/core/modules/entities/lib/entityClassification'
+import { deriveCustomEntityRecordFeature } from '@open-mercato/core/modules/entities/lib/recordFeatures'
 import { requireTranslationFeatures, type TranslationsRouteContext } from '@open-mercato/core/modules/translations/api/context'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -98,6 +104,83 @@ async function assertProjectTranslationVisibility(
     assignmentGraceDays: await resolveAssignmentGraceDaysFromContainer(context.container, tenantId),
   })
   if (!access.projectIds.includes(projectId)) throw await translationTargetNotFound()
+}
+
+export async function assertTranslationTargetAccess(params: {
+  container: AwilixContainer
+  em: EntityManager
+  auth: { sub?: string | null; tenantId?: string | null; orgId?: string | null; isSuperAdmin?: boolean }
+  entityType: string
+  tenantId: string
+  organizationId: string | null
+  action: 'view' | 'manage'
+}): Promise<{ isCustomEntity: boolean }> {
+  const { container, em, auth, entityType, tenantId, organizationId, action } = params
+  const registeredFields = getTranslatableFields(entityType)
+  if (!registeredFields) throw await invalidTranslationTarget('unregistered_translation_entity')
+
+  const subject = typeof auth.sub === 'string' && auth.sub.trim().length > 0 ? auth.sub.trim() : null
+  if (!subject) throw new CrudHttpError(403, { error: 'Forbidden' })
+
+  const classification = await classifyRecordsEntity(em, entityType, { tenantId, organizationId })
+  if (classification.kind === 'unknown') throw await invalidTranslationTarget('unregistered_translation_entity')
+  const isCustomEntity = classification.kind === 'custom'
+  const rbac = container.resolve<RbacService>('rbacService')
+
+  const requireFeatures = async (requiredFeatures: string[]): Promise<void> => {
+    if (!requiredFeatures.length) return
+    if (organizationId === null) {
+      if (typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function') {
+        const access = await rbac.resolveFeatureOrganizationAccessWithEntityManager(em, subject, requiredFeatures, { tenantId })
+        if (access?.unrestricted === true) return
+        throw new CrudHttpError(403, { error: 'Forbidden' })
+      }
+      if (typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+        const access = await rbac.resolveFeatureOrganizationAccess(subject, requiredFeatures, { tenantId })
+        if (access?.unrestricted === true) return
+        throw new CrudHttpError(403, { error: 'Forbidden' })
+      }
+      throw new CrudHttpError(403, { error: 'Forbidden' })
+    }
+    const allowed = typeof rbac.userHasAllFeaturesWithEntityManager === 'function'
+      ? await rbac.userHasAllFeaturesWithEntityManager(em, subject, requiredFeatures, { tenantId, organizationId })
+      : await rbac.userHasAllFeatures(subject, requiredFeatures, { tenantId, organizationId })
+    if (!allowed) throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
+
+  if (isCustomEntity) {
+    const requiredFeatures = [`entities.records.${action}`]
+    if (classification.restricted) {
+      requiredFeatures.push(deriveCustomEntityRecordFeature(entityType, action))
+    }
+    await requireFeatures(requiredFeatures)
+  } else {
+    const targetFeature = translationTargetFeatures[entityType]?.[action]
+    if (targetFeature) {
+      await requireFeatures([targetFeature])
+    } else {
+      const requirement = resolveEntityAclRequirement(entityType)
+      if (!requirement || requirement.platformOnly) {
+        const aclScope = {
+          tenantId,
+          organizationId,
+          ...(organizationId === null ? { tenantWide: true } : {}),
+        }
+        const acl = typeof rbac.loadAclWithEntityManager === 'function'
+          ? await rbac.loadAclWithEntityManager(em, subject, aclScope)
+          : typeof rbac.loadAcl === 'function'
+            ? await rbac.loadAcl(subject, aclScope)
+            : null
+        if (acl?.isSuperAdmin !== true) {
+          throw new CrudHttpError(403, { error: 'Forbidden' })
+        }
+      } else {
+        await requireFeatures(requirement[action])
+      }
+    }
+  }
+
+  return { isCustomEntity }
 }
 
 export async function resolveTranslationTargetFields(

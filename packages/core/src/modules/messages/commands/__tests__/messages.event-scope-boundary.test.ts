@@ -6,6 +6,7 @@ import processEvent from '@open-mercato/events/modules/events/workers/events.wor
 import type { EventBus } from '@open-mercato/events/types'
 import { createQueue } from '@open-mercato/queue/factory'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
 import { WorkflowDefinition, WorkflowEventTrigger } from '@open-mercato/core/modules/workflows/data/entities'
 import workflowEventTrigger, { metadata as workflowTriggerMetadata } from '@open-mercato/core/modules/workflows/subscribers/event-trigger'
@@ -183,7 +184,13 @@ describe('messages producer -> event bus -> worker -> workflows trigger trusted 
     const emFork = {
       fork: () => emFork,
       flush: jest.fn(async () => {}),
-      find: jest.fn(async () => []),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: TENANT_ID }))
+        }
+        return []
+      }),
       findOne: jest.fn(async (): Promise<Message | null> => null),
       nativeDelete: jest.fn(async () => {}),
       create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),

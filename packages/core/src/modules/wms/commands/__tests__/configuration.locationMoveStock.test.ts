@@ -72,6 +72,7 @@ function createHarness(stored: ReturnType<typeof location>, balances: Balance[])
     container: {
       resolve: (name: string) => {
         if (name === 'em') return { fork: () => em }
+        if (name === 'dataEngine') return { markOrmEntityChange: jest.fn() }
         if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`unexpected resolve: ${name}`)
       },

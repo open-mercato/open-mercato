@@ -2,6 +2,7 @@ import { reportError } from '../index'
 import {
   createLogger,
   resetLoggerExtension,
+  registerLoggerExtension,
   resetLoggerRegistry,
 } from '@open-mercato/shared/lib/logger'
 import {
@@ -266,6 +267,30 @@ describe('reportError policy', () => {
     expect(errorLogs(logs)).toHaveLength(1)
   })
 
+  it.each(['activeSpan', 'recordException', 'setStatus', 'setAttribute', 'recordMetric'] as const)(
+    'preserves the caller response and remaining signals when %s throws',
+    async (hook) => {
+      const { provider, span, reported, metrics } = recordingProvider({ withErrorSink: true })
+      await activate(provider)
+      const fail = jest.fn(() => { throw new Error('provider failed') })
+      if (hook === 'activeSpan' || hook === 'recordMetric') provider[hook] = fail
+      else span[hook] = fail
+      const logger = { error: jest.fn(), warn: jest.fn(() => { throw new Error('log sink failed') }) }
+      const original = new Error('application failure')
+      const handleFailure = () => {
+        reportError(original, { module: 'test', code: 'test.operation_failed', logger })
+        return { status: 500, error: original }
+      }
+      expect(handleFailure()).toEqual({ status: 500, error: original })
+      expect(fail).toHaveBeenCalled()
+      expect(logger.error).toHaveBeenCalledTimes(1)
+      expect(reported).toHaveLength(1)
+      expect(reported[0].error.message).toBe(original.message)
+      if (hook !== 'recordMetric') expect(metrics.some((point) => point.name === 'om.errors')).toBe(true)
+      if (hook !== 'activeSpan' && hook !== 'setStatus') expect(span.status).toBe('error')
+    },
+  )
+
   it('survives a provider whose error sink throws, without losing any built-in signal', async () => {
     const { provider, span, logs, metrics } = recordingProvider({
       withErrorSink: true,
@@ -328,6 +353,24 @@ describe('reportError scoped local presentation', () => {
     expect(errorLogs(logs)).toHaveLength(1)
     expect(metrics.some(point => point.name === 'om.errors')).toBe(true)
     expect(reported).toHaveLength(1)
+  })
+
+  it('uses the canonical warning logger when both a provider signal and injected warning logger fail', async () => {
+    const { provider } = recordingProvider({ withErrorSink: true, onReportError: () => { throw new Error('provider failed') } })
+    await activate(provider)
+    const warnings: string[] = []
+    const dispose = registerLoggerExtension({ emit: (record) => {
+      if (record.namespace === 'telemetry' && record.level === 'warn') warnings.push(record.message)
+    } })
+    try {
+      reportError(new Error('original'), {
+        module: 'test', code: 'test.operation_failed',
+        logger: { error: jest.fn(), warn: () => { throw new Error('injected logger failed') } },
+      })
+      expect(warnings).toContain('Telemetry provider error sink failed')
+    } finally {
+      dispose()
+    }
   })
 
   it('falls back to canonical logging without losing signals when an injected logger throws', async () => {

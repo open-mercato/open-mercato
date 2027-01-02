@@ -169,6 +169,32 @@ describe('interaction body format', () => {
     await update.execute({ id: INTERACTION, body: null }, context)
     expect(interaction).toMatchObject({ body: null, bodyFormat: null })
   })
+
+  it('preserves text bodyFormat on body edits without an explicit format, while allowing explicit overrides and body clearing', async () => {
+    const { interaction, context } = makeContext()
+    Object.assign(interaction, {
+      interactionType: 'meeting',
+      body: 'Agenda\n<div id="marker">m</div>',
+      bodyFormat: 'text',
+    })
+    findOneWithDecryptionMock.mockResolvedValue(interaction)
+    const update = registeredCommands.get('customers.interactions.update')!
+
+    const edited = 'Edited agenda\n<div id="marker">m</div>'
+    await update.execute({ id: INTERACTION, body: edited }, context)
+    expect(interaction).toMatchObject({ body: edited, bodyFormat: 'text' })
+
+    await update.execute({ id: INTERACTION, body: 'Now markdown', bodyFormat: 'markdown' }, context)
+    expect(interaction).toMatchObject({ body: 'Now markdown', bodyFormat: 'markdown' })
+
+    Object.assign(interaction, { body: edited, bodyFormat: 'text' })
+    await update.execute({ id: INTERACTION, body: 'Explicitly cleared', bodyFormat: null }, context)
+    expect(interaction).toMatchObject({ body: 'Explicitly cleared', bodyFormat: null })
+
+    Object.assign(interaction, { body: edited, bodyFormat: 'text' })
+    await update.execute({ id: INTERACTION, body: null }, context)
+    expect(interaction).toMatchObject({ body: null, bodyFormat: null })
+  })
 })
 
 describe('interaction calendar-type command enforcement', () => {

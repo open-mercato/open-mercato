@@ -1,7 +1,11 @@
 import { z } from 'zod'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import { executeTool, type ExecuteToolOptions } from '../tool-executor'
+import { readMcpEffect } from '../mcp-effect'
 import type { AiToolDefinition, McpToolContext, McpToolDefinition } from '../types'
+import enTranslations from '../../i18n/en.json'
+import plTranslations from '../../i18n/pl.json'
 import {
   AI_RAW_TOOL_AGENT_ID,
   MCP_PENDING_ACTION_DEFAULT_TTL_SECONDS,
@@ -54,6 +58,12 @@ let mockPersistenceFailure: Error | undefined
 
 jest.mock('../../data/repositories/AiPendingActionRepository', () => ({
   AiPendingActionRepository: class {
+    async findDecision(idempotencyKey: string, ctx: CreateContext) {
+      return mockStoredRows.find(row => row.tenantId === ctx.tenantId &&
+        row.organizationId === (ctx.organizationId ?? null) && row.createdByUserId === ctx.userId &&
+        row.idempotencyKey === idempotencyKey) ?? null
+    }
+
     async createOrReuse(
       input: CreateInput,
       ctx: CreateContext,
@@ -166,6 +176,95 @@ describe('executeTool approval mode', () => {
   afterAll(() => {
     if (originalTtl === undefined) delete process.env[MCP_PENDING_ACTION_TTL_ENV_VAR]
     else process.env[MCP_PENDING_ACTION_TTL_ENV_VAR] = originalTtl
+  })
+
+  it.each(['pending', 'confirmed', 'executing', 'failed', 'expired', 'cancelled'])(
+    'recovers the original %s decision after a lost response without another preview', async status => {
+      const effect = readMcpEffect({ _meta: { 'openmercato.com/effect-id': 'form.123.person' } })
+      const options = approvalOptions(effect)
+      const first = await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'New' }, buildContext(), options)
+      mockStoredRows[0].status = status
+      const preview = jest.fn(() => { throw new Error('Already applied') })
+      const original = mockRegisteredTools.get(MUTATION_TOOL)!
+      mockRegisteredTools.set(MUTATION_TOOL, { ...original, loadBeforeRecord: preview } as AiToolDefinition)
+      const replay = await executeTool(MUTATION_TOOL, { name: 'New', id: 'p-1' }, buildContext(), options)
+      expect(replay.result).toMatchObject({
+        status: status === 'pending' ? 'pending_approval' : status, replayed: true,
+        pendingActionId: first.pendingApproval?.pendingActionId,
+      })
+      expect(mockStoredRows[0].normalizedInput).toEqual({ id: 'p-1', name: 'New' })
+      expect(mockCreateCalls).toHaveLength(1)
+      expect(preview).not.toHaveBeenCalled()
+      expect(mutationHandler).not.toHaveBeenCalled()
+    },
+  )
+
+  it('rejects a changed payload and keeps other scopes, effects and keys independent', async () => {
+    const args = { id: 'p-1', name: 'New' }
+    const options = approvalOptions({ effectId: 'referral.42.contact' })
+    await executeTool(MUTATION_TOOL, args, buildContext(), options)
+    const conflict = await executeTool(MUTATION_TOOL, { ...args, name: 'Changed' }, buildContext(), options)
+    expect(conflict).toMatchObject({ success: false, error: expect.stringContaining('different arguments') })
+    await executeTool(MUTATION_TOOL, args, { ...buildContext(), organizationId: 'org-2' }, options)
+    await executeTool(MUTATION_TOOL, args, { ...buildContext(), tenantId: 'tenant-2' }, options)
+    await executeTool(MUTATION_TOOL, args, buildContext(), { ...options, effectId: 'referral.43.contact' })
+    await executeTool(MUTATION_TOOL, args, buildContext(), {
+      ...options, requester: { userId: REQUESTER_ID, apiKeyId: 'another-key' },
+    })
+    expect(new Set(mockStoredRows.map(row => row.idempotencyKey)).size).toBe(5)
+  })
+
+  it.each(['', 'spaces here', 'a'.repeat(129), null, 123, {}])('refuses invalid effect metadata %p', async effectId => {
+    const result = await executeTool(MUTATION_TOOL, { id: 'p' }, buildContext(), approvalOptions({ effectId }))
+    expect(result.errorCode).toBe('VALIDATION_ERROR')
+    expect(mockCreateCalls).toHaveLength(0)
+    expect(mutationHandler).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { source: 'server', serverLocale: 'pl', validationLocale: undefined },
+    { source: 'request', serverLocale: undefined, validationLocale: 'pl' as const },
+  ])('uses the Polish $source locale while retaining refusal codes and the original decision', async ({ serverLocale, validationLocale }) => {
+    const originalLocale = process.env.OM_FORCE_LOCALE
+    registerModules([
+      { id: 'ai_assistant', translations: { en: enTranslations, pl: plTranslations } },
+      { id: 'customers' },
+    ])
+    if (serverLocale) process.env.OM_FORCE_LOCALE = serverLocale
+    else delete process.env.OM_FORCE_LOCALE
+    try {
+      const invalid = await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions({ validationLocale, effectId: 'invalid effect' }))
+      expect(invalid).toMatchObject({
+        success: false,
+        errorCode: 'VALIDATION_ERROR',
+        error: plTranslations['ai_assistant.errors.invalidEffectId'],
+      })
+      expect(mockCreateCalls).toHaveLength(0)
+      const options = approvalOptions({ validationLocale, effectId: 'referral.101.contact' })
+      const queued = await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'Original' }, buildContext(), options)
+      const changed = await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'Changed' }, buildContext(), options)
+      expect(changed).toMatchObject({
+        success: false,
+        errorCode: 'EXECUTION_ERROR',
+        error: plTranslations['ai_assistant.errors.effectIdArgumentsChanged'],
+      })
+      expect(mockStoredRows).toHaveLength(1)
+      expect(mockStoredRows[0]).toMatchObject({
+        id: queued.pendingApproval?.pendingActionId,
+        normalizedInput: { id: 'p-1', name: 'Original' },
+      })
+      expect(mutationHandler).not.toHaveBeenCalled()
+    } finally {
+      if (originalLocale === undefined) delete process.env.OM_FORCE_LOCALE
+      else process.env.OM_FORCE_LOCALE = originalLocale
+    }
+  })
+
+  it('does not execute keyed requests when a worker connects to a direct-mode server', async () => {
+    const result = await executeTool(MUTATION_TOOL, { id: 'p' }, buildContext(),
+      approvalOptions({ mutationMode: 'direct', effectId: 'effect-1' }))
+    expect(result.errorCode).toBe('MUTATION_REQUIRES_APPROVAL')
+    expect(mutationHandler).not.toHaveBeenCalled()
   })
 
   it('creates exactly one pending row and does not run the handler', async () => {

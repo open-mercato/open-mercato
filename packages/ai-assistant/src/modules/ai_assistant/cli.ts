@@ -40,14 +40,21 @@ function parseArgs(rest: string[]): Record<string, string | boolean> {
 
 type CliArgs = Record<string, string | boolean>
 
-const EXPOSURE_FLAG_KEYS = ['tools', 'exclude-tools', 'mutation-mode', 'no-agent-tools'] as const
+const EXPOSURE_FLAG_KEYS = [
+  'tools',
+  'exclude-tools',
+  'mutation-mode',
+  'max-mutation-mode',
+  'no-agent-tools',
+] as const
 
 const EXPOSURE_HELP_LINES = [
   'Exposure options (override OM_MCP_* env vars):',
-  '  --tools <csv>           Allowlist of tool names or prefix globs (e.g. customers.*,search)',
-  '  --exclude-tools <csv>   Denylist of tool names or prefix globs',
-  '  --mutation-mode <mode>  approval | deny | direct (default: OM_MCP_MUTATION_MODE, then approval)',
-  '  --no-agent-tools        Hide tools that wrap AI agents',
+  '  --tools <csv>               Allowlist of tool names or prefix globs (e.g. customers.*,search)',
+  '  --exclude-tools <csv>       Denylist of tool names or prefix globs',
+  '  --mutation-mode <mode>      approval | deny | direct (default: OM_MCP_MUTATION_MODE, then approval)',
+  '  --max-mutation-mode <mode>  Optional hard ceiling: deny | approval | direct (default: OM_MCP_MAX_MUTATION_MODE)',
+  '  --no-agent-tools            Hide tools that wrap AI agents',
 ]
 
 type ExposureCliArgsResult = { ok: true; cliArgs: CliArgs } | { ok: false; error: string }
@@ -63,6 +70,8 @@ async function readExposureCliArgs(args: CliArgs): Promise<ExposureCliArgsResult
   if (error) return { ok: false, error }
   const rawMode = cliArgs['mutation-mode']
   if (typeof rawMode === 'string') cliArgs['mutation-mode'] = rawMode.trim().toLowerCase()
+  const rawMaxMode = cliArgs['max-mutation-mode']
+  if (typeof rawMaxMode === 'string') cliArgs['max-mutation-mode'] = rawMaxMode.trim().toLowerCase()
   return { ok: true, cliArgs }
 }
 
@@ -162,9 +171,8 @@ const mcpServe: ModuleCli = {
           cliArgs: exposure.cliArgs,
         })
       }
-    } catch (error) {
+    } finally {
       await container.dispose()
-      throw error
     }
   },
 }
@@ -249,7 +257,7 @@ const mcpEnsureApiKey: ModuleCli = {
       console.error('')
       console.error('Ensures a valid MCP server API key exists in the database and that its')
       console.error('plaintext secret is stored in <path> (the idempotency anchor). The secret')
-      console.error('is never printed; consumers such as the OpenCode container read the file.')
+      console.error('is never printed; external MCP consumers read the file.')
       console.error('')
       console.error('Options:')
       console.error('  --file <path>    Secret file path (or MCP_SERVER_API_KEY_FILE env)')
@@ -334,15 +342,24 @@ const listTools: ModuleCli = {
       if (apiKeySecret) {
         const container = await createRequestContainer()
         try {
-          const { resolveApiKeyListCaller } = await import('./lib/http-server')
-          const caller = await resolveApiKeyListCaller(container, apiKeySecret)
-          if (!caller) {
+          const httpServerMod = await import('./lib/http-server')
+          const listPrincipal = await httpServerMod.resolveApiKeyListPrincipal(container, apiKeySecret)
+          if (!listPrincipal) {
             console.error('[mcp:list-tools] Invalid or expired API key')
             process.exitCode = 1
             return
           }
-          principal = caller.discoveryOnly ? 'transport discovery only' : 'api key ACL'
-          if (!caller.discoveryOnly) effectiveTools = filterToolsForCaller(allTools, exposureConfig, caller)
+          const { loadEffectiveMcpPolicyContext } = await import('./lib/mcp-tool-policies')
+          const loadedPolicy = await loadEffectiveMcpPolicyContext(container, {
+            tenantId: listPrincipal.tenantId,
+            organizationId: listPrincipal.organizationId,
+            envConfig: exposureConfig,
+            bypassCache: false,
+          })
+          principal = listPrincipal.caller.discoveryOnly ? 'transport discovery only' : 'api key ACL'
+          effectiveTools = listPrincipal.caller.discoveryOnly
+            ? allTools.filter((tool) => isToolExposed(tool, loadedPolicy.policy.envConfig, loadedPolicy.policy))
+            : filterToolsForCaller(allTools, loadedPolicy.policy.envConfig, listPrincipal.caller, loadedPolicy.policy)
         } finally {
           await container.dispose()
         }

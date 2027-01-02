@@ -4,7 +4,7 @@ export type EvalSetImportFormat = 'json' | 'yaml' | 'auto'
 
 export type EvalSetImportCounts = { cases: number; assertions: number }
 
-export type EvalSetImportOmitted = { fixtures: string[]; mocks: string[] }
+export type EvalSetImportOmitted = { fixtures: string[] }
 
 export type EvalSetImportWarning = { code: string; caseKeys: string[]; message: string }
 
@@ -70,8 +70,7 @@ function readOmitted(value: unknown): EvalSetImportOmitted | undefined {
   const record = asRecord(value)
   if (!record) return undefined
   const fixtures = readStringList(record.fixtures)
-  const mocks = readStringList(record.mocks)
-  return fixtures.length > 0 || mocks.length > 0 ? { fixtures, mocks } : undefined
+  return fixtures.length > 0 ? { fixtures } : undefined
 }
 
 function readWarnings(value: unknown): EvalSetImportWarning[] | undefined {
@@ -155,27 +154,40 @@ export function peekEvalSetAgentId(text: string, format: EvalSetImportFormat): s
   return typeof record?.agentId === 'string' ? record.agentId : null
 }
 
+function caseKeyOf(item: Record<string, unknown>, index: number): string {
+  return typeof item.key === 'string' && item.key.length > 0 ? item.key : `#${index + 1}`
+}
+
 /**
- * Inspects JSON or YAML eval-set text to detect file-only `fixtures` and `mocks`
- * fields on cases so the import dialog can warn before submission that those
- * fields are not persisted in the database.
+ * Inspects JSON or YAML eval-set text to detect file-only `fixtures` on cases so
+ * the import dialog can warn before submission that they are not stored.
  */
 export function peekEvalSetFileOnlyFields(text: string, format: EvalSetImportFormat): EvalSetImportOmitted {
   const record = parseEvalSetTextForPeek(text, format)
-  if (!record || !Array.isArray(record.cases)) return { fixtures: [], mocks: [] }
+  if (!record || !Array.isArray(record.cases)) return { fixtures: [] }
   const fixtures: string[] = []
-  const mocks: string[] = []
   record.cases.forEach((entry, index) => {
     const item = asRecord(entry)
     if (!item) return
-    const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : `#${index + 1}`
     const fixtureObj = asRecord(item.fixtures)
     if (fixtureObj && (fixtureObj.tools !== undefined || fixtureObj.model !== undefined)) {
-      fixtures.push(key)
-    }
-    if (item.mocks !== undefined && item.mocks !== null) {
-      mocks.push(key)
+      fixtures.push(caseKeyOf(item, index))
     }
   })
-  return { fixtures, mocks }
+  return { fixtures }
+}
+
+export type EvalSetImportMocksPreview = Array<{ caseKey: string; tools: string[] }>
+
+/** Lists the cases of an eval-set text that carry mocks, with the mocked tool names. */
+export function peekEvalSetMocks(text: string, format: EvalSetImportFormat): EvalSetImportMocksPreview {
+  const record = parseEvalSetTextForPeek(text, format)
+  if (!record || !Array.isArray(record.cases)) return []
+  return record.cases.flatMap((entry, index) => {
+    const item = asRecord(entry)
+    const mocks = asRecord(item?.mocks)?.tools
+    if (!item || !Array.isArray(mocks) || mocks.length === 0) return []
+    const tools = mocks.map((mock) => asRecord(mock)?.tool).filter((tool): tool is string => typeof tool === 'string')
+    return [{ caseKey: caseKeyOf(item, index), tools }]
+  })
 }

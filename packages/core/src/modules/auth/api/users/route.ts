@@ -3,11 +3,15 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { logCrudAccess, makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { defaultExportFilename, ensureColumns, normalizeExportFormat, serializeExport, toHeaderLabel } from '@open-mercato/shared/lib/crud/exporters'
+import { logDataExport } from '@open-mercato/shared/lib/crud/export-audit'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { userTimeZoneSchema } from '@open-mercato/shared/lib/date-locale/validation'
 import { User, Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { userExportViewSchema } from '@open-mercato/core/modules/auth/data/validators'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { E } from '#generated/entities.ids.generated'
@@ -25,11 +29,13 @@ import {
   throwUserDestinationOrganizationNotFound,
 } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { findAndCountWithDecryption, findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseBooleanFlag } from '@open-mercato/shared/lib/boolean'
 import { MAX_USER_LOOKUP_IDS, resolveUserIdFilter } from '@open-mercato/core/modules/auth/lib/userIdFilter'
 import {
+  findEntityIdsBySearchTokens,
   findEntityIdsBySearchTokensCompat,
   type SearchTokenDatabase,
   type SearchTokenScope,
@@ -54,8 +60,23 @@ const querySchema = z.object({
   name: z.string().optional(),
   organizationId: z.string().uuid().optional(),
   scopeToActiveOrganization: z.boolean().optional(),
+  isConfirmed: z.boolean().optional(),
   roleIds: z.array(z.string().uuid()).optional(),
+  format: z.enum(['csv', 'json', 'xml', 'markdown']).optional(),
+  exportScope: z.enum(['view', 'full']).optional().describe('Download the current page or every matching user'),
+  all: z.boolean().optional().describe('Request all matching users for an export'),
+  viewIds: z.string().optional().describe('Comma-separated row IDs in display order, scoped to the current page. Requires viewFields.'),
+  viewFields: z.string().optional().describe('Comma-separated visible user columns in display order. Requires viewIds.'),
 }).passthrough()
+
+const viewColumnLabels = {
+  email: 'auth.users.list.columns.email',
+  name: 'auth.users.list.columns.name',
+  organizationName: 'auth.users.list.columns.organization',
+  tenantName: 'auth.users.list.columns.tenant',
+  roles: 'auth.users.list.columns.roles',
+  isConfirmed: 'auth.users.list.columns.status',
+}
 
 const rawBodySchema = z.object({}).passthrough()
 
@@ -86,6 +107,7 @@ const userUpdateSchema = z.object({
   organizationId: z.string().uuid().optional(),
   roles: z.array(z.string()).optional(),
   isConfirmed: z.boolean().optional(),
+  timezone: userTimeZoneSchema,
 })
 
 const userListItemSchema = z.object({
@@ -203,17 +225,50 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         if (ctx.request) {
+          // Validate payload shape before any target lookup so malformed fields
+          // return 400 uniformly for foreign-tenant and unknown user IDs.
+          userUpdateSchema.passthrough().parse(parsed)
+          const auth = ctx.auth ?? await getAuthFromRequest(ctx.request)
+          if (!auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
+          const em = ctx.container.resolve('em') as EntityManager
+          const rbacService = ctx.container.resolve('rbacService') as RbacService
+          const organizationScope = ctx.organizationScope ?? await resolveOrganizationScopeForRequest({
+            container: ctx.container,
+            auth,
+            request: ctx.request,
+            tenantId: auth.tenantId ?? null,
+          })
+          const targetContext = {
+            em,
+            rbacService,
+            actorUserId: auth.sub,
+            tenantId: auth.tenantId ?? null,
+            organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
+          }
           if (typeof parsed.id === 'string' && parsed.id.length) {
-            await assertCanModifySuperAdminTarget(ctx.request, parsed.id)
-            await assertCanAccessUserTarget(ctx.request, parsed.id)
+            await assertActorCanAccessUserTarget({
+              ...targetContext,
+              targetUserId: parsed.id,
+              organizationScope,
+            })
+            await assertActorCanModifySuperAdminUserTarget({ ...targetContext, targetUserId: parsed.id })
           }
           if (typeof parsed.organizationId === 'string' && parsed.organizationId.length) {
-            const destinationChanged = await assertCanAssignUserDestination(ctx.request, parsed)
-            if (!destinationChanged) {
-              await assertCanAssignRoles(ctx.request, parsed.roles, parsed)
+            const destinationState = await assertCanAssignUserDestination(ctx.request, parsed, {
+              auth,
+              container: ctx.container,
+              em,
+              rbacService,
+            })
+            if (destinationState === 'missing') {
+              const { translate } = await resolveTranslations()
+              throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
+            }
+            if (destinationState === 'unchanged') {
+              await assertCanAssignRolesForUpdate(parsed, { auth, em, rbacService })
             }
           } else {
-            await assertCanAssignRoles(ctx.request, parsed.roles, parsed)
+            await assertCanAssignRolesForUpdate(parsed, { auth, em, rbacService })
           }
         }
         return parsed
@@ -238,12 +293,12 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
           tenantId: ctx.auth.tenantId ?? null,
           organizationId: ctx.selectedOrganizationId,
         }
-        await assertActorCanModifySuperAdminUserTarget({ ...targetContext, targetUserId: input.id })
         await assertActorCanAccessUserTarget({
           ...targetContext,
           targetUserId: input.id,
           organizationScope,
         })
+        await assertActorCanModifySuperAdminUserTarget({ ...targetContext, targetUserId: input.id })
         return input
       },
       response: () => ({ ok: true }),
@@ -271,7 +326,13 @@ export async function GET(req: Request) {
     name: url.searchParams.get('name') || undefined,
     organizationId: url.searchParams.get('organizationId') || undefined,
     scopeToActiveOrganization: parseBooleanFlag(url.searchParams.get('scopeToActiveOrganization') || undefined),
+    isConfirmed: parseBooleanFlag(url.searchParams.get('isConfirmed') || undefined),
     roleIds: rawRoleIds.length ? rawRoleIds : undefined,
+    format: normalizeExportFormat(url.searchParams.get('format')) ?? undefined,
+    exportScope: url.searchParams.get('exportScope') || undefined,
+    all: parseBooleanFlag(url.searchParams.get('all') || undefined),
+    viewIds: url.searchParams.get('viewIds') ?? undefined,
+    viewFields: url.searchParams.get('viewFields') ?? undefined,
   })
   if (!parsed.success) return NextResponse.json({ items: [], total: 0, totalPages: 1 })
   const container = await createRequestContainer()
@@ -286,28 +347,70 @@ export async function GET(req: Request) {
   } catch (err) {
     logger.error('Failed to resolve rbac', { err })
   }
-  const { id, page, pageSize, search, name, organizationId, scopeToActiveOrganization, roleIds } = parsed.data
-  if (userIdFilter.kind === 'none') {
-    return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
-  }
+  const { id, page, pageSize, search, name, organizationId, scopeToActiveOrganization, isConfirmed, roleIds } = parsed.data
   const filters: any[] = [{ deletedAt: null }]
   const actorTenantId = auth.tenantId ? String(auth.tenantId) : null
   let effectiveTenantId: string | null = null
   let effectiveOrganizationIds: string[] | null = null
   let effectiveSelectedOrganizationId: string | null = null
+  const { format, exportScope, all, viewIds, viewFields } = parsed.data
+  const exportFormat = format === 'json' && !exportScope && !all ? undefined : format
+  const fullExport = !!exportFormat && (exportScope === 'full' || (!exportScope && all === true))
+  let view: z.infer<typeof userExportViewSchema> | undefined
+  if (exportFormat && !fullExport && (viewIds !== undefined || viewFields !== undefined)) {
+    const snapshot = userExportViewSchema.safeParse({ viewIds: viewIds?.split(','), viewFields: viewFields?.split(',') })
+    if (!snapshot.success || (!isSuperAdmin && snapshot.data.viewFields.includes('tenantName'))) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('api.errors.badRequest') }, { status: 400 })
+    }
+    view = snapshot.data
+  }
+  const fields = view ? Array.from(new Set(view.viewFields)) : undefined
+  const respond = async (items: Record<string, unknown>[] = [], total = 0) => {
+    if (!exportFormat) {
+      return NextResponse.json({ items, total, totalPages: Math.max(1, Math.ceil(total / pageSize)), isSuperAdmin })
+    }
+    let columns
+    if (fields) {
+      const { translate } = await resolveTranslations()
+      columns = fields.map((field) => ({ field, header: translate(viewColumnLabels[field], toHeaderLabel(field)) }))
+    } else {
+      columns = ensureColumns(items.length ? items : [userListItemSchema.omit({ hasPassword: true }).shape])
+    }
+    const serialized = serializeExport({ columns, rows: items }, exportFormat)
+    const filename = defaultExportFilename(fullExport ? 'users_full' : 'users', exportFormat)
+    await logDataExport({
+      container,
+      auth,
+      tenantId: effectiveTenantId ?? actorTenantId,
+      organizationId: effectiveSelectedOrganizationId,
+      resourceKind: 'auth.user',
+      format: exportFormat,
+      scope: fullExport ? 'full' : 'page',
+      rowCount: items.length,
+      filtered: Boolean(id || rawIds || search || name || organizationId || scopeToActiveOrganization || typeof isConfirmed === 'boolean' || roleIds?.length),
+    })
+    return new Response(serialized.body, {
+      headers: {
+        'content-type': serialized.contentType,
+        'content-disposition': `attachment; filename="${filename}"`,
+        'cache-control': 'private, no-store',
+      },
+    })
+  }
+  if (userIdFilter.kind === 'none') return respond()
   let usesSelectedTenantScope = false
   if (!isSuperAdmin) {
     if (!actorTenantId) {
-      return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+      return respond()
     }
     effectiveTenantId = actorTenantId
     const superAdminUserIds = await listSuperAdminUserIds(em, actorTenantId)
     if (superAdminUserIds.size) {
       filters.push({ id: { $nin: Array.from(superAdminUserIds) as any } })
     }
-    // Browsing follows the topbar organization selection; explicit `?id=`/`?ids=` lookups stay
-    // tenant-wide so callers resolving a known user (author labels, assignee names) keep working.
-    if (userIdFilter.kind !== 'ids') {
+    // Only explicit JSON staff-reference lookups can use tenant-wide visibility.
+    if (exportFormat || userIdFilter.kind !== 'ids') {
       const scope = await resolveOrganizationScopeForRequest({
         container,
         auth,
@@ -317,7 +420,7 @@ export async function GET(req: Request) {
       effectiveSelectedOrganizationId = scope.selectedId
       if (Array.isArray(scope.filterIds)) {
         if (scope.filterIds.length === 0) {
-          return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+          return respond()
         }
         effectiveOrganizationIds = scope.filterIds
       }
@@ -332,14 +435,14 @@ export async function GET(req: Request) {
         tenantId: selectedTenantId.trim(),
       })
       if (!scope.tenantId) {
-        return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+        return respond()
       }
       effectiveTenantId = scope.tenantId
       effectiveSelectedOrganizationId = scope.selectedId
       usesSelectedTenantScope = true
       if (Array.isArray(scope.filterIds)) {
         if (scope.filterIds.length === 0) {
-          return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+          return respond()
         }
         effectiveOrganizationIds = scope.filterIds
       }
@@ -361,6 +464,7 @@ export async function GET(req: Request) {
   // hasOrganizationAccess(scope.organizationId, message.organizationId); scoping the
   // suggestions to the same org keeps a picked recipient able to open what they were sent.
   if (scopeToActiveOrganization) filters.push({ organizationId: auth.orgId ?? null })
+  if (typeof isConfirmed === 'boolean') filters.push({ isConfirmed })
   const searchTokenOrganizationScope = resolveAuthorizedSearchTokenOrganizationScope({
     effectiveOrganizationIds,
     organizationId,
@@ -398,7 +502,7 @@ export async function GET(req: Request) {
       const uid = String((link as any).user?.id || (link as any).user || '')
       if (uid) roleUserIds.add(uid)
     }
-    if (roleUserIds.size === 0) return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+    if (roleUserIds.size === 0) return respond()
     if (idFilter) {
       // buildRoleLinkFilter already constrains the lookup to `user.id IN idFilter`, so this
       // intersection is enforced database-side; the loop stays as an application-level backstop
@@ -409,7 +513,7 @@ export async function GET(req: Request) {
     } else {
       idFilter = roleUserIds
     }
-    if (!idFilter || idFilter.size === 0) return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+    if (!idFilter || idFilter.size === 0) return respond()
   }
   const trimmedSearch = typeof search === 'string' ? search.trim() : ''
   if (trimmedSearch) {
@@ -417,19 +521,22 @@ export async function GET(req: Request) {
     const tenantScope: string | null | undefined = isSuperAdmin ? (effectiveTenantId ?? undefined) : auth.tenantId ?? null
     const searchFilters: any[] = []
 
-    const matchedIds = await findUserIdsBySearchTokens(
-      em,
-      E.auth.user,
-      trimmedSearch,
-      { tenantId: tenantScope, ...searchTokenOrganizationScope },
-      undefined,
-      resolveSearchTokenKeyDepsFromContainer(container),
-    )
-    if (matchedIds && matchedIds.length) {
-      searchFilters.push(buildUserIdListPredicate(matchedIds))
+    const tokenMatch = await findEntityIdsBySearchTokens({
+      db: em.getKysely<SearchTokenDatabase>(),
+      entityType: E.auth.user,
+      query: trimmedSearch,
+      scope: { tenantId: tenantScope, ...searchTokenOrganizationScope },
+      keyDeps: resolveSearchTokenKeyDepsFromContainer(container),
+    })
+    if (tokenMatch.matched && tokenMatch.ids.length) {
+      searchFilters.push(buildUserIdListPredicate(tokenMatch.ids))
     }
 
     const searchPattern = `%${escapeLikePattern(trimmedSearch)}%`
+    if (!tokenMatch.matched && tokenMatch.reason === 'search-disabled' && !isTenantDataEncryptionEnabled()) {
+      searchFilters.push({ email: { $ilike: searchPattern } })
+      searchFilters.push({ name: { $ilike: searchPattern } })
+    }
     const organizationSearchFilters: any[] = [
       { deletedAt: null },
       { name: { $ilike: searchPattern } },
@@ -482,7 +589,7 @@ export async function GET(req: Request) {
     }
 
     if (!searchFilters.length) {
-      return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+      return respond()
     }
 
     filters.push(searchFilters.length > 1 ? { $or: searchFilters } : searchFilters[0])
@@ -493,19 +600,76 @@ export async function GET(req: Request) {
     filters.push(buildUserIdListPredicate(Array.from(idFilter)))
   }
   const where = filters.length > 1 ? { $and: filters } : filters[0]
+  const scope = { tenantId: effectiveTenantId, organizationId: scopeOrganizationId }
+  const limit = fullExport ? 100 : pageSize
   const [rows, count] = await findAndCountWithDecryption(
     em,
     User,
     where,
-    { limit: pageSize, offset: (page - 1) * pageSize, orderBy: { id: 'ASC' } },
-    { tenantId: effectiveTenantId, organizationId: scopeOrganizationId },
+    { limit, offset: fullExport ? 0 : (page - 1) * pageSize, orderBy: { id: 'ASC' } },
+    scope,
   )
-  const userIds = rows.map((u: any) => u.id)
+  const exportMaxPages = 1000
+  if (fullExport && count > limit * exportMaxPages) {
+    throw new Error(`[internal] export exceeded ${exportMaxPages} pages; refusing to return a partial export`)
+  }
+  const options = { actorTenantId, effectiveTenantId, scopeOrganizationId, includePasswordStatus: !!id && !exportFormat }
+  let visibleRows = rows
+  if (view) {
+    const byId = new Map(rows.map((row) => [row.id, row]))
+    visibleRows = Array.from(new Set(view.viewIds)).flatMap((userId) => byId.get(userId) ?? [])
+  }
+  const items = await buildUserListItems(em, visibleRows, options)
+  let cursor = rows.at(-1)?.id
+  let exportPages = 1
+  while (fullExport && cursor && items.length < count) {
+    if (exportPages >= exportMaxPages) {
+      throw new Error(`[internal] export exceeded ${exportMaxPages} pages; refusing to return a partial export`)
+    }
+    exportPages += 1
+    const next = await findWithDecryption(
+      em,
+      User,
+      { $and: [where, { id: { $gt: cursor } }] },
+      { limit: Math.min(limit, count - items.length), orderBy: { id: 'ASC' } },
+      scope,
+    )
+    if (!next.length) break
+    items.push(...await buildUserListItems(em, next, options))
+    cursor = next.at(-1)?.id
+  }
+  await logCrudAccess({
+    container,
+    auth,
+    request: req,
+    items,
+    fields,
+    idField: 'id',
+    resourceKind: 'auth.user',
+    organizationId: effectiveSelectedOrganizationId,
+    tenantId: effectiveTenantId ?? auth.tenantId ?? null,
+    query: parsed.data,
+    accessType: id ? 'read:item' : undefined,
+  })
+  return respond(items, count)
+}
+
+async function buildUserListItems(
+  em: EntityManager,
+  rows: User[],
+  { actorTenantId, effectiveTenantId, scopeOrganizationId, includePasswordStatus }: {
+    actorTenantId: string | null
+    effectiveTenantId: string | null
+    scopeOrganizationId: string | null
+    includePasswordStatus: boolean
+  },
+) {
+  const userIds = rows.map((user) => user.id)
   const links = userIds.length
     ? await findWithDecryption(
         em,
         UserRole,
-        { user: { $in: userIds as any }, deletedAt: null } as any,
+        { user: { $in: userIds }, deletedAt: null },
         { populate: ['role'] },
         {
           tenantId: effectiveTenantId,
@@ -515,48 +679,48 @@ export async function GET(req: Request) {
     : []
   const roleMap: Record<string, string[]> = {}
   const roleIdMap: Record<string, string[]> = {}
-  for (const l of links) {
-    const uid = String((l as any).user?.id || (l as any).user)
-    const rname = String((l as any).role?.name || '')
-    const rid = String((l as any).role?.id ?? '')
+  for (const link of links) {
+    const uid = String(link.user?.id || link.user)
+    const rname = String(link.role?.name || '')
+    const rid = String(link.role?.id ?? '')
     if (!roleMap[uid]) roleMap[uid] = []
     if (!roleIdMap[uid]) roleIdMap[uid] = []
     if (rname) roleMap[uid].push(rname)
     if (rid) roleIdMap[uid].push(rid)
   }
   const orgIds = rows
-    .map((u: any) => (u.organizationId ? String(u.organizationId) : null))
+    .map((user) => (user.organizationId ? String(user.organizationId) : null))
     .filter((id): id is string => !!id)
   const uniqueOrgIds = Array.from(new Set(orgIds))
   let orgMap: Record<string, string> = {}
   if (uniqueOrgIds.length) {
     const organizations = await em.find(
       Organization,
-      { id: { $in: uniqueOrgIds as any }, deletedAt: null },
+      { id: { $in: uniqueOrgIds }, deletedAt: null },
     )
     orgMap = organizations.reduce<Record<string, string>>((acc, org) => {
       const orgId = org?.id ? String(org.id) : null
       if (!orgId) return acc
-      const rawName = (org as any)?.name
+      const rawName = org?.name
       const orgName = typeof rawName === 'string' && rawName.length > 0 ? rawName : orgId
       acc[orgId] = orgName
       return acc
     }, {})
   }
   const tenantIds = rows
-    .map((u: any) => (u.tenantId ? String(u.tenantId) : null))
+    .map((user) => (user.tenantId ? String(user.tenantId) : null))
     .filter((id): id is string => !!id)
   const uniqueTenantIds = Array.from(new Set(tenantIds))
   let tenantMap: Record<string, string> = {}
   if (uniqueTenantIds.length) {
     const tenants = await em.find(
       Tenant,
-      { id: { $in: uniqueTenantIds as any }, deletedAt: null },
+      { id: { $in: uniqueTenantIds }, deletedAt: null },
     )
     tenantMap = tenants.reduce<Record<string, string>>((acc, tenant) => {
       const tenantId = tenant?.id ? String(tenant.id) : null
       if (!tenantId) return acc
-      const rawName = (tenant as any)?.name
+      const rawName = tenant?.name
       const tenantName = typeof rawName === 'string' && rawName.length > 0 ? rawName : tenantId
       acc[tenantId] = tenantName
       return acc
@@ -564,10 +728,10 @@ export async function GET(req: Request) {
   }
   const tenantByUser: Record<string, string | null> = {}
   const organizationByUser: Record<string, string | null> = {}
-  for (const u of rows) {
-    const uid = String(u.id)
-    tenantByUser[uid] = u.tenantId ? String(u.tenantId) : null
-    organizationByUser[uid] = u.organizationId ? String(u.organizationId) : null
+  for (const user of rows) {
+    const uid = String(user.id)
+    tenantByUser[uid] = user.tenantId ? String(user.tenantId) : null
+    organizationByUser[uid] = user.organizationId ? String(user.organizationId) : null
   }
   const cfByUser = userIds.length
     ? await loadCustomFieldValues({
@@ -576,43 +740,29 @@ export async function GET(req: Request) {
         recordIds: userIds.map(String),
         tenantIdByRecord: tenantByUser,
         organizationIdByRecord: organizationByUser,
-        tenantFallbacks: effectiveTenantId ? [effectiveTenantId] : auth.tenantId ? [auth.tenantId] : [],
+        tenantFallbacks: effectiveTenantId ? [effectiveTenantId] : actorTenantId ? [actorTenantId] : [],
       })
     : {}
 
-  const items = rows.map((u: any) => {
-    const uid = String(u.id)
-    const orgId = u.organizationId ? String(u.organizationId) : null
+  return rows.map((user) => {
+    const uid = String(user.id)
+    const orgId = user.organizationId ? String(user.organizationId) : null
     return {
       id: uid,
-      email: String(u.email),
-      name: u.name ? String(u.name) : null,
+      email: String(user.email),
+      name: user.name ? String(user.name) : null,
       organizationId: orgId,
       organizationName: orgId ? orgMap[orgId] ?? orgId : null,
-      tenantId: u.tenantId ? String(u.tenantId) : null,
-      tenantName: u.tenantId ? tenantMap[String(u.tenantId)] ?? String(u.tenantId) : null,
+      tenantId: user.tenantId ? String(user.tenantId) : null,
+      tenantName: user.tenantId ? tenantMap[String(user.tenantId)] ?? String(user.tenantId) : null,
       roles: roleMap[uid] || [],
       roleIds: roleIdMap[uid] || [],
-      ...(id ? { hasPassword: !!u.passwordHash } : {}),
-      isConfirmed: u.isConfirmed !== false,
-      updatedAt: u.updatedAt instanceof Date ? u.updatedAt.toISOString() : null,
+      ...(includePasswordStatus ? { hasPassword: !!user.passwordHash } : {}),
+      isConfirmed: user.isConfirmed !== false,
+      updatedAt: user.updatedAt instanceof Date ? user.updatedAt.toISOString() : null,
       ...(cfByUser[uid] || {}),
     }
   })
-  const totalPages = Math.max(1, Math.ceil(count / pageSize))
-  await logCrudAccess({
-    container,
-    auth,
-    request: req,
-    items,
-    idField: 'id',
-    resourceKind: 'auth.user',
-    organizationId: effectiveSelectedOrganizationId,
-    tenantId: effectiveTenantId ?? auth.tenantId ?? null,
-    query: parsed.data,
-    accessType: id ? 'read:item' : undefined,
-  })
-  return NextResponse.json({ items, total: count, totalPages, isSuperAdmin })
 }
 
 export const POST = async (req: Request) => {
@@ -674,43 +824,6 @@ async function findUserIdsBySearchTokens(
   })
 }
 
-async function assertCanModifySuperAdminTarget(req: Request, targetUserId: string) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-  await assertActorCanModifySuperAdminUserTarget({
-    em,
-    rbacService: container.resolve('rbacService') as RbacService,
-    actorUserId: auth.sub,
-    tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
-    targetUserId,
-  })
-}
-
-async function assertCanAccessUserTarget(req: Request, targetUserId: string) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-  const organizationScope = await resolveOrganizationScopeForRequest({
-    container,
-    auth,
-    request: req,
-    tenantId: auth.tenantId ?? null,
-  })
-  await assertActorCanAccessUserTarget({
-    em,
-    rbacService: container.resolve('rbacService') as RbacService,
-    actorUserId: auth.sub,
-    tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
-    targetUserId,
-    organizationScope,
-  })
-}
-
 async function assertCanAssignRoles(req: Request, roles: unknown, payload: Record<string, unknown>) {
   if (!Array.isArray(roles)) return
   const auth = await getAuthFromRequest(req)
@@ -728,15 +841,51 @@ async function assertCanAssignRoles(req: Request, roles: unknown, payload: Recor
   })
 }
 
-async function assertCanAssignUserDestination(req: Request, payload: Record<string, unknown>): Promise<boolean> {
+async function assertCanAssignRolesForUpdate(
+  payload: Record<string, unknown>,
+  deps: { auth: NonNullable<AuthContext>; em: EntityManager; rbacService: RbacService },
+) {
+  if (!Array.isArray(payload.roles)) return
+  const targetUserId = typeof payload.id === 'string' ? payload.id : null
+  if (targetUserId) {
+    const targetUser = await findOneWithDecryption(
+      deps.em,
+      User,
+      { id: targetUserId, deletedAt: null },
+      {},
+      { tenantId: null, organizationId: null },
+    )
+    if (!targetUser) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
+    }
+  }
+  const tenantId = await resolveTargetTenantIdForRoleGrant(deps.em, payload, deps.auth.tenantId ?? null)
+  await assertActorCanGrantRoleTokens({
+    em: deps.em,
+    rbacService: deps.rbacService,
+    actorUserId: deps.auth.sub,
+    tenantId,
+    organizationId: deps.auth.orgId ?? null,
+    roleTokens: payload.roles,
+  })
+}
+
+async function assertCanAssignUserDestination(
+  req: Request,
+  payload: Record<string, unknown>,
+  deps: {
+    auth: NonNullable<AuthContext>
+    container: Awaited<ReturnType<typeof createRequestContainer>>
+    em: EntityManager
+    rbacService: RbacService
+  },
+): Promise<'changed' | 'unchanged' | 'missing'> {
   const organizationId = typeof payload.organizationId === 'string' ? payload.organizationId : null
   const targetUserId = typeof payload.id === 'string' ? payload.id : null
-  if (!organizationId || !targetUserId) return false
+  if (!organizationId || !targetUserId) return 'unchanged'
 
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
+  const { auth, container, em, rbacService } = deps
   const targetUser = await findOneWithDecryption(
     em,
     User,
@@ -744,7 +893,7 @@ async function assertCanAssignUserDestination(req: Request, payload: Record<stri
     {},
     { tenantId: null, organizationId: null },
   )
-  if (!targetUser) return false
+  if (!targetUser) return 'missing'
   const organization = await findOneWithDecryption(
     em,
     Organization,
@@ -758,7 +907,7 @@ async function assertCanAssignUserDestination(req: Request, payload: Record<stri
   const currentOrganizationId = targetUser.organizationId ? String(targetUser.organizationId) : null
   const currentTenantId = targetUser.tenantId ? String(targetUser.tenantId) : null
   if (currentOrganizationId === organizationId && currentTenantId === destinationTenantId) {
-    return false
+    return 'unchanged'
   }
   const roles = await resolveUserDestinationRoles({
     em,
@@ -774,7 +923,7 @@ async function assertCanAssignUserDestination(req: Request, payload: Record<stri
   })
   await assertActorCanAssignUserDestination({
     em,
-    rbacService: container.resolve('rbacService') as RbacService,
+    rbacService,
     actorUserId: auth.sub,
     actorIsSuperAdmin: auth.isSuperAdmin === true,
     tenantId: auth.tenantId ?? null,
@@ -784,7 +933,7 @@ async function assertCanAssignUserDestination(req: Request, payload: Record<stri
     destinationOrganizationId: organizationId,
     roles,
   })
-  return true
+  return 'changed'
 }
 
 async function resolveTargetTenantIdForRoleGrant(
@@ -826,10 +975,13 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List users',
       description:
-        'Non-superadmins with auth.users.list browse users in the selected organization and its descendants, bounded by their tenant and organization visibility, excluding superadmin accounts. Selecting all organizations remains bounded by organization visibility. Explicit id/ids lookups retain tenant-wide staff-reference visibility, excluding superadmin accounts. Directory visibility does not grant access to organization-owned records. Super administrators may scope the response via the topbar tenant and organization selection; without a selected tenant, their list can span tenants. Search matches email, organization name, and role name. Pass organizationId for an exact organization filter, or scopeToActiveOrganization=1 to restrict results to the caller\'s exact active organization (used by recipient/assignee pickers); when the caller has no active organization, this selects only users with no organization. Both filters apply when supplied together. These optional list filters further narrow the effective scope. Pass ids=<uuid>,<uuid> (max 100) to resolve a known set of users in one request, for example to label a list of foreign keys; it intersects with id and roleId, and a supplied ids value that contains no valid identifier matches nothing.',
+        'Non-superadmins with auth.users.list browse users in the selected organization and its descendants, bounded by their tenant and organization visibility, excluding superadmin accounts. Selecting all organizations remains bounded by organization visibility. Explicit id/ids lookups retain tenant-wide staff-reference visibility, excluding superadmin accounts. Directory visibility does not grant access to organization-owned records. Super administrators may scope the response via the topbar tenant and organization selection; without a selected tenant, their list can span tenants. Search matches email, organization name, and role name. Pass organizationId for an exact organization filter, or scopeToActiveOrganization=1 to restrict results to the caller\'s exact active organization (used by recipient/assignee pickers); when the caller has no active organization, this selects only users with no organization. Pass isConfirmed=true to restrict results to active staff accounts (or isConfirmed=false for deactivated accounts). Both filters apply when supplied together. These optional list filters further narrow the effective scope. Pass ids=<uuid>,<uuid> (max 100) to resolve a known set of users in one request, for example to label a list of foreign keys; it intersects with id and roleId, and a supplied ids value that contains no valid identifier matches nothing.',
       query: querySchema,
       responses: [
-        { status: 200, description: 'User collection', schema: userListResponseSchema },
+        { status: 200, description: 'User collection or an export attachment. Exports follow the selected organization even with id or ids. View exports can include visible fields and row IDs in display order.', schema: userListResponseSchema },
+      ],
+      errors: [
+        { status: 400, description: 'Invalid export view', schema: errorResponseSchema },
       ],
     },
     POST: {

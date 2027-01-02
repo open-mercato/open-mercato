@@ -9,7 +9,7 @@ const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const loadCustomFieldValuesMock = jest.fn()
 const runMock = jest.fn()
-const createRunnerMock = jest.fn(() => ({ run: runMock }))
+const createRunnerMock = jest.fn((..._args: unknown[]) => ({ run: runMock }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
@@ -33,6 +33,7 @@ jest.mock(
   },
 )
 
+import type { CustomersToolContext } from '../../ai-tools/types'
 import companiesAiTools from '../../ai-tools/companies-pack'
 import { knownFeatureIds, makeCtx } from './shared'
 
@@ -100,6 +101,15 @@ describe('customers.list_companies', () => {
     expect(operation.method).toBe('GET')
     expect(operation.path).toBe('/customers/companies')
     expect(operation.query).toMatchObject({ page: 1, pageSize: 50 })
+  })
+
+  it('reads both adjacent pages when offset is not a multiple of limit', async () => {
+    const ids = Array.from({ length: 11 }, (_, i) => ({ id: 'p' + i }))
+    runMock.mockResolvedValueOnce({ success: true, data: { items: ids.slice(0, 6), total: 11 } })
+      .mockResolvedValueOnce({ success: true, data: { items: ids.slice(6), total: 11 } })
+    const result = await tool.handler({ offset: 3, limit: 6 }, makeCtx() as unknown as CustomersToolContext)
+    expect(result).toMatchObject({ items: ids.slice(3, 9), total: 11, limit: 6, offset: 3 })
+    expect(runMock.mock.calls.map(([op]) => op.query.page)).toEqual([1, 2])
   })
 
   it('translates q/limit/offset/tags inputs to API query params', async () => {

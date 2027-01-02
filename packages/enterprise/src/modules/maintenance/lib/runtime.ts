@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { secretEqual } from '@open-mercato/shared/lib/auth/secretCompare'
 import { MAINTENANCE_MODE_ERROR_CODE, type MaintenanceProcessKind } from '@open-mercato/shared/lib/maintenance/types'
@@ -8,7 +9,7 @@ import type { WorkerGate, WorkerGateInfo } from '@open-mercato/shared/lib/runtim
 import { resolveMaintenanceConfig, type MaintenanceConfig } from './config'
 import { createInitialState, type MaintenanceProcessRecord, type MaintenanceStateV1 } from './state'
 import { createMaintenanceStore, type MaintenanceStateStore } from './store'
-import { computeRetryAfterSeconds } from './transitions'
+import { computeRetryAfterSeconds, resolveStoredState } from './transitions'
 import { STALE_HEARTBEAT_MULTIPLIER } from './drain'
 import {
   BYPASS_COOKIE_NAME,
@@ -46,6 +47,8 @@ type CachedState = {
 type Agent = {
   kind: MaintenanceProcessKind
   timer: ReturnType<typeof setInterval>
+  unregister: () => void
+  heartbeat: Promise<boolean> | null
 }
 
 export type MaintenanceRuntime = {
@@ -86,7 +89,10 @@ export function getMaintenanceRuntime(): MaintenanceRuntime {
 export function resetMaintenanceRuntimeForTests(overrides: { config?: MaintenanceConfig; store?: MaintenanceStateStore } = {}): MaintenanceRuntime {
   const scope = globalThis as RuntimeGlobal
   const previous = scope[RUNTIME_KEY]
-  if (previous?.agent) clearInterval(previous.agent.timer)
+  if (previous?.agent) {
+    clearInterval(previous.agent.timer)
+    previous.agent.unregister()
+  }
   delete scope[RUNTIME_KEY]
   const runtime = getMaintenanceRuntime()
   if (overrides.config) runtime.config = overrides.config
@@ -104,27 +110,19 @@ export function getMaintenanceStore(runtime: MaintenanceRuntime = getMaintenance
   return runtime.storePromise
 }
 
-function failsafeState(reason: string): MaintenanceStateV1 {
-  logger.error('Maintenance state is unreadable; failing safe and gating traffic', { reason })
-  return { ...createInitialState(), active: true, windowId: 'unknown', epoch: -1 }
-}
-
 async function fetchState(runtime: MaintenanceRuntime): Promise<CachedState | null> {
   const previous = runtime.cache
   try {
     const store = await getMaintenanceStore(runtime)
     const read = await store.readState()
-    if (read.kind === 'ok') {
-      return { state: read.state, fetchedAt: Date.now(), source: 'store' }
-    }
     if (read.kind === 'unsupported') {
-      return { state: failsafeState(read.reason), fetchedAt: Date.now(), source: 'failsafe' }
+      logger.error('Maintenance state is unreadable; failing safe and gating traffic', { reason: read.reason })
     }
-    if (previous?.state.active) {
+    if (read.kind === 'missing' && previous?.state.active) {
       logger.error('Maintenance state key vanished while a window is known to be active; keeping the last known state')
       return { ...previous, fetchedAt: Date.now(), source: 'sticky' }
     }
-    return { state: createInitialState(), fetchedAt: Date.now(), source: 'store' }
+    return { state: resolveStoredState(read), fetchedAt: Date.now(), source: read.kind === 'unsupported' ? 'failsafe' : 'store' }
   } catch (error) {
     if (previous) {
       logger.warn('Maintenance state store unreachable; keeping the last known state', { err: error })
@@ -414,6 +412,11 @@ export function buildProcessRecord(runtime: MaintenanceRuntime, kind: Maintenanc
 export async function heartbeatOnce(runtime: MaintenanceRuntime = getMaintenanceRuntime()): Promise<boolean> {
   const agent = runtime.agent
   if (!agent) return false
+  agent.heartbeat ??= publishHeartbeat(runtime, agent).finally(() => { agent.heartbeat = null })
+  return agent.heartbeat
+}
+
+async function publishHeartbeat(runtime: MaintenanceRuntime, agent: Agent): Promise<boolean> {
   const refreshed = await refreshMaintenanceState(true, runtime)
   if (!refreshed || refreshed.source !== 'store') return false
   runtime.ackedGateRevision = refreshed.state.gateRevision
@@ -439,13 +442,24 @@ export function startMaintenanceAgent(kind: MaintenanceProcessKind, runtime: Mai
     void heartbeatOnce(runtime).catch(() => false)
   }, runtime.config.heartbeatMs)
   if (typeof timer.unref === 'function') timer.unref()
-  runtime.agent = { kind, timer }
+  const unregister = registerDeferredShutdownHook('maintenance:heartbeat', async () => {
+    const agent = runtime.agent
+    if (!agent) return
+    stopMaintenanceAgent(runtime)
+    await agent.heartbeat
+    if (runtime.agent || runtime.inflight > 0) return
+    const store = await runtime.storePromise
+    await store?.removeProcess(runtime.processId)
+  })
+  runtime.agent = { kind, timer, unregister, heartbeat: null }
   void heartbeatOnce(runtime).catch(() => false)
 }
 
 export function stopMaintenanceAgent(runtime: MaintenanceRuntime = getMaintenanceRuntime()): void {
-  if (!runtime.agent) return
-  clearInterval(runtime.agent.timer)
+  const agent = runtime.agent
+  if (!agent) return
+  clearInterval(agent.timer)
+  agent.unregister()
   runtime.agent = null
 }
 
