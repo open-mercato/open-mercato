@@ -32,6 +32,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { Form, FormVersion } from '../../../../data/entities'
 import { checkSubmissionTamper } from '../../../../runner/tamper-check'
 import { buildFormsRouteContext, jsonError } from '../../../helpers'
+import { assertExplicitBodyScopeMatches, buildCrudErrorResponse } from '../../../../lib/authorizedOrgScope'
 
 const bodySchema = z.object({
   formVersionId: z.string().uuid(),
@@ -52,24 +53,38 @@ export async function POST(
   const params = await Promise.resolve(context.params)
   const formId = String(params.id)
 
-  let payload: z.infer<typeof bodySchema>
-  try {
-    payload = bodySchema.parse(await req.json())
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Invalid request body.'
-    return NextResponse.json({ error: 'INVALID_BODY', message }, { status: 400 })
-  }
-
   let scoped: Awaited<ReturnType<typeof buildFormsRouteContext>>
   try {
     scoped = await buildFormsRouteContext(req)
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return buildCrudErrorResponse(error)
     throw error
   }
-  const { ctx, organizationId, tenantId } = scoped
+  const { ctx, organizationId, tenantId, translate } = scoped
   if (!organizationId || !tenantId) {
     return jsonError(400, 'forms.errors.organization_required')
+  }
+
+  let rawBody: unknown
+  try {
+    rawBody = await req.json()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Invalid request body.'
+    return NextResponse.json({ error: 'INVALID_BODY', message }, { status: 400 })
+  }
+  try {
+    assertExplicitBodyScopeMatches(rawBody, { organizationId, tenantId }, translate)
+  } catch (error) {
+    if (isCrudHttpError(error)) return buildCrudErrorResponse(error)
+    throw error
+  }
+
+  let payload: z.infer<typeof bodySchema>
+  try {
+    payload = bodySchema.parse(rawBody)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Invalid request body.'
+    return NextResponse.json({ error: 'INVALID_BODY', message }, { status: 400 })
   }
 
   const em = ctx.container.resolve('em') as EntityManager

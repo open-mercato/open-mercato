@@ -18,7 +18,9 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveAuthorizedFormsScope } from '../../../authorized-scope'
+import { assertExplicitBodyScopeMatches, buildCrudErrorResponse } from '../../../../lib/authorizedOrgScope'
 import { AnonymizeService, AnonymizeServiceError, isAnonymizeServiceError } from '../../../../services/anonymize-service'
 import {
   resolveAccessAuditActorId,
@@ -61,11 +63,24 @@ export async function POST(
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.submissionId)
 
+  const container = await createRequestContainer()
+  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
+
   let body: unknown = {}
   try {
     body = await req.json()
   } catch {
     body = {}
+  }
+  try {
+    assertExplicitBodyScopeMatches(body, {
+      organizationId: resolvedScope.organizationId,
+      tenantId: resolvedScope.tenantId,
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) return buildCrudErrorResponse(error)
+    throw error
   }
   const parsed = anonymizeBodySchema.safeParse(body)
   if (!parsed.success) {
@@ -78,9 +93,6 @@ export async function POST(
     )
   }
 
-  const container = await createRequestContainer()
-  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
-  if (!resolvedScope.ok) return resolvedScope.response
   const service = container.resolve('formsAnonymizeService') as AnonymizeService
   const auditor = container.resolve('formsAccessAuditLogger') as AccessAuditLogger
   const em = container.resolve('em') as Parameters<AccessAuditLogger['log']>[0]

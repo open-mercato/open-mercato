@@ -10,7 +10,10 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveAuthorizedFormsScope } from '../../../authorized-scope'
+import { assertExplicitBodyScopeMatches, buildCrudErrorResponse } from '../../../../lib/authorizedOrgScope'
 import { executeSubmissionCommand, submissionContext } from '../../../../lib/submission-commands'
 import { withMutationGuard } from '../../../helpers'
 import { mapSubmissionError, serializeSubmission } from '../../../runtime-helpers'
@@ -37,7 +40,21 @@ export async function POST(
   const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
   if (!resolvedScope.ok) return resolvedScope.response
   const scope = { organizationId: resolvedScope.organizationId, tenantId: resolvedScope.tenantId }
-  const ctx = submissionContext(container, req, { ...scope, auth })
+  const rawBody = await readJsonSafe<unknown>(req, null)
+  if (rawBody !== null) {
+    try {
+      assertExplicitBodyScopeMatches(rawBody, scope)
+    } catch (error) {
+      if (isCrudHttpError(error)) return buildCrudErrorResponse(error)
+      throw error
+    }
+  }
+  const ctx = submissionContext(container, req, {
+    ...scope,
+    auth: resolvedScope.scopedAuth,
+    organizationScope: resolvedScope.organizationScope,
+    organizationIds: resolvedScope.organizationIds,
+  })
 
   try {
     return await withMutationGuard({

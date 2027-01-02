@@ -18,6 +18,7 @@ import {
   withMutationGuard,
   withScopedPayload,
 } from '../../helpers'
+import { assertExplicitBodyScopeMatches } from '../../../lib/authorizedOrgScope'
 import { findFormInScope } from '../../../commands/shared'
 import { FORM_DISTRIBUTION_RESOURCE_KIND } from '../../../commands/distribution'
 
@@ -126,6 +127,7 @@ export async function POST(req: Request) {
     if (!formId) return jsonError(400, 'forms.errors.invalid_id')
 
     const body = (await readJsonSafe<Record<string, unknown>>(req, {})) ?? {}
+    assertExplicitBodyScopeMatches(body, { organizationId, tenantId }, translate)
     const parsedBody = requestBodySchema.parse(body)
     const scoped = withScopedPayload({ ...parsedBody, formId }, ctx, translate)
     const input = distributionCreateCommandSchema.parse(scoped) satisfies FormDistributionCreateCommandInput

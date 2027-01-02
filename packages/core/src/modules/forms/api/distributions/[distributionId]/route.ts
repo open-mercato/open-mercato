@@ -21,6 +21,7 @@ import {
   withMutationGuard,
   withScopedPayload,
 } from '../../helpers'
+import { assertExplicitBodyScopeMatches } from '../../../lib/authorizedOrgScope'
 import { FORM_DISTRIBUTION_RESOURCE_KIND } from '../../../commands/distribution'
 
 export const metadata = {
@@ -124,6 +125,7 @@ export async function PATCH(req: Request) {
     if (!distributionId) return jsonError(400, 'forms.errors.invalid_id')
 
     const body = (await readJsonSafe<Record<string, unknown>>(req, {})) ?? {}
+    assertExplicitBodyScopeMatches(body, { organizationId, tenantId }, translate)
     const parsedBody = patchBodySchema.parse(body)
 
     return await withMutationGuard({

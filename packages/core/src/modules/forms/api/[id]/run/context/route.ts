@@ -23,6 +23,7 @@ import { Form } from '../../../../data/entities'
 import { FormVersion } from '../../../../data/entities'
 import { FormVersionCompiler, isFormCompilationError } from '../../../../services/form-version-compiler'
 import { buildFormsRouteContext, jsonError } from '../../../helpers'
+import { buildCrudErrorResponse } from '../../../../lib/authorizedOrgScope'
 
 export const metadata = {
   GET: { requireAuth: true },
@@ -39,7 +40,7 @@ export async function GET(
   try {
     scoped = await buildFormsRouteContext(req)
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return buildCrudErrorResponse(error)
     throw error
   }
   const { ctx, organizationId, tenantId } = scoped

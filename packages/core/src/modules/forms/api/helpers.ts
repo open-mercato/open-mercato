@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { AwilixContainer } from 'awilix'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -13,6 +13,15 @@ import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/op
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { isFormCompilationError } from '../services/form-version-compiler'
+import {
+  buildCrudErrorResponse,
+  buildScopedCommandContext,
+  normalizeScopeId,
+  resolveAuthorizedMultiOrgScope,
+  resolveAuthorizedSingleOrgScope,
+  type AuthorizedMultiOrgScope,
+  type ScopeTranslateFn,
+} from '../lib/authorizedOrgScope'
 
 const logger = createLogger('forms').child({ component: 'api' })
 
@@ -26,37 +35,75 @@ const { withScopedPayload } = createScopedApiHelpers({
 export { withScopedPayload }
 
 /**
- * Build the per-request CommandRuntimeContext used by every forms admin route.
+ * Build the per-request CommandRuntimeContext used by single-org forms admin routes.
  *
- * Throws `CrudHttpError(401)` when authentication is missing — translated to
- * `forms.errors.unauthorized` so the client surface stays consistent.
+ * Fails closed when authentication is missing (401), organization selection is
+ * rejected (422 + cookie clear on GET, or 403 when feature-rejected), scope is
+ * explicitly empty (403), or no single authorized organization resolves (400).
  */
 export async function buildFormsRouteContext(req: Request): Promise<{
   ctx: CommandRuntimeContext
-  organizationId: string | null
-  tenantId: string | null
-  translate: (key: string, fallback?: string) => string
+  organizationId: string
+  tenantId: string
+  translate: ScopeTranslateFn
 }> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
-  if (!auth) {
+  const translateFn = translate as ScopeTranslateFn
+  if (!auth || !normalizeScopeId(auth.sub)) {
     throw new CrudHttpError(401, {
-      error: translate('forms.errors.unauthorized', 'Unauthorized'),
+      error: translateFn('forms.errors.unauthorized', 'Unauthorized'),
     })
   }
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
-  const ctx: CommandRuntimeContext = {
+  const resolved = await resolveAuthorizedSingleOrgScope({
     container,
+    scope,
     auth,
-    organizationScope: scope,
-    selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (organizationId ? [organizationId] : null),
     request: req,
+    translate: translateFn,
+  })
+  const ctx = buildScopedCommandContext({ container, resolved, request: req })
+  return {
+    ctx,
+    organizationId: resolved.organizationId,
+    tenantId: resolved.tenantId,
+    translate: translateFn,
   }
-  const tenantId = auth.tenantId ?? null
-  return { ctx, organizationId, tenantId, translate: translate as (key: string, fallback?: string) => string }
+}
+
+/**
+ * Build the per-request authorized multi-org scope used by collection listing
+ * routes (e.g. GET /api/forms) that support All Organizations without falling
+ * back to unauthorized organizations.
+ */
+export async function buildFormsMultiOrgRouteContext(
+  req: Request,
+  options?: { emptyScopeBehavior?: 'empty' | 'forbid' },
+): Promise<{
+  container: AwilixContainer
+  resolved: AuthorizedMultiOrgScope
+  translate: ScopeTranslateFn
+}> {
+  const container = await createRequestContainer()
+  const auth = await getAuthFromRequest(req)
+  const { translate } = await resolveTranslations()
+  const translateFn = translate as ScopeTranslateFn
+  if (!auth || !normalizeScopeId(auth.sub)) {
+    throw new CrudHttpError(401, {
+      error: translateFn('forms.errors.unauthorized', 'Unauthorized'),
+    })
+  }
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const resolved = resolveAuthorizedMultiOrgScope({
+    scope,
+    auth,
+    request: req,
+    translate: translateFn,
+    emptyScopeBehavior: options?.emptyScopeBehavior ?? 'empty',
+  })
+  return { container, resolved, translate: translateFn }
 }
 
 export function jsonError(status: number, error: string): NextResponse {
@@ -65,10 +112,7 @@ export function jsonError(status: number, error: string): NextResponse {
 
 export function handleRouteError(scope: string, error: unknown): NextResponse {
   if (isCrudHttpError(error)) {
-    return NextResponse.json(error.body, {
-      status: error.status,
-      ...(error.headers ? { headers: error.headers } : {}),
-    })
+    return buildCrudErrorResponse(error)
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {
