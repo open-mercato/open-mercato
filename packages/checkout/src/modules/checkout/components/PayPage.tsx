@@ -320,7 +320,6 @@ const CHECKOUT_THEME_FALLBACKS = {
   darkShell: '#020617',
   lightShell: '#FFFDF8',
   darkBorder: '#E2E8F0',
-  inputBackground: 'rgba(255, 255, 255, 0.96)',
   inputText: '#0F172A',
 } as const
 
@@ -622,23 +621,6 @@ function buildAutoThemeTokens(
   }
 }
 
-function buildReadableInputStyle(themeTokens: PayPageThemeTokens, hasError: boolean, disabled = false): React.CSSProperties {
-  if (disabled) {
-    return {
-      background: 'var(--bg-disabled)',
-      color: 'var(--text-disabled)',
-      borderColor: 'var(--border-disabled)',
-    }
-  }
-
-  return {
-    background: CHECKOUT_THEME_FALLBACKS.inputBackground,
-    color: CHECKOUT_THEME_FALLBACKS.inputText,
-    borderColor: hasError ? themeTokens.errorBorder : withAlpha(CHECKOUT_THEME_FALLBACKS.inputText, 0.12),
-    boxShadow: hasError ? `0 0 0 3px ${themeTokens.errorRing}` : undefined,
-  }
-}
-
 function buildValidationMessageStyle(themeTokens: PayPageThemeTokens): React.CSSProperties {
   return {
     color: themeTokens.errorText,
@@ -733,7 +715,7 @@ function buildButtonStyle(themeTokens: PayPageThemeTokens, variant: 'solid' | 'o
   }
 }
 
-const READABLE_INPUT_CLASSNAME = 'border bg-white/95 text-slate-900 placeholder:text-slate-400 disabled:cursor-not-allowed disabled:bg-bg-disabled disabled:border-border-disabled disabled:text-text-disabled'
+const READABLE_INPUT_CLASSNAME = 'light border bg-white/95 text-slate-900 placeholder:text-muted-foreground'
 
 export function PayPageSurface({
   previewBanner,
@@ -955,7 +937,6 @@ export function PayPageCustomerForm({
                       ? themeTokens.errorSurface
                       : withAlpha(themeTokens.shellBackground, 0.72),
                     borderColor: fieldError ? themeTokens.errorBorder : themeTokens.border,
-                    boxShadow: fieldError ? `0 0 0 2px ${themeTokens.errorRing}` : undefined,
                   }}
                 >
                   <Checkbox
@@ -995,7 +976,6 @@ export function PayPageCustomerForm({
                       aria-required={field.required ? true : undefined}
                       aria-invalid={fieldError ? true : undefined}
                       aria-describedby={fieldError ? fieldErrorId : undefined}
-                      style={buildReadableInputStyle(themeTokens, Boolean(fieldError), inputsLocked)}
                     />
                   ) : field.kind === 'select' || field.kind === 'radio' ? (
                     <Select
@@ -1009,9 +989,8 @@ export function PayPageCustomerForm({
                         id={fieldId}
                         className={`rounded-xl ${READABLE_INPUT_CLASSNAME}`}
                         aria-required={field.required ? true : undefined}
-                        aria-invalid={Boolean(fieldError)}
+                        aria-invalid={fieldError ? true : undefined}
                         aria-describedby={fieldError ? fieldErrorId : undefined}
-                        style={buildReadableInputStyle(themeTokens, Boolean(fieldError), inputsLocked)}
                       >
                         <SelectValue placeholder={t('checkout.payPage.fields.selectPlaceholder', 'Select...')} />
                       </SelectTrigger>
@@ -1037,7 +1016,6 @@ export function PayPageCustomerForm({
                       aria-required={field.required ? true : undefined}
                       aria-invalid={fieldError ? true : undefined}
                       aria-describedby={fieldError ? fieldErrorId : undefined}
-                      style={buildReadableInputStyle(themeTokens, Boolean(fieldError), inputsLocked)}
                     />
                   )}
                 </>
@@ -1094,8 +1072,9 @@ export function PayPagePricing({
 
       {payload.pricingMode === 'custom_amount' ? (
         <div className="space-y-2 rounded-xl border p-5" style={buildPanelStyle(themeTokens, 'default')}>
-          <label className="text-sm font-medium">{t('checkout.payPage.fields.customAmount', 'Amount')}</label>
+          <label htmlFor="checkout-custom-amount" className="text-sm font-medium">{t('checkout.payPage.fields.customAmount', 'Amount')}</label>
           <Input
+            id="checkout-custom-amount"
             className={READABLE_INPUT_CLASSNAME}
             type="number"
             value={amountExact ?? amount ?? ''}
@@ -1109,10 +1088,11 @@ export function PayPagePricing({
                 ? formatAmount(payload.customAmountMax, payload.customAmountCurrencyCode, resolveExactDecimal(payload.customAmountMaxExact, payload.customAmountMax))
                 : null,
             ].filter(Boolean).join(' - ')}
-            style={buildReadableInputStyle(themeTokens, Boolean(fieldErrors.amount), inputsLocked)}
+            aria-invalid={fieldErrors.amount ? true : undefined}
+            aria-describedby={fieldErrors.amount ? 'checkout-custom-amount-error' : undefined}
           />
           {fieldErrors.amount ? (
-            <p className="text-sm" style={buildValidationMessageStyle(themeTokens)}>
+            <p id="checkout-custom-amount-error" className="text-sm" style={buildValidationMessageStyle(themeTokens)}>
               {translateValidationMessage(fieldErrors.amount, 'amount')}
             </p>
           ) : null}
@@ -2297,15 +2277,22 @@ function PayPageContent({
                 </div>
                 <h1 className="text-2xl font-semibold">{payload.title ?? t('checkout.payPage.protectedTitle', 'Protected payment link')}</h1>
               </div>
-              <PasswordInput
-                className={READABLE_INPUT_CLASSNAME}
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder={t('checkout.payPage.passwordPlaceholder', 'Password')}
-                style={buildReadableInputStyle(themeTokens, Boolean(passwordError))}
-              />
+              <div className="space-y-2">
+                <label htmlFor="checkout-pay-password" className="text-sm font-medium">
+                  {t('checkout.payPage.passwordPlaceholder', 'Password')}
+                </label>
+                <PasswordInput
+                  id="checkout-pay-password"
+                  className={READABLE_INPUT_CLASSNAME}
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder={t('checkout.payPage.passwordPlaceholder', 'Password')}
+                  aria-invalid={passwordError ? true : undefined}
+                  aria-describedby={passwordError ? 'checkout-pay-password-error' : undefined}
+                />
+              </div>
               {passwordError ? (
-                <p className="text-sm" style={buildValidationMessageStyle(themeTokens)}>
+                <p id="checkout-pay-password-error" className="text-sm" style={buildValidationMessageStyle(themeTokens)}>
                   {passwordError}
                 </p>
               ) : null}
