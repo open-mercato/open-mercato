@@ -24,6 +24,11 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import {
+  createDeliverySelectionTracker,
+  loadDeliveryRefresh,
+  loadSelectedDelivery,
+} from '@open-mercato/webhooks/modules/webhooks/lib/delivery-detail-loading'
+import {
   buildWebhookFormContentHeader,
   buildWebhookFormFields,
   buildWebhookFormGroups,
@@ -130,6 +135,7 @@ function ScopedWebhookDetailPage({ webhookId }: { webhookId: string | null }) {
   const [selectedDeliveryLoading, setSelectedDeliveryLoading] = React.useState(false)
   const [revealedSecret, setRevealedSecret] = React.useState<string | null>(null)
   const refreshInFlightRef = React.useRef(false)
+  const [deliverySelection] = React.useState(createDeliverySelectionTracker)
   const access = useWebhookFeatureAccess()
   const detailHref = webhookId ? `/backend/webhooks/${encodeURIComponent(webhookId)}` : '/backend/webhooks'
   const isEditing = searchParams?.get('mode') === 'edit' && access.canManage
@@ -237,25 +243,14 @@ function ScopedWebhookDetailPage({ webhookId }: { webhookId: string | null }) {
     setIsRefreshingDeliveries(true)
 
     try {
-      await Promise.all([
-        fetchWebhook({ silent: true }),
-        fetchDeliveries({ silent: true }),
-      ])
+      const detailMap = await loadDeliveryRefresh({
+        refreshWebhook: () => fetchWebhook({ silent: true }),
+        refreshDeliveries: () => fetchDeliveries({ silent: true }),
+        fetchDetail: fetchDeliveryDetail,
+        deliveryIds: [selectedDelivery?.id, testDelivery?.id],
+      })
 
-      const detailIds = [selectedDelivery?.id, testDelivery?.id].filter(
-        (value): value is string => typeof value === 'string' && value.length > 0,
-      )
-
-      if (detailIds.length > 0) {
-        const details = await Promise.all(detailIds.map((deliveryId) => fetchDeliveryDetail(deliveryId)))
-        const detailMap = new Map<string, DeliveryDetail>()
-
-        for (const detail of details) {
-          if (detail) {
-            detailMap.set(detail.id, detail)
-          }
-        }
-
+      if (detailMap.size > 0) {
         if (selectedDelivery?.id) {
           setSelectedDelivery((current) => current?.id ? (detailMap.get(current.id) ?? current) : current)
         }
@@ -433,20 +428,16 @@ function ScopedWebhookDetailPage({ webhookId }: { webhookId: string | null }) {
   }, [confirm, performDelete, t, webhook])
 
   const handleDeliveryOpen = React.useCallback(async (deliveryId: string) => {
-    setSelectedDeliveryLoading(true)
-    try {
-      const detail = await fetchDeliveryDetail(deliveryId)
-      if (!detail) {
-        flash(t('webhooks.deliveries.loadError'), 'error')
-        return
-      }
-      setSelectedDelivery(detail)
-    } catch {
-      flash(t('webhooks.deliveries.loadError'), 'error')
-    } finally {
-      setSelectedDeliveryLoading(false)
-    }
-  }, [fetchDeliveryDetail, t])
+    await loadSelectedDelivery({
+      tracker: deliverySelection,
+      deliveryId,
+      fetchDetail: fetchDeliveryDetail,
+      onStart: () => setSelectedDeliveryLoading(true),
+      onLoaded: (detail) => setSelectedDelivery(detail),
+      onError: () => flash(t('webhooks.deliveries.loadError'), 'error'),
+      onSettled: () => setSelectedDeliveryLoading(false),
+    })
+  }, [deliverySelection, fetchDeliveryDetail, t])
 
   const deliveryColumns = React.useMemo<ColumnDef<DeliveryRow>[]>(() => [
     { accessorKey: 'eventType', header: t('webhooks.deliveries.columns.event') },
