@@ -43,7 +43,7 @@ yarn workspace @open-mercato/core build
 ## Adding a Server-Side Bulk Operation
 
 1. Create an API route that validates input with Zod and requires the module manage feature.
-2. Resolve `progressService` from DI and call `createJob({ jobType, name, description, totalCount, cancellable, meta }, scope)`.
+2. Resolve `progressService` from DI and call `createJob({ jobType, name, description, totalCount, cancellable, meta }, scope)`. `meta` is sent to clients by the progress API and every progress event; keys that start with `__` (`PROGRESS_JOB_INTERNAL_META_PREFIX`) are producer-internal (for example a resume cursor) and `toClientProgressMeta` drops them at those boundaries, so put nothing a browser must not see under any other key.
 3. Enqueue a worker payload containing `progressJobId`, ids/filter criteria, and trusted `{ tenantId, organizationId, userId }` scope.
 4. Return `202` with `{ ok: true, progressJobId, message }`.
 5. In the worker, call `startJob`, process records through `commandBus.execute(...)`, update progress after each item or batch, and call `completeJob`.

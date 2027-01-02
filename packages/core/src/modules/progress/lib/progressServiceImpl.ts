@@ -14,6 +14,7 @@ import {
   STALE_JOB_TIMEOUT_SECONDS,
   STALE_PENDING_TIMEOUT_SECONDS,
   STALE_SWEEP_ERROR_PREFIX,
+  toClientProgressMeta,
 } from './progressService'
 import { PROGRESS_EVENTS } from './events'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -89,7 +90,8 @@ function buildJobPayload(job: ProgressJob): Record<string, unknown> {
     totalCount: job.totalCount ?? null,
     etaSeconds: job.etaSeconds ?? null,
     cancellable: job.cancellable,
-    meta: job.meta ?? null,
+    // Every progress event is broadcast to clients: internal meta never goes out.
+    meta: toClientProgressMeta(job.meta),
     startedAt: job.startedAt?.toISOString() ?? null,
     finishedAt: job.finishedAt?.toISOString() ?? null,
   }

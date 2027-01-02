@@ -15,6 +15,7 @@ import {
 } from '../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildProgressOrganizationFilter } from '../../lib/organizationScope'
+import { toClientProgressMeta } from '../../lib/progressService'
 import {
   hasReadableProgressScope,
   hasWritableProgressScope,
@@ -214,7 +215,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
-    const job = await progressService.createJob(parsed.data, {
+    // Internal meta belongs to the job's producer; a client cannot write it.
+    const input = parsed.data.meta === undefined
+      ? parsed.data
+      : { ...parsed.data, meta: toClientProgressMeta(parsed.data.meta) ?? {} }
+    const job = await progressService.createJob(input, {
       tenantId: scope.tenantId,
       organizationId: scope.selectedId ?? null,
       organizationIds: scope.filterIds,

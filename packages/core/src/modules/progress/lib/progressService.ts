@@ -75,6 +75,23 @@ export const STALE_SWEEP_ERROR_PREFIX = 'Job stale:'
 // job so a late queue delivery never executes work the user was already told failed.
 export const PROGRESS_JOB_NON_RESTARTABLE_META_KEY = 'nonRestartable'
 
+// `ProgressJob.meta` keys that start with this prefix are internal to the job's producer
+// (for example a resume cursor that embeds a provider query). They stay on the stored job
+// for the producer's own `getJob` reads, but `toClientProgressMeta` drops them from every
+// progress API response and every progress event, since both reach browsers.
+export const PROGRESS_JOB_INTERNAL_META_PREFIX = '__'
+
+export function toClientProgressMeta(
+  meta: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  if (!meta) return null
+  const visible: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(meta)) {
+    if (!key.startsWith(PROGRESS_JOB_INTERNAL_META_PREFIX)) visible[key] = value
+  }
+  return visible
+}
+
 export function isNonRestartableProgressJob(job: Pick<ProgressJob, 'meta'> | null | undefined): boolean {
   return job?.meta?.[PROGRESS_JOB_NON_RESTARTABLE_META_KEY] === true
 }
