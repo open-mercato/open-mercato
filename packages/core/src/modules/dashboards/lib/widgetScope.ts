@@ -86,9 +86,7 @@ export async function resolveWidgetScope(
     translate,
     emptyScopeBehavior: 'empty',
   })
-  let organizationIds: string[] | null = resolvedMulti.selectedOrganizationId
-    ? [resolvedMulti.selectedOrganizationId]
-    : resolvedMulti.organizationIds
+  let organizationIds: string[] | null = resolvedMulti.organizationIds
 
   const routeFeatures = getRouteFeatureContext(req)?.requireFeatures ?? []
   if (routeFeatures.length > 0 && !isSuperAdmin && auth.sub && Array.isArray(organizationIds) && organizationIds.length > 0) {

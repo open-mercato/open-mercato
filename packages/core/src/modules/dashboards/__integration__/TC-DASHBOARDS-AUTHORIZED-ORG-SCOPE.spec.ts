@@ -90,6 +90,19 @@ test.describe('TC-DASHBOARDS-AUTHORIZED-ORG-SCOPE: fail-closed authorized organi
       })
       cleanups.push(() => deleteOrganizationIfExists(request, superToken, orgC))
 
+      const orgParent = await createOrganizationFixture(request, superToken, {
+        tenantId: resolvedTenantId,
+        name: `QA DashScope Parent ${stamp}`,
+      })
+      cleanups.push(() => deleteOrganizationIfExists(request, superToken, orgParent))
+
+      const orgChild = await createOrganizationFixture(request, superToken, {
+        tenantId: resolvedTenantId,
+        name: `QA DashScope Child ${stamp}`,
+        parentId: orgParent,
+      })
+      cleanups.push(() => deleteOrganizationIfExists(request, superToken, orgChild))
+
       // Seed distinct deals in Org A (111) and Org B (222) so any cross-org leak is observable.
       const dealARes = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/deals', {
         token: superToken,
@@ -118,6 +131,34 @@ test.describe('TC-DASHBOARDS-AUTHORIZED-ORG-SCOPE: fail-closed authorized organi
       expect(dealBRes.status(), 'create deal in Org B').toBe(201)
       const dealBId = expectId((await readJsonSafe<{ id?: string }>(dealBRes))?.id, 'dealBId')
       cleanups.push(() => deleteEntityIfExists(request, superToken, '/api/customers/deals', dealBId))
+
+      const dealParentRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/deals', {
+        token: superToken,
+        selectedOrgId: orgParent,
+        data: {
+          title: `QA DashScope Deal Parent ${stamp}`,
+          valueAmount: 400,
+          valueCurrency: 'USD',
+          status: `qa-dash-parent-${stamp}`,
+        },
+      })
+      expect(dealParentRes.status(), 'create deal in Parent Org').toBe(201)
+      const dealParentId = expectId((await readJsonSafe<{ id?: string }>(dealParentRes))?.id, 'dealParentId')
+      cleanups.push(() => deleteEntityIfExists(request, superToken, '/api/customers/deals', dealParentId))
+
+      const dealChildRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/deals', {
+        token: superToken,
+        selectedOrgId: orgChild,
+        data: {
+          title: `QA DashScope Deal Child ${stamp}`,
+          valueAmount: 55,
+          valueCurrency: 'USD',
+          status: `qa-dash-child-${stamp}`,
+        },
+      })
+      expect(dealChildRes.status(), 'create deal in Child Org').toBe(201)
+      const dealChildId = expectId((await readJsonSafe<{ id?: string }>(dealChildRes))?.id, 'dealChildId')
+      cleanups.push(() => deleteEntityIfExists(request, superToken, '/api/customers/deals', dealChildId))
 
       const orgAViewRoleName = `qa-dash-scope-orga-view-${stamp}`
       const orgAViewRoleId = await createRoleFixture(request, superToken, {
@@ -153,6 +194,18 @@ test.describe('TC-DASHBOARDS-AUTHORIZED-ORG-SCOPE: fail-closed authorized organi
         roleId: emptyScopeRoleId,
         features: ALL_DASHBOARD_FEATURES,
         organizations: [],
+      })
+
+      const parentChildRoleName = `qa-dash-scope-parent-child-${stamp}`
+      const parentChildRoleId = await createRoleFixture(request, superToken, {
+        tenantId: resolvedTenantId,
+        name: parentChildRoleName,
+      })
+      cleanups.push(() => deleteRoleIfExists(request, superToken, parentChildRoleId))
+      await setRoleAclFeatures(request, superToken, {
+        roleId: parentChildRoleId,
+        features: ALL_DASHBOARD_FEATURES,
+        organizations: [orgParent, orgChild],
       })
 
       // Actor 1: home = Org A (only dashboards.view in Org A), full analytics/configure/assign features ONLY in Org B.
@@ -193,6 +246,19 @@ test.describe('TC-DASHBOARDS-AUTHORIZED-ORG-SCOPE: fail-closed authorized organi
       })
       cleanups.push(() => deleteUserIfExists(request, superToken, actorEmptyId))
       const actorEmptyToken = await getAuthToken(request, actorEmptyEmail, actorEmptyPass)
+
+      // Actor 4: authorized for both parent and child organizations.
+      const actorParentChildEmail = `qa-dash-parent-child-${stamp}@example.test`
+      const actorParentChildPass = `DashScope1!${randomUUID()}`
+      const actorParentChildId = await createUserFixture(request, superToken, {
+        email: actorParentChildEmail,
+        password: actorParentChildPass,
+        organizationId: orgParent,
+        roles: [parentChildRoleName],
+        name: 'QA DashScope Parent Child',
+      })
+      cleanups.push(() => deleteUserIfExists(request, superToken, actorParentChildId))
+      const actorParentChildToken = await getAuthToken(request, actorParentChildEmail, actorParentChildPass)
 
       // Target users for users/widgets checks.
       const targetUserOrgAId = await createUserFixture(request, superToken, {
@@ -414,7 +480,50 @@ test.describe('TC-DASHBOARDS-AUTHORIZED-ORG-SCOPE: fail-closed authorized organi
           data: dealSumRequest,
         })
         expect(superAllRes.status(), 'superadmin widgets/data under __all__').toBe(200)
-        expect((await readJsonSafe<{ value?: number }>(superAllRes))?.value ?? 0).toBeGreaterThanOrEqual(333)
+        expect((await readJsonSafe<{ value?: number }>(superAllRes))?.value ?? 0).toBeGreaterThanOrEqual(788)
+
+        // 6. Parent + authorized child isolation: selecting parent must return only parent total (400),
+        // not parent + child (455), consistently across both single and batch widget data routes.
+        const parentHeaders = { cookie: `om_selected_org=${orgParent}` }
+        const childHeaders = { cookie: `om_selected_org=${orgChild}` }
+
+        const parentSingleRes = await apiRequest(iso, 'POST', API.widgetData, {
+          token: actorParentChildToken,
+          headers: parentHeaders,
+          data: dealSumRequest,
+        })
+        expect(parentSingleRes.status(), 'widgets/data for selected parent with authorized child').toBe(200)
+        expect((await readJsonSafe<{ value?: number }>(parentSingleRes))?.value).toBe(400)
+
+        const parentBatchRes = await apiRequest(iso, 'POST', API.widgetDataBatch, {
+          token: actorParentChildToken,
+          headers: parentHeaders,
+          data: { requests: [{ id: 'parent-deals-sum', request: dealSumRequest }] },
+        })
+        expect(parentBatchRes.status(), 'widgets/data/batch for selected parent with authorized child').toBe(200)
+        expect(await readJsonSafe<{ results?: Array<{ id: string; ok: boolean; data?: { value?: number } }> }>(parentBatchRes))
+          .toMatchObject({
+            results: [{ id: 'parent-deals-sum', ok: true, data: { value: 400 } }],
+          })
+
+        const childSingleRes = await apiRequest(iso, 'POST', API.widgetData, {
+          token: actorParentChildToken,
+          headers: childHeaders,
+          data: dealSumRequest,
+        })
+        expect(childSingleRes.status(), 'widgets/data for selected authorized child').toBe(200)
+        expect((await readJsonSafe<{ value?: number }>(childSingleRes))?.value).toBe(55)
+
+        const childBatchRes = await apiRequest(iso, 'POST', API.widgetDataBatch, {
+          token: actorParentChildToken,
+          headers: childHeaders,
+          data: { requests: [{ id: 'child-deals-sum', request: dealSumRequest }] },
+        })
+        expect(childBatchRes.status(), 'widgets/data/batch for selected authorized child').toBe(200)
+        expect(await readJsonSafe<{ results?: Array<{ id: string; ok: boolean; data?: { value?: number } }> }>(childBatchRes))
+          .toMatchObject({
+            results: [{ id: 'child-deals-sum', ok: true, data: { value: 55 } }],
+          })
       })
     } finally {
       for (const cleanup of cleanups.reverse()) {

@@ -89,10 +89,12 @@ export function isOrganizationAllowedByScope(
   if (!scope || isUnresolvedScopeSentinel(scope)) return false
   const normalizedOrgId = normalizeScopeId(organizationId)
   if (!normalizedOrgId) return false
-  if (Array.isArray(scope.allowedIds) && !scope.allowedIds.includes(normalizedOrgId)) {
+  const allowedIds = normalizeScopeIds(scope.allowedIds)
+  if (allowedIds !== null && !allowedIds.includes(normalizedOrgId)) {
     return false
   }
-  if (Array.isArray(scope.filterIds) && !scope.filterIds.includes(normalizedOrgId)) {
+  const filterIds = normalizeScopeIds(scope.filterIds)
+  if (filterIds !== null && !filterIds.includes(normalizedOrgId)) {
     return false
   }
   return true
@@ -234,15 +236,10 @@ function resolveAuthorizedOrganizationIdsForSelected(
   scope: OrganizationScope,
   selectedId: string,
 ): string[] {
-  const filterIds = normalizeScopeIds(scope.filterIds)
-  const allowedIds = normalizeScopeIds(scope.allowedIds)
-  const effectiveIds = filterIds !== null
-    ? (intersectOrganizationIds(filterIds, allowedIds) ?? [])
-    : [selectedId]
-  if (effectiveIds.length === 0 || !effectiveIds.includes(selectedId)) {
+  if (!isOrganizationAllowedByScope(scope, selectedId)) {
     throw forbidden()
   }
-  return effectiveIds
+  return [selectedId]
 }
 
 export async function resolveAuthorizedSingleOrgScope(input: {
@@ -364,32 +361,14 @@ export function resolveAuthorizedMultiOrgScope(input: {
     throw forbidden()
   }
   const selectedId = normalizeScopeId(scope.selectedId)
-  const filterIds = normalizeScopeIds(scope.filterIds)
-  const allowedIds = normalizeScopeIds(scope.allowedIds)
   if (selectedId) {
     if (!isOrganizationAllowedByScope(scope, selectedId)) {
-      throw forbidden()
-    }
-    const effectiveIds = filterIds !== null
-      ? (intersectOrganizationIds(filterIds, allowedIds) ?? [])
-      : [selectedId]
-    if (effectiveIds.length === 0) {
-      if (emptyScopeBehavior === 'empty') {
-        return {
-          tenantId,
-          selectedOrganizationId: null,
-          organizationIds: [],
-          scopedAuth: { ...auth, tenantId, orgId: null },
-          organizationScope: scope,
-          isEmpty: true,
-        }
-      }
       throw forbidden()
     }
     return {
       tenantId,
       selectedOrganizationId: selectedId,
-      organizationIds: effectiveIds,
+      organizationIds: [selectedId],
       scopedAuth: { ...auth, tenantId, orgId: selectedId },
       organizationScope: scope,
       isEmpty: false,
@@ -405,6 +384,8 @@ export function resolveAuthorizedMultiOrgScope(input: {
       isEmpty: false,
     }
   }
+  const filterIds = normalizeScopeIds(scope.filterIds)
+  const allowedIds = normalizeScopeIds(scope.allowedIds)
   const effectiveIds = intersectOrganizationIds(filterIds, allowedIds)
   if (!effectiveIds || effectiveIds.length === 0) {
     if (emptyScopeBehavior === 'empty') {

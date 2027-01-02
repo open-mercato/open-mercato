@@ -282,6 +282,61 @@ describe('dashboards authorizedOrgScope helpers', () => {
     expect(resolved.organizationIds).toEqual([orgB])
   })
 
+  it('keeps only the selected parent organization when filterIds and allowedIds include authorized descendants', async () => {
+    const parentWithChildScope = {
+      tenantId,
+      selectedId: orgA,
+      filterIds: [orgA, orgB],
+      allowedIds: [orgA, orgB],
+    }
+    const auth = { sub: userId, tenantId, orgId: orgA, isSuperAdmin: false }
+
+    const multi = resolveAuthorizedMultiOrgScope({
+      scope: parentWithChildScope,
+      auth,
+      request: new Request('http://localhost/api/dashboards/widgets/data', { method: 'POST' }),
+      translate,
+    })
+    expect(multi.selectedOrganizationId).toBe(orgA)
+    expect(multi.organizationIds).toEqual([orgA])
+    expect(multi.scopedAuth.orgId).toBe(orgA)
+
+    const single = await resolveAuthorizedSingleOrgScope({
+      scope: parentWithChildScope,
+      auth,
+      request: new Request('http://localhost/api/dashboards/layout', { method: 'PUT' }),
+      translate,
+    })
+    expect(single.organizationId).toBe(orgA)
+    expect(single.organizationIds).toEqual([orgA])
+
+    const superMulti = resolveAuthorizedMultiOrgScope({
+      scope: { tenantId, selectedId: orgA, filterIds: [orgA, orgB], allowedIds: null },
+      auth: { sub: userId, tenantId, orgId: orgA, isSuperAdmin: true },
+      request: new Request('http://localhost/api/dashboards/widgets/data', { method: 'POST' }),
+      translate,
+    })
+    expect(superMulti.organizationIds).toEqual([orgA])
+
+    const unselected = resolveAuthorizedMultiOrgScope({
+      scope: { tenantId, selectedId: null, filterIds: [orgA, orgB, orgC], allowedIds: [orgA, orgB] },
+      auth,
+      request: new Request('http://localhost/api/dashboards/widgets/data', { method: 'POST' }),
+      translate,
+    })
+    expect(unselected.selectedOrganizationId).toBeNull()
+    expect(unselected.organizationIds).toEqual([orgA, orgB])
+
+    expect(() =>
+      resolveAuthorizedMultiOrgScope({
+        scope: { tenantId, selectedId: orgA, filterIds: [orgB], allowedIds: [orgA, orgB] },
+        auth,
+        request: new Request('http://localhost/api/dashboards/widgets/data', { method: 'POST' }),
+        translate,
+      }),
+    ).toThrow(expect.objectContaining({ status: 403 }))
+  })
+
   it('supports emptyScopeBehavior empty vs forbid', () => {
     const emptyScope = { tenantId, selectedId: null, filterIds: [], allowedIds: [] }
     const emptyResult = resolveAuthorizedMultiOrgScope({
@@ -481,6 +536,7 @@ describe('dashboards authorizedOrgScope helpers', () => {
 describe('dashboards API routes fail-closed organization scope', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockCreateWidgetDataService.mockImplementation(() => ({ fetchWidgetData: mockFetchWidgetData }))
     em.fork.mockReturnValue(em)
     em.find.mockResolvedValue([])
     em.findOne.mockResolvedValue(null)
@@ -787,6 +843,160 @@ describe('dashboards API routes fail-closed organization scope', () => {
       tenantId,
       organizationId: null,
     })
+  })
+
+  it('POST /api/dashboards/widgets/data keeps selected parent total isolated from authorized child while preserving unselected multi-org totals', async () => {
+    const amountsByOrg: Record<string, number> = { [orgA]: 400, [orgB]: 55 }
+    rbacService.userHasAllFeatures.mockResolvedValue(true)
+    rbacService.resolveFeatureOrganizationAccess.mockResolvedValue({
+      unrestricted: false,
+      filterOrganizationIds: (orgs: Array<{ id: string }>) => orgs.map((o) => o.id),
+    })
+    mockCreateWidgetDataService.mockImplementation((_em: unknown, scopeArg: { organizationIds?: string[] }) => ({
+      fetchWidgetData: jest.fn(async () => {
+        const ids = scopeArg.organizationIds ?? []
+        const sum = ids.reduce((total, id) => total + (amountsByOrg[id] ?? 0), 0)
+        return {
+          value: sum,
+          data: [],
+          metadata: { fetchedAt: '2026-12-10T00:00:00.000Z', recordCount: ids.length },
+        }
+      }),
+    }))
+
+    mockScope.mockResolvedValueOnce({
+      tenantId,
+      selectedId: orgA,
+      filterIds: [orgA, orgB],
+      allowedIds: [orgA, orgB],
+    })
+    const parentRes = await widgetDataPost(new Request('http://localhost/api/dashboards/widgets/data', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: `om_selected_org=${orgA}` },
+      body: JSON.stringify({
+        entityType: 'sales:orders',
+        metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' },
+      }),
+    }))
+    expect(parentRes.status).toBe(200)
+    expect(await parentRes.json()).toMatchObject({ value: 400 })
+    expect(mockCreateWidgetDataService).toHaveBeenLastCalledWith(
+      em,
+      expect.objectContaining({ organizationIds: [orgA] }),
+      analyticsRegistry,
+      cache,
+      undefined,
+      expect.anything(),
+      expect.objectContaining({ rbacOrganizationId: orgA }),
+    )
+
+    mockScope.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [orgA, orgB],
+      allowedIds: [orgA, orgB],
+    })
+    em.find.mockResolvedValueOnce([
+      { id: orgA, ancestorIds: [] },
+      { id: orgB, ancestorIds: [orgA] },
+    ])
+    const multiRes = await widgetDataPost(new Request('http://localhost/api/dashboards/widgets/data', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        entityType: 'sales:orders',
+        metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' },
+      }),
+    }))
+    expect(multiRes.status).toBe(200)
+    expect(await multiRes.json()).toMatchObject({ value: 455 })
+    expect(mockCreateWidgetDataService).toHaveBeenLastCalledWith(
+      em,
+      expect.objectContaining({ organizationIds: [orgA, orgB] }),
+      analyticsRegistry,
+      cache,
+      undefined,
+      expect.anything(),
+      expect.objectContaining({ rbacOrganizationId: null }),
+    )
+  })
+
+  it('POST /api/dashboards/widgets/data/batch keeps selected parent total isolated from authorized child while preserving unselected multi-org totals', async () => {
+    const amountsByOrg: Record<string, number> = { [orgA]: 400, [orgB]: 55 }
+    rbacService.userHasAllFeatures.mockResolvedValue(true)
+    rbacService.resolveFeatureOrganizationAccess.mockResolvedValue({
+      unrestricted: false,
+      filterOrganizationIds: (orgs: Array<{ id: string }>) => orgs.map((o) => o.id),
+    })
+    mockCreateWidgetDataService.mockImplementation((_em: unknown, scopeArg: { organizationIds?: string[] }) => ({
+      fetchWidgetData: jest.fn(async () => {
+        const ids = scopeArg.organizationIds ?? []
+        const sum = ids.reduce((total, id) => total + (amountsByOrg[id] ?? 0), 0)
+        return {
+          value: sum,
+          data: [],
+          metadata: { fetchedAt: '2026-12-10T00:00:00.000Z', recordCount: ids.length },
+        }
+      }),
+    }))
+
+    mockScope.mockResolvedValueOnce({
+      tenantId,
+      selectedId: orgA,
+      filterIds: [orgA, orgB],
+      allowedIds: [orgA, orgB],
+    })
+    const parentBatchRes = await widgetDataBatchPost(new Request('http://localhost/api/dashboards/widgets/data/batch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: `om_selected_org=${orgA}` },
+      body: JSON.stringify({
+        requests: [{ id: 'w1', request: { entityType: 'sales:orders', metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' } } }],
+      }),
+    }))
+    expect(parentBatchRes.status).toBe(200)
+    expect(await parentBatchRes.json()).toMatchObject({
+      results: [{ id: 'w1', ok: true, data: { value: 400 } }],
+    })
+    expect(mockCreateWidgetDataService).toHaveBeenLastCalledWith(
+      em,
+      expect.objectContaining({ organizationIds: [orgA] }),
+      analyticsRegistry,
+      cache,
+      undefined,
+      expect.anything(),
+      expect.objectContaining({ rbacOrganizationId: orgA }),
+    )
+
+    mockScope.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [orgA, orgB],
+      allowedIds: [orgA, orgB],
+    })
+    em.find.mockResolvedValueOnce([
+      { id: orgA, ancestorIds: [] },
+      { id: orgB, ancestorIds: [orgA] },
+    ])
+    const multiBatchRes = await widgetDataBatchPost(new Request('http://localhost/api/dashboards/widgets/data/batch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        requests: [{ id: 'w1', request: { entityType: 'sales:orders', metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' } } }],
+      }),
+    }))
+    expect(multiBatchRes.status).toBe(200)
+    expect(await multiBatchRes.json()).toMatchObject({
+      results: [{ id: 'w1', ok: true, data: { value: 455 } }],
+    })
+    expect(mockCreateWidgetDataService).toHaveBeenLastCalledWith(
+      em,
+      expect.objectContaining({ organizationIds: [orgA, orgB] }),
+      analyticsRegistry,
+      cache,
+      undefined,
+      expect.anything(),
+      expect.objectContaining({ rbacOrganizationId: null }),
+    )
   })
 
   it('GET and PUT /api/dashboards/users/widgets reject selectionRejected scope from resolveOrganizationScopeForRequest', async () => {
