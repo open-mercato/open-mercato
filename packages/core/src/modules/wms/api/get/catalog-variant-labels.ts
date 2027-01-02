@@ -4,13 +4,11 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import {
   CATALOG_VARIANT_LABEL_TOO_MANY_IDS,
   catalogVariantLabelSchema,
@@ -18,6 +16,11 @@ import {
   parseCatalogVariantLabelsQuery,
   listCatalogVariantLabels,
 } from '../../lib/listLabelLookup'
+import {
+  assertAuthenticatedScanDashboardCaller,
+  buildScanDashboardCrudErrorResponse,
+  resolveAuthorizedScanDashboardSingleOrgScope,
+} from '../../lib/scanDashboardOrgScope'
 
 const logger = createLogger('wms')
 
@@ -53,24 +56,25 @@ export async function GET(request: Request) {
         details,
       }, { status: 400 })
     }
-    const auth = await getAuthFromRequest(request)
-    if (!auth?.tenantId) {
-      return NextResponse.json({ error: translate('wms.errors.unauthorized', 'Unauthorized') }, { status: 401 })
-    }
-
+    const auth = assertAuthenticatedScanDashboardCaller(await getAuthFromRequest(request), translate)
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ auth, request, container })
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
-    if (!organizationId) return organizationScopeRequiredResponse()
+    const resolved = await resolveAuthorizedScanDashboardSingleOrgScope({
+      container,
+      auth,
+      scope,
+      request,
+      translate,
+    })
 
     const page = await listCatalogVariantLabels(
       container.resolve<QueryEngine>('queryEngine'),
-      { tenantId: auth.tenantId, organizationId },
+      { tenantId: resolved.tenantId, organizationId: resolved.organizationId },
       query,
     )
     return NextResponse.json(labelListSchema.parse(page))
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return buildScanDashboardCrudErrorResponse(error, translate)
     logger.error('catalog variant label lookup failed', { err: error })
     reportTelemetryError(error, { module: 'wms', code: 'wms.catalog_variant_labels_lookup_failed' })
     return NextResponse.json({
@@ -93,6 +97,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Validation failed or organization scope required', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },
