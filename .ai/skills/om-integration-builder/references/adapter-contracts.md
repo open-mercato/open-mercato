@@ -374,6 +374,7 @@ export type CreateShipmentInput = {
   serviceCode: string
   credentials: Record<string, unknown>
   labelFormat?: 'pdf' | 'zpl' | 'png'
+  idempotencyKey?: string // caller's key; use it to make the remote create idempotent
 }
 
 export type CreateShipmentResult = {

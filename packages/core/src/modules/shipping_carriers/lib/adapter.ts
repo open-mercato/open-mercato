@@ -41,6 +41,13 @@ export type CreateShipmentInput = {
   serviceCode: string
   credentials: Record<string, unknown>
   labelFormat?: 'pdf' | 'zpl' | 'png'
+  /**
+   * Caller's idempotency key for this shipment request, when one was sent. The service
+   * releases its own claim when `createShipment` throws, so a retry calls the adapter again.
+   * Adapters whose create flow makes several carrier calls should use this key to make the
+   * remote create idempotent (carrier idempotency header, or a lookup by reference before creating).
+   */
+  idempotencyKey?: string
 }
 
 export type CreateShipmentResult = {
