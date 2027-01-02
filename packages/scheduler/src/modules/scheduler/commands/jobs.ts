@@ -99,6 +99,11 @@ type ScheduleSnapshot = {
   updatedByUserId: string | null
 }
 
+async function scheduleNotFoundError(): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  return new CrudHttpError(404, { error: translate('scheduler.error.not_found', 'Schedule not found') })
+}
+
 /**
  * Load a schedule snapshot
  */
@@ -903,7 +908,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
         resourceId: input.id,
         request: ctx.request,
       })
-      throw new Error('Schedule not found')
+      throw await scheduleNotFoundError()
     }
 
     if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
@@ -1212,7 +1217,7 @@ const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
         resourceId: input.id,
         request: ctx.request,
       })
-      throw new Error('Schedule not found')
+      throw await scheduleNotFoundError()
     }
 
     if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
