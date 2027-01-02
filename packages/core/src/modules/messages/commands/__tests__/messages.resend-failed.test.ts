@@ -5,10 +5,17 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 type RegisteredCommand = {
   id: string
   execute: (input: unknown, ctx: unknown) => Promise<unknown>
+  buildLog?: (args: {
+    input: unknown
+    result: unknown
+    ctx: unknown
+    snapshots: { before?: unknown; after?: unknown }
+  }) => Promise<{ actionLabel?: string; [key: string]: unknown } | null>
 }
 
 const mockRegisteredCommands = new Map<string, RegisteredCommand>()
 const delegateComposeToSenderMock = jest.fn()
+const mockTranslate = jest.fn((_key: string, fallback?: string) => fallback ?? _key)
 
 jest.mock('@open-mercato/core/modules/messages/lib/externalEmailBudget', () => ({
   assertExternalEmailBudget: jest.fn(async () => undefined),
@@ -28,7 +35,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback, t: (_key: string, fallback: string) => fallback }),
+  resolveTranslations: async () => ({
+    translate: (key: string, fallback?: string) => mockTranslate(key, fallback),
+    t: (key: string, fallback?: string) => mockTranslate(key, fallback),
+  }),
 }))
 
 jest.mock('@open-mercato/core/modules/messages/lib/composeSenderDelegation', () => ({
@@ -119,6 +129,7 @@ describe('messages.messages.resend_failed', () => {
     jest.clearAllMocks()
     mockFindOne.mockReset()
     mockFind.mockReset()
+    mockTranslate.mockImplementation((_key: string, fallback?: string) => fallback ?? _key)
   })
 
   const input = { messageId, tenantId, organizationId, userId }
@@ -184,5 +195,34 @@ describe('messages.messages.resend_failed', () => {
       expect.objectContaining({ userId, tenantId, organizationId }),
       expect.objectContaining({ senderChannelId: channelId, externalEmails: ['a@example.com'], sendSeparately: false, parentMessageId: messageId, visibility: 'public' }),
     )
+  })
+
+  it('localizes the audit actionLabel via messages.audit.resendFailed', async () => {
+    const { command, ctx } = createHarness()
+    expect(command.buildLog).toBeDefined()
+    mockTranslate.mockImplementation((key: string, fallback?: string) => (
+      key === 'messages.audit.resendFailed'
+        ? 'Wyślij ponownie wiadomość do nieudanych odbiorców'
+        : (fallback ?? key)
+    ))
+
+    const log = await command.buildLog!({
+      input,
+      result: { id: createdMessageId, threadId: messageId, sourceMessageId: messageId },
+      ctx,
+      snapshots: { after: null },
+    })
+
+    expect(mockTranslate).toHaveBeenCalledWith(
+      'messages.audit.resendFailed',
+      'Resend message to failed recipients',
+    )
+    expect(log).toMatchObject({
+      actionLabel: 'Wyślij ponownie wiadomość do nieudanych odbiorców',
+      resourceKind: 'messages.message',
+      resourceId: createdMessageId,
+      parentResourceKind: 'messages.message',
+      parentResourceId: messageId,
+    })
   })
 })
