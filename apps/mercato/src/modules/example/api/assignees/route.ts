@@ -1,9 +1,10 @@
 import { z } from 'zod'
-import { getAuthFromCookies, getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EventBus } from '@open-mercato/events/types'
+import { mapExampleScopeError, resolveExampleRequestScope } from '../_orgScope'
 import {
   assigneeQuerySchema,
   exampleErrorSchema,
@@ -29,12 +30,23 @@ const ALL: Option[] = [
 
 export async function GET(request: Request) {
   try {
-    const auth = await getAuthFromCookies()
-    if (!auth?.orgId) {
+    const auth = await getAuthFromRequest(request)
+    if (!auth?.sub || !auth.tenantId) {
       return new Response(JSON.stringify({ error: 'Unauthorized' }), {
         status: 401,
         headers: { 'content-type': 'application/json' },
       })
+    }
+
+    const container = await createRequestContainer()
+    const { organizationId } = await resolveExampleRequestScope({
+      container,
+      auth,
+      request,
+      allowAllOrganizations: false,
+    })
+    if (!organizationId) {
+      return forbiddenResponse()
     }
 
     const { searchParams } = new URL(request.url)
@@ -47,6 +59,8 @@ export async function GET(request: Request) {
       headers: { 'content-type': 'application/json' },
     })
   } catch (err) {
+    const scopeResponse = await mapExampleScopeError(err)
+    if (scopeResponse) return scopeResponse
     return new Response(JSON.stringify({ error: 'Internal server error' }), {
       status: 500,
       headers: { 'content-type': 'application/json' },
@@ -92,7 +106,25 @@ export async function POST(req: Request) {
       headers: { 'content-type': 'application/json' },
     })
   }
-  if (!auth.orgId) return forbiddenResponse()
+
+  const container = await createRequestContainer()
+  let resolvedTenantId: string
+  let authorizedOrganizationId: string | null
+  try {
+    const resolvedScope = await resolveExampleRequestScope({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: false,
+    })
+    resolvedTenantId = resolvedScope.tenantId
+    authorizedOrganizationId = resolvedScope.organizationId
+  } catch (err) {
+    const scopeResponse = await mapExampleScopeError(err)
+    if (scopeResponse) return scopeResponse
+    throw err
+  }
+  if (!authorizedOrganizationId) return forbiddenResponse()
 
   const rawBody = await readJsonSafe<unknown>(req, {})
   const parsed = emitSseTestSchema.safeParse(rawBody)
@@ -114,21 +146,20 @@ export async function POST(req: Request) {
       : [],
   )
   const hasForbiddenTarget = (
-    typeof parsed.data.organizationId === 'string' && parsed.data.organizationId !== auth.orgId
-  ) || parsed.data.organizationIds?.some((organizationId) => organizationId !== auth.orgId)
+    typeof parsed.data.organizationId === 'string' && parsed.data.organizationId !== authorizedOrganizationId
+  ) || parsed.data.organizationIds?.some((organizationId) => organizationId !== authorizedOrganizationId)
     || (typeof parsed.data.recipientUserId === 'string' && parsed.data.recipientUserId !== auth.sub)
     || parsed.data.recipientUserIds?.some((userId) => userId !== auth.sub)
     || (typeof parsed.data.recipientRoleId === 'string' && !actorRoles.has(parsed.data.recipientRoleId))
     || parsed.data.recipientRoleIds?.some((roleId) => !actorRoles.has(roleId))
   if (hasForbiddenTarget) return forbiddenResponse()
 
-  const container = await createRequestContainer()
   const eventBus = container.resolve<EventBus>('eventBus')
 
   const eventPayload: Record<string, unknown> = {
     ...payload,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    tenantId: resolvedTenantId,
+    organizationId: authorizedOrganizationId,
   }
 
   if (Array.isArray(parsed.data.organizationIds) && parsed.data.organizationIds.length > 0) {
@@ -150,8 +181,8 @@ export async function POST(req: Request) {
   await eventBus.emitEvent(parsed.data.eventId, eventPayload, {
     persistent: false,
     skipPersistentSubscribersInline: true,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    tenantId: resolvedTenantId,
+    organizationId: authorizedOrganizationId,
   })
 
   return new Response(JSON.stringify({ ok: true, eventId: parsed.data.eventId, payload: eventPayload }), {
@@ -169,6 +200,8 @@ const assigneesGetDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 401, description: 'Authentication required', schema: exampleErrorSchema },
+    { status: 403, description: 'Organization scope forbidden', schema: exampleErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: exampleErrorSchema },
     { status: 500, description: 'Unexpected server error', schema: exampleErrorSchema },
   ],
 }
@@ -192,6 +225,7 @@ const assigneesPostDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid payload', schema: exampleErrorSchema },
     { status: 401, description: 'Authentication required', schema: exampleErrorSchema },
     { status: 403, description: 'Targeting outside the authenticated scope is forbidden', schema: exampleErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: exampleErrorSchema },
   ],
 }
 

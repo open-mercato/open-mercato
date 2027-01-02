@@ -1,10 +1,4 @@
 {
-  "apps/mercato/src/modules/example/api/assignees/route.ts": "Example module demo endpoint outside #13899 scope; legacy home-org read/write.",
-  "apps/mercato/src/modules/example/api/organizations/route.ts": "Example module demo endpoint outside #13899 scope.",
-  "apps/mercato/src/modules/example/api/qa-events/route.ts": "Example module QA event emitter outside #13899 scope.",
-  "apps/mercato/src/modules/example/api/tags/route.ts": "Example module demo endpoint outside #13899 scope.",
-  "apps/mercato/src/modules/example/api/todos/bulk-complete/route.ts": "Example module demo endpoint outside #13899 scope.",
-  "apps/mercato/src/modules/example/api/todos/summary/route.ts": "Example module demo endpoint outside #13899 scope.",
   "packages/ai-assistant/src/modules/ai_assistant/api/mcp-key/route.ts": "Legacy AI assistant MCP key endpoint outside #13899 scope.",
   "packages/channel-discord/src/modules/channel_discord/api/channels/[id]/ai-auto-reply/route.ts": "Legacy Discord channel ai-auto-reply route outside #13899 scope.",
   "packages/core/src/modules/attachments/api/route.ts": "Legacy attachments route outside #13899 scope.",
