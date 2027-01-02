@@ -70,6 +70,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
@@ -79,10 +80,14 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 import { GET, metadata, openApi } from '../route'
 import { User as UserRef } from '@open-mercato/core/modules/auth/data/entities'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { AssistedSellingMessage, AssistedSellingParticipant, AssistedSellingProposal } from '../../../../data/entities'
 
 const resolveScopeMock = resolveOrganizationScopeForRequest as jest.MockedFunction<typeof resolveOrganizationScopeForRequest>
+const featureRejectedMock = isSelectionRejectedByFeatureScope as jest.MockedFunction<typeof isSelectionRejectedByFeatureScope>
 
 const at = new Date('2026-12-22T10:00:00.000Z')
 const staffAuth = { sub: STAFF_ID, tenantId: TENANT_ID, orgId: ORG_ID }
@@ -177,6 +182,7 @@ beforeEach(() => {
     rbacService: { userHasAllFeatures: mockUserHasAllFeatures },
     cartService: { getProposalCartPricedLines: mockGetPricedLines },
   }
+  featureRejectedMock.mockReturnValue(false)
   resolveScopeMock.mockResolvedValue({ selectedId: ORG_ID, filterIds: [ORG_ID, THREAD_ORG_ID], allowedIds: [ORG_ID, THREAD_ORG_ID] } as never)
 })
 
@@ -191,6 +197,25 @@ describe('GET /api/assisted_selling/threads/:id', () => {
     const invalid = await callGet({ id: 'nope' })
     expect(invalid.status).toBe(400)
     expect(await invalid.json()).toMatchObject({ code: 'invalid_thread_id' })
+  })
+
+  it('fails closed with 422 organization_selection_invalid and expires om_selected_org on rejected selection', async () => {
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [THREAD_ORG_ID], allowedIds: [THREAD_ORG_ID], selectionRejected: true } as never)
+    const response = await callGet()
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(mockFindOne).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 on empty or feature-rejected organization scope', async () => {
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [] } as never)
+    expect((await callGet()).status).toBe(403)
+
+    featureRejectedMock.mockReturnValueOnce(true)
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [THREAD_ORG_ID], selectionRejected: true } as never)
+    expect((await callGet()).status).toBe(403)
+    expect(mockFindOne).not.toHaveBeenCalled()
   })
 
   it.each([

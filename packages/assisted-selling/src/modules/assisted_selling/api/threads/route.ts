@@ -54,7 +54,7 @@ export async function GET(req: Request, routeCtx?: RouteContext) {
     const pageSize = query.pageSize ?? DEFAULT_PAGE_SIZE
 
     if (Array.isArray(organizationIds) && organizationIds.length === 0) {
-      return NextResponse.json({ items: [], total: 0, page, pageSize })
+      throw new CrudHttpError(403, { error: 'assisted_selling.errors.forbidden', code: 'forbidden' })
     }
 
     const where: Record<string, unknown> = { tenantId, deletedAt: null }
@@ -122,7 +122,12 @@ async function readBasketForCaller(caller: StaffCaller, cartId: string): Promise
     organizationIds: caller.organizationIds,
     cartId,
   })
-  if (!cart || cart.tenantId !== caller.tenantId || cart.kind !== 'basket') {
+  if (
+    !cart
+    || cart.tenantId !== caller.tenantId
+    || cart.kind !== 'basket'
+    || (Array.isArray(caller.organizationIds) && !caller.organizationIds.includes(cart.organizationId))
+  ) {
     throw new CrudHttpError(404, { error: 'assisted_selling.errors.cart_not_found', code: 'cart_not_found' })
   }
   return cart
@@ -244,7 +249,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid query', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing assisted_selling.threads.view', schema: errorSchema },
+        { status: 403, description: 'Missing assisted_selling.threads.view or unauthorized organization scope', schema: errorSchema },
+        { status: 422, description: 'organization_selection_invalid', schema: errorSchema },
         { status: 503, description: 'organization_scope_unavailable', schema: errorSchema },
       ],
     },
@@ -260,6 +266,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Missing a required feature in the basket organization', schema: errorSchema },
         { status: 404, description: "Basket not found within the caller's organizations, or a proposal cart", schema: errorSchema },
         { status: 409, description: 'cart_not_active, thread_already_open (body carries threadId) or assisted_selling_unavailable', schema: errorSchema },
+        { status: 422, description: 'organization_selection_invalid', schema: errorSchema },
         { status: 503, description: 'organization_scope_unavailable or cart_read_unavailable', schema: errorSchema },
       ],
     },

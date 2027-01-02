@@ -246,6 +246,17 @@ describe('assisted_selling.thread.open', () => {
     )
     expect(outside).toMatchObject({ status: 404, body: { error: 'assisted_selling.errors.cart_not_found', code: 'cart_not_found' } })
 
+    const leakedCartService = { getForOrganizations: jest.fn(async () => activeCart) }
+    const defenseInDepth = await rejection(
+      openThreadCommand.execute(baseInput, makeCtx({ em, cartService: leakedCartService, organizationIds: [OTHER_ORG_ID] })),
+    )
+    expect(defenseInDepth).toMatchObject({ status: 404, body: { error: 'assisted_selling.errors.cart_not_found', code: 'cart_not_found' } })
+
+    const emptyScope = await rejection(
+      openThreadCommand.execute(baseInput, makeCtx({ em, cartService: leakedCartService, organizationIds: [] })),
+    )
+    expect(emptyScope).toMatchObject({ status: 403, body: { error: 'assisted_selling.errors.forbidden', code: 'forbidden' } })
+
     const proposal = await rejection(
       openThreadCommand.execute(baseInput, makeCtx({ em, cartService: makeCartService({ ...activeCart, kind: 'proposal' }) })),
     )

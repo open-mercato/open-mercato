@@ -107,7 +107,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Missing assisted_selling.proposals.author or cart.proposals.author in the proposal organization, or an API key without a user', schema: errorSchema },
         { status: 404, description: "proposal_not_found (unknown, erased, on an erased conversation or outside the caller's organizations), or cart_not_found", schema: errorSchema },
         { status: 409, description: 'proposal_already_accepted, proposal_already_superseded, proposal_already_resolved, thread_closed, assisted_selling_unavailable, idempotency_key_mismatch, or cart_not_active', schema: errorSchema },
-        { status: 422, description: 'proposal_empty: no line of the old proposal can be offered again', schema: errorSchema },
+        { status: 422, description: 'proposal_empty (no line of the old proposal can be offered again) or organization_selection_invalid', schema: errorSchema },
         { status: 423, description: 'cart_locked: the basket is in checkout', schema: errorSchema },
         { status: 503, description: 'organization_scope_unavailable, cart_read_unavailable, or assortment_scope_unavailable', schema: errorSchema },
       ],

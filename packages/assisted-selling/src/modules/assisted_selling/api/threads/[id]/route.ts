@@ -264,6 +264,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: "Missing assisted_selling.threads.view or cart.proposals.view in the thread's organization", schema: errorSchema },
         { status: 404, description: "thread_not_found: unknown, erased or outside the caller's organizations", schema: errorSchema },
+        { status: 422, description: 'organization_selection_invalid', schema: errorSchema },
         { status: 503, description: 'organization_scope_unavailable', schema: errorSchema },
       ],
     },

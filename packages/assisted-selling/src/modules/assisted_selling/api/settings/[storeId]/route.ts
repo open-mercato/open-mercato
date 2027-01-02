@@ -6,7 +6,7 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   resolveOrganizationScope,
-  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -22,6 +22,7 @@ import {
   assistedSellingStoreSettingsUpdateSchema,
   type AssistedSellingStoreSettingsSaveInput,
 } from '../../../data/validators'
+import { resolveAssistedSellingSettingsScope } from '../../../lib/organizationScope'
 import { loadAssistedSellingStoreSettings, toEffectiveAssistedSellingSettings } from '../../../lib/settings'
 import type { SaveAssistedSellingStoreSettingsResult } from '../../../commands/settings'
 import { ASSISTED_SELLING_STORE_SETTINGS_RESOURCE_KIND } from '../../../commands/shared'
@@ -79,7 +80,11 @@ function tryResolveRbacService(container: AppContainer): Partial<RbacService> | 
   }
 }
 
-async function resolveSettingsContext(req: Request, routeCtx: RouteParams): Promise<SettingsRouteContext> {
+async function resolveSettingsContext(
+  req: Request,
+  routeCtx: RouteParams,
+  requiredFeatures: string[],
+): Promise<SettingsRouteContext> {
   const auth = routeCtx.auth ?? null
   if (!auth?.sub || !auth.tenantId) {
     throw new CrudHttpError(401, { error: 'assisted_selling.errors.unauthorized' })
@@ -91,8 +96,11 @@ async function resolveSettingsContext(req: Request, routeCtx: RouteParams): Prom
     throw new CrudHttpError(400, { error: 'assisted_selling.errors.invalid_store_id' })
   }
   const em = container.resolve('em') as EntityManager
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const allowedOrganizationIds = scope ? scope.allowedIds : auth.orgId ? [auth.orgId] : []
+  const { scope, allowedOrganizationIds } = await resolveAssistedSellingSettingsScope({
+    container,
+    auth,
+    request: req,
+  })
   const storeReader = tryResolveStoreReader(container)
   const store = storeReader?.findStoreForOrganizations
     ? await storeReader.findStoreForOrganizations({
@@ -129,20 +137,30 @@ async function resolveSettingsContext(req: Request, routeCtx: RouteParams): Prom
     }
     throw new CrudHttpError(404, { error: 'assisted_selling.errors.store_not_found' })
   }
+  if (Array.isArray(allowedOrganizationIds) && !allowedOrganizationIds.includes(store.organizationId)) {
+    throw new CrudHttpError(403, { error: 'api.errors.forbidden' })
+  }
   const rbacService = container.resolve<RbacService>('rbacService')
-  const allowed = await rbacService.userHasAllFeatures(auth.sub, metadata.GET.requireFeatures, {
+  const allowed = await rbacService.userHasAllFeatures(auth.sub, requiredFeatures, {
     tenantId: store.tenantId,
     organizationId: store.organizationId,
   })
   if (!allowed) {
     throw new CrudHttpError(403, { error: 'api.errors.forbidden' })
   }
+  const authorizedScope: OrganizationScope = {
+    ...scope,
+    tenantId: store.tenantId,
+    selectedId: store.organizationId,
+    allowedIds: allowedOrganizationIds,
+    filterIds: [store.organizationId],
+  }
   const ctx: CommandRuntimeContext = {
     container,
     auth,
-    organizationScope: scope,
-    selectedOrganizationId: scope?.selectedId ?? auth.orgId ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    organizationScope: authorizedScope,
+    selectedOrganizationId: store.organizationId,
+    organizationIds: [store.organizationId],
     request: req,
   }
   return {
@@ -158,7 +176,10 @@ async function resolveSettingsContext(req: Request, routeCtx: RouteParams): Prom
 async function respondWithError(err: unknown, fallbackKey: string, code: string) {
   const { translate } = await resolveTranslations()
   if (isCrudHttpError(err)) {
-    return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    return NextResponse.json(
+      translateCrudErrorBody(err.body, translate),
+      { status: err.status, ...(err.headers ? { headers: err.headers } : {}) },
+    )
   }
   if (err instanceof z.ZodError) {
     return NextResponse.json(
@@ -173,7 +194,11 @@ async function respondWithError(err: unknown, fallbackKey: string, code: string)
 
 export async function GET(req: Request, routeCtx: RouteParams) {
   try {
-    const { em, tenantId, organizationId, storeId } = await resolveSettingsContext(req, routeCtx)
+    const { em, tenantId, organizationId, storeId } = await resolveSettingsContext(
+      req,
+      routeCtx,
+      metadata.GET.requireFeatures,
+    )
     const record = await loadAssistedSellingStoreSettings(em, { tenantId, organizationId, storeId })
     return NextResponse.json({
       ok: true,
@@ -190,7 +215,11 @@ export async function GET(req: Request, routeCtx: RouteParams) {
 
 export async function PUT(req: Request, routeCtx: RouteParams) {
   try {
-    const { ctx, em, tenantId, organizationId, userId, storeId } = await resolveSettingsContext(req, routeCtx)
+    const { ctx, em, tenantId, organizationId, userId, storeId } = await resolveSettingsContext(
+      req,
+      routeCtx,
+      metadata.PUT.requireFeatures,
+    )
     const payload = await readJsonSafe<unknown>(req)
     const parsed = assistedSellingStoreSettingsUpdateSchema.parse(payload)
     const existing = await loadAssistedSellingStoreSettings(em, { tenantId, organizationId, storeId })
@@ -278,6 +307,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: settingsErrorSchema },
         { status: 403, description: 'Settings permission missing in the store organization', schema: settingsErrorSchema },
         { status: 404, description: 'Store not found within the caller\'s organizations', schema: settingsErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: settingsErrorSchema },
+        { status: 503, description: 'Organization scope unavailable', schema: settingsErrorSchema },
       ],
     },
     PUT: {
@@ -294,6 +325,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Settings permission missing in the store organization', schema: settingsErrorSchema },
         { status: 404, description: 'Store not found within the caller\'s organizations', schema: settingsErrorSchema },
         { status: 409, description: 'Optimistic lock conflict', schema: settingsErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: settingsErrorSchema },
+        { status: 503, description: 'Organization scope unavailable', schema: settingsErrorSchema },
       ],
     },
   },

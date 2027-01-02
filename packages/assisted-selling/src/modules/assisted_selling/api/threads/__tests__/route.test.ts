@@ -79,6 +79,7 @@ jest.mock('@open-mercato/shared/lib/http/readJsonSafe', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
@@ -96,12 +97,16 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 import { GET, POST, openApi } from '../route'
 import { User as UserRef } from '@open-mercato/core/modules/auth/data/entities'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 
 const resolveScopeMock = resolveOrganizationScopeForRequest as jest.MockedFunction<typeof resolveOrganizationScopeForRequest>
+const featureRejectedMock = isSelectionRejectedByFeatureScope as jest.MockedFunction<typeof isSelectionRejectedByFeatureScope>
 
 const openResult = {
   threadId: 'thread-1',
@@ -153,6 +158,7 @@ beforeEach(() => {
     cartService: { getForOrganizations: mockGetForOrganizations },
     CustomerEntity: CustomerEntityToken,
   }
+  featureRejectedMock.mockReturnValue(false)
   resolveScopeMock.mockResolvedValue({ selectedId: ORG_ID, filterIds: [ORG_ID, CART_ORG_ID], allowedIds: [ORG_ID, CART_ORG_ID] } as never)
 })
 
@@ -177,22 +183,52 @@ describe('GET /api/assisted_selling/threads', () => {
     expect(options).toMatchObject({ orderBy: { lastActivityAt: 'DESC' }, limit: 25, offset: 0 })
   })
 
-  it('returns an empty page without querying when the caller has no organizations', async () => {
+  it('fails closed with 403 without querying when the caller has no organizations', async () => {
     resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [] } as never)
 
     const response = await callGet('', { sub: STAFF_ID, tenantId: TENANT_ID, orgId: null })
 
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ items: [], total: 0, page: 1, pageSize: 25 })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'forbidden' })
     expect(mockFindAndCount).not.toHaveBeenCalled()
   })
 
   it('does not restore the home organization when the ACL denies every organization', async () => {
     resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [] } as never)
     const response = await callGet()
-    expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ items: [], total: 0 })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'forbidden' })
     expect(mockFindAndCount).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 422 organization_selection_invalid and expires om_selected_org on GET when selection is rejected', async () => {
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [CART_ORG_ID], allowedIds: [CART_ORG_ID], selectionRejected: true } as never)
+
+    const response = await callGet()
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=0')
+    expect(mockFindAndCount).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 on feature-rejected selection or null scope during GET', async () => {
+    featureRejectedMock.mockReturnValueOnce(true)
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [CART_ORG_ID], selectionRejected: true } as never)
+    expect((await callGet()).status).toBe(403)
+
+    resolveScopeMock.mockResolvedValueOnce(null as never)
+    expect((await callGet()).status).toBe(403)
+    expect(mockFindAndCount).not.toHaveBeenCalled()
+  })
+
+  it('intersects filterIds with allowedIds so raw home org never leaks into thread listing', async () => {
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: CART_ORG_ID, filterIds: [ORG_ID, CART_ORG_ID], allowedIds: [CART_ORG_ID] } as never)
+    const response = await callGet()
+    expect(response.status).toBe(200)
+    const [, , where] = mockFindAndCount.mock.calls[0] as [unknown, unknown, FakeRow]
+    expect(where.organizationId).toEqual({ $in: [CART_ORG_ID] })
   })
 
   it('fails closed with 503 organization_scope_unavailable when scope resolution throws', async () => {
@@ -292,6 +328,25 @@ describe('POST /api/assisted_selling/threads', () => {
   it('answers 401 without a principal', async () => {
     const response = await callPost(null)
     expect(response.status).toBe(401)
+    expect(mockCommandBusExecute).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 422 without clearing om_selected_org when selection is rejected on POST', async () => {
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [CART_ORG_ID], allowedIds: [CART_ORG_ID], selectionRejected: true } as never)
+    const response = await callPost()
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(mockGetForOrganizations).not.toHaveBeenCalled()
+    expect(mockCommandBusExecute).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 on explicitly empty or null scope during POST', async () => {
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [] } as never)
+    expect((await callPost()).status).toBe(403)
+    resolveScopeMock.mockResolvedValueOnce(null as never)
+    expect((await callPost()).status).toBe(403)
+    expect(mockGetForOrganizations).not.toHaveBeenCalled()
     expect(mockCommandBusExecute).not.toHaveBeenCalled()
   })
 

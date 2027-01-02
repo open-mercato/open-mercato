@@ -114,12 +114,20 @@ const openThreadCommand: CommandHandler<AssistedSellingThreadOpenInput, Assisted
         code: 'cart_read_unavailable',
       })
     }
+    if (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0) {
+      throw new CrudHttpError(403, { error: 'assisted_selling.errors.forbidden', code: 'forbidden' })
+    }
     const cart = await cartService.getForOrganizations({
       tenantId: input.tenantId,
       organizationIds: ctx.organizationIds ?? null,
       cartId: input.cartId,
     })
-    if (!cart || cart.tenantId !== input.tenantId || cart.kind !== 'basket') {
+    if (
+      !cart
+      || cart.tenantId !== input.tenantId
+      || cart.kind !== 'basket'
+      || (Array.isArray(ctx.organizationIds) && !ctx.organizationIds.includes(cart.organizationId))
+    ) {
       throw new CrudHttpError(404, { error: 'assisted_selling.errors.cart_not_found', code: 'cart_not_found' })
     }
 
