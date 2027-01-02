@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process'
 import { promises as fs } from 'fs'
 import { join, resolve, sep } from 'path'
 import { tmpdir } from 'os'
 import { deflateSync } from 'node:zlib'
+import { PDFDocument, StandardFonts } from 'pdf-lib'
 import JSZip from 'jszip'
 import {
   registerTelemetryRuntime,
@@ -392,7 +394,7 @@ describe('extractAttachmentContent', () => {
     expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
   })
 
-  it('counts PDF page separators and drains the current stream after the character budget is exhausted', async () => {
+  it('counts PDF page separators and stops reading once the character budget is exhausted', async () => {
     process.env.OM_ATTACHMENT_TEXT_EXTRACTION_MAX_CHARS = '8'
     const firstPage = mockPdfPage({ str: 'first' })
     const secondPage = mockPdfPage({ str: 'second' })
@@ -405,8 +407,9 @@ describe('extractAttachmentContent', () => {
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBe('first\nse')
     expect(getPage).toHaveBeenCalledTimes(2)
-    expect(secondPage.reader.read).toHaveBeenCalledTimes(3)
-    expect(secondPage.reader.cancel).not.toHaveBeenCalled()
+    expect(secondPage.reader.read).toHaveBeenCalledTimes(1)
+    expect(secondPage.reader.cancel).toHaveBeenCalledTimes(1)
+    expect(secondPage.reader.cancel).toHaveBeenCalledWith(expect.any(Error))
     expect(secondPage.reader.releaseLock).toHaveBeenCalledTimes(1)
     expect(firstPage.cleanup).toHaveBeenCalledTimes(1)
     expect(secondPage.cleanup).toHaveBeenCalledTimes(1)
@@ -441,8 +444,9 @@ describe('extractAttachmentContent', () => {
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBe('first')
     expect(getPage).toHaveBeenCalledTimes(1)
-    expect(firstPage.reader.read).toHaveBeenCalledTimes(2)
-    expect(firstPage.reader.cancel).not.toHaveBeenCalled()
+    expect(firstPage.reader.read).toHaveBeenCalledTimes(1)
+    expect(firstPage.reader.cancel).toHaveBeenCalledTimes(1)
+    expect(firstPage.reader.cancel).toHaveBeenCalledWith(expect.any(Error))
   })
 
   it('releases the PDF reader and document when a text stream read fails', async () => {
@@ -455,7 +459,8 @@ describe('extractAttachmentContent', () => {
     const filePath = await writeTempFile('read-error.pdf', '%PDF-1.4 placeholder')
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBeNull()
-    expect(page.reader.cancel).not.toHaveBeenCalled()
+    expect(page.reader.cancel).toHaveBeenCalledTimes(1)
+    expect(page.reader.cancel).toHaveBeenCalledWith(expect.any(Error))
     expect(page.reader.releaseLock).toHaveBeenCalledTimes(1)
     expect(page.cleanup).toHaveBeenCalledTimes(1)
     expect(destroy).toHaveBeenCalledTimes(1)
@@ -520,6 +525,45 @@ describe('extractAttachmentContent', () => {
     expect(JSON.stringify(reportedContext)).not.toContain(filePath)
   })
 
+  it('rejects a nested Form XObject PDF bomb before invoking pdfjs-dist and reports to telemetry', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime(createMockTelemetryRuntime(reportError))
+    const pageContent = 'q /F1 Do Q\n'.repeat(13)
+    const form1Content = 'q /F2 Do Q\n'.repeat(13)
+    const form2Content = 'q /F3 Do Q\n'.repeat(13)
+    const form3Content = 'BT /Helv 12 Tf (leaf) Tj ET'
+    const nestedFormPdf = Buffer.from(
+      [
+        '%PDF-1.4',
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj',
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj',
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>\nendobj',
+        `4 0 obj\n<< /Length ${pageContent.length} >>\nstream\n${pageContent}\nendstream\nendobj`,
+        `5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length ${form1Content.length} >>\nstream\n${form1Content}\nendstream\nendobj`,
+        `6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length ${form2Content.length} >>\nstream\n${form2Content}\nendstream\nendobj`,
+        `7 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length ${form3Content.length} >>\nstream\n${form3Content}\nendstream\nendobj`,
+        'trailer\n<< /Root 1 0 R >>\n%%EOF',
+      ].join('\n'),
+      'latin1',
+    )
+    const filePath = await writeTempFile('nested-forms.pdf', nestedFormPdf)
+    const { extractAttachmentContent } = await import('../textExtraction')
+    await expect(extractAttachmentContent({ filePath, mimeType: 'application/pdf' })).resolves.toBeNull()
+    expect(getPdfMock().getDocument).not.toHaveBeenCalled()
+    expect(reportError).toHaveBeenCalledTimes(1)
+    const [reportedError, reportedContext] = reportError.mock.calls[0]
+    expect(reportedError).toBeInstanceOf(PdfExpansionBudgetExceededError)
+    expect(reportedContext).toEqual({
+      module: 'attachments',
+      code: 'attachments.pdf_expansion_budget_exceeded',
+      attributes: {
+        reason: 'too_many_form_invocations',
+        maxBytes: expect.any(Number),
+        expandedBytes: expect.any(Number),
+      },
+    })
+  })
+
   it('returns null and reports to telemetry when PDF pdfjs extraction fails — does not propagate', async () => {
     const reportError = jest.fn()
     registerTelemetryRuntime(createMockTelemetryRuntime(reportError))
@@ -560,4 +604,79 @@ describe('extractAttachmentContent', () => {
     await expect(extractAttachmentContent({ filePath, mimeType: 'application/pdf' })).resolves.toBeNull()
     expect(reportError).toHaveBeenCalledTimes(1)
   })
+
+  it('reports reader.cancel failures to telemetry while preserving truncated text and cleanup', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime(createMockTelemetryRuntime(reportError))
+    process.env.OM_ATTACHMENT_TEXT_EXTRACTION_MAX_CHARS = '8'
+    const cancelError = new Error('stream cancel failed')
+    const cancel = jest.fn().mockRejectedValue(cancelError)
+    const releaseLock = jest.fn()
+    const cleanup = jest.fn()
+    const destroy = jest.fn().mockResolvedValue(undefined)
+    const read = jest.fn().mockResolvedValueOnce({
+      done: false,
+      value: { items: [{ str: 'Hello world from truncated PDF' }] },
+    })
+    getPdfMock().getDocument.mockReturnValue({
+      promise: Promise.resolve({
+        numPages: 1,
+        getPage: jest.fn().mockResolvedValue({
+          streamTextContent: () => ({
+            getReader: () => ({ read, cancel, releaseLock }),
+          }),
+          cleanup,
+        }),
+      }),
+      destroy,
+    })
+
+    const filePath = await writeTempFile('cancel-fail.pdf', '%PDF-1.4\n%%EOF')
+    const { extractAttachmentContent } = await import('../textExtraction')
+    const result = await extractAttachmentContent({ filePath, mimeType: 'application/pdf' })
+    expect(result).toBe('Hello wo')
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(releaseLock).toHaveBeenCalledTimes(1)
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(destroy).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledWith(cancelError, {
+      module: 'attachments',
+      code: 'attachments.pdf_text_extraction_failed',
+    })
+  })
+
+  it('cancels the real pdfjs-dist stream cleanly on early character-budget truncation without deadlocking destroy()', async () => {
+    const doc = await PDFDocument.create()
+    const font = await doc.embedFont(StandardFonts.Helvetica)
+    const page = doc.addPage([612, 792])
+    // 1,500 text items exceeds pdfjs-dist's streamTextContent highWaterMark (100)
+    for (let i = 0; i < 1_500; i += 1) {
+      page.drawText(`Item_${i}`, { x: 20 + (i % 10) * 55, y: 780 - (i % 70) * 10, size: 6, font })
+    }
+    const filePath = await writeTempFile('backpressure.pdf', Buffer.from(await doc.save()))
+    const modulePath = resolve(__dirname, '../textExtraction.ts')
+    const script = `
+      import { pathToFileURL } from 'node:url'
+      const [modPath, pdfPath] = process.argv.slice(1)
+      process.env.OM_ATTACHMENT_TEXT_EXTRACTION_MAX_CHARS = '40'
+      const { extractAttachmentContent } = await import(pathToFileURL(modPath).href)
+      const text = await extractAttachmentContent({ filePath: pdfPath, mimeType: 'application/pdf' })
+      process.stdout.write(JSON.stringify({ text }))
+    `
+    const output = execFileSync(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '-e', script, modulePath, filePath],
+      {
+        cwd: resolve(__dirname, '../../../../../..'),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
+      },
+    )
+    const parsed = JSON.parse(output) as { text: string | null }
+    expect(parsed.text).toBeTruthy()
+    expect(parsed.text!.length).toBeLessThanOrEqual(40)
+    expect(parsed.text).toContain('Item_0')
+  }, 35_000)
 })

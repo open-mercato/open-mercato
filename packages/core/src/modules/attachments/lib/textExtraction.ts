@@ -160,11 +160,14 @@ async function extractPdfText(filePath: string): Promise<string | null> {
           const reader = stream.getReader()
           let pageText = ''
           let exhausted = false
+          let streamDone = false
           try {
-            while (true) {
+            while (!exhausted) {
               const { done, value } = await reader.read()
-              if (done) break
-              if (exhausted) continue
+              if (done) {
+                streamDone = true
+                break
+              }
               for (const item of value.items) {
                 if (!('str' in item) || !item.str) continue
                 const text = pageText ? item.str : item.str.trimStart()
@@ -183,6 +186,16 @@ async function extractPdfText(filePath: string): Promise<string | null> {
               }
             }
           } finally {
+            if (!streamDone) {
+              // pdfjs-dist requires an Error reason and keeps sink.ready pending until cancelled.
+              await reader.cancel(new Error('PDF text extraction budget reached')).catch((cancelError) => {
+                logger.warn('Failed to cancel PDF text stream reader after reaching budget', {
+                  filePath,
+                  err: cancelError,
+                })
+                reportPdfExtractionError(cancelError)
+              })
+            }
             reader.releaseLock()
           }
           const trimmed = pageText.trimEnd()
