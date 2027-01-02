@@ -150,6 +150,9 @@ describe('CalendarConnectionsSettings — Calendar Hub flows', () => {
     fireEvent.click(screen.getByRole('button', { name: /Select /i }))
 
     expect(await screen.findByTestId('calendar-provider-consent-dialog')).toBeTruthy()
+    expect(
+      screen.getByText(/Teammates see Busy for external calendar events by default until you enable "Share event details" in settings\./i),
+    ).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Continue with/i }))
 
     await waitFor(() =>
@@ -352,6 +355,9 @@ describe('CalendarConnectionsSettings — Calendar Hub flows', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
     expect(await screen.findByTestId('calendar-provider-consent-dialog')).toBeTruthy()
+    expect(
+      screen.getByText(/Teammates see Busy for external calendar events by default until you enable "Share event details" in settings\./i),
+    ).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Continue with/i }))
     await waitFor(() =>
       expect(mockConnect).toHaveBeenCalledWith(

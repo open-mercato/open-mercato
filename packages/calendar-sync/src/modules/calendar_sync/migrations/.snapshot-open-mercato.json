@@ -823,7 +823,7 @@
           "length": null,
           "precision": null,
           "scale": null,
-          "default": "true",
+          "default": "false",
           "comment": null,
           "collation": null,
           "enumItems": [],

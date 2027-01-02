@@ -6,7 +6,7 @@
   "channel_google_calendar.consent.cancel": "Anuluj",
   "channel_google_calendar.consent.continue": "Kontynuuj z Google",
   "channel_google_calendar.consent.continueReconnect": "Kontynuuj z Google",
-  "channel_google_calendar.consent.effects": "Open Mercato może odczytywać wydarzenia z głównego kalendarza i zapisywać wybrane spotkania do synchronizacji. Współpracownicy domyślnie widzą status Zajęty dla wydarzeń spoza CRM.",
+  "channel_google_calendar.consent.effects": "Open Mercato może odczytywać wydarzenia z głównego kalendarza i zapisywać wybrane spotkania do synchronizacji. Współpracownicy domyślnie widzą status Zajęty dla zewnętrznych wydarzeń kalendarza, dopóki nie włączysz opcji „Udostępniaj szczegóły wydarzeń” w ustawieniach.",
   "channel_google_calendar.consent.forbidden": "Nie masz uprawnień do łączenia kont osobistych. Poproś administratora o uprawnienie do łączenia kanałów.",
   "channel_google_calendar.consent.openIntegrationSetup": "Otwórz konfigurację integracji Kalendarza Google",
   "channel_google_calendar.consent.reconnectAccount": "Ponowne łączenie konta: {account}",

@@ -6,7 +6,7 @@
   "channel_google_calendar.consent.cancel": "Cancel",
   "channel_google_calendar.consent.continue": "Continue with Google",
   "channel_google_calendar.consent.continueReconnect": "Continue with Google",
-  "channel_google_calendar.consent.effects": "Open Mercato can read events from your primary calendar and write meetings you choose to sync. Teammates see Busy for non-customer events by default.",
+  "channel_google_calendar.consent.effects": "Open Mercato can read events from your primary calendar and write meetings you choose to sync. Teammates see Busy for external calendar events by default until you enable \"Share event details\" in settings.",
   "channel_google_calendar.consent.forbidden": "You do not have permission to connect personal accounts. Contact your administrator to request the channel connection permission.",
   "channel_google_calendar.consent.openIntegrationSetup": "Open Google Calendar integration setup",
   "channel_google_calendar.consent.reconnectAccount": "Reconnecting account: {account}",

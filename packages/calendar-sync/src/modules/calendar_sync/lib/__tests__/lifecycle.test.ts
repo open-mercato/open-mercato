@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
-import { CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity } from '../../data/entities'
+import { CalendarChannelSetup, CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity } from '../../data/entities'
+import { Migration20261227201500_calendar_sync_share_event_details_default } from '../../migrations/Migration20261227201500_calendar_sync_share_event_details_default'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   deriveDesiredConnectionState,
@@ -449,5 +450,99 @@ describe('connection revocation and cleanup', () => {
     expect(connection.status).toBe('paused')
     expect(connection.pausedReason).toBe('disconnect')
     expect(deps.enqueueInbound).not.toHaveBeenCalled()
+  })
+})
+
+describe('default shareEventDetails fail-closed behavior (#13880)', () => {
+  it('defaults CalendarConnection.shareEventDetails to false on new entity instances', () => {
+    const conn = new CalendarConnection()
+    expect(conn.shareEventDetails).toBe(false)
+  })
+
+  it('creates new discovered connections with shareEventDetails set to false', async () => {
+    const channel = makeChannel({
+      status: 'connected',
+      lifecycleGeneration: '1',
+      credentialsRef: '55555555-5555-4555-8555-555555555555',
+    })
+    const now = new Date('2026-12-27T12:00:00.000Z')
+    let setupRow: CalendarChannelSetup | null = null
+    let createdConnection: CalendarConnection | null = null
+
+    const manager = {
+      fork: jest.fn().mockReturnThis(),
+      transactional: jest.fn(async (run: (trx: unknown) => Promise<unknown>) => run(manager)),
+      count: jest.fn(async () => 0),
+      findOne: jest.fn(async (entity: unknown) => {
+        if (entity === CommunicationChannel) return channel
+        if (entity === CalendarChannelSetup) return setupRow
+        if (entity === CalendarConnection) return createdConnection
+        return null
+      }),
+      find: jest.fn(async (entity: unknown) => {
+        if (entity === CalendarConnection && createdConnection) return [createdConnection]
+        return []
+      }),
+      create: jest.fn((EntityCtor: new () => unknown, data: Record<string, unknown>) => {
+        const instance = Object.assign(new EntityCtor(), data)
+        if (EntityCtor === CalendarChannelSetup) {
+          setupRow = instance as CalendarChannelSetup
+        } else if (EntityCtor === CalendarConnection) {
+          createdConnection = Object.assign(instance as CalendarConnection, { id: randomUUID() })
+        }
+        return instance
+      }),
+      persist: jest.fn(),
+      remove: jest.fn((entity: unknown) => {
+        if (entity === setupRow) setupRow = null
+      }),
+      flush: jest.fn(),
+    }
+
+    const resolvePrimaryCalendar = jest.fn(async () => ({
+      externalCalendarId: 'primary',
+      timezone: 'UTC',
+    }))
+
+    const result = await reconcileCalendarChannelLifecycle(
+      {
+        em: manager as unknown as EntityManager,
+        now: () => now,
+        credentialsService: {
+          resolve: jest.fn(),
+          resolveById: jest.fn().mockResolvedValue({ accessToken: 'tok-13880' }),
+        },
+        getAdapter: () => ({ resolvePrimaryCalendar } as never),
+        enqueueInbound: jest.fn(),
+        enqueueOutboundJob: jest.fn(),
+        ensurePush: jest.fn(),
+      },
+      { channelId: channel.id, tenantId: channel.tenantId },
+    )
+
+    expect(result).toEqual({ action: 'discovered' })
+    expect(resolvePrimaryCalendar).toHaveBeenCalledTimes(1)
+    expect(manager.create).toHaveBeenCalledWith(
+      CalendarConnection,
+      expect.objectContaining({ shareEventDetails: false }),
+    )
+    expect(createdConnection).not.toBeNull()
+    expect(createdConnection?.shareEventDetails).toBe(false)
+  })
+
+  it('migration updates only the column default to false without rewriting existing rows', () => {
+    const migration = new Migration20261227201500_calendar_sync_share_event_details_default({} as never, {} as never)
+    migration.up()
+    const upQueries = migration.getQueries().map((q) => (typeof q === 'string' ? q : q.sql))
+    expect(upQueries).toEqual([
+      'alter table "calendar_sync_connections" alter column "share_event_details" set default false;',
+    ])
+
+    const downMigration = new Migration20261227201500_calendar_sync_share_event_details_default({} as never, {} as never)
+    downMigration.down()
+    const downQueries = downMigration.getQueries().map((q) => (typeof q === 'string' ? q : q.sql))
+    expect(downQueries).toEqual([
+      'alter table "calendar_sync_connections" alter column "share_event_details" set default true;',
+    ])
   })
 })

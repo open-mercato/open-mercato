@@ -613,6 +613,7 @@ export async function reconcileCalendarChannelLifecycle(
             channelId: channel.id,
             userId: channel.userId ?? setup.userId,
             externalCalendarId: discoveryResult.externalCalendarId,
+            shareEventDetails: false,
             status: hasOrg ? 'active' : 'error',
             lastError: hasOrg ? null : 'organization_required',
             channelGeneration: attemptGeneration,

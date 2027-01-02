@@ -224,7 +224,7 @@ function DefaultCalendarProviderConsent({
         <p>
           {t(
             'calendar_sync.hub.consent.effects',
-            'Open Mercato can read events from your primary calendar and write meetings you choose to sync. Teammates see Busy for non-customer events by default.',
+            'Open Mercato can read events from your primary calendar and write meetings you choose to sync. Teammates see Busy for external calendar events by default until you enable "Share event details" in settings.',
           )}
         </p>
         <p>
@@ -1428,7 +1428,7 @@ export function CalendarConnectionsSettings() {
                         <span className="block text-xs text-muted-foreground">
                           {t(
                             'calendar_sync.connections.shareEventDetailsHelp',
-                            'When off, your non-customer events show as Busy to teammates.',
+                            'When off (default), your external calendar events show as Busy to teammates.',
                           )}
                         </span>
                       </span>

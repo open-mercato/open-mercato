@@ -12,6 +12,7 @@ import {
 } from '../../data/entities'
 import { createCalendarSyncPrivacyHandler } from '../actorPrivacy'
 import { Migration20261215123000_calendar_sync } from '../../migrations/Migration20261215123000_calendar_sync'
+import { Migration20261227201500_calendar_sync_share_event_details_default } from '../../migrations/Migration20261227201500_calendar_sync_share_event_details_default'
 import { createAutoCreatePeopleHandler } from '../auto-create-people'
 import type { HubCommandRunner } from '../demotion'
 
@@ -105,6 +106,64 @@ describePostgres('calendar sync on PostgreSQL', () => {
       expect(await handler.exportSubject({ scope: { ...scope, organizationId: randomUUID() }, subject: subjects[0], lookup }))
         .toEqual({ sections: [] })
     })
+  })
+
+  it('changes share_event_details default to false for new rows while preserving existing connections', async () => {
+    const isolatedSchema = `${schema}_default_sharing`
+    await orm.em.execute(`create schema "${isolatedSchema}"`)
+    try {
+      await orm.em.fork().transactional(async transaction => {
+        await transaction.execute(`set local search_path to "${isolatedSchema}"`)
+        const baseMigration = new Migration20261215123000_calendar_sync(transaction.getDriver(), orm.config)
+        baseMigration.up()
+        for (const statement of baseMigration.getQueries()) await transaction.execute(statement)
+
+        const tenantId = randomUUID()
+        const orgId = randomUUID()
+        const userId = randomUUID()
+        const existingId = randomUUID()
+        const newId = randomUUID()
+        const revertedId = randomUUID()
+
+        await transaction.execute(
+          `insert into calendar_sync_connections (id, tenant_id, organization_id, provider_key, channel_id, user_id, external_calendar_id)
+           values (?, ?, ?, 'test', gen_random_uuid(), ?, 'a-existing-cal')`,
+          [existingId, tenantId, orgId, userId],
+        )
+
+        const defaultMigration = new Migration20261227201500_calendar_sync_share_event_details_default(transaction.getDriver(), orm.config)
+        defaultMigration.up()
+        for (const statement of defaultMigration.getQueries()) await transaction.execute(statement)
+
+        await transaction.execute(
+          `insert into calendar_sync_connections (id, tenant_id, organization_id, provider_key, channel_id, user_id, external_calendar_id)
+           values (?, ?, ?, 'test', gen_random_uuid(), ?, 'b-new-cal')`,
+          [newId, tenantId, orgId, userId],
+        )
+
+        const rollbackMigration = new Migration20261227201500_calendar_sync_share_event_details_default(transaction.getDriver(), orm.config)
+        rollbackMigration.down()
+        for (const statement of rollbackMigration.getQueries()) await transaction.execute(statement)
+
+        await transaction.execute(
+          `insert into calendar_sync_connections (id, tenant_id, organization_id, provider_key, channel_id, user_id, external_calendar_id)
+           values (?, ?, ?, 'test', gen_random_uuid(), ?, 'c-reverted-cal')`,
+          [revertedId, tenantId, orgId, userId],
+        )
+
+        const rows = await transaction.execute<Array<{ id: string; share_event_details: boolean }>>(
+          'select id, share_event_details from calendar_sync_connections where id in (?, ?, ?) order by external_calendar_id asc',
+          [existingId, newId, revertedId],
+        )
+        expect(rows).toEqual([
+          { id: existingId, share_event_details: true },
+          { id: newId, share_event_details: false },
+          { id: revertedId, share_event_details: true },
+        ])
+      })
+    } finally {
+      await orm.em.execute(`drop schema if exists "${isolatedSchema}" cascade`)
+    }
   })
 
   it('serializes concurrent imports through the customer write commit', async () => {
