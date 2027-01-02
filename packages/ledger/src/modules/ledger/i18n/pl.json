@@ -142,6 +142,7 @@
   "ledger.errors.organizationRequired": "Wymagany jest kontekst organizacji",
   "ledger.errors.referenceTypeReserved": "Wartość referenceType 'journal_entry' jest zarezerwowana dla zapisów stornujących i nie może być ustawiona bezpośrednio.",
   "ledger.errors.reversalDateBeforeOriginal": "Data storna nie może być wcześniejsza niż data księgowania, które storno odwraca ({{originalDate}}).",
+  "ledger.errors.tenantRequired": "Wymagany jest kontekst najemcy",
   "ledger.errors.unauthorized": "Brak autoryzacji",
   "ledger.errors.unbalancedEntryRejectedAtCommit": "Zapis księgowy został odrzucony przy zatwierdzeniu, ponieważ nie jest zbilansowany. To nie powinno się zdarzyć, jeśli walidacja aplikacyjna zadziałała — prosimy o zgłoszenie tego błędu.",
   "ledger.fiscal_periods.create.title": "Utwórz",

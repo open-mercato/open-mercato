@@ -13,8 +13,8 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -24,6 +24,12 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { generateFiscalPeriodsSchema } from '../../../data/validators'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../lib/authorizedOrgScope'
 
 const logger = createLogger('ledger').child({ component: 'api/fiscal-periods/generate' })
 
@@ -41,24 +47,26 @@ export async function POST(req: Request) {
   try {
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(req)
-    if (!auth || !auth.sub || !auth.tenantId) {
+    if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
       return NextResponse.json({ error: translate('ledger.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
 
-    const body = bodySchema.safeParse(await req.json().catch(() => null))
+    const rawBody = await req.json().catch(() => null)
+    const rawScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const authorizedScope = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope: rawScope,
+      auth,
+      request: req,
+      translate,
+    })
+    const { organizationId, tenantId, scopedAuth, scope: organizationScope, organizationIds } = authorizedScope
+    assertExplicitBodyScopeMatches(rawBody, { tenantId, organizationId, scope: organizationScope })
+
+    const body = bodySchema.safeParse(rawBody)
     if (!body.success) {
       throw badRequest(translate('ledger.errors.fiscalPeriodStartRequired', 'A start date is required.'))
     }
-
-    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
-    if (!organizationId) {
-      return NextResponse.json(
-        { error: translate('ledger.errors.organizationRequired', 'Organization context is required') },
-        { status: 400 },
-      )
-    }
-    const tenantId = auth.tenantId
 
     const startDateNotFirstOfMonth = () =>
       NextResponse.json(
@@ -71,7 +79,7 @@ export async function POST(req: Request) {
     const guardResult = await runRouteMutationGuards({
       container,
       req,
-      auth: { userId: auth.sub, tenantId, organizationId },
+      auth: { userId: scopedAuth.sub, tenantId, organizationId },
       input: {
         resourceKind: RESOURCE_KIND,
         resourceId: `${organizationId}:${body.data.startDate}`,
@@ -96,10 +104,10 @@ export async function POST(req: Request) {
 
     const ctx: CommandRuntimeContext = {
       container,
-      auth,
+      auth: scopedAuth,
       organizationScope,
       selectedOrganizationId: organizationId,
-      organizationIds: organizationScope?.filterIds ?? (organizationId ? [organizationId] : null),
+      organizationIds,
       request: req,
     }
 
@@ -114,7 +122,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ids: result.fiscalPeriodIds }, { status: 201 })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

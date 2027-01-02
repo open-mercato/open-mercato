@@ -12,6 +12,7 @@ import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/tran
 import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
 import { JournalEntryLine, LedgerAccount, LedgerAccountGroup, LedgerAccountType } from '../data/entities'
 import { accountNumberFitsType } from '../lib/accountNumbering'
+import { normalizeScopeId, resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 import { completeIdempotencyReceiptInTransaction } from '../lib/idempotency'
 import { checkAccountDeletion, LEDGER_ACCOUNT_ENTITY_ID, ledgerAccountCrudEvents, ledgerAccountCrudIndexer } from '../lib/ledgerAccountCrud'
 import {
@@ -147,7 +148,12 @@ const createLedgerAccountCommand: CommandHandler<LedgerAccountCreateInput, { led
     const record = await rootEm.transactional(async (em) => {
       await em.findOne(
         LedgerAccountType,
-        { id: parsed.accountTypeId, deletedAt: null },
+        {
+          id: parsed.accountTypeId,
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          deletedAt: null,
+        },
         { lockMode: LockMode.PESSIMISTIC_READ },
       )
 
@@ -220,8 +226,8 @@ const createLedgerAccountCommand: CommandHandler<LedgerAccountCreateInput, { led
       actionLabel: translate('ledger.audit.createLedgerAccount', 'Create ledger account'),
       resourceKind: 'ledger.ledger_account',
       resourceId: result.ledgerAccountId,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }
@@ -230,6 +236,10 @@ const updateLedgerAccountCommand: CommandHandler<LedgerAccountUpdateInput, { led
   id: 'ledger.updateLedgerAccount',
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(ledgerAccountUpdateSchema, rawInput)
+    const targetTenantId = parsed.tenantId ?? normalizeScopeId(ctx.organizationScope?.tenantId) ?? normalizeScopeId(ctx.auth?.tenantId) ?? undefined
+    const targetOrganizationId = parsed.organizationId ?? resolveCommandOrganizationId(ctx) ?? undefined
+    if (targetTenantId) ensureTenantScope(ctx, targetTenantId)
+    if (targetOrganizationId) ensureOrganizationScope(ctx, targetOrganizationId)
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
 
@@ -246,18 +256,34 @@ const updateLedgerAccountCommand: CommandHandler<LedgerAccountUpdateInput, { led
       if (parsed.accountTypeId !== undefined) {
         await em.findOne(
           LedgerAccountType,
-          { id: parsed.accountTypeId, deletedAt: null },
+          {
+            id: parsed.accountTypeId,
+            ...(targetOrganizationId ? { organizationId: targetOrganizationId } : {}),
+            ...(targetTenantId ? { tenantId: targetTenantId } : {}),
+            deletedAt: null,
+          },
           { lockMode: LockMode.PESSIMISTIC_READ },
         )
       }
       const record = await em.findOne(
         LedgerAccount,
-        { id: parsed.id, deletedAt: null },
+        {
+          id: parsed.id,
+          ...(targetOrganizationId ? { organizationId: targetOrganizationId } : {}),
+          ...(targetTenantId ? { tenantId: targetTenantId } : {}),
+          deletedAt: null,
+        },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
       )
       if (!record) throw notFound(translate('ledger.errors.ledgerAccountNotFound', 'Ledger account not found.'))
       ensureTenantScope(ctx, record.tenantId)
       ensureOrganizationScope(ctx, record.organizationId)
+      if (targetTenantId && record.tenantId !== targetTenantId) {
+        throw notFound(translate('ledger.errors.ledgerAccountNotFound', 'Ledger account not found.'))
+      }
+      if (targetOrganizationId && record.organizationId !== targetOrganizationId) {
+        throw notFound(translate('ledger.errors.ledgerAccountNotFound', 'Ledger account not found.'))
+      }
       const scope: Scope = { organizationId: record.organizationId, tenantId: record.tenantId }
 
       if (parsed.number !== undefined && parsed.number !== record.number) {
@@ -352,8 +378,8 @@ const updateLedgerAccountCommand: CommandHandler<LedgerAccountUpdateInput, { led
       actionLabel: translate('ledger.audit.updateLedgerAccount', 'Update ledger account'),
       resourceKind: 'ledger.ledger_account',
       resourceId: result.ledgerAccountId,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }
@@ -369,6 +395,10 @@ const deleteLedgerAccountCommand: CommandHandler<LedgerAccountDeleteInput, { led
   id: 'ledger.deleteLedgerAccount',
   async execute(rawInput, ctx) {
     const parsed = ledgerAccountDeleteSchema.parse(rawInput ?? {})
+    const targetTenantId = parsed.tenantId ?? normalizeScopeId(ctx.organizationScope?.tenantId) ?? normalizeScopeId(ctx.auth?.tenantId) ?? undefined
+    const targetOrganizationId = parsed.organizationId ?? resolveCommandOrganizationId(ctx) ?? undefined
+    if (targetTenantId) ensureTenantScope(ctx, targetTenantId)
+    if (targetOrganizationId) ensureOrganizationScope(ctx, targetOrganizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
 
@@ -382,12 +412,23 @@ const deleteLedgerAccountCommand: CommandHandler<LedgerAccountDeleteInput, { led
     const record = await em.transactional(async (trx) => {
       const account = await trx.findOne(
         LedgerAccount,
-        { id: parsed.id, deletedAt: null },
+        {
+          id: parsed.id,
+          ...(targetOrganizationId ? { organizationId: targetOrganizationId } : {}),
+          ...(targetTenantId ? { tenantId: targetTenantId } : {}),
+          deletedAt: null,
+        },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
       )
       if (!account) throw notFound(translate('ledger.errors.ledgerAccountNotFound', 'Ledger account not found.'))
       ensureTenantScope(ctx, account.tenantId)
       ensureOrganizationScope(ctx, account.organizationId)
+      if (targetTenantId && account.tenantId !== targetTenantId) {
+        throw notFound(translate('ledger.errors.ledgerAccountNotFound', 'Ledger account not found.'))
+      }
+      if (targetOrganizationId && account.organizationId !== targetOrganizationId) {
+        throw notFound(translate('ledger.errors.ledgerAccountNotFound', 'Ledger account not found.'))
+      }
       const scope: Scope = { organizationId: account.organizationId, tenantId: account.tenantId }
 
       if (await accountHasPostedEntries(trx, account.id, scope)) {
@@ -430,8 +471,8 @@ const deleteLedgerAccountCommand: CommandHandler<LedgerAccountDeleteInput, { led
       actionLabel: translate('ledger.audit.deleteLedgerAccount', 'Delete ledger account'),
       resourceKind: 'ledger.ledger_account',
       resourceId: result.ledgerAccountId,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }

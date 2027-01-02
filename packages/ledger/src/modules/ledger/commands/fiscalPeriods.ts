@@ -15,6 +15,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { E } from '#generated/entities.ids.generated'
 import { FiscalPeriod } from '../data/entities'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 import { monthRanges } from '../lib/fiscalPeriodRanges'
 import {
   createFiscalPeriodSchema,
@@ -150,8 +151,8 @@ const createFiscalPeriodCommand: CommandHandler<CreateFiscalPeriodInput, { fisca
       actionLabel: translate('ledger.audit.createFiscalPeriod', 'Create fiscal period'),
       resourceKind: FISCAL_PERIOD_RESOURCE_KIND,
       resourceId: result.fiscalPeriodId,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }
@@ -232,8 +233,8 @@ const generateFiscalPeriodsCommand: CommandHandler<GenerateFiscalPeriodsInput, {
       actionLabel: translate('ledger.audit.generateFiscalPeriods', 'Generate 12 fiscal periods'),
       resourceKind: FISCAL_PERIOD_RESOURCE_KIND,
       resourceId: result.fiscalPeriodIds[0] ?? null,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }
@@ -334,8 +335,8 @@ const lockFiscalPeriodCommand: CommandHandler<LockFiscalPeriodInput, FiscalPerio
       actionLabel: translate('ledger.audit.lockFiscalPeriod', 'Lock fiscal period'),
       resourceKind: FISCAL_PERIOD_RESOURCE_KIND,
       resourceId: result.id,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }
@@ -352,8 +353,8 @@ const unlockFiscalPeriodCommand: CommandHandler<UnlockFiscalPeriodInput, FiscalP
       actionLabel: translate('ledger.audit.unlockFiscalPeriod', 'Unlock fiscal period'),
       resourceKind: FISCAL_PERIOD_RESOURCE_KIND,
       resourceId: result.id,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }

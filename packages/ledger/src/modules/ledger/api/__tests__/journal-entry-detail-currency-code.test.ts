@@ -16,7 +16,19 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => ({ tenantId: 'tenant-a', filterIds: ['org-a'] }),
+  resolveOrganizationScopeForRequest: async () => ({
+    selectedId: 'org-a',
+    tenantId: 'tenant-a',
+    filterIds: ['org-a'],
+    allowedIds: ['org-a'],
+  }),
+  isSelectionRejectedByFeatureScope: () => false,
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  }),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({

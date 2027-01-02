@@ -27,16 +27,31 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  isExplicitlyEmptyOrganizationScope,
+} from '@open-mercato/shared/lib/auth/organizationScope'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { z } from 'zod'
+import {
+  assertAuthorizedTenantId,
+  buildCrudErrorResponse,
+  isAllOrganizationsCookieSelected,
+  isOrganizationAllowedByScope,
+  isUnresolvedScopeSentinel,
+  normalizeScopeId,
+  resolveSelectedOrganizationIds,
+  throwIfSelectionRejected,
+} from '../../../lib/authorizedOrgScope'
 import { chartImportResponse } from '../../../lib/defaultChartOfAccountsCounts'
 import { withIdempotencyKey } from '../../../lib/idempotencyHttp'
 import type {
@@ -64,7 +79,7 @@ export async function POST(req: Request) {
   try {
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(req)
-    if (!auth || !auth.sub || !auth.tenantId) {
+    if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
       return NextResponse.json({ error: translate('ledger.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
 
@@ -76,37 +91,51 @@ export async function POST(req: Request) {
     // write somewhere the user did not choose. Same refusal shape as
     // `catalog/api/products/bulk-create`.
     const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    if (organizationScope.selectionRejected) {
-      return NextResponse.json(
-        {
-          error: translate(
-            'ledger.errors.importOrganizationSelectionUnavailable',
-            'Your selected organization is no longer available. Select an organization and try again.',
-          ),
-        },
-        { status: 422 },
-      )
+    throwIfSelectionRejected(organizationScope, req, translate, {
+      messageKey: 'ledger.errors.importOrganizationSelectionUnavailable',
+      messageFallback: 'Your selected organization is no longer available. Select an organization and try again.',
+    })
+    if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+      throw forbidden()
     }
-    const organizationId = organizationScope.selectedId ?? null
-    if (!organizationId) {
+    if (!organizationScope || isUnresolvedScopeSentinel(organizationScope)) {
       return NextResponse.json(
         {
           error: translate(
             'ledger.errors.importRequiresSingleOrganization',
             'Select a single organization before importing the default chart of accounts.',
           ),
+          code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
         },
         { status: 422 },
       )
     }
-    const tenantId = organizationScope.tenantId ?? auth.tenantId
+    const tenantId = assertAuthorizedTenantId(organizationScope, auth, translate)
+    const organizationId = normalizeScopeId(organizationScope.selectedId)
+    if (isAllOrganizationsCookieSelected(req) || !organizationId) {
+      return NextResponse.json(
+        {
+          error: translate(
+            'ledger.errors.importRequiresSingleOrganization',
+            'Select a single organization before importing the default chart of accounts.',
+          ),
+          code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+        },
+        { status: 422 },
+      )
+    }
+    if (!isOrganizationAllowedByScope(organizationScope, organizationId)) {
+      throw forbidden()
+    }
+    const scopedAuth = { ...auth, tenantId, orgId: organizationId }
+    const organizationIds = resolveSelectedOrganizationIds(organizationScope, organizationId)
 
     const ctx = {
       container,
-      auth,
+      auth: scopedAuth,
       organizationScope,
       selectedOrganizationId: organizationId,
-      organizationIds: organizationScope.filterIds ?? [organizationId],
+      organizationIds,
       request: req,
     }
 
@@ -118,7 +147,7 @@ export async function POST(req: Request) {
           const guardResult = await runRouteMutationGuards({
             container,
             req,
-            auth: { userId: auth.sub, tenantId, organizationId },
+            auth: { userId: scopedAuth.sub, tenantId, organizationId },
             input: {
               resourceKind: RESOURCE_KIND,
               resourceId: null,
@@ -136,7 +165,7 @@ export async function POST(req: Request) {
           await guardResult.runAfterSuccess()
           return NextResponse.json(chartImportResponse(result.createdAccountTypeIds.length, result.createdAccountIds.length))
         } catch (error) {
-          if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+          if (isCrudHttpError(error)) return buildCrudErrorResponse(error)
           const rejection = getCommandInterceptorHttpRejection(error)
           if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
           throw error
@@ -144,6 +173,7 @@ export async function POST(req: Request) {
       },
     })
   } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('ledger.accounts.import_default_chart_of_accounts failed', { err })
     // Same reporting as this module's other custom write routes
     // (`api/fiscal-periods/generate`, `.../lock`), plus a `module.reason` code

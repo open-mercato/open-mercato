@@ -11,11 +11,26 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  isExplicitlyEmptyOrganizationScope,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  assertAuthorizedTenantId,
+  buildCrudErrorResponse,
+  isAllOrganizationsCookieSelected,
+  isOrganizationAllowedByScope,
+  isUnresolvedScopeSentinel,
+  normalizeScopeId,
+  throwIfSelectionRejected,
+} from '../../lib/authorizedOrgScope'
 import { readScopeState } from '../../lib/scopeState'
 import { readSnapshotUtcDay } from '../../lib/accountBalances'
 import { IDEMPOTENCY_ISSUE_HORIZON_DAYS, IDEMPOTENCY_REPLAY_WINDOW_HOURS } from '../../lib/idempotency'
@@ -31,15 +46,39 @@ export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
   try {
     const auth = await getAuthFromRequest(req)
-    if (!auth || !auth.sub || !auth.tenantId) {
+    if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
       return reportErrorResponse(401, 'unauthorized', translate('ledger.errors.unauthorized', 'Unauthorized'))
     }
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const tenantId = scope.tenantId ?? auth.tenantId
-    const organizationId = scope.selectedId
-    if (!tenantId || !organizationId || (Array.isArray(scope.filterIds) && !scope.filterIds.includes(organizationId))) {
-      return reportErrorResponse(400, 'organization_required', translate('ledger.errors.organizationRequired', 'Organization context is required'))
+    throwIfSelectionRejected(scope, req, translate, { bodyMode: 'report' })
+    if (isExplicitlyEmptyOrganizationScope(scope)) {
+      return reportErrorResponse(403, 'forbidden', translate('api.errors.forbidden', 'Forbidden'))
+    }
+    if (!scope || isUnresolvedScopeSentinel(scope)) {
+      return NextResponse.json(
+        {
+          error: 'organization_required',
+          code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+          message: translate('ledger.errors.organizationRequired', 'Organization context is required'),
+        },
+        { status: 400 },
+      )
+    }
+    const tenantId = assertAuthorizedTenantId(scope, auth, translate)
+    const organizationId = normalizeScopeId(scope.selectedId)
+    if (isAllOrganizationsCookieSelected(req) || !organizationId) {
+      return NextResponse.json(
+        {
+          error: 'organization_required',
+          code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+          message: translate('ledger.errors.organizationRequired', 'Organization context is required'),
+        },
+        { status: 400 },
+      )
+    }
+    if (!isOrganizationAllowedByScope(scope, organizationId)) {
+      return reportErrorResponse(403, 'forbidden', translate('api.errors.forbidden', 'Forbidden'))
     }
     const em = container.resolve('em') as EntityManager
     const { state, issueDate } = await em.fork().transactional(async (tem) => ({
@@ -54,6 +93,7 @@ export async function GET(req: Request) {
       issueHorizonDays: IDEMPOTENCY_ISSUE_HORIZON_DAYS,
     })
   } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('ledger.idempotency failed', { err })
     getTelemetryRuntime()?.reportError(err, {
       module: 'ledger',

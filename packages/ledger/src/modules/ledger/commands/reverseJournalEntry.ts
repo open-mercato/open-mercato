@@ -13,6 +13,7 @@ import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/tran
 import { JournalEntry, JournalEntryLine } from '../data/entities'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { reverseJournalEntrySchema, type ReverseJournalEntryInput } from '../data/validators'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 import { isComposedPostingCall, publishCommittedPosting, runPostJournalEntry, toPostedLine, withPostingTransaction, type JournalEntryPostCore, type PostJournalEntryResult } from './postJournalEntry'
 
 type Scope = { organizationId: string; tenantId: string }
@@ -229,8 +230,8 @@ const reverseJournalEntryCommand: CommandHandler<ReverseJournalEntryInput, PostJ
       resourceId: result.journalEntryId,
       relatedResourceKind: 'ledger.journal_entry',
       relatedResourceId: input?.journalEntryId ?? null,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
       payload: { sequenceNumber: result.sequenceNumber, reversedEntryId: input?.journalEntryId ?? null },
     }
   },

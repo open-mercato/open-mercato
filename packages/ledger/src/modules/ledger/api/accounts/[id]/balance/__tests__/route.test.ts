@@ -1,5 +1,6 @@
 const mockGetAccountBalance = jest.fn()
 const mockResolveScope = jest.fn()
+const mockIsSelectionRejectedByFeatureScope = jest.fn()
 const mockAuth = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -12,6 +13,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: () => mockResolveScope(),
+  isSelectionRejectedByFeatureScope: (...args: unknown[]) => mockIsSelectionRejectedByFeatureScope(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -32,8 +34,14 @@ const call = (query = '', id = ACCOUNT_ID) =>
 
 beforeEach(() => {
   jest.resetAllMocks()
-  mockAuth.mockResolvedValue({ sub: 'user-1', tenantId: 'home-tenant', orgId: 'home-org' })
-  mockResolveScope.mockResolvedValue({ selectedId: 'selected-org', tenantId: 'resolved-tenant', filterIds: ['selected-org'] })
+  mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
+  mockAuth.mockResolvedValue({ sub: 'user-1', tenantId: 'resolved-tenant', orgId: 'home-org' })
+  mockResolveScope.mockResolvedValue({
+    selectedId: 'selected-org',
+    tenantId: 'resolved-tenant',
+    filterIds: ['selected-org'],
+    allowedIds: ['selected-org'],
+  })
 })
 
 describe('GET /api/ledger/accounts/:id/balance', () => {
@@ -72,12 +80,55 @@ describe('GET /api/ledger/accounts/:id/balance', () => {
   })
 
   it('refuses a request without one selected organization instead of falling back to auth.orgId', async () => {
-    mockResolveScope.mockResolvedValue({ selectedId: null, tenantId: 'resolved-tenant', filterIds: null })
+    mockResolveScope.mockResolvedValue({ selectedId: null, tenantId: 'resolved-tenant', filterIds: null, allowedIds: null })
 
     const response = await call()
 
     expect(response.status).toBe(400)
-    expect((await response.json()).error).toBe('organization_required')
+    expect(await response.json()).toMatchObject({
+      error: 'organization_required',
+      code: 'organization_scope_required',
+    })
+    expect(mockGetAccountBalance).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 and clears om_selected_org cookie when selectionRejected is true', async () => {
+    mockResolveScope.mockResolvedValue({
+      selectedId: null,
+      tenantId: 'resolved-tenant',
+      filterIds: ['selected-org'],
+      allowedIds: ['selected-org'],
+      selectionRejected: true,
+    })
+
+    const response = await call()
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({
+      error: 'organization_selection_invalid',
+      code: 'organization_selection_invalid',
+    })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(mockGetAccountBalance).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when organization scope is explicitly empty or non-superadmin tenant mismatches', async () => {
+    mockResolveScope.mockResolvedValueOnce({
+      selectedId: null,
+      tenantId: 'resolved-tenant',
+      filterIds: [],
+      allowedIds: [],
+    })
+    expect((await call()).status).toBe(403)
+
+    mockAuth.mockResolvedValueOnce({ sub: 'user-1', tenantId: 'home-tenant', orgId: 'home-org' })
+    mockResolveScope.mockResolvedValueOnce({
+      selectedId: 'selected-org',
+      tenantId: 'other-tenant',
+      filterIds: ['selected-org'],
+      allowedIds: ['selected-org'],
+    })
+    expect((await call()).status).toBe(403)
     expect(mockGetAccountBalance).not.toHaveBeenCalled()
   })
 

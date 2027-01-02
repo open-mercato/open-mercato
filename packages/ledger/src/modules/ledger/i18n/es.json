@@ -142,6 +142,7 @@
   "ledger.errors.organizationRequired": "Se requiere el contexto de la organización",
   "ledger.errors.referenceTypeReserved": "referenceType 'journal_entry' está reservado para asientos de reversión y no se puede establecer directamente.",
   "ledger.errors.reversalDateBeforeOriginal": "La fecha de la reversión no puede ser anterior a la fecha del asiento que revierte ({{originalDate}}).",
+  "ledger.errors.tenantRequired": "Se requiere el contexto del inquilino",
   "ledger.errors.unauthorized": "No autorizado",
   "ledger.errors.unbalancedEntryRejectedAtCommit": "El asiento contable fue rechazado al confirmar porque no está cuadrado. Esto nunca debería ocurrir si la validación de la aplicación se ejecutó correctamente — por favor, reporte este error.",
   "ledger.fiscal_periods.create.title": "Crear",

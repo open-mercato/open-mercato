@@ -34,6 +34,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitLedgerEvent } from '../events'
 import { isLineConsistent, resolveLineCurrency, type LineCurrencyProblem } from '../lib/lineCurrency'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 import { enforcePostingBaseCurrency, lockPostingBaseCurrency } from '../lib/baseCurrencyFence'
 
 export type PostJournalEntryResult = {
@@ -593,8 +594,8 @@ const postJournalEntryCommand: CommandHandler<PostJournalEntryInput, PostJournal
       actionLabel: translate('ledger.audit.postJournalEntry', 'Post journal entry'),
       resourceKind: 'ledger.journal_entry',
       resourceId: result.journalEntryId,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
       payload: { sequenceNumber: result.sequenceNumber },
     }
   },
