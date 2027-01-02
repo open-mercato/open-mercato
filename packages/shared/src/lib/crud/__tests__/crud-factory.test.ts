@@ -4580,3 +4580,73 @@ describe('CRUD Factory — optimistic-lock auto-registration', () => {
     expect(safe).toBeNull()
   })
 })
+
+describe('makeCrudRoute transactional write hooks', () => {
+  beforeEach(() => {
+    db = {}
+    idSeq = 1
+    mockEventBus.emitEvent.mockReset()
+  })
+
+  it('rolls back POST and skips afterCreate when afterCreateInTransaction throws', async () => {
+    const afterCreate = jest.fn()
+    const afterCreateInTransaction = jest.fn(async (_entity: unknown, ctx: { em: unknown }) => {
+      expect(ctx.em).toBe(em)
+      throw new CrudHttpError(403, { error: 'Attachment forbidden' })
+    })
+    const route = makeCrudRoute({
+      orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+      create: {
+        schema: z.object({ title: z.string() }),
+        mapToEntity: (input) => ({ title: input.title }),
+      },
+      hooks: { afterCreateInTransaction, afterCreate },
+    })
+
+    const res = await route.POST(new Request('http://localhost/api/todos', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Will roll back' }),
+    }))
+
+    expect(res.status).toBe(403)
+    expect(Object.keys(db)).toHaveLength(0)
+    expect(afterCreateInTransaction).toHaveBeenCalledTimes(1)
+    expect(afterCreate).not.toHaveBeenCalled()
+  })
+
+  it('rolls back PUT and skips afterUpdate when afterUpdateInTransaction throws', async () => {
+    const existingId = '11111111-1111-4111-8111-111111111111'
+    db[existingId] = {
+      id: existingId,
+      organizationId: defaultOrganizationId,
+      tenantId: defaultTenantId,
+      title: 'Original title',
+      deletedAt: null,
+    }
+    const afterUpdate = jest.fn()
+    const afterUpdateInTransaction = jest.fn(async (_entity: unknown, ctx: { em: unknown }) => {
+      expect(ctx.em).toBe(em)
+      throw new CrudHttpError(403, { error: 'Attachment forbidden' })
+    })
+    const route = makeCrudRoute({
+      orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+      update: {
+        schema: z.object({ id: z.string().uuid(), title: z.string() }),
+        applyToEntity: (entity, input) => { entity.title = input.title },
+      },
+      hooks: { afterUpdateInTransaction, afterUpdate },
+    })
+
+    const res = await route.PUT(new Request('http://localhost/api/todos', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: existingId, title: 'Updated title' }),
+    }))
+
+    expect(res.status).toBe(403)
+    expect(db[existingId].title).toBe('Original title')
+    expect(afterUpdateInTransaction).toHaveBeenCalledTimes(1)
+    expect(afterUpdate).not.toHaveBeenCalled()
+  })
+})

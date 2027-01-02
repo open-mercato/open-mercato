@@ -869,7 +869,11 @@ export function erasureOwnerReceiptTransaction(
     const committed = 'locked' in result
       ? result.locked
       : !result.blockers?.length && !result.pending && (
-        result.deleted > 0 || result.anonymized > 0 || result.touched.length > 0 || result.filesToDelete.length > 0
+        result.deleted > 0
+        || result.anonymized > 0
+        || result.touched.length > 0
+        || (result.attachmentOwnerRefs?.length ?? 0) > 0
+        || result.filesToDelete.length > 0
       )
     if (committed) {
       run.erasureCheckpoint = {

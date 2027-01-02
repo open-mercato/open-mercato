@@ -58,6 +58,7 @@ import {
   resolveAttachmentMaxBytes,
   resolveAttachmentMultipartMaxBytes,
 } from './upload-limits'
+import { hasUploadProvenance } from './uploadProvenance'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from './documentStructure/purge'
 import { deletePurgedDocumentSectionSearch, type DocumentSectionSearchEventBus } from './documentStructure/sectionSearchSync'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -311,12 +312,38 @@ type ListScopedOwnerAttachmentIdsInput = {
   limit: number
 }
 
-type ReassignScopedAttachmentsInput = {
+export type ReassignScopedAttachmentsLockedAttachment = {
+  id: string
+  entityId: string
+  recordId: string
+}
+
+export type ReassignScopedAttachmentsInput = {
   auth: NonNullable<AuthContext>
   attachmentIds: string[]
-  expectedOwner: AttachmentOwner
+  expectedOwner: { entityId: string; recordId?: string }
   destination: AttachmentOwner
   moveAssignments?: boolean
+  /**
+   * When true, any attachment not already owned by `destination` must carry
+   * upload provenance matching `auth` (`hasUploadProvenance`), evaluated under
+   * the row lock inside the transaction.
+   */
+  requireUploadProvenance?: boolean
+  /**
+   * When true, evaluates parent-entity access across every linked parent
+   * assignment (not only the primary owner) for both source and destination.
+   */
+  requireAllParentEntities?: boolean
+  /**
+   * Caller-supplied invariant check executed inside the transaction while the
+   * attachment row lock is held, before owner mutation. Receives only plain
+   * ownership metadata, never the ORM entity.
+   */
+  assertLockedAttachment?: (
+    locked: ReassignScopedAttachmentsLockedAttachment,
+    em: EntityManager,
+  ) => Promise<void> | void
 }
 
 export type ReleaseScopedAttachmentInput = {
@@ -1102,16 +1129,33 @@ export class DefaultAttachmentService implements AttachmentService {
     const { auth, attachmentIds, expectedOwner, destination } = input
     if (!auth.tenantId || !auth.orgId) return throwAttachmentAccessError(403)
     const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+    const ownerFilter = expectedOwner.recordId !== undefined
+      ? { entityId: expectedOwner.entityId, recordId: expectedOwner.recordId }
+      : { entityId: expectedOwner.entityId }
     const attachments = await findWithDecryption(
       em,
       Attachment,
-      { id: { $in: attachmentIds }, ...expectedOwner, ...scope },
+      { id: { $in: attachmentIds }, ...ownerFilter, ...scope },
       ATTACHMENT_ROW_WRITE_LOCK,
       scope,
     )
     if (attachments.length !== attachmentIds.length) return false
 
     if (attachments.length === 0) return true
+
+    for (const attachment of attachments) {
+      const alreadyOwnedByDestination = attachment.entityId === destination.entityId
+        && attachment.recordId.toLowerCase() === destination.recordId.toLowerCase()
+      if (input.requireUploadProvenance && !alreadyOwnedByDestination && !hasUploadProvenance(attachment.storageMetadata, auth)) {
+        await throwAttachmentAccessError(403)
+      }
+      if (input.assertLockedAttachment) {
+        await input.assertLockedAttachment(
+          { id: attachment.id, entityId: attachment.entityId, recordId: attachment.recordId },
+          em,
+        )
+      }
+    }
 
     const partitionCodes = [...new Set(attachments.map((attachment) => attachment.partitionCode))]
     const partitions = await findWithDecryption(
@@ -1134,7 +1178,16 @@ export class DefaultAttachmentService implements AttachmentService {
     const changes = []
     for (const attachment of attachments) {
       const partition = partitionsByCode.get(attachment.partitionCode)!
-      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true, requireParentEntityAccess: Boolean(context) }
+      const accessInput = {
+        context,
+        em,
+        auth,
+        partition,
+        action: 'reassign' as const,
+        requireAuthForPublic: true,
+        requireParentEntityAccess: Boolean(context) || input.requireAllParentEntities === true,
+        ...(input.requireAllParentEntities ? { requireAllParentEntities: true } : {}),
+      }
       const sourceAccess = await evaluateAttachmentAccess({ ...accessInput, attachment })
       if (!sourceAccess.ok) await throwAttachmentAccessError(sourceAccess.status)
       const storageMetadata = input.moveAssignments

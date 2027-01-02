@@ -251,6 +251,7 @@ function defaultCheckpoint(via: 'ui' | 'api' | 'cli'): DataExitErasureCheckpoint
     touchedRefs: [],
     deletedRefs: [],
     anonymizedRefs: [],
+    attachmentOwnerRefs: [],
     filesToDelete: [],
     receiptWatermark: 0,
     cleanupWatermark: 0,
@@ -361,6 +362,7 @@ export async function executeSubjectErasure(
         touchedRefs: [...(input.existingCheckpoint.touchedRefs ?? [])],
         deletedRefs: [...(input.existingCheckpoint.deletedRefs ?? [])],
         anonymizedRefs: [...(input.existingCheckpoint.anonymizedRefs ?? [])],
+        attachmentOwnerRefs: [...(input.existingCheckpoint.attachmentOwnerRefs ?? [])],
         filesToDelete: [...(input.existingCheckpoint.filesToDelete ?? [])],
       }
     : defaultCheckpoint(via)
@@ -711,6 +713,12 @@ export async function executeSubjectErasure(
             ...normalizeErasureRefs(result.anonymizedRefs, fallbackOrgId),
           ])
         }
+        if (result.attachmentOwnerRefs?.length) {
+          checkpoint.attachmentOwnerRefs = dedupeRefs([
+            ...(checkpoint.attachmentOwnerRefs ?? []),
+            ...normalizeErasureRefs(result.attachmentOwnerRefs, fallbackOrgId),
+          ])
+        }
         if (result.filesToDelete?.length) {
           const mergedFiles = new Set([...checkpoint.filesToDelete, ...result.filesToDelete])
           checkpoint.filesToDelete = Array.from(mergedFiles).sort((a, b) => a.localeCompare(b))
@@ -721,6 +729,7 @@ export async function executeSubjectErasure(
           result.deleted > 0 ||
           result.anonymized > 0 ||
           (result.touched?.length ?? 0) > 0 ||
+          (result.attachmentOwnerRefs?.length ?? 0) > 0 ||
           (result.filesToDelete?.length ?? 0) > 0
         ) {
           checkpoint.domainEffectsCommitted = true
@@ -822,6 +831,7 @@ export async function executeSubjectErasure(
     touchedRefs: checkpoint.touchedRefs,
     deletedRefs: checkpoint.deletedRefs,
     anonymizedRefs: checkpoint.anonymizedRefs,
+    attachmentOwnerRefs: checkpoint.attachmentOwnerRefs ?? [],
     filesToDelete: checkpoint.filesToDelete,
   }
 

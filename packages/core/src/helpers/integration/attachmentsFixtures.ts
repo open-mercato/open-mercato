@@ -91,13 +91,17 @@ export async function deleteAttachmentIfExists(
   request: APIRequestContext,
   token: string | null,
   attachmentId: string | null,
+  selectedOrgId?: string | null,
 ): Promise<void> {
   if (!token || !attachmentId) return;
   await apiRequest(
     request,
     'DELETE',
     `/api/attachments?id=${encodeURIComponent(attachmentId)}`,
-    { token },
+    {
+      token,
+      ...(selectedOrgId ? { headers: { Cookie: `om_selected_org=${selectedOrgId}` } } : {}),
+    },
   ).catch(() => undefined);
 }
 

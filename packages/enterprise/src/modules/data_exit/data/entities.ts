@@ -98,6 +98,7 @@ export type DataExitErasureCheckpoint = {
   touchedRefs: PrivacyErasureRecordRef[]
   deletedRefs: PrivacyErasureRecordRef[]
   anonymizedRefs: PrivacyErasureRecordRef[]
+  attachmentOwnerRefs?: PrivacyErasureRecordRef[]
   filesToDelete: string[]
   receiptWatermark: number
   cleanupWatermark: number

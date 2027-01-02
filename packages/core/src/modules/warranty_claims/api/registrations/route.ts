@@ -10,6 +10,7 @@ import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/warranty_claim_registration'
 import { WarrantyClaimRegistration } from '../../data/entities'
 import { assertOrderBelongsToCustomer } from '../../lib/orderOwnership'
+import { claimProofAttachmentForRegistration } from '../../lib/proofAttachmentAccess'
 import { emitWarrantyClaimsEvent } from '../../events'
 import {
   registrationCreateSchema,
@@ -28,6 +29,7 @@ import {
 
 const rawBodySchema = z.object({}).passthrough()
 const uuid = z.string().uuid()
+const previousProofByEntity = new WeakMap<object, string | null>()
 
 const expiryWindowSchema = z.enum(['expired', 'expiring_30d', 'active'])
 
@@ -328,35 +330,74 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       await assertOrderBelongsToCustomer(em, scope, result.data.orderId ?? null, result.data.customerId ?? null)
       await assertRegistrationSerialUnique(em, scope, result.data.serialNumber ?? null, null, translate)
     },
+    afterCreateInTransaction: async (entity, ctx) => {
+      const record = toRecord(entity)
+      const registrationId = typeof record.id === 'string' ? record.id : null
+      const proofAttachmentId = typeof record.proofAttachmentId === 'string' ? record.proofAttachmentId : null
+      if (!registrationId || !proofAttachmentId) return
+      const fallbackScope = scopeFromContext(ctx)
+      const entityScope = {
+        tenantId: typeof record.tenantId === 'string' ? record.tenantId : fallbackScope.tenantId,
+        organizationId: typeof record.organizationId === 'string' ? record.organizationId : fallbackScope.organizationId,
+      }
+      const { translate } = await resolveTranslations()
+      await claimProofAttachmentForRegistration(ctx.em, ctx, entityScope, registrationId, proofAttachmentId, translate)
+    },
     beforeUpdate: async (input, ctx) => {
       const scope = scopeFromContext(ctx)
       const result = registrationUpdateSchema.safeParse({ ...input, ...scope })
       if (!result.success) return
       const parsed = result.data
       const em = (ctx.container.resolve('em') as EntityManager).fork()
+      const orgFilter = ctx.organizationIds && ctx.organizationIds.length > 0
+        ? { $in: ctx.organizationIds }
+        : scope.organizationId
       const existing = await findOneWithDecryption(
         em,
         WarrantyClaimRegistration,
         {
           id: parsed.id,
           tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
+          organizationId: orgFilter,
           deletedAt: null,
         },
         {},
         scope,
       )
       if (!existing) return
+      const existingScope = {
+        tenantId: existing.tenantId,
+        organizationId: existing.organizationId,
+      }
       const effectiveCustomerId = hasOwn(parsed, 'customerId') ? (parsed.customerId ?? null) : (existing.customerId ?? null)
       const effectiveOrderId = hasOwn(parsed, 'orderId') ? (parsed.orderId ?? null) : (existing.orderId ?? null)
-      await assertOrderBelongsToCustomer(em, scope, effectiveOrderId, effectiveCustomerId)
-      if (hasOwn(parsed, 'serialNumber') && (parsed.serialNumber ?? null) !== (existing.serialNumber ?? null)) {
+      await assertOrderBelongsToCustomer(em, existingScope, effectiveOrderId, effectiveCustomerId)
+      const needsSerialCheck = hasOwn(parsed, 'serialNumber') && (parsed.serialNumber ?? null) !== (existing.serialNumber ?? null)
+      if (needsSerialCheck) {
         const { translate } = await resolveTranslations()
-        await assertRegistrationSerialUnique(em, scope, parsed.serialNumber ?? null, existing.id, translate)
+        await assertRegistrationSerialUnique(em, existingScope, parsed.serialNumber ?? null, existing.id, translate)
       }
     },
     afterCreate: async (entity) => {
       await emitRegistrationCreatedEvent(entity)
+    },
+    afterUpdateInTransaction: async (entity, ctx) => {
+      const entityObject = entity && typeof entity === 'object' ? entity : null
+      const previousProofId = entityObject ? (previousProofByEntity.get(entityObject) ?? null) : null
+      if (entityObject) previousProofByEntity.delete(entityObject)
+      if (!ctx.input || !hasOwn(ctx.input, 'proofAttachmentId')) return
+      const record = toRecord(entity)
+      const registrationId = typeof record.id === 'string' ? record.id : null
+      const proofAttachmentId = typeof record.proofAttachmentId === 'string' ? record.proofAttachmentId : null
+      if (!registrationId || !proofAttachmentId) return
+      if (previousProofId && previousProofId.toLowerCase() === proofAttachmentId.toLowerCase()) return
+      const fallbackScope = scopeFromContext(ctx)
+      const entityScope = {
+        tenantId: typeof record.tenantId === 'string' ? record.tenantId : fallbackScope.tenantId,
+        organizationId: typeof record.organizationId === 'string' ? record.organizationId : fallbackScope.organizationId,
+      }
+      const { translate } = await resolveTranslations()
+      await claimProofAttachmentForRegistration(ctx.em, ctx, entityScope, registrationId, proofAttachmentId, translate)
     },
   },
   update: {
@@ -366,7 +407,9 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       return typeof id === 'string' ? id : ''
     },
     applyToEntity: (entity, input, ctx) => {
-      applyRegistrationUpdate(entity as WarrantyClaimRegistration, parseUpdateInput(input, ctx))
+      const registration = entity as WarrantyClaimRegistration
+      previousProofByEntity.set(registration, registration.proofAttachmentId ?? null)
+      applyRegistrationUpdate(registration, parseUpdateInput(input, ctx))
     },
     response: () => ({ ok: true }),
   },

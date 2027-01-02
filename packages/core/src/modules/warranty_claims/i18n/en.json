@@ -315,6 +315,7 @@
   "warranty_claims.errors.orderNotFound": "Order not found",
   "warranty_claims.errors.orderNotOwned": "Order not found.",
   "warranty_claims.errors.organization_required": "Organization context is required.",
+  "warranty_claims.errors.proofAttachmentNotAccessible": "The proof attachment is not accessible for this registration.",
   "warranty_claims.errors.qtyApprovedExceedsClaimed": "Approved quantity cannot exceed the claimed quantity.",
   "warranty_claims.errors.qtyExceedsOrdered": "Claimed quantity exceeds the quantity sold on the linked order line.",
   "warranty_claims.errors.qtyReceivedExceedsClaimed": "Received quantity cannot exceed the claimed quantity.",

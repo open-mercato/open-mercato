@@ -315,6 +315,7 @@
   "warranty_claims.errors.orderNotFound": "Pedido no encontrado",
   "warranty_claims.errors.orderNotOwned": "Pedido no encontrado.",
   "warranty_claims.errors.organization_required": "Se requiere contexto de organización.",
+  "warranty_claims.errors.proofAttachmentNotAccessible": "El archivo adjunto de prueba no es accesible para este registro.",
   "warranty_claims.errors.qtyApprovedExceedsClaimed": "La cantidad aprobada no puede superar la cantidad reclamada.",
   "warranty_claims.errors.qtyExceedsOrdered": "La cantidad reclamada supera la cantidad vendida en la línea de pedido vinculada.",
   "warranty_claims.errors.qtyReceivedExceedsClaimed": "La cantidad recibida no puede superar la cantidad reclamada.",

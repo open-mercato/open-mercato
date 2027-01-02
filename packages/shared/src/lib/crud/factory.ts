@@ -242,8 +242,10 @@ export type CrudHooks<TCreate, TUpdate, TList> = {
   afterList?: (res: any, ctx: CrudCtx & { query: TList; exportFormat?: CrudExportFormat }) => Promise<void> | void
   aroundCreate?: (request: Request, ctx: CrudCtx, next: () => Promise<Response>) => Promise<Response>
   beforeCreate?: (input: TCreate, ctx: CrudCtx) => Promise<TCreate | void> | TCreate | void
+  afterCreateInTransaction?: (entity: unknown, ctx: CrudCtx & { input: TCreate; em: EntityManager }) => Promise<void> | void
   afterCreate?: (entity: any, ctx: CrudCtx & { input: TCreate }) => Promise<void> | void
   beforeUpdate?: (input: TUpdate, ctx: CrudCtx) => Promise<TUpdate | void> | TUpdate | void
+  afterUpdateInTransaction?: (entity: unknown, ctx: CrudCtx & { input: TUpdate; em: EntityManager }) => Promise<void> | void
   afterUpdate?: (entity: any, ctx: CrudCtx & { input: TUpdate }) => Promise<void> | void
   beforeDelete?: (id: string, ctx: CrudCtx) => Promise<void> | void
   afterDelete?: (id: string, ctx: CrudCtx) => Promise<void> | void
@@ -3898,7 +3900,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       const em = (ctx.container.resolve('em') as EntityManager)
       const writeTenantId = ctx.auth.tenantId!
-      const entity = await em.transactional(async () => {
+      const entity = await em.transactional(async (tx) => {
         const created = await de.createOrmEntity({ entity: ormCfg.entity, data: entityData })
 
         // Custom fields
@@ -3919,6 +3921,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
             })
           }
         }
+
+        await opts.hooks?.afterCreateInTransaction?.(created, { ...ctx, input, em: tx ?? em })
 
         return created
       })
@@ -4280,7 +4284,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     )
     const em = (ctx.container.resolve('em') as EntityManager)
     const writeTenantId = ctx.auth.tenantId!
-    const entity = await em.transactional(async () => {
+    const entity = await em.transactional(async (tx) => {
       const updated = await de.updateOrmEntity({
         entity: ormCfg.entity,
         where,
@@ -4306,6 +4310,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           })
         }
       }
+
+      await opts.hooks?.afterUpdateInTransaction?.(updated, { ...ctx, input, em: tx ?? em })
 
       return updated
     })
@@ -4695,8 +4701,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     }
     rememberCrudRouteSectionSource(route, {
       metadata, orm: ormCfg, actions, resourceKind,
-      hasWriteHooks: Boolean(opts.hooks?.aroundCreate || opts.hooks?.beforeCreate || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
-        || opts.hooks?.afterUpdate || opts.hooks?.beforeDelete || opts.hooks?.afterDelete),
+      hasWriteHooks: Boolean(opts.hooks?.aroundCreate || opts.hooks?.beforeCreate || opts.hooks?.afterCreateInTransaction || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
+        || opts.hooks?.afterUpdateInTransaction || opts.hooks?.afterUpdate || opts.hooks?.beforeDelete || opts.hooks?.afterDelete),
       hasCustomIdentifiers: Boolean(opts.resolveIdentifiers),
       requestContext: withCtx,
       hasFacadeOnlyInterceptors(operation, originalPath, facadePath) {

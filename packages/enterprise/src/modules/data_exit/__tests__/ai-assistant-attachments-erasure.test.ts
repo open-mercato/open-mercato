@@ -288,7 +288,7 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
       { dryRun: false, mode: 'hard_delete' },
     )
 
-    // Verify ai_assistant emitted ai-chat-draft attachment IDs without emitting ai-chat-draft in touched refs
+    // Verify ai_assistant emitted verified owned upload primary-owner refs in attachmentOwnerRefs (NEVER in touched, so audit/search/query_index never see caller-chosen draft recordIds)
     expect(aiEm.transactional).toHaveBeenCalledTimes(1)
     expect(aiEm.nativeDelete).toHaveBeenCalledWith(AiChatMessage, {
       ...scope, id: { $in: [targetMsg.id] },
@@ -297,7 +297,15 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
       [targetDraftAttId, pendingDraftAttId, sharedDraftAttId].sort(),
     )
     expect(aiEraseResult.touched.some((ref) => ref.entityType === 'ai-chat-draft')).toBe(false)
+    expect(aiEraseResult.attachmentOwnerRefs).toEqual(expect.arrayContaining([
+      { entityType: 'ai-chat-draft', recordId: 'batch-target-msg', organizationId: ORG_ID },
+      { entityType: 'ai-chat-draft', recordId: 'batch-target-pending', organizationId: ORG_ID },
+      { entityType: 'ai-chat-draft', recordId: 'batch-shared', organizationId: ORG_ID },
+    ]))
+    expect(aiEraseResult.attachmentOwnerRefs?.some((ref) => ref.recordId === 'batch-other-user')).toBe(false)
 
+    // Defense-in-depth: even if another user's attachment ID is injected into postContext.filesToDelete,
+    // attachments.postErase enforces requirePrimaryOwnerInTouchedRefs and refuses to delete it.
     const postContext = {
       scope,
       mode: 'hard_delete' as const,
@@ -305,21 +313,22 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
       touchedRefs: aiEraseResult.touched.map((ref) => ({ ...ref, organizationId: ref.organizationId ?? null })),
       deletedRefs: (aiEraseResult.deletedRefs ?? []).map((ref) => ({ ...ref, organizationId: ref.organizationId ?? null })),
       anonymizedRefs: [],
-      filesToDelete: aiEraseResult.filesToDelete,
+      attachmentOwnerRefs: (aiEraseResult.attachmentOwnerRefs ?? []).map((ref) => ({ ...ref, organizationId: ref.organizationId ?? null })),
+      filesToDelete: [...aiEraseResult.filesToDelete, otherUserDraftAttId],
     }
 
-    // Dry run plans deleting the 2 non-shared ai-chat-draft attachments and retaining the shared control
+    // Dry run plans deleting the 2 non-shared ai-chat-draft attachments and retaining shared + foreign controls
     const dryRunPost = await attachmentsHandler.postErase(postContext, { dryRun: true, mode: 'hard_delete' })
     expect(dryRunPost.deleted).toBe(2)
     expect(dryRunPost.retained).toEqual([
-      { table: 'attachments', count: 1, reason: 'other_party', retainedUntil: null },
+      { table: 'attachments', count: 2, reason: 'other_party', retainedUntil: null },
     ])
 
     // Real postErase deletes targetDraftAttId + pendingDraftAttId and preserves sharedDraftAttId + otherUserDraftAttId
     const appliedPost = await attachmentsHandler.postErase(postContext, { dryRun: false, mode: 'hard_delete' })
     expect(appliedPost.deleted).toBe(2)
     expect(appliedPost.retained).toEqual([
-      { table: 'attachments', count: 1, reason: 'other_party', retainedUntil: null },
+      { table: 'attachments', count: 2, reason: 'other_party', retainedUntil: null },
     ])
     expect(appliedPost.pending).toBeNull()
 

@@ -85,9 +85,13 @@ export function createAttachmentsPrivacyHandler(
         }
       }
 
+      const touchedRefs = context.attachmentOwnerRefs?.length
+        ? [...context.touchedRefs, ...context.attachmentOwnerRefs]
+        : context.touchedRefs
       const result = await attachmentService.deleteByIds(context.scope, fileIds, {
         dryRun: opts.dryRun,
-        touchedRefs: context.touchedRefs,
+        touchedRefs,
+        requirePrimaryOwnerInTouchedRefs: true,
       })
 
       const tableBreakdown: NonNullable<PrivacyEraseResult['tableBreakdown']> = []

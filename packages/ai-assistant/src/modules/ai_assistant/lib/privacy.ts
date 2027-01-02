@@ -310,12 +310,16 @@ export function createAiAssistantPrivacyHandler(
       const records = await resolveRecords(em, request)
       const sections: PrivacyExportResult['sections'] = []
       const files: PrivacyExportFileRef[] = []
-      const allowedFiles = new Set((await ownedUploads(em, request.scope, [...records.messages, ...records.pendingActions])).map(row => row.id))
+      const allowedFiles = new Set(
+        (await ownedUploads(em, request.scope, [...records.messages, ...records.pendingActions]))
+          .map(row => row.id.toLowerCase()),
+      )
       const seenFiles = new Set<string>()
       const addFile = (id: string) => {
-        if (allowedFiles.has(id) && !seenFiles.has(id)) {
-          seenFiles.add(id)
-          files.push({ attachmentId: id, fileName: `ai-attachment-${id}` })
+        const normalized = id.toLowerCase()
+        if (allowedFiles.has(normalized) && !seenFiles.has(normalized)) {
+          seenFiles.add(normalized)
+          files.push({ attachmentId: normalized, fileName: `ai-attachment-${normalized}` })
         }
       }
 
@@ -461,7 +465,8 @@ export function createAiAssistantPrivacyHandler(
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       const runErase = async (ownerEm: EntityManager): Promise<PrivacyEraseResult> => {
         const records = await resolveRecords(ownerEm, request)
-        const filesToDelete = (await ownedUploads(ownerEm, request.scope, [...records.messages, ...records.pendingActions])).map(row => row.id)
+        const uploads = await ownedUploads(ownerEm, request.scope, [...records.messages, ...records.pendingActions])
+        const filesToDelete = uploads.map(row => row.id)
 
         const touched: PrivacyRecordRef[] = []
         const deletedRefs: PrivacyRecordRef[] = []
@@ -481,6 +486,19 @@ export function createAiAssistantPrivacyHandler(
         for (const msg of records.messages) pushDeleted('ai_assistant:ai_chat_message', msg.id, msg.organizationId)
         for (const part of records.participants) pushDeleted('ai_assistant:ai_chat_conversation_participant', part.id, part.organizationId)
         for (const conv of records.conversations) pushDeleted('ai_assistant:ai_chat_conversation', conv.id, conv.organizationId)
+        const attachmentOwnerRefs: PrivacyRecordRef[] = []
+        const seenUploadOwners = new Set<string>()
+        for (const upload of uploads) {
+          const uploadOrgId = upload.organizationId ?? orgId
+          const ownerKey = `${upload.entityId}\0${upload.recordId}\0${uploadOrgId ?? ''}`
+          if (seenUploadOwners.has(ownerKey)) continue
+          seenUploadOwners.add(ownerKey)
+          attachmentOwnerRefs.push({
+            entityType: upload.entityId,
+            recordId: upload.recordId,
+            organizationId: uploadOrgId,
+          })
+        }
 
         const deletedCount = deletedRefs.length
         const tableBreakdown: PrivacyEraseTableBreakdown[] = [
@@ -504,6 +522,7 @@ export function createAiAssistantPrivacyHandler(
             filesToDelete,
             deletedRefs,
             anonymizedRefs: [],
+            attachmentOwnerRefs,
             blockers: [],
             tableBreakdown,
           }
@@ -545,6 +564,7 @@ export function createAiAssistantPrivacyHandler(
           filesToDelete,
           deletedRefs,
           anonymizedRefs: [],
+          attachmentOwnerRefs,
           blockers: [],
           tableBreakdown,
         }

@@ -199,6 +199,8 @@ export type PrivacyPostEraseContext = {
   deletedRefs: PrivacyErasureRecordRef[]
   anonymizedRefs: PrivacyErasureRecordRef[]
   filesToDelete: string[]
+  /** Additive: verified primary-owner refs for synthetic/draft attachments, consumed only by attachment cleanup. */
+  attachmentOwnerRefs?: PrivacyErasureRecordRef[]
 }
 
 export type PrivacyRetainedEntry = {
@@ -222,6 +224,8 @@ export type PrivacyEraseResult = {
   deletedRefs?: PrivacyRecordRef[]
   /** Additive: refs anonymized in place (eligible for search/query index rebuild). */
   anonymizedRefs?: PrivacyRecordRef[]
+  /** Additive: verified primary-owner refs for synthetic/draft attachments, consumed only by attachment cleanup (never audit/search/query_index). */
+  attachmentOwnerRefs?: PrivacyRecordRef[]
   /** Additive: concrete blockers preventing hard_delete or any erasure. */
   blockers?: PrivacyEraseBlocker[]
   /** Additive: per-table action summary for preview UI and erasure certificate. */
