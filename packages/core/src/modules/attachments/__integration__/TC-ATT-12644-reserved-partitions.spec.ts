@@ -18,7 +18,7 @@ test('TC-ATT-12644: reserved partition codes cannot be claimed or exposed, and u
   const cleanupIds: string[] = [id]
   const locked = process.env.SELF_SERVICE_ONBOARDING_ENABLED === 'true'
   try {
-    for (const code of ['data_exit', 'formLogos']) {
+    for (const code of ['data_exit', 'formLogos', 'uploads', 'storage']) {
       const response = await apiRequest(request, 'POST', path, { token, data: { code, title } })
       if (response.status() === 201) {
         const created = await readJsonSafe<{ item: { id: string } }>(response)

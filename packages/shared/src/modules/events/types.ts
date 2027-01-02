@@ -82,6 +82,15 @@ export interface EventDefinition {
   /** When true, this event is bridged to the customer portal via SSE (Portal Event Bridge). Default: false */
   portalBroadcast?: boolean
   /**
+   * Who may receive a `portalBroadcast` event. `recipients` (default) delivers only to the customer users
+   * named in the payload's `recipientUserId`/`recipientUserIds`; an event without a recipient is dropped.
+   * An event that staff also receive (`clientBroadcast`) names its customers in `portalRecipientUserIds`,
+   * which only the portal stream reads, so the staff audience stays unchanged.
+   * `organization` delivers to every signed-in customer of the organization, so declare it only when the
+   * payload is safe for all of them to see.
+   */
+  portalAudience?: 'recipients' | 'organization'
+  /**
    * When true, browser deliveries of this event coalesce: within
    * OM_BROADCAST_COALESCE_INTERVAL_MS only the newest payload per
    * audience (event, tenant, organizations, recipients) reaches the SSE bridges,

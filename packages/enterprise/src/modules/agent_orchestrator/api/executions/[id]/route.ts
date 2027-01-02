@@ -10,6 +10,8 @@ import { ProcessDefinition, ProcessInstance } from '../../../data/entities'
 import { buildMilestoneStages, parseMilestonesReached, parseProcessMilestones } from '../../../lib/tasks/milestones'
 import { readProcessOutcome } from '../../../lib/tasks/outcome'
 import { resolveOutcomeHref } from '../../../lib/tasks/outcomeLink'
+import { canViewExecutionContent, createRunContentViewer } from '../../../lib/access/runContentAccess'
+import { contentRedactedSchema, redactRunContent } from '../../../lib/access/runContentRedaction'
 
 /**
  * One business execution, as a business reader and an external integrator see it.
@@ -82,12 +84,20 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   const outcome = readProcessOutcome(execution)
 
+  const contentVisible = await canViewExecutionContent(createRunContentViewer(container, auth, auth.tenantId), execution)
+
   return NextResponse.json({
-    execution,
+    execution: redactRunContent('execution', execution, contentVisible),
     milestones,
     outcome: outcome ? { ...outcome, href: resolveOutcomeHref(outcome) } : null,
   })
 }
+
+const responseSchema = z
+  .object({
+    execution: z.object({ id: z.string().uuid(), contentRedacted: contentRedactedSchema }).passthrough(),
+  })
+  .passthrough()
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Agent Orchestrator',
@@ -96,8 +106,8 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Get a process execution with its milestones and outcome',
       description:
-        'Returns the business-facing view of one execution: derived status, the declared milestones with the ones reached marked done, and the optional outcome with a resolved href. Accepts the execution id or the workflow instance id. Org-scoped; gated by agent_orchestrator.processes.view.',
-      responses: [{ status: 200, description: 'Process execution' }],
+        'Returns the business-facing view of one execution: derived status, the declared milestones with the ones reached marked done, and the optional outcome with a resolved href. Accepts the execution id or the workflow instance id. `execution.input` and `execution.failureReason` are null and `execution.contentRedacted` is true unless the caller started the execution by hand or holds agent_orchestrator.trace.view_content. Org-scoped; gated by agent_orchestrator.processes.view.',
+      responses: [{ status: 200, description: 'Process execution', schema: responseSchema }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Missing agent_orchestrator.processes.view', schema: errorSchema },

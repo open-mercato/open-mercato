@@ -38,6 +38,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (quotaServiceRegistered && name === 'storageS3QuotaRecoveryScheduler') {
         return jest.fn()
       }
+      if (name === 'attachmentRawObjectGuard') return null
       throw new Error(`Unexpected dependency: ${name}`)
     },
   })),

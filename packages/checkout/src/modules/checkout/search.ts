@@ -15,7 +15,7 @@ export const searchConfig: SearchModuleConfig = {
       priority: 10,
       fieldPolicy: {
         searchable: ['name', 'title', 'slug'],
-        excluded: ['passwordHash', 'gatewaySettings', 'customerFieldsSchema'],
+        excluded: ['password_hash', 'gateway_settings', 'customer_fields_schema'],
       },
       buildSource: async (ctx) => ({
         text: [`${asSearchText(ctx.record.name)}: ${asSearchText(ctx.record.title)} (${asSearchText(ctx.record.slug)})`],
@@ -35,7 +35,7 @@ export const searchConfig: SearchModuleConfig = {
       priority: 8,
       fieldPolicy: {
         searchable: ['name', 'title'],
-        excluded: ['passwordHash', 'gatewaySettings', 'customerFieldsSchema'],
+        excluded: ['password_hash', 'gateway_settings', 'customer_fields_schema'],
       },
       buildSource: async (ctx) => {
         const { t } = await resolveTranslations()
@@ -62,6 +62,7 @@ export const searchConfig: SearchModuleConfig = {
       priority: 6,
       fieldPolicy: {
         searchable: ['email', 'firstName', 'lastName'],
+        excluded: ['customer_data', 'accepted_legal_consents', 'ip_address', 'user_agent'],
       },
       buildSource: async (ctx) => ({
         text: [

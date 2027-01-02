@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type {
   SearchEntityConfig,
   SearchResult,
+  SearchResultPresenter,
   SearchOptions,
   SearchStrategyId,
   SearchViewer,
@@ -20,8 +21,9 @@ import {
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildAiToolAccessSubject } from '@open-mercato/shared/lib/access/aiTool'
+import { isUuid } from '@open-mercato/shared/lib/crud/ids'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
-import { normalizeCustomFieldKey } from '@open-mercato/shared/lib/custom-fields/keys'
+import { isReturnableSearchField, isWithheldSearchField, pickReturnableSearchFields } from '../../lib/returnable-fields'
 
 const searchToolsLogger = createLogger('search.ai-tools')
 const API_KEY_SUBJECT_PREFIX = 'api_key:'
@@ -224,43 +226,47 @@ async function filterRecordsByVisibility<TRecord extends Record<string, unknown>
 }
 
 /**
- * Strip fields that the entity's field policy marks as sensitive
- * (`hashOnly` exact-match PII or fully `excluded`) from a query-engine record.
- * Defense-in-depth so even an authorized caller never receives decrypted PII or
- * fields a `fieldPolicy` keeps out of search.
+ * The title and subtitle the owning module shows for a record, as in search results.
+ * Computed without a query engine, so no other record is read on the caller's behalf.
  */
-function stripSensitiveFields(
+async function resolveRecordPresenter(
+  entityType: string,
   record: Record<string, unknown>,
-  config: SearchEntityConfig
-): Record<string, unknown> {
-  const sensitive = new Set<string>([
-    ...(config.fieldPolicy?.hashOnly ?? []),
-    ...(config.fieldPolicy?.excluded ?? []),
-  ])
-  if (sensitive.size === 0) return record
-  const sensitiveKeys = new Set(Array.from(sensitive, normalizeCustomFieldKey))
-  const safe: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(record)) {
-    const fieldName = key.replace(/^cf[:_]/, '')
-    if (sensitive.has(fieldName) || sensitiveKeys.has(normalizeCustomFieldKey(key))) continue
-    safe[key] = value
+  config: SearchEntityConfig,
+  ctx: ToolContext,
+): Promise<Partial<Pick<SearchResultPresenter, 'title' | 'subtitle'>> | null> {
+  if (!config.formatResult) return null
+  const customFields = Object.fromEntries(
+    Object.entries(record)
+      .filter(([key]) => /^cf[:_]/.test(key) && !isWithheldSearchField(key, config.fieldPolicy))
+      .map(([key, value]) => [key.slice(3), value]),
+  )
+  try {
+    const presenter = await config.formatResult({
+      record,
+      customFields,
+      tenantId: ctx.tenantId,
+      organizationId: typeof record.organization_id === 'string' ? record.organization_id : ctx.organizationId,
+    })
+    if (!presenter) return null
+    // Without its related records a module may fall back to an ID, which names nothing.
+    return { title: isUuid(presenter.title) ? undefined : presenter.title, subtitle: presenter.subtitle }
+  } catch (error) {
+    searchToolsLogger.warn('Record presenter failed; returning the record without it', {
+      entityType,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return null
   }
-  return safe
 }
 
 /**
  * Determine whether a field is a safe aggregation grouping key for an entity.
- * Only fields explicitly declared `searchable` are allowed; `hashOnly` and
- * `excluded` (PII / sensitive) fields can never be enumerated via group-by.
+ * Only fields explicitly declared `searchable` are allowed; `hashOnly`,
+ * `excluded` and secret-looking fields can never be enumerated via group-by.
  */
 function isGroupByAllowed(field: string, config: SearchEntityConfig): boolean {
-  const sensitive = new Set<string>([
-    ...(config.fieldPolicy?.hashOnly ?? []),
-    ...(config.fieldPolicy?.excluded ?? []),
-  ])
-  if (sensitive.has(field)) return false
-  const searchable = config.fieldPolicy?.searchable ?? []
-  return searchable.includes(field)
+  return (config.fieldPolicy?.searchable ?? []).includes(field) && isReturnableSearchField(field, config.fieldPolicy)
 }
 
 // =============================================================================
@@ -389,12 +395,12 @@ const searchStatusTool: AiToolDefinition = {
 }
 
 // =============================================================================
-// search.get - Retrieve full record details by entity type and ID
+// search.get - Retrieve record details by entity type and ID
 // =============================================================================
 
 const searchGetTool: AiToolDefinition = {
   name: 'search_get',
-  description: `Get full record details by entityType and recordId from search_query results.`,
+  description: `Get record details by entityType and recordId from search_query results. Returns the fields the owning module allows in search.`,
   inputSchema: z.object({
     entityType: z
       .string()
@@ -452,7 +458,8 @@ const searchGetTool: AiToolDefinition = {
       }
     }
 
-    const record = stripSensitiveFields(rawRecord, entityConfig)
+    const record = pickReturnableSearchFields(rawRecord, entityConfig.fieldPolicy)
+    const presenter = await resolveRecordPresenter(input.entityType, rawRecord, entityConfig, ctx)
 
     // Extract custom fields
     const customFields: Record<string, unknown> = {}
@@ -467,7 +474,7 @@ const searchGetTool: AiToolDefinition = {
 
     // Build URL based on entity type
     let url: string | null = null
-    const id = record.id ?? record.entity_id ?? input.recordId
+    const id = rawRecord.id ?? rawRecord.entity_id ?? input.recordId
     if (hasEnabledModulesRegistry() && !isModuleEnabled('customers')) {
       url = null
     } else if (input.entityType.includes('person')) {
@@ -477,7 +484,7 @@ const searchGetTool: AiToolDefinition = {
     } else if (input.entityType.includes('deal')) {
       url = `/backend/customers/deals/${id}`
     } else if (input.entityType.includes('activity')) {
-      const entityId = record.entity_id ?? record.entityId
+      const entityId = rawRecord.entity_id ?? rawRecord.entityId
       url = entityId ? `/backend/customers/companies/${entityId}#activity-${id}` : null
     }
 
@@ -485,6 +492,7 @@ const searchGetTool: AiToolDefinition = {
       found: true,
       entityType: input.entityType,
       recordId: input.recordId,
+      ...(presenter ?? {}),
       record: standardFields,
       customFields: Object.keys(customFields).length > 0 ? customFields : undefined,
       url,
@@ -516,6 +524,7 @@ const searchSchemaTool: AiToolDefinition = {
         strategies?: string[]
         fieldPolicy?: {
           searchable?: string[]
+          returnable?: string[]
           hashOnly?: string[]
           excluded?: string[]
         }
@@ -529,6 +538,7 @@ const searchSchemaTool: AiToolDefinition = {
       priority: number
       strategies?: string[]
       searchableFields?: string[]
+      returnableFields?: string[]
       hashOnlyFields?: string[]
       excludedFields?: string[]
     }> = []
@@ -544,6 +554,7 @@ const searchSchemaTool: AiToolDefinition = {
         priority: entityConfig.priority ?? 5,
         strategies: entityConfig.strategies,
         searchableFields: entityConfig.fieldPolicy?.searchable,
+        returnableFields: entityConfig.fieldPolicy?.returnable,
         hashOnlyFields: entityConfig.fieldPolicy?.hashOnly,
         excludedFields: entityConfig.fieldPolicy?.excluded,
       })

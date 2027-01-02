@@ -128,6 +128,27 @@ export async function provisionAgentPrincipal(
   })
 }
 
+/** An agent holds and uses tokens only while its principal is enabled and not deleted. */
+export function isAgentPrincipalActive(principal: Pick<AgentPrincipal, 'enabled' | 'deletedAt'>): boolean {
+  return principal.enabled === true && !principal.deletedAt
+}
+
+/** An agent acts as its own user, so that user must exist, not be deleted and be of kind `agent`. */
+export async function hasLiveAgentUser(
+  em: EntityManager,
+  principal: Pick<AgentPrincipal, 'userId' | 'tenantId' | 'organizationId'>,
+): Promise<boolean> {
+  const { userId, tenantId, organizationId } = principal
+  const user = await findOneWithDecryption(
+    em,
+    User,
+    { id: userId, tenantId, kind: 'agent', deletedAt: null },
+    { fields: ['id'] },
+    { tenantId, organizationId },
+  )
+  return user !== null
+}
+
 /**
  * Resolves the agent principal for `(organizationId, agentDefinitionId)` without
  * provisioning. Returns null when the agent has not been provisioned yet (or was

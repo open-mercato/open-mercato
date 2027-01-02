@@ -172,7 +172,7 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
       expect.objectContaining({ forked: true }),
       { tenantId: TENANT_ID, organizationId: ORG_ID },
       'suite-1',
-      { includePayloads: false },
+      { viewer: 'operator', includePayloads: false },
     )
   })
 
@@ -189,7 +189,7 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     expect(fs.readdirSync(reportDir).sort()).toEqual(['junit.xml', 'report.json', 'report.md'])
     expect(fs.readFileSync(path.join(reportDir, 'junit.xml'), 'utf8')).toContain('<testsuites')
     expect(fs.readFileSync(path.join(reportDir, 'report.md'), 'utf8').length).toBeGreaterThan(0)
-    expect(mockBuildEvalReport.mock.calls[0]?.[3]).toEqual({ includePayloads: true })
+    expect(mockBuildEvalReport.mock.calls[0]?.[3]).toEqual({ viewer: 'operator', includePayloads: true })
   })
 
   it('exits 1 on a failed stored outcome and still writes the report first', async () => {

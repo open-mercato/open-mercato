@@ -3,12 +3,14 @@
 import * as React from 'react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { X } from 'lucide-react'
+import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { combinesPrivateDataWithWeb } from '../../../lib/runtime/toolDataFlow'
 import { MAX_AUTHORING_TOOLS } from '../slotCounts'
 import type { AgentDefinitionFormState, CatalogToolItem } from '../types'
 
@@ -42,6 +44,8 @@ export function ToolsInspector({
     () => Array.from(inheritedTools).filter((id) => !form.tools.includes(id)),
     [inheritedTools, form.tools],
   )
+
+  const readsPrivateDataAndWeb = combinesPrivateDataWithWeb([...form.tools, ...inheritedTools])
 
   const filteredTools = React.useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -104,6 +108,23 @@ export function ToolsInspector({
           </div>
         ) : null}
       </div>
+
+      {readsPrivateDataAndWeb ? (
+        <Alert status="warning" style="lighter" size="sm" data-testid="tools-private-data-web-warning">
+          <AlertTitle>
+            {t(
+              'agent_orchestrator.authoring.tools.webWithPrivateDataTitle',
+              'This agent can read workspace data and reach the web',
+            )}
+          </AlertTitle>
+          <AlertDescription>
+            {t(
+              'agent_orchestrator.authoring.tools.webWithPrivateDataHint',
+              'Once a run has read workspace data, web search is refused and only links from its earlier searches or hosts on the allowed domains list can be opened. Tell the agent to research the web first, or split the work into two agents.',
+            )}
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       <div className="grid gap-2 sm:grid-cols-2">
         <div className="space-y-1">

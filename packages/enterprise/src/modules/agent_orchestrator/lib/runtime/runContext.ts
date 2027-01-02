@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AgentRunSource } from '../../data/entities'
 import type { IntegrityToolCall } from '../guardrails/integrity/types'
 import type { AgentInvoker } from './persistence'
+import type { RunWebAccess } from './runWebAccess'
 
 /**
  * Async-scoped binding of the currently-executing in-process agent run id, used
@@ -24,6 +25,7 @@ type RunContext = {
   invoker?: AgentInvoker
   toolCallSink?: RunToolCallSink
   abortSignal?: AbortSignal
+  webAccess?: RunWebAccess
 }
 
 const runIdStorage = new AsyncLocalStorage<RunContext>()
@@ -45,6 +47,9 @@ const runIdStorage = new AsyncLocalStorage<RunContext>()
  * `agentId` lets the agent's own read-only tools (`load_skill`,
  * `run_skill_script`, web search) resolve the ACTIVE agent server-side on the
  * native path. It is set by the runner, never by the model.
+ *
+ * `webAccess` is the record the web tools decide on. A nested run reuses its
+ * parent's object, so the whole run tree shares one answer.
  */
 export function withRunContext<T>(
   runId: string,
@@ -54,6 +59,7 @@ export function withRunContext<T>(
   toolCallSink?: RunToolCallSink,
   agentId?: string,
   abortSignal?: AbortSignal,
+  webAccess?: RunWebAccess,
 ): Promise<T> {
   return runIdStorage.run(
     {
@@ -63,6 +69,7 @@ export function withRunContext<T>(
       ...(toolCallSink ? { toolCallSink } : {}),
       ...(agentId ? { agentId } : {}),
       ...(abortSignal ? { abortSignal } : {}),
+      ...(webAccess ? { webAccess } : {}),
     },
     fn,
   )
@@ -91,6 +98,11 @@ export function getCurrentRunInvoker(): AgentInvoker | undefined {
 /** The current run's tool-call sink, so a nested run can forward its tool calls. */
 export function getCurrentRunToolCallSink(): RunToolCallSink | undefined {
   return runIdStorage.getStore()?.toolCallSink
+}
+
+/** What the current run tree has read so far, or undefined outside a run context. */
+export function getCurrentRunWebAccess(): RunWebAccess | undefined {
+  return runIdStorage.getStore()?.webAccess
 }
 
 /** The current run's abort signal, so nested delegations inherit parent cancellation. */

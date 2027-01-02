@@ -1,4 +1,5 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager, FindOneOptions } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import {
   EXTERNAL_EMAIL_BUDGET_SERVICE,
@@ -194,23 +195,62 @@ async function findDistributionInScope(
   return distribution
 }
 
-async function findInvitationInScope(
+type InvitationRef = Pick<FormInvitation, 'id' | 'tenantId' | 'organizationId'>
+
+function findInvitation(
   em: EntityManager,
-  invitationId: string,
-  tenantId: string,
-  organizationId: string,
-): Promise<FormInvitation> {
-  const invitation = await findOneWithDecryption(
+  { id, tenantId, organizationId }: InvitationRef,
+  options?: FindOneOptions<FormInvitation>,
+): Promise<FormInvitation | null> {
+  return findOneWithDecryption(
     em,
     FormInvitation,
-    { id: invitationId, tenantId, organizationId, deletedAt: null },
-    undefined,
+    { id, tenantId, organizationId, deletedAt: null },
+    options,
     { tenantId, organizationId },
   )
+}
+
+function requireSendableInvitation(
+  invitation: FormInvitation | null,
+): { invitation: FormInvitation; recipientEmail: string } {
   if (!invitation) {
     throw new CrudHttpError(404, { error: 'forms.errors.invitation_not_found' })
   }
-  return invitation
+  if (invitation.status === 'revoked') {
+    throw new CrudHttpError(409, { error: 'forms.errors.invitation_revoked' })
+  }
+  if (invitation.status === 'submitted') {
+    throw new CrudHttpError(409, { error: 'forms.errors.invitation_submitted' })
+  }
+  const recipientEmail = invitation.recipientEmail?.trim()
+  if (!recipientEmail) {
+    throw new CrudHttpError(422, { error: 'forms.errors.invitation_no_email' })
+  }
+  return { invitation, recipientEmail }
+}
+
+/**
+ * Counts one send on the row as it is stored now. The status becomes `sent` only from one of `sendableFrom`,
+ * so a status committed while the send was prepared stays.
+ */
+async function recordInvitationSend(
+  em: EntityManager,
+  ref: InvitationRef,
+  sendableFrom: ReadonlyArray<FormInvitation['status']>,
+  assertSendable?: (invitation: FormInvitation | null) => void,
+): Promise<FormInvitation | null> {
+  return em.transactional(async (trx) => {
+    const invitation = await findInvitation(trx, ref, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    assertSendable?.(invitation)
+    if (!invitation) return null
+    if (sendableFrom.includes(invitation.status)) invitation.status = 'sent'
+    invitation.sentAt = new Date()
+    invitation.sendCount += 1
+    invitation.updatedAt = new Date()
+    await trx.flush()
+    return invitation
+  })
 }
 
 // ----------------------------------------------------------------------------
@@ -301,6 +341,8 @@ const createInvitationCommand: CommandHandler<FormInvitationCreateCommandInput, 
     for (const entry of created) {
       const email = entry.invitation.recipientEmail?.trim()
       if (!email || !entry.rawToken) continue
+      const current = await findInvitation(em, entry.invitation, { refresh: true })
+      if (!current || current.status === 'revoked') continue
       const link = buildPersonalLink(entry.rawToken)
       const delivered = await enqueueInvitationEmail({
         em,
@@ -308,11 +350,8 @@ const createInvitationCommand: CommandHandler<FormInvitationCreateCommandInput, 
         recipientEmail: email,
         link,
       })
-      if (delivered) {
-        entry.invitation.status = 'sent'
-        entry.invitation.sentAt = new Date()
-        entry.invitation.sendCount += 1
-        await em.flush()
+      const sent = delivered ? await recordInvitationSend(em, entry.invitation, ['pending']) : null
+      if (sent && sent.status !== 'revoked') {
         await emitForms('forms.invitation.sent', {
           invitationId: entry.invitation.id,
           distributionId: distribution.id,
@@ -387,33 +426,15 @@ const sendInvitationCommand: CommandHandler<FormInvitationSendCommandInput, { in
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = resolveEntityManager(ctx).fork()
-    const invitation = await findInvitationInScope(
-      em,
-      parsed.invitationId,
-      parsed.tenantId,
-      parsed.organizationId,
-    )
-
-    if (invitation.status === 'revoked') {
-      throw new CrudHttpError(409, { error: 'forms.errors.invitation_revoked' })
-    }
-    if (invitation.status === 'submitted') {
-      throw new CrudHttpError(409, { error: 'forms.errors.invitation_submitted' })
-    }
-    const recipientEmail = invitation.recipientEmail?.trim()
-    if (!recipientEmail) {
-      throw new CrudHttpError(422, { error: 'forms.errors.invitation_no_email' })
-    }
+    const { invitation, recipientEmail } = requireSendableInvitation(await findInvitation(em, {
+      id: parsed.invitationId,
+      tenantId: parsed.tenantId,
+      organizationId: parsed.organizationId,
+    }))
 
     await reserveInvitationExternalEmailBudget(ctx, parsed.tenantId, [recipientEmail])
 
-    if (invitation.status === 'pending' || invitation.status === 'opened') {
-      invitation.status = 'sent'
-    }
-    invitation.sentAt = new Date()
-    invitation.sendCount += 1
-    invitation.updatedAt = new Date()
-    await em.flush()
+    await recordInvitationSend(em, invitation, ['pending', 'opened'], requireSendableInvitation)
 
     await emitForms('forms.invitation.sent', {
       invitationId: invitation.id,
@@ -445,13 +466,16 @@ const sendInvitationCommand: CommandHandler<FormInvitationSendCommandInput, { in
     const before = payload?.before
     if (!before) return
     const em = resolveEntityManager(ctx).fork()
-    const invitation = await em.findOne(FormInvitation, { id: before.id })
-    if (!invitation) return
-    invitation.status = before.status
-    invitation.sentAt = before.sentAt ? new Date(before.sentAt) : null
-    invitation.sendCount = before.sendCount
-    invitation.updatedAt = new Date()
-    await em.flush()
+    await em.transactional(async (trx) => {
+      const invitation = await findInvitation(trx, before, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+      if (!invitation) return
+      // Any other status was set after the send, for example by a revocation, and stays.
+      if (invitation.status === 'sent') invitation.status = before.status
+      invitation.sentAt = before.sentAt ? new Date(before.sentAt) : null
+      invitation.sendCount = before.sendCount
+      invitation.updatedAt = new Date()
+      await trx.flush()
+    })
   },
 }
 

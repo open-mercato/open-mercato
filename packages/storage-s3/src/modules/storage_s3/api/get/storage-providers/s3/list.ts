@@ -6,6 +6,7 @@ import {
   isReservedStoragePath,
   resolveStorageProviderRequest,
 } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+import { omitAttachmentObjects, refuseAttachmentPrefix } from '@open-mercato/core/modules/attachments/lib/raw-object-http'
 import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import type { S3StorageDriver } from '../../../../lib/s3-driver'
 import { resolveTenantS3Driver } from '../../../../lib/tenant-credentials'
@@ -98,6 +99,8 @@ export async function GET(req: Request) {
       { status: 403 },
     )
   }
+  const attachmentDenial = await refuseAttachmentPrefix(request.ctx, effectivePrefix, t)
+  if (attachmentDenial) return attachmentDenial
 
   let driver: S3StorageDriver | null
   try {
@@ -115,8 +118,11 @@ export async function GET(req: Request) {
     parsed.data.continuationToken,
   )
 
+  const listed = await omitAttachmentObjects(request.ctx, result.files, t)
+  if (!listed.ok) return listed.response
+
   return NextResponse.json({
-    files: result.files.map((f) => ({
+    files: listed.files.map((f) => ({
       key: f.key,
       size: f.size,
       lastModified: f.lastModified.toISOString(),
@@ -134,15 +140,15 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List files in S3 by prefix',
-      description: 'Returns a paginated list of S3 objects scoped to the authenticated tenant namespace.',
+      description: 'Returns a paginated list of S3 objects scoped to the authenticated tenant namespace. Objects that belong to attachments are omitted, so a page can hold fewer entries than requested.',
       query: querySchema,
       responses: [{ status: 200, description: 'File listing', schema: responseSchema }],
       errors: [
         { status: 409, description: 'Stored S3 credentials cannot be opened', schema: z.object({ error: z.string(), code: z.string() }) },
-        { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Stored S3 credentials temporarily unreadable, or attachment ownership could not be verified', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Invalid params or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Prefix not scoped to this tenant or targets a reserved system partition', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Prefix not scoped to this tenant, or targets a reserved system partition or an attachment partition', schema: z.object({ error: z.string() }) },
       ],
     },
   },

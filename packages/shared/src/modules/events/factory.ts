@@ -276,6 +276,15 @@ export function isPortalBroadcastEvent(eventId: string): boolean {
   return event?.portalBroadcast === true
 }
 
+/**
+ * Check if a portal event may reach every customer of the organization when its payload names no recipient.
+ * Used by the portal SSE endpoint; anything not declared this way needs an explicit recipient.
+ */
+export function isOrganizationWidePortalEvent(eventId: string): boolean {
+  const event = getEventRegistryState().declaredEvents.find(e => e.id === eventId)
+  return event?.portalBroadcast === true && event.portalAudience === 'organization'
+}
+
 // =============================================================================
 // Bootstrap Registration (similar to searchModuleConfigs pattern)
 // =============================================================================

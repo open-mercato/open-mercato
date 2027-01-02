@@ -11,13 +11,14 @@ import { tryResolveAgentRegistry } from '../../../../lib/sdk/agentRegistry'
 import { renderEvalReportJunit } from '../../../../lib/eval/report/renderJunit'
 import { renderEvalReportMarkdown } from '../../../../lib/eval/report/renderMarkdown'
 import type { EvalReport } from '../../../../lib/eval/report/reportSchema'
+import { createRunContentViewer } from '../../../../lib/access/runContentAccess'
 import { agentOrchestratorTag } from '../../../openapi'
 
 /**
  * Portable report of one suite run (JSON, Markdown or JUnit), rendered server-side
  * from the same `buildEvalReport` model the CLI writes, so no surface can drift.
- * Payloads (case inputs, agent outputs) are opt-in and covered by the same
- * `eval.export` feature as the eval-case export.
+ * Payloads (case inputs, agent outputs) are opt-in. They, the evidence and the
+ * error text follow the run content rule on top of the `eval.export` feature.
  */
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.eval.export'] },
@@ -68,6 +69,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       includePayloads: query.includePayloads,
       partial: query.partial,
       evidenceMaxChars: query.evidenceMaxChars,
+      viewer: createRunContentViewer(container, auth, auth.tenantId),
       ...(agentRegistry ? { agentRegistry } : {}),
     })
   } catch (err) {
@@ -96,7 +98,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Portable suite run report as JSON, Markdown or JUnit',
       description:
-        'Renders the versioned `open-mercato.agent-eval-report` (schemaVersion 1) for one suite run. `format` selects json (default), md or junit; the response is an attachment named `eval-<suiteRunId>.<ext>`. Case inputs and agent outputs are excluded unless `includePayloads=true`. Returns 409 `run_not_finished` while the run is queued or running unless `partial=true`, which returns the report with status `running`. Cases that declared tool mocks add optional `cases[].trials[].mocks` (used / unused / unmatched mocks, call args never included) and `environment.mocks` (`cases`, `requiredUnused`). Cross-tenant ids return 404. Gated by agent_orchestrator.eval.export.',
+        'Renders the versioned `open-mercato.agent-eval-report` (schemaVersion 1) for one suite run. `format` selects json (default), md or junit; the response is an attachment named `eval-<suiteRunId>.<ext>`. Case inputs and agent outputs are excluded unless `includePayloads=true`. Payloads, evidence and error text are null, and the case or trial carries `contentRedacted: true`, when the caller may not view the content of the run. Returns 409 `run_not_finished` while the run is queued or running unless `partial=true`, which returns the report with status `running`. Cases that declared tool mocks add optional `cases[].trials[].mocks` (used / unused / unmatched mocks, call args never included) and `environment.mocks` (`cases`, `requiredUnused`). Cross-tenant ids return 404. Gated by agent_orchestrator.eval.export.',
       query: evalReportQuerySchema,
       responses: [
         { status: 200, description: 'Report file (application/json, text/markdown or application/xml)' },

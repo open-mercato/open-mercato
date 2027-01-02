@@ -6,6 +6,7 @@ import { parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { loadAuditDealLabels, readDealSubject } from './auditLabels'
+import { ContentHiddenNotice } from './ContentHiddenNotice'
 import type { AgentFactView, GuardCheckView } from './types'
 import { guardrailKindLabelKey } from './guardrailEvidence'
 import {
@@ -29,10 +30,13 @@ import {
 export function FactsGrid({
   facts,
   sources,
+  contentRedacted,
   className,
 }: {
   facts?: AgentFactView[]
   sources: FactSources
+  /** The server withheld the run content these facts come from. */
+  contentRedacted?: boolean
   className?: string
 }) {
   const locale = useLocale()
@@ -62,7 +66,7 @@ export function FactsGrid({
     : null
   const deal = dealId ? { id: dealId, label: t('agent_orchestrator.facts.deal'), title: dealTitle } : undefined
   const rows = declared.length > 0 ? declared : deriveFactsFromInput(sources.input, locale, deal)
-  if (rows.length === 0) return null
+  if (rows.length === 0) return contentRedacted ? <ContentHiddenNotice /> : null
   return (
     <div className={cn('grid grid-cols-2 gap-4 sm:grid-cols-4', className)}>
       {rows.map((fact) => (

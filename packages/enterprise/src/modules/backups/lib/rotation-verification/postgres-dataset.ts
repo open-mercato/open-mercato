@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { EntityMetadata } from '@mikro-orm/core'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
-import { accessLogRotationEntityId, isStaleSalesRotationField, resolveAccessLogOrganizationAggregate, rotationMapExclusion } from '@open-mercato/core/modules/entities/lib/rotation-stock-maps'
+import { accessLogRotationEntityId, isStaleSalesRotationField, resolveAccessLogOrganizationAggregate, rotationMapExclusion, withDeclaredLockedFields } from '@open-mercato/core/modules/entities/lib/rotation-stock-maps'
 import { isWebSearchRotationRow, transformWebSearchCiphertexts, unmappedRotationStores } from '@open-mercato/core/modules/entities/lib/rotate-unmapped-stores'
 import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 import { getDefaultEncryptionMaps } from '@open-mercato/shared/modules/registry'
@@ -156,10 +156,13 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
   const tables = new Map<string, Table>()
   const activeAccessLogRules: Rule[] = []
   let accessLogTable: Table | undefined
-  const systemEntities = new Set(context.systemScopedEntityIds ?? getDefaultEncryptionMaps(tryGetModules() ?? []).filter((entry) => entry.keyScope === 'system').map((entry) => entry.entityId))
+  const declaredMaps = context.declaredMaps
+    ?? (context.systemScopedEntityIds ? [] : getDefaultEncryptionMaps(tryGetModules() ?? []))
+  const systemEntities = new Set(context.systemScopedEntityIds ?? declaredMaps.filter((entry) => entry.keyScope === 'system').map((entry) => entry.entityId))
   const emptyMaps: string[] = []
-  for (const map of maps) {
-    if (systemEntities.has(map.entityId)) continue
+  for (const storedMap of maps) {
+    if (systemEntities.has(storedMap.entityId)) continue
+    const map = withDeclaredLockedFields(storedMap, declaredMaps)
     if (!map.fieldsJson?.length) { emptyMaps.push(map.entityId); continue }
     if (context.organizationId && map.organizationId && map.organizationId !== context.organizationId) continue
     const meta = metas.get(map.entityId)

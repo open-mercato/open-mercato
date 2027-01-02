@@ -232,6 +232,7 @@ export default function PaymentGatewayDemoPage() {
   const [transaction, setTransaction] = useState<TransactionState | null>(null)
   const [actionResult, setActionResult] = useState<string | null>(null)
   const [stripeAvailable, setStripeAvailable] = useState<boolean | null>(null)
+  const [mockAvailable, setMockAvailable] = useState(true)
 
   useEffect(() => {
     async function checkStripe() {
@@ -246,7 +247,14 @@ export default function PaymentGatewayDemoPage() {
         && response.result?.state?.isEnabled === true,
       )
     }
+    async function checkMock() {
+      const response = await apiCall('/api/payment_gateways/providers/mock', {
+        headers: { 'x-om-forbidden-redirect': '0' },
+      })
+      setMockAvailable(response.status !== 404)
+    }
     void checkStripe()
+    void checkMock()
   }, [])
 
   async function createSession(providerKey: string) {
@@ -373,15 +381,17 @@ export default function PaymentGatewayDemoPage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div>
-                <h4 className="text-sm font-semibold flex items-center gap-2 mb-1">
-                  <Zap className="size-4 text-emerald-500" />
-                  {t('example.payments.setup.mock', 'Mock Gateway (No Configuration Needed)')}
-                </h4>
-                <p className="text-sm text-muted-foreground">
-                  {t('example.payments.setup.mockDesc', 'The mock gateway works out of the box. Click "Pay with Mock Gateway" below to test the full payment lifecycle: create session, capture, refund, and cancel.')}
-                </p>
-              </div>
+              {mockAvailable && (
+                <div>
+                  <h4 className="text-sm font-semibold flex items-center gap-2 mb-1">
+                    <Zap className="size-4 text-status-success-icon" />
+                    {t('example.payments.setup.mock', 'Mock Gateway (No Configuration Needed)')}
+                  </h4>
+                  <p className="text-sm text-muted-foreground">
+                    {t('example.payments.setup.mockDesc', 'The mock gateway works out of the box. Click "Pay with Mock Gateway" below to test the full payment lifecycle: create session, capture, refund, and cancel.')}
+                  </p>
+                </div>
+              )}
 
               <div>
                 <h4 className="text-sm font-semibold flex items-center gap-2 mb-1">
@@ -404,14 +414,16 @@ export default function PaymentGatewayDemoPage() {
 
           {/* Action Buttons */}
           <div className="flex items-center gap-3">
-            <Button
-              type="button"
-              onClick={() => createSession('mock')}
-              disabled={loading}
-            >
-              {loading ? <Spinner className="mr-2 size-4" /> : <Zap className="mr-2 size-4" />}
-              {t('example.payments.payMock', 'Pay with Mock Gateway')}
-            </Button>
+            {mockAvailable && (
+              <Button
+                type="button"
+                onClick={() => createSession('mock')}
+                disabled={loading}
+              >
+                {loading ? <Spinner className="mr-2 size-4" /> : <Zap className="mr-2 size-4" />}
+                {t('example.payments.payMock', 'Pay with Mock Gateway')}
+              </Button>
+            )}
 
             <Button
               type="button"

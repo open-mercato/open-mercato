@@ -21,13 +21,12 @@ import {
   mapAgentWindowMetrics,
   mapOverviewMetrics,
   mapProposal,
-  mapRun,
   type OverviewMetricsView,
   type ProposalView,
-  type RunView,
 } from '../../components/types'
 import { OPTIONAL_REQUEST_INIT } from '../../components/optionalRequest'
-import { subjectLabelOf } from '../../components/subjectRef'
+import { ContentHiddenLabel } from '../../components/ContentHiddenNotice'
+import { caseReferenceOf } from '../../components/subjectRef'
 import { useCoalescedReload } from '../../components/useCoalescedReload'
 import { agentAvatarIcon } from '../../components/agentChips'
 import { SystemHealthTile } from '../../components/SystemHealthTile'
@@ -41,7 +40,7 @@ type ListResponse = { items?: Array<Record<string, unknown>>; total?: number }
 type Sla = 'breach' | 'risk' | 'ok'
 type Verb = 'do' | 'review'
 type TrustRow = { id: string; label: string; icon: string | null; resultKind: 'research' | 'proposal'; runs: number; overridePct: number | null; status: Health }
-type StuckRow = { id: string; workflowInstanceId: string | null; claim: string; agentLabel: string; waitingMin: number | null; waitingFor: Verb; sla: Sla }
+type StuckRow = { id: string; workflowInstanceId: string | null; claim: string | null; agentLabel: string; waitingMin: number | null; waitingFor: Verb; sla: Sla }
 type AgentWindowMetrics = { totalRuns: number; overrideRate: number | null; disposedProposals: number }
 
 // `TableHead` ships `whitespace-nowrap`, and a table cell does not clip its
@@ -81,19 +80,6 @@ function slaOf(waitingMin: number | null): Sla {
   return 'ok'
 }
 
-function asString(value: unknown): string | null {
-  return typeof value === 'string' ? value : null
-}
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
-}
-function fieldOf(item: Record<string, unknown>, ...keys: string[]): string {
-  for (const key of keys) {
-    const value = asString(item[key])
-    if (value) return value
-  }
-  return ''
-}
 function minutesAgo(value: string | null): number | null {
   if (!value) return null
   const parsed = Date.parse(value)
@@ -128,7 +114,6 @@ export default function AgentFleetOverviewPage() {
   const [metrics, setMetrics] = React.useState<OverviewMetricsView | null>(null)
   const [pendingProposals, setPendingProposals] = React.useState<ProposalView[]>([])
   const [pendingState, setPendingState] = React.useState<PanelState>('ok')
-  const [pendingRuns, setPendingRuns] = React.useState<Map<string, RunView>>(new Map())
   const [agentLabels, setAgentLabels] = React.useState<Map<string, string>>(new Map())
   const [agentKinds, setAgentKinds] = React.useState<Map<string, string>>(new Map())
   const [agentIcons, setAgentIcons] = React.useState<Map<string, string | null>>(new Map())
@@ -147,7 +132,6 @@ export default function AgentFleetOverviewPage() {
     if (scopeChanged) {
       setMetrics(null)
       setPendingProposals([])
-      setPendingRuns(new Map())
       setAgentLabels(new Map())
       setAgentKinds(new Map())
       setAgentIcons(new Map())
@@ -170,7 +154,6 @@ export default function AgentFleetOverviewPage() {
         if (!overview) {
           setMetrics(null)
           setPendingProposals([])
-          setPendingRuns(new Map())
           setError(t('agent_orchestrator.overview.error'))
           return
         }
@@ -192,38 +175,21 @@ export default function AgentFleetOverviewPage() {
             }
           }
         }
-        const runIds = Array.from(new Set(pending.map((row) => row.runId)))
         // Per-agent trust metrics come from ONE batched /metrics/agents call
         // (chunked at the endpoint's 50-id cap) instead of an N+1 fan-out over
         // /agents/:id/metrics — same rollup-preferred data, one round-trip.
         const metricsChunks: string[][] = []
         for (let start = 0; start < ids.length; start += 50) metricsChunks.push(ids.slice(start, start + 50))
-        const [runsRes, batchedMetrics] = await Promise.all([
-          runIds.length
-            ? fetchList(
-                `/api/agent_orchestrator/runs?ids=${runIds.map((id) => encodeURIComponent(id)).join(',')}&pageSize=${Math.min(runIds.length, 100)}`,
-              )
-            : Promise.resolve<ListFetch>({ ok: true, items: [], total: 0 }),
-          Promise.all(
-            metricsChunks.map((chunk) =>
-              apiCall<{ items?: Array<Record<string, unknown>> }>(
-                `/api/agent_orchestrator/metrics/agents?window=${windowKey}&ids=${chunk.map((id) => encodeURIComponent(id)).join(',')}`,
-                OPTIONAL_REQUEST_INIT,
-                { fallback: { items: [] } },
-              ),
+        const batchedMetrics = await Promise.all(
+          metricsChunks.map((chunk) =>
+            apiCall<{ items?: Array<Record<string, unknown>> }>(
+              `/api/agent_orchestrator/metrics/agents?window=${windowKey}&ids=${chunk.map((id) => encodeURIComponent(id)).join(',')}`,
+              OPTIONAL_REQUEST_INIT,
+              { fallback: { items: [] } },
             ),
           ),
-        ])
+        )
         if (cancelled) return
-        // Run enrichment is cosmetic (claim labels) — its failure degrades to
-        // run-id prefixes and never flips a panel into an error state.
-        const runs = new Map<string, RunView>()
-        if (runsRes.ok) {
-          for (const item of runsRes.items) {
-            const run = mapRun(item)
-            if (run) runs.set(run.id, run)
-          }
-        }
         const perAgent = new Map<string, AgentWindowMetrics>()
         let metricsFailure: PanelState = 'ok'
         for (const call of batchedMetrics) {
@@ -245,7 +211,6 @@ export default function AgentFleetOverviewPage() {
         setMetrics(overview)
         setPendingProposals(pending)
         setPendingState(panelStateOf(pendingRes))
-        setPendingRuns(runs)
         setAgentLabels(labels)
         setAgentKinds(kinds)
         setAgentIcons(icons)
@@ -332,14 +297,11 @@ export default function AgentFleetOverviewPage() {
   const stuck = React.useMemo<StuckRow[]>(() => {
     return pendingProposals
       .map((proposal) => {
-        const run = pendingRuns.get(proposal.runId) ?? null
-        const input = run ? asObject(run.input) : null
-        const claim = subjectLabelOf(input, proposal.runId)
         const waitingMin = minutesAgo(proposal.createdAt)
         return {
           id: proposal.id,
           workflowInstanceId: proposal.workflowInstanceId,
-          claim,
+          claim: caseReferenceOf(proposal),
           agentLabel: agentLabels.get(proposal.agentId) || proposal.agentId || '—',
           waitingMin,
           waitingFor: (agentKinds.get(proposal.agentId) === 'proposal' ? 'do' : 'review') as Verb,
@@ -348,7 +310,7 @@ export default function AgentFleetOverviewPage() {
       })
       .sort((a, b) => (b.waitingMin ?? 0) - (a.waitingMin ?? 0))
       .slice(0, 6)
-  }, [pendingProposals, pendingRuns, agentLabels, agentKinds])
+  }, [pendingProposals, agentLabels, agentKinds])
 
   const previewUi = isAgentPreviewUiEnabled()
   const backendChip = <PendingChip label={t('agent_orchestrator.agents.list.pending.backend', 'Needs backend')} />
@@ -487,7 +449,9 @@ export default function AgentFleetOverviewPage() {
                           key={row.id}
                           tabIndex={0}
                           role="link"
-                          aria-label={t('agent_orchestrator.overview.stuck.openRow', undefined, { id: row.claim })}
+                          aria-label={t('agent_orchestrator.overview.stuck.openRow', undefined, {
+                            id: row.claim ?? t('agent_orchestrator.contentHidden.label', 'Hidden'),
+                          })}
                           className="cursor-pointer outline-none focus-visible:bg-accent/40"
                           onClick={() => router.push(`/backend/caseload/${encodeURIComponent(row.id)}`)}
                           onKeyDown={(event) => {
@@ -497,7 +461,7 @@ export default function AgentFleetOverviewPage() {
                             }
                           }}
                         >
-                          <TableCell className="font-mono text-xs text-foreground">{row.claim}</TableCell>
+                          <TableCell className="font-mono text-xs text-foreground">{row.claim ?? <ContentHiddenLabel />}</TableCell>
                           <TableCell>
                             {row.workflowInstanceId ? (
                               <button

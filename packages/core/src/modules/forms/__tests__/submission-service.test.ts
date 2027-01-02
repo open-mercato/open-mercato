@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { getDeclaredEvent } from '@open-mercato/shared/modules/events'
+import '../events'
 import { defaultFieldTypeRegistry } from '../schema/field-type-registry'
 import { FormCompilationError, FormVersionCompiler } from '../services/form-version-compiler'
 import {
   SubmissionService,
   SubmissionServiceError,
+  type PortalRecipientsResolver,
 } from '../services/submission-service'
 import { RolePolicyService } from '../services/role-policy-service'
 import {
@@ -192,6 +195,7 @@ function createTestSetup(options?: {
   revisionCap?: number
   nowSequence?: number[]
   schema?: Record<string, unknown>
+  resolvePortalRecipients?: PortalRecipientsResolver
 }) {
   process.env.FORMS_ENCRYPTION_KMS_KEY_ID = 'test-kms'
   const em = new FakeEntityManager()
@@ -262,6 +266,7 @@ function createTestSetup(options?: {
     now,
     autosaveIntervalMs: options?.autosaveIntervalMs ?? 10_000,
     revisionCap: options?.revisionCap ?? 10_000,
+    resolvePortalRecipients: options?.resolvePortalRecipients,
   })
 
   return { em, service, events, formId, formVersionId, encryptionService }
@@ -912,6 +917,72 @@ describe('SubmissionService', () => {
       payload: { submissionId: submitted.id },
       scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
     })
+  })
+
+  describe('portal audience of submission events', () => {
+    async function saveAndSubmit(recipients?: string[]) {
+      const resolvePortalRecipients = jest.fn(async () => recipients ?? [])
+      const { service, events } = createTestSetup({ autosaveIntervalMs: 0, resolvePortalRecipients })
+      const scope = { organizationId: ORG_ID, tenantId: TENANT_ID }
+      const customer = recipients?.[0] ?? randomUUID()
+      const view = await service.start({
+        ...scope, formKey: FORM_KEY, subjectType: 'customer', subjectId: customer, startedBy: customer,
+      })
+      const target = { ...scope, submissionId: view.submission.id }
+      const saved = await service.save({
+        ...target, baseRevisionId: view.revision.id, patch: { full_name: 'Jane' }, savedBy: customer,
+      })
+      await service.submit({ ...target, baseRevisionId: saved.revision.id, submittedBy: customer })
+      const eventOf = (id: string) => events.find((event) => event.id === id)
+      return {
+        target,
+        resolvePortalRecipients,
+        appended: eventOf('forms.submission.revision_appended'),
+        submitted: eventOf('forms.submission.submitted'),
+      }
+    }
+
+    it('names the customer users of the submission and passes the trusted scope', async () => {
+      const customer = randomUUID()
+      const { appended, submitted, target, resolvePortalRecipients } = await saveAndSubmit([customer])
+
+      for (const event of [appended, submitted]) {
+        expect(event?.payload).toMatchObject({ portalRecipientUserIds: [customer] })
+        expect(event?.scope).toEqual({ tenantId: TENANT_ID, organizationId: ORG_ID })
+      }
+      expect(resolvePortalRecipients.mock.calls).toEqual([[target], [target]])
+    })
+
+    it('leaves the staff audience of a submitted event unrestricted', async () => {
+      const { submitted } = await saveAndSubmit([randomUUID()])
+      expect(submitted?.payload).not.toHaveProperty('recipientUserIds')
+      expect(submitted?.payload).not.toHaveProperty('recipientUserId')
+    })
+
+    it('keeps autosaves out of webhook and workflow triggers, while submitted stays available', () => {
+      expect(getDeclaredEvent('forms.submission.revision_appended')?.excludeFromTriggers).toBe(true)
+      expect(getDeclaredEvent('forms.submission.submitted')?.excludeFromTriggers).not.toBe(true)
+    })
+
+    it('omits the field when the submission has no customer user', async () => {
+      const { appended, submitted } = await saveAndSubmit()
+      expect(appended?.payload).not.toHaveProperty('portalRecipientUserIds')
+      expect(submitted?.payload).not.toHaveProperty('portalRecipientUserIds')
+    })
+  })
+
+  it('stores nothing when the start hook refuses', async () => {
+    const { service, em, events } = createTestSetup()
+    const beforeCreate = jest.fn(async () => { throw new SubmissionServiceError('INVALID_STATUS', 'refused', 409) })
+
+    await expect(service.start({
+      organizationId: ORG_ID, tenantId: TENANT_ID, formKey: FORM_KEY,
+      subjectType: 'forms_invitation', subjectId: randomUUID(), startedBy: randomUUID(),
+    }, { beforeCreate })).rejects.toMatchObject({ code: 'INVALID_STATUS' })
+
+    expect(beforeCreate).toHaveBeenCalledWith(expect.anything(), expect.any(String))
+    await expect(em.find(FormSubmission, {})).resolves.toEqual([])
+    expect(events).toEqual([])
   })
 
   it('redacts sensitive log payloads via tampering marker (no raw values)', async () => {

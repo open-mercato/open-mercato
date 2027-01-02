@@ -36,7 +36,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: (...args: un
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useLocale: () => 'en',
-  useT: () => (key: string, fallback?: string) => fallback ?? key,
+  useT: () => (key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : key),
 }))
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
@@ -72,7 +72,8 @@ jest.mock('@open-mercato/ui/backend/RowActions', () => ({
 }))
 
 import * as React from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import WorkflowDefinitionsListPage from '../page'
 
 const UPDATED_AT = '2026-06-19T08:42:18.123Z'
@@ -157,5 +158,42 @@ describe('WorkflowDefinitionsListPage — toggle enabled sends optimistic-lock h
     await waitFor(() => expect(surfaceRecordConflictMock).toHaveBeenCalledTimes(1))
     expect(surfaceRecordConflictMock.mock.calls[0][0]).toMatchObject({ status: 409, code: 'optimistic_lock_conflict' })
     expect(flashMock).not.toHaveBeenCalledWith(expect.anything(), 'error')
+  })
+})
+
+describe('WorkflowDefinitionsListPage — refused row actions', () => {
+  const REASON = 'Only the original author can change this workflow.'
+
+  beforeAll(() => {
+    HTMLDialogElement.prototype.showModal = function showModal() { this.open = true }
+    HTMLDialogElement.prototype.close = function close() { this.open = false }
+  })
+
+  beforeEach(() => {
+    apiCallMock.mockReset().mockRejectedValue(new ForbiddenError(REASON))
+    flashMock.mockReset()
+  })
+
+  function renderRowActions() {
+    const actionsColumn = renderColumns().find((col) => col.id === 'actions')
+    render(actionsColumn!.cell!({ row: { original: buildDefinition() } }) as React.ReactElement)
+  }
+
+  it.each(['disable', 'duplicate'])('shows the reason of the server when %s is refused', async (action) => {
+    renderRowActions()
+    fireEvent.click(screen.getByTestId(`row-action-${action}`))
+
+    await waitFor(() => expect(flashMock).toHaveBeenCalledWith(REASON, 'error'))
+    expect(flashMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the reason and closes the dialog when deleting is refused', async () => {
+    renderRowActions()
+    fireEvent.click(screen.getByTestId('row-action-delete'))
+    const title = await screen.findByText('workflows.confirm.deleteTitle')
+    fireEvent.click(within(title.closest('dialog')!).getByText('common.delete'))
+
+    await waitFor(() => expect(flashMock).toHaveBeenCalledWith(REASON, 'error'))
+    await waitFor(() => expect(screen.queryByText('workflows.confirm.deleteTitle')).toBeNull())
   })
 })

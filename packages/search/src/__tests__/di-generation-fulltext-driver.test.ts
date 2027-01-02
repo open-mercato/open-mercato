@@ -22,21 +22,21 @@ beforeEach(() => {
 })
 afterEach(() => { process.env = originalEnv })
 
-function database(encryptedField = 'secret') {
+function database(encryptedField = 'private_note') {
   const query: Record<string, jest.Mock> = {}
   for (const method of ['select', 'where', 'orderBy']) query[method] = jest.fn(() => query)
   query.execute = jest.fn(async () => [{ fields_json: [{ field: encryptedField }] }])
   return { selectFrom: jest.fn(() => query) }
 }
 
-function generation(excluded = 'secret') {
+function generation(excluded = 'private_note') {
   const root = createContainer()
   registerScopedSearchModule(root, {
     skipTokens: true, skipVector: true,
     moduleConfigs: [{ entities: [{ entityId: 'probe:record', fieldPolicy: { excluded: [excluded] } }] }],
   })
-  const firstDb = database('first_secret')
-  const secondDb = database('second_secret')
+  const firstDb = database('first_note')
+  const secondDb = database('second_note')
   const first = root.createScope().register({ em: asValue({ getKysely: () => firstDb }) })
   const second = root.createScope().register({ em: asValue({ getKysely: () => secondDb }) })
   return { first, second, firstDb, secondDb }
@@ -44,7 +44,7 @@ function generation(excluded = 'secret') {
 
 const record = {
   entityId: 'probe:record', recordId: 'record', tenantId: 'same-tenant',
-  fields: { title: 'Visible', secret: 'hidden', first_secret: 'first', second_secret: 'second' },
+  fields: { title: 'Visible', private_note: 'hidden', first_note: 'first', second_note: 'second' },
 }
 
 it.each([
@@ -64,13 +64,13 @@ it.each([
   })
   const document = mockAddDocuments.mock.calls[0][0][0]
   expect(document).toHaveProperty('title', 'Visible')
-  expect(document).not.toHaveProperty('secret')
+  expect(document).not.toHaveProperty('private_note')
   if (exclude) {
-    expect(document).not.toHaveProperty('first_secret')
+    expect(document).not.toHaveProperty('first_note')
     expect(JSON.stringify(document)).not.toContain('Private')
   } else {
     expect(document).toMatchObject({
-      first_secret: 'first',
+      first_note: 'first',
       _presenter: { title: 'Private name', subtitle: 'Private phone' },
       _links: [expect.objectContaining({ label: 'Private name' })],
     })
@@ -88,13 +88,13 @@ it('coalesces tenant index creation and settings across callers without retainin
   expect(mockCreateIndex).toHaveBeenCalledTimes(1)
   expect(mockUpdateSettings).toHaveBeenCalledTimes(1)
   expect(mockAddDocuments).toHaveBeenCalledTimes(3)
-  expect(mockAddDocuments.mock.calls[0][0][0]).not.toHaveProperty('secret')
+  expect(mockAddDocuments.mock.calls[0][0][0]).not.toHaveProperty('private_note')
   expect(firstDb.selectFrom).not.toHaveBeenCalled()
   expect(secondDb.selectFrom).not.toHaveBeenCalled()
 })
 
 it('owns driver initialization per generation and uses that generation field policy', async () => {
-  const oldGeneration = generation('secret')
+  const oldGeneration = generation('private_note')
   const nextGeneration = generation('title')
   await oldGeneration.first.resolve<SearchStrategy[]>('searchStrategies')[0].index(record)
   await nextGeneration.first.resolve<SearchStrategy[]>('searchStrategies')[0].index(record)

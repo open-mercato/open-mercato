@@ -25,6 +25,7 @@ import {
 } from '../types'
 import { agentLabelFor } from '../useAgentLabels'
 import { runStatusLabelKey, runStatusVariant } from '../cockpitStatus'
+import { ContentHiddenLabel, ContentHiddenNotice } from '../ContentHiddenNotice'
 import { buildSpanTimeline } from '../../lib/trace/spanTimeline'
 import { buildSpanTree, flattenSpanTree, splitSpanName } from '../../lib/trace/spanTree'
 import { reasoningOutputRelation, resolveRunReasoningTokens } from '../../lib/trace/runReasoningTokens'
@@ -429,6 +430,10 @@ function SpanDetails({ span, llmRow, toolCall }: { span: SpanView; llmRow: LlmSt
             <p className="text-sm text-status-error-text">
               <span className="font-medium">{t('agent_orchestrator.traces.detail.toolError')}:</span> {toolCall.errorMessage}
             </p>
+          ) : toolCall.contentRedacted && toolCall.status === 'error' ? (
+            <p className="text-sm">
+              <span className="font-medium">{t('agent_orchestrator.traces.detail.toolError')}:</span> <ContentHiddenLabel />
+            </p>
           ) : null}
         </DetailSection>
       ) : null}
@@ -485,6 +490,14 @@ function SpanContent({
   const empty = side === 'input'
     ? t('agent_orchestrator.traces.explorer.noInput', 'No input was recorded for this span.')
     : t('agent_orchestrator.traces.explorer.noOutput', 'No output was recorded for this span.')
+
+  if (!llmRow && (span ? (toolCall?.contentRedacted ?? false) : run.contentRedacted)) {
+    return (
+      <div className="px-4 py-3">
+        <ContentHiddenNotice />
+      </div>
+    )
+  }
 
   if (!span) {
     const value = side === 'input' ? run.input : run.output

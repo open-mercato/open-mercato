@@ -1,6 +1,14 @@
 import { extractFallbackPresenter } from '../lib/fallback-presenter'
 
 describe('extractFallbackPresenter', () => {
+  it('never uses a secret-looking field as the title', () => {
+    const secretOnly = extractFallbackPresenter({ acceptance_token: 'digest', apiKey: 'value' }, 'sales:quote', 'record-1')
+    expect(JSON.stringify(secretOnly)).not.toMatch(/digest|value/)
+
+    const withPlainField = extractFallbackPresenter({ acceptance_token: 'digest', region: 'North' }, 'sales:quote', 'record-1')
+    expect(withPlainField.title).toBe('North')
+  })
+
   it('prefers higher-priority title fields', () => {
     const presenter = extractFallbackPresenter(
       {

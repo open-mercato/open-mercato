@@ -4,11 +4,14 @@ const mockCheckAuthRateLimit = jest.fn()
 const mockEmitAuthEvent = jest.fn(async (_eventId: string, _payload: Record<string, unknown>, _options?: Record<string, unknown>) => undefined)
 const mockNotificationCreate = jest.fn(async () => undefined)
 
+const mockActionLog = { log: jest.fn() }
+
 const mockContainer = {
   resolve: jest.fn((name: string) => {
     if (name === 'authService') {
       return { confirmPasswordReset: mockConfirmPasswordReset }
     }
+    if (name === 'actionLogService') return mockActionLog
     return null
   }),
 }
@@ -83,6 +86,16 @@ describe('POST /api/auth/reset/confirm — auth.password.reset.completed event',
       organizationId: 'org-1',
       at: expect.any(String),
     }, { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' })
+  })
+
+  test('hands the audit log to the reset, so that revoked keys are recorded', async () => {
+    await POST(makeConfirmRequest())
+
+    expect(mockConfirmPasswordReset).toHaveBeenCalledWith(
+      'reset-token-1',
+      'Str0ng-Passw0rd!',
+      { actionLog: mockActionLog },
+    )
   })
 
   test('identifies the user by id only, keeping the email out of the durable payload', async () => {

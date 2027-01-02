@@ -78,7 +78,7 @@ async function setup(
       : {
           loadAcl: jest.fn(async () => ({
             isSuperAdmin: false,
-            features: options.features ?? ['auth.users.list', 'api_keys.view'],
+            features: [...(options.features ?? ['auth.users.list', 'api_keys.view']), 'agent_orchestrator.trace.view_content'],
             organizations: null,
           })),
         }

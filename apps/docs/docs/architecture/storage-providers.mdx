@@ -331,6 +331,18 @@ Frontend code, external integrations, and CLI scripts can also call the provider
 | `PUT` | `/api/storage-providers/[provider]/objects/signed-upload/[token]` | **One-time upload token** | Upload bytes to a server-fenced upload URL returned by `signed-url` (enforces quota, MIME, and size limits). |
 | `POST` | `/api/storage-providers/[provider]/probe` | `storage_providers.manage` | Run a non-destructive connectivity and credentials check against the provider. |
 
+### Objects that belong to attachments
+
+These routes never reach an object that belongs to an attachment. Use the [Attachments REST API](../api/attachments) for those files, because it applies the access rules of the record that owns them.
+
+- Reading, signing, publishing, replacing or deleting such an object returns `403` with `STORAGE_ACCESS_DENIED`. This includes a `namespace` that is the code of an attachment partition.
+- Listings leave such objects out, so a page can hold fewer entries than `maxKeys`. Keep following `continuationToken`.
+- When ownership cannot be checked, the route returns `503` with `STORAGE_ATTACHMENT_CHECK_UNAVAILABLE`.
+- Links that the application serves are checked when they are issued and again when they are used. A URL signed by the storage provider itself stays valid until it expires, and caches in front of the application may need to be purged.
+- Do not give an attachment partition a code that equals a segment of the provider's path prefix, because every object under that prefix would then count as part of the partition. The codes `uploads` and `storage` are reserved for these routes, so new partitions cannot use them.
+
+Server code that calls `storageProviderService` directly is not restricted. An object that it stores with `visibility: 'public'` inside an attachment partition has no working public link, so use a namespace of your own for public files.
+
 ### HTTP examples
 
 ```bash

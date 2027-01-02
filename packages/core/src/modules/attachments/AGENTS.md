@@ -132,6 +132,20 @@ write time.
   reference resolver (#8891). The trusted `attachmentService.createScoped()`
   path used by a module's own dedicated upload route never reaches this check;
   it only covers the generic HTTP route.
+- An owner whose own list or detail routes narrow rows per user MUST declare such a
+  resolver and reuse the rule of those routes. A resolver MAY add `prefetch`, which a scan
+  over many attachments calls once per batch to load all owners into `cache` with one
+  query. `prefetch` never decides access; `resolve` must work without it. See
+  `staff/data/attachment-access.ts`.
+- A route that exposes raw storage objects by key MUST refuse keys that belong to
+  attachments through `lib/raw-object-http.ts`: `refuseAttachmentStorageTarget` for keys
+  that go to `storageProviderService`, `refuseAttachmentObject` for routes bound to one
+  bucket, `refuseAttachmentPrefix` plus `omitAttachmentObjects` for listings. Check the
+  final key before a write, and check a token's key both when it is issued and when it is
+  used. The helpers answer 403, or 503 when the check fails. The guard behind them
+  (`lib/raw-object-guard.ts`) decides by the stored partitions and attachment rows of the
+  tenant, in addition to `lib/reserved-partitions.ts`. The check belongs in routes:
+  `storageProviderService` stays unrestricted for server code.
 - Module code that publishes its own files to anonymous visitors MUST use
   `attachmentService.readScopedForOwner()` (owner + tenant + organization +
   partition, no principal) and resolve the attachment id and owner from its own

@@ -14,7 +14,7 @@ import {
   type IssueAgentTokenResult,
   mintAgentTokenForGrant,
 } from './agentTokenService'
-import { provisionAgentPrincipal } from './agentPrincipalService'
+import { hasLiveAgentUser, isAgentPrincipalActive, provisionAgentPrincipal } from './agentPrincipalService'
 import { isGrantActive } from './agentDelegationGrantService'
 
 /**
@@ -166,8 +166,28 @@ export type RegisterViaIdJagResult = {
 }
 
 /**
+ * Whether this agent or the user it acts as was disabled or deleted in the
+ * assertion's organization. A live row decides together with its user; without one,
+ * a deleted row means the agent was removed, and only an administrator can provision
+ * it again.
+ */
+async function isAgentShutOff(em: EntityManager, claims: IdJagAssertionClaims): Promise<boolean> {
+  const scope = {
+    tenantId: claims.tenant_id,
+    organizationId: claims.org_id,
+    agentDefinitionId: claims.agent_definition_id,
+  }
+  const live = await em.findOne(AgentPrincipal, { ...scope, deletedAt: null })
+  if (live) return !isAgentPrincipalActive(live) || !(await hasLiveAgentUser(em, live))
+  return (await em.findOne(AgentPrincipal, scope)) !== null
+}
+
+/**
  * Onboard (idempotently) an external agent from a VALIDATED ID-JAG assertion and
  * mint a scoped token. Steps:
+ *   0. Refuse an agent that was disabled or deleted, or whose user was deleted,
+ *      before anything is written: an assertion must not widen its role, add a grant
+ *      or bring it back.
  *   1. Provision the `AgentPrincipal` (`credentialMode='authmd'`) via the existing
  *      `provisionAgentPrincipal` service — idempotent on `(org, agentDefinitionId)`,
  *      so re-presenting the same issuer+subject resolves the SAME principal (no
@@ -180,8 +200,8 @@ export type RegisterViaIdJagResult = {
  *   3. Mint via the SHARED `mintAgentTokenForGrant` core (same token system, same
  *      per-request revocation, same no-bypass invariant).
  *
- * Returns null when the grant cannot be minted against (e.g. resolved an inactive
- * grant), so the caller emits a single minimal 401.
+ * Returns null when the agent is shut off or the grant cannot be minted against
+ * (e.g. resolved an inactive grant), so the caller emits a single minimal 401.
  */
 export async function registerAgentViaIdJag(
   container: AwilixContainer,
@@ -190,6 +210,9 @@ export async function registerAgentViaIdJag(
 ): Promise<RegisterViaIdJagResult | null> {
   const scope = { tenantId: claims.tenant_id, organizationId: claims.org_id }
   const grantScopes = claims.scopes && claims.scopes.length > 0 ? claims.scopes : []
+
+  const em = resolveEm(container)
+  if (await isAgentShutOff(em, claims)) return null
 
   const resolved = await provisionAgentPrincipal(container, scope, {
     agentDefinitionId: claims.agent_definition_id,
@@ -200,8 +223,7 @@ export async function registerAgentViaIdJag(
     credentialMode: 'authmd',
   })
   const principal = resolved.principal
-
-  const em = resolveEm(container)
+  if (!isAgentPrincipalActive(principal)) return null
 
   // Find-or-create the grant keyed on the ID-JAG identity (issuer+subject) within
   // the principal's org over LIVE rows — idempotent re-registration.
@@ -240,7 +262,7 @@ export async function registerAgentViaIdJag(
     }
   }
 
-  const token = mintAgentTokenForGrant(principal, grant, requestedScope)
+  const token = await mintAgentTokenForGrant(em, principal, grant, requestedScope)
   if (!token) return null
 
   return { principal, grant, token }

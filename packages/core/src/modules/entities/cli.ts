@@ -29,6 +29,7 @@ import { createKmsService, resolveReadDeks, type KmsService, type TenantDek } fr
 import {
   decryptWithAesGcm,
   decryptWithAesGcmStrict,
+  encryptWithAesGcm,
   isEncryptedPayloadShape,
   isRotationCiphertextShape,
   hashForLookup,
@@ -40,6 +41,7 @@ import {
   parseDecryptedFieldValue,
   resolveEncryptionKeyId,
 } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { isEncryptionSettingsLocked } from '@open-mercato/shared/lib/encryption/mapSettings'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { rotateCustomEntityDocuments } from './lib/rotate-custom-entity-documents'
@@ -52,7 +54,14 @@ import { z } from 'zod'
 import type { RotationProtectionService, RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { rotationNotice, protectKeyRotation, UNPROTECTED_ROTATION_ACKNOWLEDGMENT } from './lib/rotation-protection'
 import { readMaintenanceBatches, writeMaintenanceRow, verifyMaintenanceBatch, quoteMaintenanceIdentifier, type MaintenanceConnection, type MaintenanceScope } from './lib/rotation-maintenance'
-import { accessLogRotationEntityId, isStaleSalesRotationField, resolveAccessLogOrganizationAggregate, rotationMapExclusion } from './lib/rotation-stock-maps'
+import {
+  accessLogRotationEntityId,
+  isStaleSalesRotationField,
+  listStoredOnlyLockedFields,
+  resolveAccessLogOrganizationAggregate,
+  rotationMapExclusion,
+  withDeclaredLockedFields,
+} from './lib/rotation-stock-maps'
 import { rotateIntegrationCredentialEnvelope } from './lib/rotate-integration-credentials'
 import { rotateUnmappedStores } from './lib/rotate-unmapped-stores'
 import {
@@ -755,7 +764,7 @@ const rotateEncryptionKey: ModuleCli = {
         exitMaintenance: parseBooleanToken(String(args[EXIT_MAINTENANCE_FLAG] ?? '')) === true,
       },
       async (maintenance) => protectKeyRotation(
-      { tenantId: tenantIdArg, organizationId: organizationIdArg, dryRun, entityManager: em, previousKey: oldKey, systemScopedEntityIds: [...systemScopedEntityIds], systemRotationMaps },
+      { tenantId: tenantIdArg, organizationId: organizationIdArg, dryRun, entityManager: em, previousKey: oldKey, declaredMaps, systemScopedEntityIds: [...systemScopedEntityIds], systemRotationMaps },
       args[UNPROTECTED_ROTATION_ACKNOWLEDGMENT],
       protection,
       async (providers?: RotationKeyProviders) => {
@@ -807,7 +816,7 @@ const rotateEncryptionKey: ModuleCli = {
         `Skipping ${map.entityId}: system-scoped entity. System records use the declared system key.`,
       )
       return false
-    })
+    }).map((map) => withDeclaredLockedFields(map, declaredMaps))
     const rotationMaps = includeGlobalAccessLogPolicy
       ? maps.filter(map => map.tenantId !== null || map.entityId !== accessLogRotationEntityId)
       : maps
@@ -967,6 +976,7 @@ const rotateEncryptionKey: ModuleCli = {
         ? meta.primaryKeys.map((key: string) => resolveProperty(meta, key).columnName ?? key)
         : ['id']
       const columns = resolveEncryptionColumns(meta, primaryKeys, fields)
+      const storedOnlyFields = listStoredOnlyLockedFields(entityId, fields, declaredMaps)
       const tableName = meta?.tableName
       if (!tableName) return 0
       const schema = meta?.schema ?? (providers ? 'public' : undefined)
@@ -990,6 +1000,7 @@ const rotateEncryptionKey: ModuleCli = {
         const payload: Record<string, unknown> = {}
         const updates: Record<string, unknown> = {}
         const lookupOverrides = new Map<string, string>()
+        const resealed = new Map<string, string>()
         let wouldRotateCredentials = false
         for (const rule of fields) {
           const resolved = resolveProperty(meta, rule.field)
@@ -1044,6 +1055,11 @@ const rotateEncryptionKey: ModuleCli = {
             const value = payload[rule.field]
             if (typeof value !== 'string' || !isCiphertext(value)) continue
             const decrypted = decryptWithOldKey(value, oldDek)
+            if (decrypted !== null && storedOnlyFields.has(rule.field)) {
+              resealed.set(rule.field, decrypted)
+              delete payload[rule.field]
+              continue
+            }
             if (decrypted !== null) {
               payload[rule.field] = providers ? parseRotationFieldValue(decrypted) : decrypted
               if (providers && rule.hashField) {
@@ -1085,6 +1101,11 @@ const rotateEncryptionKey: ModuleCli = {
           scope.organizationId,
           { createMissingDek: !dryRun },
         )
+        if (resealed.size) {
+          const writeDek = await encryptionService.requireWriteDek(keyId, { createIfMissing: !dryRun })
+          if (!writeDek?.key) failCli('[internal] No target key available for rotation.')
+          for (const [field, plaintext] of resealed) encrypted[field] = encryptWithAesGcm(plaintext, writeDek.key).value
+        }
         for (const rule of fields) {
           const resolved = resolveProperty(meta, rule.field)
           const col = resolved?.columnName
@@ -1266,6 +1287,14 @@ async function findRotationMapGaps(
       const ruleHashClause = hasOrganizationColumn
         ? "AND (map.organization_id IS NULL OR candidate.organization_id IS NOT NULL OR coalesce(rule->>'hashField', '') = '')"
         : ''
+      const mapFollowsDeclaration = isEncryptionSettingsLocked(map.entityId)
+      const ruleClause = mapFollowsDeclaration
+        ? ''
+        : `AND EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(map.fields_json) rule
+                  WHERE rule->>'field' IN (SELECT jsonb_array_elements_text(?::jsonb))
+                    ${ruleHashClause}
+                )`
       const column = quoteMaintenanceIdentifier(columnName)
       const ciphertextPredicates = [`trim(both '"' from candidate.${column}::text) ~ ?`]
       const ciphertextParameters = [envelope]
@@ -1284,11 +1313,7 @@ async function findRotationMapGaps(
               WHERE map.entity_id = ? AND map.tenant_id = candidate.tenant_id
                 ${mapOrgClause}
                 AND map.deleted_at IS NULL AND map.is_active
-                AND EXISTS (
-                  SELECT 1 FROM jsonb_array_elements(map.fields_json) rule
-                  WHERE rule->>'field' IN (SELECT jsonb_array_elements_text(?::jsonb))
-                    ${ruleHashClause}
-                )
+                ${ruleClause}
             )
           LIMIT 1`,
         [
@@ -1298,7 +1323,7 @@ async function findRotationMapGaps(
           ...ciphertextParameters,
           map.entityId,
           ...(aggregateTenants.length ? [JSON.stringify(aggregateTenants)] : []),
-          JSON.stringify(names),
+          ...(mapFollowsDeclaration ? [] : [JSON.stringify(names)]),
         ],
       )
       if (!Array.isArray(candidates)) throw new Error('[internal] Invalid encryption map coverage result')
@@ -1526,13 +1551,14 @@ const decryptDatabase: ModuleCli = {
     if (entityIdArg) mapWhere.entityId = entityIdArg
     const allMaps = await em.find(EncryptionMap, mapWhere, { orderBy: { organizationId: 'asc', createdAt: 'asc', id: 'asc' } })
     const systemScopedEntityIds = await getSystemScopedEntityIds()
+    const declaredMaps = getDefaultEncryptionMaps(await resolveEncryptionMapModules())
     const maps = allMaps.filter((map: EncryptionMap) => {
       if (!systemScopedEntityIds.has(String(map.entityId))) return true
       console.warn(
         `Skipping ${map.entityId}: system-scoped entity. Its ciphertext is sealed under a system key that the tenant DEK cannot open, so this command leaves it untouched.`,
       )
       return false
-    })
+    }).map((map: EncryptionMap) => withDeclaredLockedFields(map, declaredMaps))
 
     if (!maps.length) {
       console.log('No active encryption maps found for the selected scope.')

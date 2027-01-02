@@ -147,6 +147,7 @@ services:
       # fs/zlib work cannot starve dns.lookup() inside pg.Client.connect().
       UV_THREADPOOL_SIZE: ${UV_THREADPOOL_SIZE:-16}
       OM_ENABLE_ENTERPRISE_MODULES: ${OM_ENABLE_ENTERPRISE_MODULES:-false}
+      OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS: ${OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS:-false}
       OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: ${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS:-false}
       OM_ENABLE_ENTERPRISE_MODULES_APM: ${OM_ENABLE_ENTERPRISE_MODULES_APM:-false}
       OM_APM_DATABASE_URL: ${OM_APM_DATABASE_URL:-}
@@ -352,6 +353,7 @@ services:
       OM_MCP_MAX_MUTATION_MODE: ${OM_MCP_MAX_MUTATION_MODE:-}
       <<: [*tenant-encryption-environment, *audit-logs-environment]
       NODE_ENV: ${NODE_ENV:-production}
+      OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS: ${OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS:-false}
       NODE_OPTIONS: ${MCP_NODE_OPTIONS:---max-old-space-size=2048}
       DEPLOY_ENV: ${DEPLOY_ENV:-local}
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-open-mercato}

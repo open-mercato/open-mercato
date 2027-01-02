@@ -105,7 +105,7 @@ const CustomMetricSetupWizard: React.FC<DashboardWidgetSetupProps<CustomMetricSe
       const result = await generateCustomMetricConfig(prompt)
       if (!result.config) {
         if (!result.aiAvailable) setAiUnavailable(true)
-        else setAiError(t('dashboards.widgets.customMetric.ai.noResult'))
+        else setAiError(result.error ?? t('dashboards.widgets.customMetric.ai.noResult'))
         return
       }
       updateDraft(hydrateSettings({ ...DEFAULT_SETTINGS, ...result.config }))

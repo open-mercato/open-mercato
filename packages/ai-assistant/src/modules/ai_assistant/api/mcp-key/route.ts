@@ -5,7 +5,13 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAiKeyOwnerAuth, getAiRequestContainer } from '../request-scope'
-import { createApiKey } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
+import type {
+  CreateApiKeyCommandResult,
+  CreatePersonalApiKeyCommandInput,
+} from '@open-mercato/core/modules/api_keys/commands/keys'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getUserRoleIds } from '../../lib/user-role-ids'
 
@@ -27,7 +33,7 @@ const bodySchema = z.object({
  * raw `POST /api/api_keys/keys` call — which assigns no roles unless the client
  * passes them — this endpoint resolves the **caller's own roles** server-side
  * and binds the key to the caller, so its role grants remain bounded by the
- * user's effective ACL.
+ * user's effective ACL. The key is revoked when the caller's password changes.
  */
 export async function POST(req: NextRequest) {
   const auth = await getAiKeyOwnerAuth(req)
@@ -53,26 +59,44 @@ export async function POST(req: NextRequest) {
 
     const roleIds = await getUserRoleIds(em, auth.sub, auth.tenantId)
 
-    const { record, secret } = await createApiKey(em, {
-      name: body.name ?? `MCP Config - ${new Date().toISOString().slice(0, 10)}`,
-      description: body.description ?? 'Generated from AI Assistant settings for MCP client',
-      tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
-      roles: roleIds,
-      createdBy: auth.sub,
-      sessionUserId: auth.sub,
-    })
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    const { result } = await commandBus.execute<CreatePersonalApiKeyCommandInput, CreateApiKeyCommandResult>(
+      'api_keys.personal_keys.create',
+      {
+        input: {
+          name: body.name ?? `MCP Config - ${new Date().toISOString().slice(0, 10)}`,
+          description: body.description ?? 'Generated from AI Assistant settings for MCP client',
+          organizationId: auth.orgId ?? null,
+          roleIds,
+        },
+        ctx: {
+          container,
+          auth,
+          organizationScope: null,
+          selectedOrganizationId: auth.orgId ?? null,
+          organizationIds: auth.orgId ? [auth.orgId] : null,
+          request: req,
+        },
+      },
+    )
 
     return NextResponse.json({
-      id: record.id,
-      name: record.name,
-      keyPrefix: record.keyPrefix,
-      secret,
-      tenantId: record.tenantId ?? null,
-      organizationId: record.organizationId ?? null,
+      id: result.id,
+      name: result.name,
+      keyPrefix: result.keyPrefix,
+      secret: result.secret,
+      tenantId: result.tenantId,
+      organizationId: result.organizationId,
       roles: roleIds,
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, { status: error.status })
+    }
+    const rejection = getCommandInterceptorHttpRejection(error)
+    if (rejection) {
+      return NextResponse.json(rejection.body, { status: rejection.status })
+    }
     reportAiAssistantError(error, 'ai_assistant.mcp_key_post_failed')
     logger.error('MCP Key — Error', { err: error })
     return NextResponse.json(
@@ -103,12 +127,14 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Generate MCP API key',
       description:
-        'Generates a persistent `omk_` API key scoped to the calling user\'s tenant/organization and carrying the caller\'s own roles, so the key has the same ACL as the user.',
+        'Generates a persistent `omk_` API key scoped to the calling user\'s tenant/organization and carrying the caller\'s own roles, so the key has the same ACL as the user. The key is revoked when the user\'s password changes.',
       responses: [
         { status: 200, description: 'API key created', schema: responseSchema },
       ],
       errors: [
+        { status: 400, description: 'Invalid payload or reserved key name', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'The caller has no tenant or is itself an API key', schema: errorSchema },
         { status: 500, description: 'Failed to create MCP API key', schema: errorSchema },
       ],
     },

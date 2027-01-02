@@ -36,7 +36,7 @@ import {
 } from './workflow-failure-message'
 import {
   definitionDeclaresGrant,
-  resolveWorkflowDefinitionExecutionUserId,
+  resolveActiveWorkflowExecutionUserId,
   WorkflowExecutionPrincipalMissingError,
 } from './definition-grant'
 import { findDefinitionForInstance } from './find-definition'
@@ -1389,15 +1389,16 @@ export async function executeUpdateEntity(
           organizationId: context.workflowInstance.organizationId,
         })
       : null
-  const resolvedActorUserId = await resolveWorkflowDefinitionExecutionUserId(
-    em as unknown as PostgreSqlEntityManager,
-    definition,
-    fallbackUserId || null,
-  )
-  const actorUserId = typeof resolvedActorUserId === 'string' ? resolvedActorUserId.trim() : ''
-  if (!actorUserId) {
+  if (!fallbackUserId && !definitionDeclaresGrant(definition)) {
     throw new ActivityRefusalError('UPDATE_ENTITY requires an authenticated workflow user')
   }
+  const actorUserId = await resolveActiveWorkflowExecutionUserId(
+    em as unknown as PostgreSqlEntityManager,
+    definition,
+    fallbackUserId,
+    context.workflowInstance.tenantId,
+  )
+  if (!actorUserId) throw await createExecutionUserInactiveError()
 
   const authorized = await workflowUserHasAllFeatures(
     container,
@@ -2017,6 +2018,9 @@ export async function executeInvokeAgent(
     if (isUnattendedWorkflowInitiator(context.workflowInstance.metadata?.initiatedBy)) {
       throw await createInvokeAgentTriggerGrantError()
     }
+    if (normalizeWorkflowUserId(context.workflowInstance.metadata?.initiatedBy)) {
+      throw await createExecutionUserInactiveError()
+    }
     throw new InvokeAgentPrincipalMissingError(
       `[INVOKE_AGENT] Refusing to execute for workflow instance ${context.workflowInstance.id}: ` +
       `no traceable user (instance initiatedBy) could be resolved. ` +
@@ -2441,10 +2445,14 @@ export async function executeCallApi(
   // 5. A definition grant supplies its own principal. Otherwise the initiating
   //    user’s active roles and personal ACL cap the one-time key. Never fall
   //    back to the definition author when no authorized principal is available.
-  const { roleIds: resolvedRoleIds, actingUserId } = await resolveCallApiPrincipal(
+  const { roleIds: resolvedRoleIds, actingUserId, inactive } = await resolveCallApiPrincipal(
     roleResolutionEm,
     context.workflowInstance,
   )
+
+  if (inactive) {
+    throw await createCallApiError(EXECUTION_USER_INACTIVE_MESSAGE_KEY, EXECUTION_USER_INACTIVE_FALLBACK)
+  }
 
   if (resolvedRoleIds.length === 0) {
     throw new CallApiRefusalError(
@@ -2613,7 +2621,6 @@ async function resolveActiveRoleIdsForUser(
   userId: string,
   scope: { tenantId: string; organizationId: string },
 ): Promise<string[]> {
-  if (userId.startsWith('api_key:')) return []
   const { findOneWithDecryption, findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
   const { User, UserRole, Role } = await import('../../auth/data/entities')
 
@@ -2665,6 +2672,8 @@ async function loadInstanceDefinition(em: PostgreSqlEntityManager, instance: Cal
 export type CallApiPrincipal = {
   roleIds: string[]
   actingUserId: string | null
+  /** The run has an identity, but that account may no longer act. */
+  inactive?: true
 }
 
 export async function resolveCallApiPrincipal(
@@ -2684,9 +2693,9 @@ export async function resolveCallApiPrincipal(
   //    and route straight around the grant. Execution-grant principals carry
   //    no personal UserAcl override, so actingUserId stays null.
   if (definitionDeclaresGrant(definition)) {
-    const principalUserId = await resolveWorkflowDefinitionExecutionUserId(em, definition, null)
-    const roleIds = principalUserId ? await resolveActiveRoleIdsForUser(em, principalUserId, scope) : []
-    return { roleIds, actingUserId: null }
+    const principalUserId = await resolveActiveWorkflowExecutionUserId(em, definition, null, scope.tenantId)
+    if (!principalUserId) return { roleIds: [], actingUserId: null, inactive: true }
+    return { roleIds: await resolveActiveRoleIdsForUser(em, principalUserId, scope), actingUserId: null }
   }
 
   // 1. Prefer the triggering user (whoever manually started this instance).
@@ -2696,14 +2705,18 @@ export async function resolveCallApiPrincipal(
   //    Refuse if the initiator has no active scoped roles — do not fall back
   //    to the definition author, which would escalate the initiator's privileges.
   const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
-  if (initiatorUserId) {
+  if (initiatorUserId && !initiatorUserId.startsWith('api_key:')) {
+    if (!(await resolveActiveWorkflowExecutionUserId(em, definition, initiatorUserId, scope.tenantId))) {
+      return { roleIds: [], actingUserId: null, inactive: true }
+    }
     const roleIds = await resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
     return { roleIds, actingUserId: roleIds.length > 0 ? initiatorUserId : null }
   }
 
-  // 2. No recorded initiator: refuse. Falling back to the definition author
-  //    would let error handlers and process triggers run with the author's
-  //    roles. Soft-deleted definitions are already excluded by the grant path.
+  // 2. No recorded user (an API key has no user roles to borrow): refuse.
+  //    Falling back to the definition author would let error handlers and
+  //    process triggers run with the author's roles. Soft-deleted definitions
+  //    are already excluded by the grant path.
   return { roleIds: [], actingUserId: null }
 }
 
@@ -2728,9 +2741,9 @@ export async function resolveCallApiRoleIds(
  * Both are outranked by the definition's own `grantedFeatures` execution
  * principal when it declares one (see `lib/definition-grant.ts`).
  *
- * Returns `null` when no traceable principal exists — callers MUST refuse rather
- * than fall back to an empty/anonymous user id (which breaks uuid columns and
- * bypasses RBAC attribution).
+ * Returns `null` when no traceable principal exists or it is no longer active —
+ * callers MUST refuse rather than fall back to an empty/anonymous user id (which
+ * breaks uuid columns and bypasses RBAC attribution).
  */
 export async function resolveWorkflowPrincipalUserId(
   em: PostgreSqlEntityManager,
@@ -2739,17 +2752,41 @@ export async function resolveWorkflowPrincipalUserId(
   assertTrustedEventTriggerIdentity(instance)
 
   const definition = await loadInstanceDefinition(em, instance)
+  return resolveActiveWorkflowExecutionUserId(
+    em,
+    definition,
+    normalizeWorkflowUserId(instance.metadata?.initiatedBy),
+    instance.tenantId,
+  )
+}
 
-  // 0. A declared execution grant outranks both — the run acts as its own
-  //    principal regardless of who started it.
-  if (definitionDeclaresGrant(definition)) {
-    return resolveWorkflowDefinitionExecutionUserId(em, definition, null)
+/**
+ * Whether queued work recorded under `userId` may still run as that identity:
+ * the account can be deactivated, or the definition's grant changed, between
+ * enqueue and execution.
+ */
+export async function isWorkflowActorActive(
+  em: PostgreSqlEntityManager,
+  instance: CallApiInstanceLike,
+  userId: string | null | undefined,
+): Promise<boolean> {
+  const definition = await loadInstanceDefinition(em, instance)
+  try {
+    const activeUserId = await resolveActiveWorkflowExecutionUserId(em, definition, userId, instance.tenantId)
+    return activeUserId !== null && activeUserId === userId
+  } catch (error) {
+    if (error instanceof WorkflowExecutionPrincipalMissingError) return false
+    throw error
   }
+}
 
-  const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
-  if (initiatorUserId) return initiatorUserId
+const EXECUTION_USER_INACTIVE_MESSAGE_KEY = 'workflows.errors.executionUserInactive'
+const EXECUTION_USER_INACTIVE_FALLBACK =
+  'This step was refused because the workflow has no active staff account to run as.'
 
-  return null
+export async function createExecutionUserInactiveError(): Promise<Error> {
+  const { translate } = await resolveTranslations()
+  return new ActivityRefusalError(translate(EXECUTION_USER_INACTIVE_MESSAGE_KEY, EXECUTION_USER_INACTIVE_FALLBACK))
 }
 
 const CALL_API_MAX_REDIRECTS = 3

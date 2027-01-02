@@ -25,6 +25,7 @@ import { EmbeddingService } from './embedding'
 import { logVectorOperation } from '../lib/vector-logs'
 import { reportSearchError, searchDebug, searchDebugWarn, searchWarn } from '../../lib/debug'
 import { extractSearchableFields } from '../../lib/field-policy'
+import { isSecretFieldName, withoutSecretFields } from '../../lib/secret-fields'
 import { withoutAccessExcludedFields } from '../../lib/access-excluded-index-fields'
 
 type ContainerResolver = () => unknown
@@ -33,7 +34,7 @@ type CustomFieldExclusionLookup = (entityId: EntityId, tenantId: string | null) 
 const VECTOR_ENTRY_ENCRYPTION_ENTITY_ID = 'vector:vector_search'
 
 function isExcludedCustomField(key: string, exclusion: CustomFieldExclusion): boolean {
-  if (exclusion === 'all') return true
+  if (isSecretFieldName(key) || exclusion === 'all') return true
   return exclusion.has(normalizeDefinitionKey(key))
 }
 
@@ -41,29 +42,34 @@ function withoutExcludedRecordCustomFields(
   record: Record<string, unknown>,
   exclusion: CustomFieldExclusion,
 ): Record<string, unknown> {
-  if (exclusion !== 'all' && exclusion.size === 0) return record
   const filtered: Record<string, unknown> = {}
+  let removed = false
   for (const [key, value] of Object.entries(record)) {
     const isCustomField = key.startsWith('cf:') || key.startsWith('cf_')
-    if (isCustomField && isExcludedCustomField(key.slice(3), exclusion)) continue
+    if (isCustomField && isExcludedCustomField(key.slice(3), exclusion)) {
+      removed = true
+      continue
+    }
     filtered[key] = value
   }
-  return filtered
+  return removed ? filtered : record
 }
 
 function withoutExcludedCustomFields(
   customFields: Record<string, unknown>,
   exclusion: CustomFieldExclusion,
 ): Record<string, unknown> {
-  if (exclusion !== 'all' && exclusion.size === 0) return customFields
   const filtered: Record<string, unknown> = {}
+  let removed = false
   for (const [key, value] of Object.entries(customFields)) {
     const isPrefixed = key.startsWith('cf:') || key.startsWith('cf_')
-    if (isExcludedCustomField(key, exclusion)) continue
-    if (isPrefixed && isExcludedCustomField(key.slice(3), exclusion)) continue
+    if (isExcludedCustomField(key, exclusion) || (isPrefixed && isExcludedCustomField(key.slice(3), exclusion))) {
+      removed = true
+      continue
+    }
     filtered[key] = value
   }
-  return filtered
+  return removed ? filtered : customFields
 }
 
 function applyBuildRecordChanges(
@@ -780,18 +786,11 @@ export class VectorIndexService {
     const { record, customFields } = payload
     const lines: string[] = []
 
-    const searchableWhitelist = fieldPolicy?.searchable ? new Set(fieldPolicy.searchable) : null
-    const excludedFields = new Set<string>([
-      ...(fieldPolicy?.excluded ?? []),
-      ...(fieldPolicy?.hashOnly ?? []),
-    ])
-
-    const isEligibleField = (field: string): boolean => {
-      if (DEFAULT_SOURCE_SCOPE_FIELDS.has(field)) return false
-      if (excludedFields.has(field)) return false
-      if (searchableWhitelist && !searchableWhitelist.has(field)) return false
-      return true
-    }
+    const eligibleRecord = extractSearchableFields(withoutSecretFields(record), { fieldPolicy })
+    const eligibleCustomFields = extractSearchableFields(withoutSecretFields(customFields), {
+      fieldPolicy,
+      customFieldKeys: true,
+    })
 
     const pushEntry = (label: string, value: unknown) => {
       if (value === null || value === undefined) return
@@ -805,18 +804,16 @@ export class VectorIndexService {
 
     const preferredFields = ['title', 'name', 'displayName', 'summary', 'subject']
     for (const field of preferredFields) {
-      if (!isEligibleField(field)) continue
-      if (record[field] != null) pushEntry(field, record[field])
+      pushEntry(field, eligibleRecord[field])
     }
 
-    for (const [key, value] of Object.entries(record)) {
-      if (preferredFields.includes(key)) continue
-      if (!isEligibleField(key)) continue
+    for (const [key, value] of Object.entries(eligibleRecord)) {
+      if (preferredFields.includes(key) || DEFAULT_SOURCE_SCOPE_FIELDS.has(key)) continue
       pushEntry(key, value)
     }
 
-    for (const [key, value] of Object.entries(customFields)) {
-      if (!isEligibleField(key)) continue
+    for (const [key, value] of Object.entries(eligibleCustomFields)) {
+      if (DEFAULT_SOURCE_SCOPE_FIELDS.has(key)) continue
       pushEntry(`custom.${key}`, value)
     }
 

@@ -19,8 +19,17 @@ jest.mock('../../data/entities', () => ({
   WorkflowDefinition: class WorkflowDefinition {},
 }))
 
+jest.mock('../../../directory/data/entities', () => ({
+  Tenant: class Tenant {},
+}))
+
+jest.mock('../../../api_keys/data/entities', () => ({
+  ApiKey: class ApiKey {},
+}))
+
 jest.mock('../../../auth/data/entities', () => ({
   User: class User {},
+  UserAcl: class UserAcl {},
   UserRole: class UserRole {},
   Role: class Role {},
 }))
@@ -35,6 +44,7 @@ jest.mock('../../../auth/lib/executionPrincipal', () => ({
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
+  isWorkflowActorActive,
   resolveCallApiPrincipal,
   resolveCallApiRoleIds,
   resolveWorkflowPrincipalUserId,
@@ -49,11 +59,12 @@ const em = {} as EntityManager
 const mockFindOne = findOneWithDecryption as jest.Mock
 const mockFindMany = findWithDecryption as jest.Mock
 
-const TENANT_ID = 'tenant-1'
+const TENANT_ID = '10000000-0000-4000-8000-000000000001'
 const ORG_ID = 'org-1'
 const DEFINITION_ID = 'def-1'
-const AUTHOR_ID = 'author-admin'
-const INITIATOR_ID = 'initiator-low-priv'
+const AUTHOR_ID = '20000000-0000-4000-8000-000000000001'
+const INITIATOR_ID = '20000000-0000-4000-8000-000000000002'
+const API_KEY_ID = '30000000-0000-4000-8000-000000000001'
 const PRINCIPAL_ID = 'workflow-execution-principal'
 
 type FindOneCall = { entity: string; filter: Record<string, unknown> }
@@ -74,6 +85,9 @@ function setupCommonStubs({
   definitionDeletedAt = null,
   grantedFeatures = null,
   principalRoleIds = ['role-granted'],
+  initiatorState = {},
+  tenantActive = true,
+  apiKey = null,
 }: {
   authorExists?: boolean
   initiatorExists?: boolean
@@ -82,6 +96,9 @@ function setupCommonStubs({
   definitionDeletedAt?: Date | null
   grantedFeatures?: string[] | null
   principalRoleIds?: string[]
+  initiatorState?: Record<string, unknown>
+  tenantActive?: boolean
+  apiKey?: Record<string, unknown> | null
 } = {}) {
   mockFindOne.mockReset()
   mockFindMany.mockReset()
@@ -100,9 +117,12 @@ function setupCommonStubs({
         deletedAt: definitionDeletedAt,
       }
     }
+    if (name === 'Tenant') return tenantActive ? { id: filter.id } : null
+    if (name === 'ApiKey') return apiKey
     if (name === 'User') {
-      if (filter.id === AUTHOR_ID && authorExists) return { id: AUTHOR_ID }
-      if (filter.id === INITIATOR_ID && initiatorExists) return { id: INITIATOR_ID }
+      const active = { tenantId: TENANT_ID, isConfirmed: true, anonymizedAt: null }
+      if (filter.id === AUTHOR_ID && authorExists) return { id: AUTHOR_ID, ...active }
+      if (filter.id === INITIATOR_ID && initiatorExists) return { id: INITIATOR_ID, ...active, ...initiatorState }
       if (filter.id === PRINCIPAL_ID) return { id: PRINCIPAL_ID }
       return null
     }
@@ -130,6 +150,10 @@ function setupCommonStubs({
   })
 }
 
+function uniqueUserLookups(): unknown[] {
+  return [...new Set(findOneCalls().filter((call) => call.entity === 'User').map((call) => call.filter.id))]
+}
+
 function findOneCalls(): FindOneCall[] {
   return mockFindOne.mock.calls.map((args) => ({
     entity: entityName(args[1]),
@@ -155,8 +179,7 @@ describe('resolveCallApiRoleIds', () => {
     expect(result).toEqual(['role-low-priv'])
 
     const calls = findOneCalls()
-    const userCalls = calls.filter((c) => c.entity === 'User')
-    expect(userCalls.map((c) => c.filter.id)).toEqual([INITIATOR_ID])
+    expect(uniqueUserLookups()).toEqual([INITIATOR_ID])
 
     // The definition IS read even when an initiator is present — it is the only
     // place a declared execution grant can be discovered, and a grant outranks
@@ -281,8 +304,7 @@ describe('resolveCallApiRoleIds', () => {
     })
 
     expect(result).toEqual(['role-low-priv'])
-    const userCalls = findOneCalls().filter((c) => c.entity === 'User')
-    expect(userCalls.map((c) => c.filter.id)).toEqual([INITIATOR_ID])
+    expect(uniqueUserLookups()).toEqual([INITIATOR_ID])
   })
 
   test('a soft-deleted definition never mints a key without an initiator', async () => {
@@ -523,5 +545,75 @@ describe('resolveCallApiPrincipal', () => {
       roleIds: ['role-granted'],
       actingUserId: null,
     })
+  })
+})
+
+describe('a run stops acting when its account may no longer act', () => {
+  const manualRun = {
+    id: 'inst-active',
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+    definitionId: DEFINITION_ID,
+    metadata: { initiatedBy: INITIATOR_ID },
+  }
+
+  test.each([
+    ['deactivated', { initiatorState: { isConfirmed: false } }],
+    ['anonymized', { initiatorState: { anonymizedAt: new Date() } }],
+    ['deleted', { initiatorExists: false }],
+    ['in a suspended tenant', { tenantActive: false }],
+  ])('CALL_API and INVOKE_AGENT refuse a starter that is %s', async (_state, stubs) => {
+    setupCommonStubs(stubs)
+
+    await expect(resolveCallApiPrincipal(em, manualRun)).resolves.toEqual({
+      roleIds: [],
+      actingUserId: null,
+      inactive: true,
+    })
+    await expect(resolveWorkflowPrincipalUserId(em, manualRun)).resolves.toBeNull()
+    await expect(isWorkflowActorActive(em, manualRun, INITIATOR_ID)).resolves.toBe(false)
+    expect(uniqueUserLookups()).not.toContain(AUTHOR_ID)
+  })
+
+  test('an active starter keeps acting under their own identity', async () => {
+    setupCommonStubs()
+
+    await expect(resolveWorkflowPrincipalUserId(em, manualRun)).resolves.toBe(INITIATOR_ID)
+    await expect(isWorkflowActorActive(em, manualRun, INITIATOR_ID)).resolves.toBe(true)
+  })
+
+  test('an execution principal is never confirmed and still acts while its tenant is active', async () => {
+    setupCommonStubs({ grantedFeatures: ['customers.deals.view'], initiatorState: { isConfirmed: false } })
+
+    await expect(resolveCallApiPrincipal(em, manualRun)).resolves.toEqual({
+      roleIds: ['role-granted'],
+      actingUserId: null,
+    })
+    await expect(isWorkflowActorActive(em, manualRun, PRINCIPAL_ID)).resolves.toBe(true)
+  })
+
+  test('an execution principal stops with its tenant', async () => {
+    setupCommonStubs({ grantedFeatures: ['customers.deals.view'], tenantActive: false })
+
+    await expect(resolveCallApiPrincipal(em, manualRun)).resolves.toMatchObject({ roleIds: [], inactive: true })
+    await expect(resolveWorkflowPrincipalUserId(em, manualRun)).resolves.toBeNull()
+  })
+
+  test('queued work recorded for the starter is refused once the definition declares a grant', async () => {
+    setupCommonStubs({ grantedFeatures: ['customers.deals.view'] })
+
+    await expect(isWorkflowActorActive(em, manualRun, INITIATOR_ID)).resolves.toBe(false)
+  })
+
+  test.each([
+    ['live', { expiresAt: null }, true],
+    ['expired', { expiresAt: new Date(0) }, false],
+    ['deleted', null, false],
+  ])('a run started with an API key that is %s', async (_state, key, active) => {
+    setupCommonStubs({ apiKey: key && { id: API_KEY_ID, tenantId: TENANT_ID, createdBy: AUTHOR_ID, ...key } })
+    const initiatedBy = `api_key:${API_KEY_ID}`
+
+    await expect(resolveWorkflowPrincipalUserId(em, { ...manualRun, metadata: { initiatedBy } }))
+      .resolves.toBe(active ? initiatedBy : null)
   })
 })

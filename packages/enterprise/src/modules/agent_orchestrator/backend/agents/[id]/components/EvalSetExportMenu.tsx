@@ -42,14 +42,16 @@ export function EvalSetExportMenu({ agentId }: { agentId: string }) {
         const params = new URLSearchParams({ agentDefinitionId: agentId, format, includeCaseVersions: 'true' })
         const call = await apiCall<Blob>(
           `/api/agent_orchestrator/eval-sets/current/export?${params.toString()}`,
-          undefined,
+          { headers: { 'x-om-forbidden-redirect': '0' } },
           { parse: (response) => (response.ok ? response.blob() : Promise.resolve(null)) },
         )
         if (!call.ok || !call.result) {
           flash(
             call.status === 422
               ? t('agent_orchestrator.evalSets.export.notExportable')
-              : t('agent_orchestrator.evalSets.export.error'),
+              : call.status === 403
+                ? t('agent_orchestrator.evalSets.export.forbidden')
+                : t('agent_orchestrator.evalSets.export.error'),
             'error',
           )
           return

@@ -10,27 +10,21 @@
 
 import { reportErrorSafely } from '../../../../lib/report-error-safely'
 import { NextRequest, NextResponse } from 'next/server'
-import { LockMode } from '@mikro-orm/core'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../../../lib/route-context'
+import { bindDefinitionTarget, workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { WorkflowDefinition, type WorkflowDefinitionData } from '../../../../data/entities'
+import type { WorkflowDefinition } from '../../../../data/entities'
+import { UPDATE_WORKFLOW_DEFINITION_COMMAND, type UpdateDefinitionCommandInput } from '../../../../commands/definitions'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { serializeWorkflowDefinition } from '../../serialize'
 import { workflowDefinitionMutationResponseSchema, workflowErrorSchema } from '../../../openapi'
 import { getCodeWorkflow } from '../../../../lib/code-registry'
-import { invalidateTriggerCache } from '../../../../lib/event-trigger-service'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
-import { authorizeWorkflowDefinitionEdit, normalizeGrantedFeatures } from '../../../../lib/definition-grant'
-import { assertWorkflowEditSafe } from '../../../../lib/definition-write-safety'
-import { changesWorkflowExecution, changesWorkflowExecutionMetadata } from '../../../../lib/definition-edit-safety'
-import { assertNoRecursiveSubWorkflow } from '../../../../lib/definition-mutation-validation'
 
 const logger = createLogger('workflows')
 
@@ -49,7 +43,6 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
   try {
     const params = await context.params
     const container = await createRequestContainer()
-    const em = container.resolve<EntityManager>('em')
     const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
@@ -71,9 +64,7 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
       )
     }
 
-    const workflowId = params.id.slice(5)
-    const codeDef = getCodeWorkflow(workflowId)
-    if (!codeDef) {
+    if (!getCodeWorkflow(params.id.slice('code:'.length))) {
       return NextResponse.json({ error: 'Workflow definition not found' }, { status: 404 })
     }
 
@@ -96,75 +87,20 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
       return guardResult.response
     }
 
-    const updatedDefinition = codeDef.definition as WorkflowDefinitionData
-    await assertNoRecursiveSubWorkflow(updatedDefinition, codeDef.workflowId)
-    const saved = await em.transactional(async (transaction) => {
-      const scope = { tenantId, organizationId }
-      const existingOverride = await findOneWithDecryption(
-        transaction,
-        WorkflowDefinition,
-        { workflowId: codeDef.workflowId, ...scope },
-        { orderBy: { version: 'DESC' }, lockMode: LockMode.PESSIMISTIC_WRITE },
-        scope,
-      )
-      if (existingOverride) {
-        const executionChanged = changesWorkflowExecution(existingOverride.definition, updatedDefinition)
-          || changesWorkflowExecutionMetadata(existingOverride.metadata, codeDef.metadata)
-          || existingOverride.version !== codeDef.version
-          || (!existingOverride.enabled && codeDef.enabled)
-          || !!existingOverride.deletedAt
-        const failure = await authorizeWorkflowDefinitionEdit(container.resolve('rbacService'), {
-          userId: auth.sub,
-          scope,
-          current: existingOverride,
-          requested: normalizeGrantedFeatures(existingOverride.grantedFeatures),
-          executionChanged,
-        })
-        if (failure) throw new CrudHttpError(failure.status, failure.body)
-
-        await assertWorkflowEditSafe(transaction, existingOverride, updatedDefinition)
-        existingOverride.deletedAt = null
-        existingOverride.workflowName = codeDef.workflowName
-        existingOverride.description = codeDef.description
-        existingOverride.version = codeDef.version
-        existingOverride.definition = updatedDefinition
-        existingOverride.metadata = codeDef.metadata ?? null
-        existingOverride.enabled = codeDef.enabled
-        existingOverride.codeWorkflowId = codeDef.workflowId
-        existingOverride.updatedBy = auth.sub
-        existingOverride.updatedAt = new Date()
-        await transaction.flush()
-        return existingOverride
-      }
-
-      const override = transaction.create(WorkflowDefinition, {
-        workflowId: codeDef.workflowId,
-        workflowName: codeDef.workflowName,
-        description: codeDef.description,
-        version: codeDef.version,
-        definition: updatedDefinition,
-        metadata: codeDef.metadata,
-        enabled: codeDef.enabled,
-        codeWorkflowId: codeDef.workflowId,
-        tenantId,
-        organizationId,
-        createdBy: auth.sub,
-        updatedBy: auth.sub,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      })
-      await transaction.persist(override).flush()
-      return override
-    }).catch(async (error: unknown) => {
-      if (!isUniqueViolation(error)) throw error
-      const { translate } = await resolveTranslations()
-      throw new CrudHttpError(409, {
-        error: translate('workflows.errors.codeOverrideConflict', 'This workflow version is unavailable for customization.'),
-        code: 'WORKFLOW_CODE_OVERRIDE_CONFLICT',
-      })
-    })
-
-    if (saved.tenantId) invalidateTriggerCache(saved.tenantId, saved.organizationId ?? undefined)
+    const ctx: CommandRuntimeContext = {
+      container,
+      auth,
+      organizationScope: scope,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+      request,
+      beforeTransactionalWrite: bindDefinitionTarget(params.id),
+    }
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    const { result: saved } = await commandBus.execute<UpdateDefinitionCommandInput, WorkflowDefinition>(
+      UPDATE_WORKFLOW_DEFINITION_COMMAND,
+      { input: { id: params.id, changes: {} }, ctx },
+    )
 
     await guardResult.runAfterSuccess(String(saved.id))
 
@@ -197,6 +133,8 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     logger.error('Error customizing workflow definition', { err: error })
     reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_by_id_customize.post' })
     return NextResponse.json({ error: 'Failed to customize workflow definition' }, { status: 500 })

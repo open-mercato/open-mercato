@@ -1,4 +1,46 @@
+import {
+  clearDisallowedHashRules,
+  getDeclaredHashRules,
+  isEncryptionSettingsLocked,
+  normalizeEncryptionName,
+} from '@open-mercato/shared/lib/encryption/mapSettings'
 import type { EncryptedFieldRule } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
+
+/**
+ * Writes to an entity with locked settings follow its module's declaration. Maintenance therefore
+ * covers the declared fields next to the stored ones, and only the hash columns the module declares.
+ */
+export function withDeclaredLockedFields<TMap extends { entityId: string; fieldsJson?: EncryptedFieldRule[] | null }>(
+  map: TMap,
+  declaredMaps: readonly ModuleEncryptionMap[],
+): TMap {
+  if (!isEncryptionSettingsLocked(map.entityId)) return map
+  const stored = clearDisallowedHashRules(
+    Array.isArray(map.fieldsJson) ? map.fieldsJson : [],
+    getDeclaredHashRules(map.entityId, declaredMaps),
+  )
+  const declared = declaredMaps.filter(({ entityId }) => entityId === map.entityId).flatMap(({ fields }) => fields)
+  const rules = new Map<string, EncryptedFieldRule>()
+  for (const { field, hashField } of [...stored, ...declared]) {
+    const name = normalizeEncryptionName(field)
+    const existing = rules.get(name)
+    rules.set(name, { field: existing?.field ?? field, hashField: existing?.hashField ?? hashField ?? null })
+  }
+  return { ...map, fieldsJson: [...rules.values()] }
+}
+
+/** Fields of a locked entity that only a stored map lists. Ordinary writes leave them as they are. */
+export function listStoredOnlyLockedFields(
+  entityId: string,
+  fields: readonly EncryptedFieldRule[],
+  declaredMaps: readonly ModuleEncryptionMap[],
+): ReadonlySet<string> {
+  const declaration = declaredMaps.filter((map) => map.entityId === entityId)
+  if (!isEncryptionSettingsLocked(entityId) || declaration.length === 0) return new Set()
+  const declared = new Set(declaration.flatMap((map) => map.fields.map(({ field }) => normalizeEncryptionName(field))))
+  return new Set(fields.map(({ field }) => field).filter((field) => !declared.has(normalizeEncryptionName(field))))
+}
 
 export const accessLogRotationEntityId = 'audit_logs:access_log'
 

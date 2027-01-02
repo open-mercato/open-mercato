@@ -21,6 +21,7 @@ import { createVisitBookingSerializingCommandBus } from './lib/visitBookingSeria
 import { syncQaCapacityProbeRegistration } from './lib/qaCapacityProbe'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createExampleExternalErp, EXAMPLE_TODO_ERP } from './lib/exampleExternalErp'
+import { areExamplePaymentProvidersEnabled } from './lib/examplePaymentProviders'
 import { createExamplePrivacyHandler } from './lib/privacy'
 
 const defaultExampleExternalErp = createExampleExternalErp()
@@ -71,7 +72,7 @@ function registerServices(container: AppContainer) {
 
 }
 
-function registerProviders(): void {
+function registerPaymentProviders(): void {
   // Register mock gateway adapter for payment testing (no real credentials needed)
   registerGatewayAdapter(mockGatewayAdapter)
   registerGatewayAdapter({
@@ -178,6 +179,11 @@ function registerProviders(): void {
       presentation: 'either',
     },
   })
+
+}
+
+function registerProviders(): void {
+  if (areExamplePaymentProvidersEnabled()) registerPaymentProviders()
 
   // Register mock shipping adapter for carrier testing (no real credentials needed)
   registerShippingAdapter(mockShippingAdapter)

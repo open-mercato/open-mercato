@@ -5,6 +5,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   STORAGE_NAMESPACE_PATTERN,
   STORAGE_PROVIDER_SERVICE_DI_KEY,
+  buildScopedStorageKey,
   sanitizeStorageFileName,
   type StorageObjectVisibility,
   type StorageProviderService,
@@ -21,6 +22,7 @@ import {
   parseMultipartFormDataWithinUploadLimit,
   resolveAttachmentMaxBytes,
 } from '../../../../lib/upload-limits'
+import { refuseAttachmentStorageTarget } from '../../../../lib/raw-object-http'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
   createReservedPartitionDeniedResponse,
@@ -166,6 +168,10 @@ export async function POST(req: Request, ctx: RouteContext) {
     : 'application/octet-stream'
 
   try {
+    const key = buildScopedStorageKey({ namespace, visibility, scope: resolved.ctx.scope, fileName: safeFileName })
+    const attachmentDenial = await refuseAttachmentStorageTarget(resolved.ctx, { key, namespace }, t)
+    if (attachmentDenial) return attachmentDenial
+
     const storage = resolved.ctx.container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
     const client = await storage.forProvider(provider, {
       scope: resolved.ctx.scope,
@@ -174,6 +180,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     })
     const stored = await client.putObject({
       namespace,
+      key,
       fileName: safeFileName,
       buffer,
       contentType: storedContentType,
@@ -198,10 +205,10 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload or blocked file type', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Access denied', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Access denied, or the namespace is reserved or an attachment partition', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Provider not found', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Upload limit or quota exceeded', schema: z.object({ error: z.string() }) },
-        { status: 503, description: 'Provider unavailable or Enterprise required', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Provider unavailable, Enterprise required, or attachment ownership could not be verified', schema: z.object({ error: z.string() }) },
       ],
     },
   },

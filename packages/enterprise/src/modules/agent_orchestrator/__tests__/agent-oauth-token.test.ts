@@ -1,14 +1,17 @@
 let mockVerificationTime = 0
 jest.mock('node:perf_hooks', () => ({ performance: { now: () => mockVerificationTime } }))
 
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { hash } from 'bcryptjs'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findApiKeyBySecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { AgentDelegationGrant, AgentPrincipal } from '../data/entities'
 import {
   issueAgentToken,
+  mintAgentTokenForGrant,
   verifyAgentToken,
   AGENT_TOKEN_AUDIENCE,
 } from '../lib/identity/agentTokenService'
@@ -101,6 +104,8 @@ function createContainer(em: ReturnType<typeof createFakeEm>) {
   } as unknown as AwilixContainer
 }
 
+const createEntityManager = (em: ReturnType<typeof createFakeEm>) => em as unknown as EntityManager
+
 const CLIENT_SECRET = 'omk_abcd1234.deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
 
 async function seedPrincipalWithSecret(
@@ -117,6 +122,7 @@ async function seedPrincipalWithSecret(
     enabled: true,
     deletedAt: null,
   }) as unknown as AgentPrincipal
+  em.__seed(User, { id: opts.agentUserId, tenantId: opts.tenantId, kind: 'agent', deletedAt: null })
   const keyHash = await hash(opts.clientSecret ?? CLIENT_SECRET, 10)
   em.__seed(ApiKey, {
     name: `__agent_oauth_client__${principal.id}__`,
@@ -327,6 +333,73 @@ describe('agent OAuth client-credentials token server (Wave 4 Phase 3)', () => {
     // valid, but the per-request grant check now denies it.
     ;(grant as unknown as Record<string, unknown>).revokedAt = new Date()
     expect(await verifyAgentToken(createContainer(em), result!.accessToken)).toBeNull()
+  })
+
+  it.each([
+    ['disabled', { enabled: false }],
+    ['deleted', { deletedAt: new Date() }],
+  ])('a %s agent gets no token and its earlier token stops working on the next verify', async (_state, change) => {
+    const em = createFakeEm()
+    const principal = await seedPrincipalWithSecret(em, {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      agentUserId: AGENT_USER_A,
+    })
+    const grant = seedGrant(em, principal, { scopes: ['deals:read'] })
+    const credentials = { clientId: principal.id, clientSecret: CLIENT_SECRET }
+    const issued = await issueAgentToken(createContainer(em), credentials)
+    expect(await verifyAgentToken(createContainer(em), issued!.accessToken)).not.toBeNull()
+
+    const before = { enabled: principal.enabled, deletedAt: principal.deletedAt }
+    Object.assign(principal, change)
+    mockVerificationTime += 1000
+    expect(await issueAgentToken(createContainer(em), credentials)).toBeNull()
+    expect(await mintAgentTokenForGrant(createEntityManager(em), principal, grant)).toBeNull()
+    expect(await verifyAgentToken(createContainer(em), issued!.accessToken)).toBeNull()
+
+    Object.assign(principal, before)
+    expect(await verifyAgentToken(createContainer(em), issued!.accessToken)).not.toBeNull()
+  })
+
+  it.each([
+    ['is deleted', { deletedAt: new Date() }],
+    ['is not an agent user', { kind: 'human' }],
+    ['belongs to another tenant', { tenantId: TENANT_B }],
+    ['does not exist', { id: HUMAN }],
+  ])('issues and accepts no token when the user of the agent %s', async (_state, change) => {
+    const em = createFakeEm()
+    const principal = await seedPrincipalWithSecret(em, {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      agentUserId: AGENT_USER_A,
+    })
+    const grant = seedGrant(em, principal, { scopes: ['deals:read'] })
+    const credentials = { clientId: principal.id, clientSecret: CLIENT_SECRET }
+    const issued = await issueAgentToken(createContainer(em), credentials)
+    expect(await verifyAgentToken(createContainer(em), issued!.accessToken)).not.toBeNull()
+
+    Object.assign(em.__stores.get(User)![0], change)
+    mockVerificationTime += 1000
+    expect(await issueAgentToken(createContainer(em), credentials)).toBeNull()
+    expect(await mintAgentTokenForGrant(createEntityManager(em), principal, grant)).toBeNull()
+    expect(await verifyAgentToken(createContainer(em), issued!.accessToken)).toBeNull()
+  })
+
+  it('mints only for the principal the grant belongs to', async () => {
+    const em = createFakeEm()
+    const owner = await seedPrincipalWithSecret(em, {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      agentUserId: AGENT_USER_A,
+    })
+    const other = await seedPrincipalWithSecret(em, {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      agentUserId: AGENT_USER_B,
+    })
+    const grant = seedGrant(em, owner, { scopes: ['deals:read'] })
+    expect(await mintAgentTokenForGrant(createEntityManager(em), owner, grant)).not.toBeNull()
+    expect(await mintAgentTokenForGrant(createEntityManager(em), other, grant)).toBeNull()
   })
 
   it('denies a token whose grant lives in another tenant, even with a matching organization id', async () => {

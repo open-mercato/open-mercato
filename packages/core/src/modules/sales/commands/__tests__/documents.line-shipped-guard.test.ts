@@ -237,7 +237,7 @@ function undoInput(line: Record<string, unknown>) {
       commandPayload: {
         undo: {
           before: {
-            order: { id: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID },
+            order: { id: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID, currencyCode: 'USD' },
             lines: [{
               id: LINE_ID,
               kind: 'product',
@@ -539,6 +539,7 @@ describe('sales.orders.lines.upsert shipment guard (issue #3993)', () => {
                   id: ORDER_ID,
                   organizationId: ORG_ID,
                   tenantId: TENANT_ID,
+                  currencyCode: 'USD',
                 },
                 lines: [{
                   id: LINE_ID,

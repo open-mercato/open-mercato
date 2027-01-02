@@ -116,9 +116,12 @@ function systemOut(entry: EvalReportCase, trial: EvalReportTrial): string {
   if (trial.agentRunId) lines.push(`Agent run: ${trial.agentRunId}`)
   if (trial.tracePath) lines.push(`Trace: ${trial.tracePath}`)
   if (entry.flaky) lines.push('FLAKY: verdicts differ across trials of this case')
-  if (entry.input !== undefined) lines.push('Input:', stringifyJson(entry.input))
+  if (trial.contentRedacted || entry.contentRedacted) {
+    lines.push('Run content is hidden: this account may not view it.')
+  }
+  if (entry.input !== undefined && !entry.contentRedacted) lines.push('Input:', stringifyJson(entry.input))
   if (entry.expected !== undefined && entry.expected !== null) lines.push('Expected:', stringifyJson(entry.expected))
-  if (trial.output !== undefined) lines.push('Output:', stringifyJson(trial.output))
+  if (trial.output !== undefined && !trial.contentRedacted) lines.push('Output:', stringifyJson(trial.output))
   return lines.join('\n')
 }
 

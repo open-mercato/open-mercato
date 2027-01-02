@@ -954,6 +954,7 @@ const evalGate: ModuleCli = {
         const em = (container.resolve('em') as EntityManager).fork()
         const agentRegistry = tryResolveAgentRegistry(container)
         report = await buildEvalReport(em, scope, result.suiteRunId, {
+          viewer: 'operator',
           includePayloads,
           ...(agentRegistry ? { agentRegistry } : {}),
         })

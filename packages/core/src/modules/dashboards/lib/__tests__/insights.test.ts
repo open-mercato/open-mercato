@@ -109,6 +109,33 @@ describe('computeInsights', () => {
     expect(fetchWidgetData).toHaveBeenCalledTimes(4)
   })
 
+  test('skips the digest without caching the skip when the model call is not allowed', async () => {
+    const provider = createProviderDeps()
+    const allowModelCall = jest.fn(async () => false)
+    const deps: ComputeInsightsDeps = {
+      widgetDataService: { fetchWidgetData: jest.fn(async (_request: WidgetDataRequest) => response(200, 100)) },
+      analyticsRegistry: createRegistry({ 'customers:entities': [] }),
+      checkFeatures: async () => true,
+      cache: createMemoryCache(),
+      allowModelCall,
+      ...provider,
+    }
+    const scope = { tenantId: 'tenant-1' }
+
+    for (const cached of [false, true]) {
+      const skipped = await computeInsights(deps, scope, RANGE)
+      expect(skipped).toMatchObject({ digest: null, aiAvailable: true, cached })
+      expect(skipped.metrics).toHaveLength(1)
+    }
+    expect(provider.generateObject).not.toHaveBeenCalled()
+
+    allowModelCall.mockResolvedValue(true)
+    await computeInsights(deps, scope, RANGE)
+    await computeInsights(deps, scope, RANGE)
+    expect(provider.generateObject).toHaveBeenCalledTimes(1)
+    expect(allowModelCall).toHaveBeenCalledTimes(3)
+  })
+
   test('queries only registered entities when sales is disabled', async () => {
     const fetchWidgetData = jest.fn(async (_request: WidgetDataRequest) => response(5, 4))
     const result = await computeInsights({

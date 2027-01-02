@@ -52,6 +52,7 @@ import {
 } from '../../../components/proposalCaseStatus'
 import { findProposalOption, normalizeProposalEnvelope, rankProposalOptions } from '../../../data/proposalEnvelope'
 import { runStatusVariant, runStatusLabelKey, confidenceFace, confidencePctOf, ConfidenceFaceValue } from '../../../components/cockpitStatus'
+import { ContentHiddenLabel, ContentHiddenNotice } from '../../../components/ContentHiddenNotice'
 import { EmptyArt } from '../../../components/EmptyArt'
 import { RunManifestCard } from '../../../components/RunManifestCard'
 import { InspectorCard } from '../../../components/trace/InspectorCard'
@@ -119,6 +120,16 @@ function ContextAssembledCard({ bundle }: { bundle: ContextBundleView | null }) 
         hint={t('agent_orchestrator.traces.detail.contextHint')}
       >
         <p className="text-sm text-muted-foreground">{t('agent_orchestrator.traces.detail.contextEmpty')}</p>
+      </InspectorCard>
+    )
+  }
+  if (bundle.contentRedacted) {
+    return (
+      <InspectorCard
+        title={t('agent_orchestrator.traces.detail.context')}
+        hint={t('agent_orchestrator.traces.detail.contextHint')}
+      >
+        <ContentHiddenNotice />
       </InspectorCard>
     )
   }
@@ -247,10 +258,12 @@ function ReasoningCard({
   proposals,
   input,
   output,
+  contentRedacted,
 }: {
   proposals: ProposalView[]
   input: unknown
   output: unknown
+  contentRedacted?: boolean
 }) {
   const t = useT()
   const renderedOutput = React.useMemo(() => {
@@ -275,6 +288,13 @@ function ReasoningCard({
         : derived,
     [derived, renderedOutput],
   )
+  if (contentRedacted) {
+    return (
+      <InspectorCard title={t('agent_orchestrator.traces.detail.reasoning')}>
+        <ContentHiddenNotice />
+      </InspectorCard>
+    )
+  }
   // Nothing left BECAUSE Output already carries it is not the same as nothing
   // to say — the "no reasoning" empty state would be a lie, so drop the card.
   if (items.length === 0 && derived.length > 0) return null
@@ -350,7 +370,9 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
               <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-sm">
                 <dt className="text-muted-foreground">{t('agent_orchestrator.traces.detail.chosenOption')}</dt>
                 <dd className="min-w-0 text-foreground">
-                  {chosen ? (
+                  {proposal.contentRedacted ? (
+                    <ContentHiddenLabel />
+                  ) : chosen ? (
                     <span className="truncate">
                       {t('agent_orchestrator.proposal.options.rank', undefined, { rank: chosenRank })} · {chosen.label}
                     </span>
@@ -378,7 +400,14 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
                     <span title={proposal.dispositionByUserId}>{proposal.dispositionByName ?? proposal.dispositionByUserId}</span>
                   )}
                 </dd>
-                {proposal.dispositionReason ? (
+                {proposal.contentRedacted && proposal.disposition !== 'pending' ? (
+                  <>
+                    <dt className="text-muted-foreground">{t('agent_orchestrator.audit.col.reason')}</dt>
+                    <dd className="min-w-0">
+                      <ContentHiddenLabel />
+                    </dd>
+                  </>
+                ) : proposal.dispositionReason ? (
                   <>
                     <dt className="text-muted-foreground">{t('agent_orchestrator.audit.col.reason')}</dt>
                     <dd className="min-w-0 break-words text-foreground">{proposal.dispositionReason}</dd>
@@ -879,11 +908,20 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                           </Button>
                         </SimpleTooltip>
                       ) : (
-                        <SimpleTooltip side="bottom" content={t('agent_orchestrator.traces.detail.actionAddEvalTooltip', 'Save this run as a draft evaluation case')}>
-                          <Button size="sm" onClick={() => void addToEvals()} disabled={addingToEvals}>
-                            <Plus className="size-4" />
-                            {t('agent_orchestrator.traces.detail.actionAddEval')}
-                          </Button>
+                        <SimpleTooltip
+                          side="bottom"
+                          content={
+                            run.contentRedacted
+                              ? t('agent_orchestrator.contentHidden.action', 'This action needs the run content, which is hidden from you')
+                              : t('agent_orchestrator.traces.detail.actionAddEvalTooltip', 'Save this run as a draft evaluation case')
+                          }
+                        >
+                          <span className="inline-flex" tabIndex={run.contentRedacted ? 0 : undefined}>
+                            <Button size="sm" onClick={() => void addToEvals()} disabled={addingToEvals || run.contentRedacted}>
+                              <Plus className="size-4" />
+                              {t('agent_orchestrator.traces.detail.actionAddEval')}
+                            </Button>
+                          </span>
                         </SimpleTooltip>
                       )}
                       <Button
@@ -902,15 +940,17 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                         content={
                           run.source === 'draft'
                             ? t('agent_orchestrator.traces.detail.actionRerunDraftDisabled', 'Draft runs cannot be re-run')
-                            : t('agent_orchestrator.traces.detail.actionRerunTooltip', 'Re-run this agent with the same input')
+                            : run.contentRedacted
+                              ? t('agent_orchestrator.contentHidden.action', 'This action needs the run content, which is hidden from you')
+                              : t('agent_orchestrator.traces.detail.actionRerunTooltip', 'Re-run this agent with the same input')
                         }
                       >
-                        <span className="inline-flex" tabIndex={run.source === 'draft' ? 0 : undefined}>
+                        <span className="inline-flex" tabIndex={run.source === 'draft' || run.contentRedacted ? 0 : undefined}>
                           <Button
                             variant="outline"
                             size="sm"
                             onClick={() => void rerunAgent()}
-                            disabled={rerunning || run.source === 'draft'}
+                            disabled={rerunning || run.source === 'draft' || run.contentRedacted}
                           >
                             <RotateCcw className="size-4" />
                             {t('agent_orchestrator.traces.detail.actionRerun')}
@@ -965,6 +1005,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                       onConflictReload={() => coalescedDetailReload()}
                     />
                   ) : null}
+                  {run.contentRedacted ? <ContentHiddenNotice className="mt-4" /> : null}
                   {run.errorMessage ? (
                     <div className="mt-4 rounded-md border border-status-error-border bg-status-error-bg px-3 py-2 text-sm text-status-error-text">
                       <span className="font-medium">{t('agent_orchestrator.traces.detail.runError')}:</span>{' '}
@@ -1118,7 +1159,12 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                           </div>
                         )}
                   </InspectorCard>
-                  <ReasoningCard proposals={detail.proposals} input={run.input} output={run.output} />
+                  <ReasoningCard
+                    proposals={detail.proposals}
+                    input={run.input}
+                    output={run.output}
+                    contentRedacted={run.contentRedacted}
+                  />
                   <DispositionCard proposals={detail.proposals} />
                   {detail.guardrailChecks.length > 0 ? (
                     <GuardrailsCard

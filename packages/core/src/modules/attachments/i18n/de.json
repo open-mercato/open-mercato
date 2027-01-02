@@ -247,6 +247,8 @@
   "attachments.storageProviders.edition.enterprise": "Enterprise-Edition",
   "attachments.storageProviders.edition.oss": "Open Source",
   "attachments.storageProviders.errors.accessDenied": "Zugriff auf den angeforderten Speicherschlüssel verweigert.",
+  "attachments.storageProviders.errors.attachmentCheckUnavailable": "Es konnte nicht geprüft werden, ob dieses Objekt zu einem Anhang gehört. Versuchen Sie es in Kürze erneut.",
+  "attachments.storageProviders.errors.attachmentObjectDenied": "Zugriff verweigert: Dieses Objekt gehört zu einem Anhang. Verwenden Sie stattdessen die Anhangs-API.",
   "attachments.storageProviders.errors.capabilityUnsupported": "Dieser Speicheranbieter unterstützt den angeforderten Vorgang nicht.",
   "attachments.storageProviders.errors.enterpriseRequired": "Dieser Speicheranbieter erfordert Enterprise-Module (OM_ENABLE_ENTERPRISE_MODULES=true).",
   "attachments.storageProviders.errors.fileRequired": "Das Dateifeld ist erforderlich.",

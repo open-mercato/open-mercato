@@ -3,6 +3,10 @@ import type { AwilixContainer } from 'awilix'
 
 const enqueueMock = jest.fn<Promise<string>, [unknown, unknown?]>()
 
+jest.mock('../../../auth/lib/activeStaffUser', () => ({
+  resolveActiveStaffActorId: async (_em: unknown, actorId?: string | null) => actorId?.trim() || null,
+}))
+
 jest.mock('@open-mercato/queue', () => ({
   createModuleQueue: jest.fn(() => ({ enqueue: enqueueMock })),
 }))

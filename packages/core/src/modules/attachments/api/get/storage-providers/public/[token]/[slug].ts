@@ -2,6 +2,7 @@ import path from 'node:path'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveStorageProvider } from '@open-mercato/shared/lib/storage/storage-host'
 import {
@@ -13,6 +14,7 @@ import {
   canRenderInlineAttachment,
   detectAttachmentMimeType,
 } from '../../../../../lib/security'
+import { refuseAttachmentStorageTarget } from '../../../../../lib/raw-object-http'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
   createReservedPartitionDeniedResponse,
@@ -77,10 +79,15 @@ export async function GET(_req: Request, ctx: RouteContext) {
     return createReservedPartitionDeniedResponse(t)
   }
 
+  const scope = { tenantId: payload.t, organizationId: payload.o }
+  const container = await createRequestContainer()
+  const attachmentDenial = await refuseAttachmentStorageTarget({ container, scope }, { key: payload.k }, t)
+  if (attachmentDenial) return attachmentDenial
+
   try {
     // Enforce provider edition gate, retired keys, and Marketplace credential enhancement
     const driver = await resolveStorageProvider(payload.p, {
-      scope: { tenantId: payload.t, organizationId: payload.o },
+      scope,
       env: process.env,
     })
 
@@ -134,10 +141,10 @@ export const openApi: OpenApiRouteDoc = {
       description: 'Unauthenticated read endpoint restricted strictly to objects uploaded with visibility=public and signed with HMAC-SHA256.',
       responses: [{ status: 200, description: 'Public object bytes', schema: z.any() }],
       errors: [
-        { status: 403, description: 'Invalid token or private object key', schema: z.object({ error: z.string(), code: z.string() }) },
+        { status: 403, description: 'Invalid token, private object key or attachment object', schema: z.object({ error: z.string(), code: z.string() }) },
         { status: 404, description: 'Object missing', schema: z.object({ error: z.string(), code: z.string() }) },
         { status: 410, description: 'Public link expired', schema: z.object({ error: z.string(), code: z.string() }) },
-        { status: 503, description: 'Provider unavailable or Enterprise disabled', schema: z.object({ error: z.string(), code: z.string() }) },
+        { status: 503, description: 'Provider unavailable, Enterprise disabled, or attachment ownership could not be verified', schema: z.object({ error: z.string(), code: z.string() }) },
       ],
     },
   },

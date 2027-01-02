@@ -12,6 +12,7 @@ import {
   generateSessionToken,
   createSessionApiKey,
 } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getUserRoleIds } from '../../lib/user-role-ids'
 
@@ -59,6 +60,7 @@ export async function POST(req: NextRequest) {
       tenantId: auth.tenantId,
       organizationId: auth.orgId,
       ttlMinutes: SESSION_TTL_MINUTES,
+      ownerSessionId: auth.sid ?? null,
     }, {
       encryptionService: tryResolve<TenantDataEncryptionService>(container, 'tenantEncryptionService'),
     })
@@ -68,6 +70,9 @@ export async function POST(req: NextRequest) {
       expiresAt: expiresAt.toISOString(),
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, { status: error.status })
+    }
     reportAiAssistantError(error, 'ai_assistant.session_key_post_failed')
     logger.error('Session Key — Error', { err: error })
     return NextResponse.json(
@@ -104,7 +109,7 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
-        { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 401, description: 'Unauthorized, or the session has ended', schema: errorSchema },
         { status: 500, description: 'Failed to create session key', schema: errorSchema },
       ],
     },

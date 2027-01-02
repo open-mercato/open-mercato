@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createCommandHarness } from '../../../../__tests__/helpers/commandHarness'
 
 const WEBHOOK_ID = '123e4567-e89b-12d3-a456-426614174072'
 
@@ -33,16 +34,10 @@ function buildWebhook() {
 
 let currentWebhook: WebhookFixture = buildWebhook()
 
-type MockEm = { fork: jest.Mock<MockEm, []>; flush: jest.Mock<Promise<undefined>, []> }
-
-const mockEm: MockEm = {
-  fork: jest.fn((): MockEm => mockEm),
-  flush: jest.fn(async () => undefined),
-}
+const { container: mockContainer, em: mockEm, emitEvent: mockEmitEvent } = createCommandHarness()
 
 const mockEnforceLock = jest.fn(async (_container: unknown, _input: unknown) => undefined)
 const mockInvalidateCache = jest.fn(async (..._args: unknown[]) => undefined)
-const mockEmitWebhooksEvent = jest.fn(async (..._args: unknown[]) => undefined)
 
 jest.mock('@open-mercato/shared/lib/crud/optimistic-lock-command', () => ({
   enforceCommandOptimisticLockWithGuards: (container: unknown, input: unknown) => mockEnforceLock(container, input),
@@ -52,10 +47,6 @@ jest.mock('../../../../lib/subscription-cache', () => ({
   invalidateWebhookSubscriptionCacheFor: (...args: unknown[]) => mockInvalidateCache(...args),
 }))
 
-jest.mock('../../../../events', () => ({
-  emitWebhooksEvent: (...args: unknown[]) => mockEmitWebhooksEvent(...args),
-}))
-
 jest.mock('../../../helpers', () => ({
   json: (payload: unknown, init: ResponseInit = { status: 200 }) =>
     new Response(JSON.stringify(payload), {
@@ -63,7 +54,7 @@ jest.mock('../../../helpers', () => ({
       headers: { 'content-type': 'application/json' },
     }),
   resolveWebhookRequestScope: jest.fn(async () => ({
-    container: { resolve: () => null },
+    container: mockContainer,
     em: mockEm,
     tenantId: 'tenant-1',
     organizationId: 'org-1',
@@ -106,7 +97,7 @@ describe('PUT /api/webhooks/:id — partial updates change only the sent fields'
     const reactivate = await PUT(putRequest({ isActive: true }), context())
     expect(reactivate.status).toBe(200)
     expect(currentWebhook).toEqual(expected)
-    expect(mockEm.flush).toHaveBeenCalledTimes(2)
+    expect(mockEm.commit).toHaveBeenCalledTimes(2)
   })
 
   it('a single-field update {maxRetries:4} changes only maxRetries', async () => {
@@ -130,7 +121,7 @@ describe('PUT /api/webhooks/:id — partial updates change only the sent fields'
     expect(currentWebhook).toEqual(buildWebhook())
     expect(mockEm.flush).not.toHaveBeenCalled()
     expect(mockInvalidateCache).not.toHaveBeenCalled()
-    expect(mockEmitWebhooksEvent).not.toHaveBeenCalled()
+    expect(mockEmitEvent).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -166,6 +157,6 @@ describe('PUT /api/webhooks/:id — partial updates change only the sent fields'
     expect(currentWebhook).toEqual(buildWebhook())
     expect(mockEm.flush).not.toHaveBeenCalled()
     expect(mockInvalidateCache).not.toHaveBeenCalled()
-    expect(mockEmitWebhooksEvent).not.toHaveBeenCalled()
+    expect(mockEmitEvent).not.toHaveBeenCalled()
   })
 })

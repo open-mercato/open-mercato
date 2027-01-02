@@ -247,6 +247,8 @@
   "attachments.storageProviders.edition.enterprise": "엔터프라이즈",
   "attachments.storageProviders.edition.oss": "오픈 소스",
   "attachments.storageProviders.errors.accessDenied": "요청한 스토리지 키에 대한 액세스가 거부되었습니다.",
+  "attachments.storageProviders.errors.attachmentCheckUnavailable": "이 객체가 첨부 파일에 속하는지 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
+  "attachments.storageProviders.errors.attachmentObjectDenied": "액세스 거부됨: 이 객체는 첨부 파일에 속합니다. 대신 첨부 파일 API를 사용하세요.",
   "attachments.storageProviders.errors.capabilityUnsupported": "이 스토리지 공급자는 요청한 작업을 지원하지 않습니다.",
   "attachments.storageProviders.errors.enterpriseRequired": "이 스토리지 공급자는 Enterprise 모듈(OM_ENABLE_ENTERPRISE_MODULES=true)이 필요합니다.",
   "attachments.storageProviders.errors.fileRequired": "파일 필드가 필요합니다.",

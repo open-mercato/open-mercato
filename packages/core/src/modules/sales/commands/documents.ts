@@ -164,6 +164,7 @@ import {
   type ShipmentSnapshot,
 } from "./shipments";
 import {
+  assertOrderCurrencyChangeAllowed,
   buildPaymentSnapshots,
   restorePaymentSnapshot,
   type PaymentSnapshot,
@@ -5983,6 +5984,7 @@ async function restoreOrderGraph(
   const existedBeforeRestore = Boolean(order);
   let existingLines: SalesOrderLine[] = [];
   if (order) {
+    await assertOrderCurrencyChangeAllowed(em, order, snapshot.order.currencyCode);
     if (isCancelledOrderStatus(snapshot.order.status) && !isCancelledOrderStatus(order.status)) {
       await assertOrderCanBeCancelled(em, order);
       await assertOrderCancellationSnapshot(shipmentSnapshots, paymentSnapshots);
@@ -7745,6 +7747,9 @@ const updateOrderCommand = {
             isCancelledOrderStatus(requestedStatus)
           ) {
             await assertOrderCanBeCancelled(em, order);
+          }
+          if (parsed.currencyCode !== undefined) {
+            await assertOrderCurrencyChangeAllowed(em, order, parsed.currencyCode);
           }
           await applyDocumentUpdate({
             kind: "order",

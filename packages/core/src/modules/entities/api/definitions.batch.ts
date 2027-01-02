@@ -17,6 +17,10 @@ import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { invalidateCustomEntityNavigation, persistCustomEntityMetadata } from '../lib/custom-entity-metadata'
+import {
+  assertEntityRestrictionChangeAllowed,
+  entityRestrictionRefusedSchema,
+} from '../lib/entityRestriction'
 import { invalidateDefinitionsCache } from './definitions.cache'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { mergeEntityFieldsetConfig, normalizeEntityFieldsetConfig } from '../lib/fieldsets'
@@ -237,6 +241,10 @@ export async function POST(req: Request) {
         await em.rollback()
         return validationError(guardedMetadata.error)
       }
+      await assertEntityRestrictionChangeAllowed(container, auth.sub, entity, {
+        accessRestricted: guardedMetadata.data.accessRestricted,
+        isActive: guardedMetadata.data.isActive ?? true,
+      })
       const savedEntity = await persistCustomEntityMetadata(
         em, container, metadataScope, entity, guardedMetadata.data, guardedMetadata.data.accessRestricted !== undefined,
       )
@@ -420,6 +428,11 @@ export const openApi: OpenApiRouteDoc = {
           status: 401,
           description: 'Missing authentication',
           schema: z.object({ error: z.string() }),
+        },
+        {
+          status: 403,
+          description: 'Lowering the access restriction requires the manage permission of this entity',
+          schema: entityRestrictionRefusedSchema,
         },
         {
           status: 500,

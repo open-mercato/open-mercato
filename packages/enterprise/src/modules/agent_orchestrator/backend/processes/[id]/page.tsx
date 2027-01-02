@@ -49,6 +49,7 @@ import {
   type ProcessStep,
 } from '../../../components/processTypes'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { ContentHiddenNotice } from '../../../components/ContentHiddenNotice'
 import { dayKeyOf, dayLabelOf } from './dayHelpers'
 
 type StageState = 'done' | 'current' | 'upcoming'
@@ -200,6 +201,7 @@ function buildSteps(
           cost: formatCost(run.costMicros, run.costMinor, run.currency),
           sections: [],
           payload: parseRunOutput(run.output) ?? null,
+          contentRedacted: run.contentRedacted,
         },
       },
     })
@@ -225,6 +227,7 @@ function buildSteps(
         cost: formatCost(run?.costMicros, run?.costMinor, run?.currency),
         sections: [],
         payload: proposal.payload,
+        contentRedacted: proposal.contentRedacted,
       },
     })
     if (proposal.disposition !== 'pending') {
@@ -251,7 +254,9 @@ function buildSteps(
             disposition: proposal.disposition,
             dispositionByUserId: proposal.dispositionByUserId,
             dispositionRule: proposal.dispositionRule,
-            dispositionReason: proposal.dispositionReason,
+            dispositionReason: proposal.contentRedacted
+              ? t('agent_orchestrator.contentHidden.label', 'Hidden')
+              : proposal.dispositionReason,
           },
         },
       })
@@ -412,7 +417,11 @@ function StepDetailPanel({
             <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">json</span>
           </div>
           <div className="p-3">
-            <JsonDisplay data={step.detail.payload} defaultExpanded maxInitialDepth={3} showCopy />
+            {step.detail.contentRedacted ? (
+              <ContentHiddenNotice />
+            ) : (
+              <JsonDisplay data={step.detail.payload} defaultExpanded maxInitialDepth={3} showCopy />
+            )}
           </div>
         </div>
       </div>

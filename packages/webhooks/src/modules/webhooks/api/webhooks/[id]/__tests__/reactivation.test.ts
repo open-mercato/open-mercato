@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { createCommandHarness } from '../../../../__tests__/helpers/commandHarness'
+
 const WEBHOOK_ID = '123e4567-e89b-12d3-a456-426614174072'
 
 const webhookRecord = {
@@ -12,22 +14,7 @@ const webhookRecord = {
   updatedAt: new Date('2026-06-01T10:00:00.000Z'),
 }
 
-const mockEm = {
-  fork: jest.fn(() => mockEm),
-  flush: jest.fn(async () => undefined),
-}
-
-const mockContainer = {
-  resolve: (token: string) => {
-    if (token === 'em') return mockEm
-    if (token === 'commandOptimisticLockGuardService') throw new Error('not registered')
-    return null
-  },
-}
-
-jest.mock('../../../../events', () => ({
-  emitWebhooksEvent: jest.fn(async () => undefined),
-}))
+const { container: mockContainer, em: mockEm } = createCommandHarness()
 
 jest.mock('../../../../lib/subscription-cache', () => ({
   invalidateWebhookSubscriptionCacheFor: jest.fn(async () => undefined),

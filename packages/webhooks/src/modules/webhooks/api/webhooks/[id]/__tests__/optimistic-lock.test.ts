@@ -2,6 +2,7 @@
 
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createCommandHarness } from '../../../../__tests__/helpers/commandHarness'
 
 const WEBHOOK_ID = '123e4567-e89b-12d3-a456-426614174070'
 const CURRENT_VERSION = '2026-06-01T10:00:00.000Z'
@@ -21,32 +22,14 @@ const webhookRecord = {
   deletedAt: null as Date | null,
 }
 
-const mockEm = {
-  fork: jest.fn(() => mockEm),
-  flush: jest.fn(async () => undefined),
-}
-
-const mockEmitWebhooksEvent = jest.fn(async () => undefined)
-
 // Optional enterprise command-guard service the async seam resolves from the
 // request container. `null` = OSS-only build (container.resolve throws); a value
 // = registered enterprise guard whose enforce() runs after the OSS floor passes.
 let commandGuardService: { enforce: (input: unknown) => Promise<void> } | null = null
 
-const mockContainer = {
-  resolve: (token: string) => {
-    if (token === 'commandOptimisticLockGuardService') {
-      if (!commandGuardService) throw new Error('not registered')
-      return commandGuardService
-    }
-    if (token === 'em') return mockEm
-    return null
-  },
-}
-
-jest.mock('../../../../events', () => ({
-  emitWebhooksEvent: (...args: unknown[]) => mockEmitWebhooksEvent(...args),
-}))
+const { container: mockContainer, em: mockEm } = createCommandHarness((token) => (
+  token === 'commandOptimisticLockGuardService' ? commandGuardService ?? undefined : undefined
+))
 
 jest.mock('../../../helpers', () => ({
   json: (payload: unknown, init: ResponseInit = { status: 200 }) =>

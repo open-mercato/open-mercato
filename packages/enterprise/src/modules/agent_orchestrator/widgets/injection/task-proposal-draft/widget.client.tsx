@@ -10,6 +10,7 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Bot, ExternalLink } from 'lucide-react'
+import { ContentHiddenNotice } from '../../../components/ContentHiddenNotice'
 import { ProposedFields, ReasoningList } from '../../../components/ProposalFacts'
 import { extractRationale, formatConfidence } from '../../../components/types'
 
@@ -40,6 +41,7 @@ type DraftProposal = {
   payload?: unknown
   confidence?: number | null
   disposition?: string | null
+  contentRedacted?: boolean
 }
 
 type ProposalResponse = { items?: DraftProposal[] }
@@ -139,7 +141,7 @@ export default function TaskProposalDraftWidget({ context }: InjectionWidgetComp
 
       <p className="text-xs text-muted-foreground">{t('agent_orchestrator.userTaskProposal.draftDescription')}</p>
 
-      <ProposedFields payload={proposal.payload} />
+      {proposal.contentRedacted ? <ContentHiddenNotice /> : <ProposedFields payload={proposal.payload} />}
       <ReasoningList
         rationale={extractRationale(proposal.payload)}
         input={null}

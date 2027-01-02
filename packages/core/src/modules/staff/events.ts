@@ -98,11 +98,10 @@ const events = [
   // This is a SEPARATE id rather than `portalBroadcast: true` on
   // `time_report.closed`, and the difference is a disclosure, not a style choice.
   // The portal SSE stream (`customer_accounts/api/portal/events/stream.ts`)
-  // filters a broadcast by tenant + organization and narrows to specific people
-  // only when the payload carries `recipientUserId(s)`. One organization serves
-  // many customers, so flagging `time_report.closed` — which carries `reference`
-  // and the minute totals — would hand every client of the tenant a running feed
-  // of every other client's reports. `time_report.closed` also has
+  // delivers a broadcast only to the recipients its payload names. One
+  // organization serves many customers, so `time_report.closed` — which carries
+  // `reference` and the minute totals — must not be addressed to all of them.
+  // `time_report.closed` also has
   // `clientBroadcast: true` and a published webhook payload, so it cannot be
   // narrowed without breaking its backoffice consumers.
   //

@@ -34,6 +34,8 @@ export type RotationProtectionContext = {
   dryRun: boolean
   entityManager: EntityManager
   previousKey: string | null
+  /** Encryption maps the registered modules declare. */
+  declaredMaps?: readonly ModuleEncryptionMap[]
   systemScopedEntityIds?: readonly string[]
   systemRotationMaps?: readonly ModuleEncryptionMap[]
 }

@@ -140,9 +140,10 @@ export async function POST(req: NextRequest) {
     }
 
     const result = await service.beginAnonymous({
-      startSubmission: (input, persistInvitation) => {
+      startSubmission: (input, persistInvitation, linkInvitation) => {
         const ctx = submissionContext(container, req, { ...input, source: 'token', principal: input.startedBy })
         ctx.beforeSubmissionWrite = persistInvitation
+        ctx.beforeSubmissionCreate = linkInvitation
         return executeSubmissionCommand(ctx, 'start', input)
       },
       distribution,

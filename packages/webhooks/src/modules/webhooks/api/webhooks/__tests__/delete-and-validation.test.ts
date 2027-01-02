@@ -1,77 +1,76 @@
 /** @jest-environment node */
 
-type CapturedHooks = {
-  beforeDelete?: (id: string, ctx: Record<string, unknown>) => Promise<void>
-}
+import { createCommandHarness } from '../../../__tests__/helpers/commandHarness'
 
-const captured: { hooks: CapturedHooks | null } = { hooks: null }
+const VALID_ID = '123e4567-e89b-42d3-a456-426614174077'
+const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const ORGANIZATION_ID = '22222222-2222-4222-8222-222222222222'
+
+let organizationScope: Record<string, unknown>
 const mockFindOneWithDecryption = jest.fn()
+const { container: mockContainer, em: mockEm, log } = createCommandHarness()
 
-jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
-  makeCrudRoute: jest.fn((options: { hooks?: CapturedHooks }) => {
-    captured.hooks = options.hooks ?? null
-    return { metadata: {}, GET: jest.fn(), POST: jest.fn(), PUT: jest.fn(), DELETE: jest.fn() }
-  }),
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: async () => ({ sub: 'user-1', tenantId: TENANT_ID, orgId: ORGANIZATION_ID }),
 }))
-
+jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => mockContainer }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  ...jest.requireActual<typeof import('@open-mercato/core/modules/directory/utils/organizationScope')>('@open-mercato/core/modules/directory/utils/organizationScope'),
+  resolveOrganizationScopeForRequest: async () => organizationScope,
+}))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
 }))
-
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({ translate: (_key: string, fallback?: string) => fallback ?? '' })),
+  resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
 }))
 
-import '../route'
+import { DELETE } from '../route'
 
-const VALID_ID = '123e4567-e89b-12d3-a456-426614174077'
+function remove(id: string) {
+  return DELETE(new Request(`http://localhost/api/webhooks?id=${id}`, { method: 'DELETE' }))
+}
 
-describe('DELETE /api/webhooks beforeDelete hardening (WHK-11, WHK-16)', () => {
+describe('DELETE /api/webhooks hardening (WHK-11, WHK-16)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    organizationScope = {
+      tenantId: TENANT_ID,
+      selectedId: ORGANIZATION_ID,
+      filterIds: [ORGANIZATION_ID],
+      allowedIds: [ORGANIZATION_ID],
+    }
   })
 
-  it('returns uniform 404 (not 403 oracle) and scopes WebhookEntity lookup via findOneWithDecryption', async () => {
-    const em = { findOne: jest.fn() }
+  it('returns uniform 404 (not 403 oracle) and scopes the lookup to the tenant and organization', async () => {
     mockFindOneWithDecryption.mockResolvedValueOnce(null)
 
-    const thrown = await captured.hooks?.beforeDelete?.(VALID_ID, {
-      auth: { sub: 'u1', tenantId: 't1', orgId: 'org-a' },
-      organizationIds: ['org-a'],
-      selectedOrganizationId: 'org-a',
-      container: { resolve: () => em },
-    }).catch((err: unknown) => err)
+    const response = await remove(VALID_ID)
 
-    expect(thrown).toBeInstanceOf(Response)
-    expect((thrown as Response).status).toBe(404)
-    expect(em.findOne).not.toHaveBeenCalled()
+    expect(response.status).toBe(404)
     expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
-      em,
       expect.anything(),
-      { id: VALID_ID, deletedAt: null, tenantId: 't1', organizationId: { $in: ['org-a'] } },
-      {},
-      { tenantId: 't1', organizationId: 'org-a' },
+      expect.anything(),
+      { id: VALID_ID, tenantId: TENANT_ID, deletedAt: null, organizationId: { $in: [ORGANIZATION_ID] } },
+      expect.objectContaining({ lockMode: expect.anything() }),
+      { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
     )
+    expect(mockEm.commit).not.toHaveBeenCalled()
+    expect(log).not.toHaveBeenCalled()
   })
 
-  it('returns 404 without querying DB on non-UUID id or empty organizationIds', async () => {
-    const em = { findOne: jest.fn() }
+  it('rejects a malformed id without querying the database', async () => {
+    expect((await remove('not-a-uuid')).status).toBe(400)
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+  })
 
-    const badUuid = await captured.hooks?.beforeDelete?.('not-a-uuid', {
-      auth: { sub: 'u1', tenantId: 't1', orgId: 'org-a' },
-      organizationIds: ['org-a'],
-      container: { resolve: () => em },
-    }).catch((err: unknown) => err)
-    expect((badUuid as Response).status).toBe(404)
+  it('refuses callers without any organization and callers who did not select one', async () => {
+    organizationScope = { tenantId: TENANT_ID, selectedId: null, filterIds: [], allowedIds: [] }
+    expect((await remove(VALID_ID)).status).toBe(403)
 
-    const emptyScope = await captured.hooks?.beforeDelete?.(VALID_ID, {
-      auth: { sub: 'u1', tenantId: 't1', orgId: 'org-a' },
-      organizationIds: [],
-      container: { resolve: () => em },
-    }).catch((err: unknown) => err)
-    expect((emptyScope as Response).status).toBe(404)
+    organizationScope = { tenantId: TENANT_ID, selectedId: null, filterIds: null, allowedIds: null }
+    expect((await remove(VALID_ID)).status).toBe(400)
 
     expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
-    expect(em.findOne).not.toHaveBeenCalled()
   })
 })

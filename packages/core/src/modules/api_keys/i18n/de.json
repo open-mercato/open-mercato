@@ -1,4 +1,6 @@
 {
+  "api_keys.audit.personalKeyCreated": "Persönlicher API-Schlüssel erstellt",
+  "api_keys.audit.revokedAfterPasswordChange": "API-Schlüssel nach einer Passwortänderung widerrufen",
   "api_keys.copy.prefix": "Präfix: {prefix}",
   "api_keys.copy.subtitle": "Bewahre dieses Secret sicher auf. Nach dem Schließen dieser Ansicht kannst du es nicht mehr ansehen.",
   "api_keys.copy.title": "API-Schlüssel kopieren",
@@ -7,8 +9,10 @@
   "api_keys.errors.notFound": "Nicht gefunden",
   "api_keys.errors.organizationMustMatchCreator": "Ein organisationsgebundener API-Schlüssel muss die Organisation Ihres Kontos verwenden. Wählen Sie diese Organisation aus, um einen nutzbaren Schlüssel zu erstellen.",
   "api_keys.errors.organizationOutOfScope": "Organisation außerhalb des Geltungsbereichs",
+  "api_keys.errors.reservedName": "Dieser Name ist reserviert. Wähle einen anderen Namen.",
   "api_keys.errors.roleNotFound": "Rolle {identifier} nicht gefunden",
   "api_keys.errors.roleWrongTenant": "Rolle {role} gehört zu einem anderen Mandanten",
+  "api_keys.errors.sessionEnded": "Deine Sitzung ist beendet. Melde dich erneut an.",
   "api_keys.errors.tenantMustMatchCreator": "Ein API-Schlüssel muss den Mandanten Ihres Kontos verwenden. Wechseln Sie zu einem Konto in diesem Mandanten, um einen nutzbaren Schlüssel zu erstellen.",
   "api_keys.errors.tenantRequired": "Mandantenkontext erforderlich",
   "api_keys.form.description": "Beschreibung",

@@ -174,6 +174,16 @@ const FROZEN_CATALOG = [
     requiredModules: ['phone_calls', 'entities'],
   },
   {
+    id: 'audit_logs.restore-encryption',
+    version: '0.12.0',
+    messageKey: 'audit_logs.upgradeActions.restoreEncryption.message',
+    ctaKey: 'audit_logs.upgradeActions.restoreEncryption.cta',
+    successKey: 'audit_logs.upgradeActions.restoreEncryption.success',
+    loadingKey: 'audit_logs.upgradeActions.restoreEncryption.loading',
+    scope: 'tenant',
+    requiredModules: ['audit_logs', 'entities'],
+  },
+  {
     id: 'customers.encrypt-legacy-relationship-health',
     version: '0.12.0',
     messageKey: 'customers.config.upgradeActions.relationshipHealthEncryption.message',

@@ -268,10 +268,10 @@ through Kysely rather than importing an entity. `requires` in
 `excludeFromTriggers: true`. `time_report.closed` and `.exported` are **not**
 portal-broadcast, and that is a security decision rather than an omission: the
 portal SSE stream (`customer_accounts/api/portal/events/stream.ts`) filters a
-broadcast by tenant + organization and narrows to named people only when the
-payload carries `recipientUserIds`. One organization serves many customers, so
-flagging `time_report.closed` — which carries `reference` and the minute totals —
-would give every client a feed of every other client's reports.
+broadcast by tenant + organization and delivers it only to the people its payload
+names, dropping it when there are none. One organization serves many customers, so
+`time_report.closed` — which carries `reference` and the minute totals — must never
+opt into the organization-wide audience.
 That event is also `clientBroadcast: true` with a published webhook payload, so it
 cannot be narrowed without breaking its backoffice consumers.
 
@@ -840,6 +840,7 @@ Design of record: [`.ai/specs/2026-10-06-staff-helpdesk-support-tickets.md`](../
 - **Settings UI**: categories, routing and the reference prefix are the "Support" tab (`widgets/injection/time-tracking-settings-support`) of `/backend/staff/time-tracking/settings`, mounted on the `staff.time_tracking.settings:tabs` spot. A tab saves on its own; when it writes the settings record it must build the body from `context.settings` and call `context.onSettingsSaved(response)` so the page's draft is rebased, not overwritten.
 - **Backoffice reads for agents**: `GET /api/staff/timesheets/support-tickets/options` (`staff.timesheets.tasks.view`) serves the Support Inbox filters (categories, project-scoped assignees); tasks carry `_staffAssignment: { canClaim, canRelease }`, computed with the claim command's predicate. Never derive claimability client-side.
 - **Portal routes** `/api/staff/portal/support-tickets/*` (options, list, create, detail, messages, attachments) resolve identity via dynamic import (no static `customer_accounts` edge) and load every row WITH `portalOwnedTaskWhere` (`lib/support/portalTickets.ts`). Features `portal.support_tickets.view|manage` are customer features granted via `defaultCustomerRoleFeatures`, not `acl.ts`. Attachments load the attachments module dynamically; customer uploads carry `customer-visible` + `customer-upload:<customerUserId>` tags and only the uploader may delete.
+- **Staff access to files** (`data/attachment-access.ts`): files of a task (tickets included), project, entry or report follow the rows its own list shows. Change that rule only in the shared helpers (`lib/time-tracking/{access,timeEntryAccess}.ts`, `lib/timesheets-reports/reportProjectAccess.ts`). An entity that gains attachments must be classified in `__tests__/attachmentOwnerAccess.test.ts`. The portal routes above keep their own ownership check.
 - **Conversation**: comment `visibility` defaults to `internal`; `customer` is refused (422) on non-portal tasks; `author_kind = 'customer'` comments are immutable for staff, `manage_all` included. Comment CRUD events carry `portalVisible`.
 - **Events**: `staff.support_ticket.created|customer_replied` are server-side only (they name the customer); `activity_recorded` is the id-only client broadcast (also emitted with `kind: attachment_added|attachment_removed` plus the changed `attachmentId` — which keeps rapid uploads distinct for the browser bridge's 500 ms duplicate filter — by the portal attachments route via `lib/support/supportActivity.ts`, so an open TaskDrawer refetches "Ticket files", whose list is a drawer query invalidated with task/comments); `portal_updated` is emitted only by `lib/support/portalBroadcast.ts` with pinned `recipientUserIds` and never with an empty list. `staff.timesheets.time_task.assignee_changed` (client broadcast, ids only, `changeKind`) is emitted by claim/release/manual edits and the portal default assignee.
 - **Assigners and default assignee**: `staff_time_project_members.is_assigner` (requires a linked user) grants claim (`POST /api/staff/timesheets/tasks/{id}/claim`, conditional update, 409 on a lost race) and release. `staff_time_projects.default_assignee_staff_member_id` applies to portal tickets ONLY — staff task creation keeps US-C1 (omitted or `null` → creator).

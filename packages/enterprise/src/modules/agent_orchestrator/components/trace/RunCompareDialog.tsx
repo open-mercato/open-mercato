@@ -22,6 +22,7 @@ import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { ContentHiddenNotice } from '../ContentHiddenNotice'
 import { formatDurationMs, formatTokens, mapRun, type RunView, type SpanView } from '../types'
 import {
   buildCompareCandidatesUrl,
@@ -682,7 +683,12 @@ function CompareResultView({
           </div>
 
           <div className="border-t border-border pt-4">
-            {bothOutputsMissing ? (
+            {result.contentRedacted ? (
+              <section className="space-y-2" data-testid="compare-output">
+                <SectionTitle>{t('agent_orchestrator.trace.compare.finalOutput')}</SectionTitle>
+                <ContentHiddenNotice />
+              </section>
+            ) : bothOutputsMissing || !diff.output ? (
               <section className="space-y-2" data-testid="compare-output">
                 <SectionTitle>{t('agent_orchestrator.trace.compare.finalOutput')}</SectionTitle>
                 <p className="text-sm text-muted-foreground">

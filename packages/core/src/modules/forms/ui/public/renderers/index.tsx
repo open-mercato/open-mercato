@@ -526,8 +526,9 @@ export const FileRenderer: ComponentType<RunnerFieldRendererProps> = (props) => 
         }
         onChange(allowMultiple ? [...refs, ...uploaded] : uploaded)
       } catch (error) {
+        const accessEnded = typeof error === 'object' && error !== null && 'code' in error && error.code === 'UNAUTHORIZED'
         setUploadError(
-          error instanceof Error
+          accessEnded ? t('forms.runner.error.access_ended') : error instanceof Error
             ? error.message
             : t('forms.runner.file.upload_failed', { fallback: 'Upload failed.' }),
         )

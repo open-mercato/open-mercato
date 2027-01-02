@@ -35,6 +35,9 @@ const createUserCommand: CommandHandler<CreateUserInput, User> = {
   async buildLog({ input, result, ctx, snapshots }) {
     // Optional: return metadata for ActionLogService (labels, resource ids, etc.).
   },
+  toRecoveryResult(result) {
+    // Optional: reduce the result to what write recovery may store (see below).
+  },
   async undo({ input, ctx, logEntry }) {
     // Optional: implement reversible operations (requires `isUndoable !== false`).
   },
@@ -42,6 +45,19 @@ const createUserCommand: CommandHandler<CreateUserInput, User> = {
 ```
 
 Handler methods are all optional except `id` and `execute`. Use the optional hooks when the flow needs richer auditing or undo support. `prepare` and `captureAfter` return arbitrary snapshot payloads that are later fed into `buildLog`.
+
+### Results with secrets
+
+The command bus keeps command results for up to 24 hours, in the cache and in process memory, so that a repeated call with the same `operationId` can be reconciled. When a result carries a secret or a decrypted record, implement `toRecoveryResult` and return only the fields recovery needs:
+
+```ts
+toRecoveryResult: ({ secret: _secret, ...stored }) => stored,
+```
+
+- The direct caller still receives the full result of `execute`.
+- A reconciled execution (`reconciled: true`) returns the reduced value, so a one-time secret cannot be read again.
+- During recovery, `captureAfter` and `buildLog` receive the reduced value. Keep every field they read.
+- Queued side effects are stored as well when dispatching them fails. Pass `emitCrudSideEffects` an entity without secrets.
 
 ### Registration
 

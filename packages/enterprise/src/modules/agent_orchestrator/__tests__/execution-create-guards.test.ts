@@ -20,7 +20,13 @@ jest.mock('../lib/identity/agentTokenService', () => ({
 }))
 jest.mock('../lib/guardrails/publicEndpointRateLimit', () => ({ enforcePublicEndpointRateLimit: async () => null }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: async () => ({ agentId: 'test.agent', input: {} }),
+  findOneWithDecryption: async () => ({
+    id: '11111111-1111-4111-8111-111111111111',
+    agentId: 'test.agent',
+    input: {},
+    invokerKind: 'user',
+    invokerUserId: 'user',
+  }),
 }))
 
 const agentId = 'test.agent'

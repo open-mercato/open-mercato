@@ -343,6 +343,8 @@ describe('updatePaymentCommand.execute — atomic allocation rebuild (#2336)', (
     ;(findOneWithDecryption as jest.Mock)
       .mockResolvedValueOnce(mockPayment)  // scopeSeed lookup
       .mockResolvedValueOnce(mockPayment)  // payment lookup (with populate: ['order'])
+      .mockResolvedValueOnce(null)  // order lock
+      .mockResolvedValueOnce(mockPayment)  // payment row lock
 
     // The existing-allocations query (filter.payment) must run inside the transaction
     // so the scalar mutations and the allocation rebuild commit all-or-nothing.

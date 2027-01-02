@@ -58,7 +58,14 @@ const REQUEST_KEY = contentKey('request')
 const RESPONSE_KEY = contentKey('response')
 const PAYLOAD_KEY = contentKey('payload')
 
-const RUN = { id: RUN_ID, tenantId: TENANT, organizationId: ORG, outputArtifactKey: 'output-key' }
+const RUN = {
+  id: RUN_ID,
+  tenantId: TENANT,
+  organizationId: ORG,
+  outputArtifactKey: 'output-key',
+  invokerKind: 'user',
+  invokerUserId: null as string | null,
+}
 const SPANS = [
   { id: 'span-tool', kind: 'llm', attributes: { 'gen_ai.operation.name': 'chat' } },
   {
@@ -75,6 +82,7 @@ type SetupOptions = {
   isSuperAdmin?: boolean
   orgId?: string
   retentionDays?: number
+  startedBy?: string
   accessLog?: { log: jest.Mock } | null
 }
 
@@ -105,7 +113,7 @@ async function setup(options: SetupOptions = {}) {
   })
   const findOne = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
     if (entity === AgentToolCall) return null
-    return where.organizationId === RUN.organizationId ? RUN : null
+    return where.organizationId === RUN.organizationId ? { ...RUN, invokerUserId: options.startedBy ?? null } : null
   })
   const em = { fork: () => ({ findOne }) }
   const loadAcl = jest.fn(async (_userId: string, scope: { tenantId: string | null; organizationId: string | null }) => ({
@@ -170,14 +178,33 @@ describe('GET /api/agent_orchestrator/runs/:id/artifact — content kinds', () =
     expect(readArtifactMock).not.toHaveBeenCalled()
   })
 
-  it('keeps the existing kinds on trace.view alone', async () => {
+  it('serves the output kinds to the person who started the run', async () => {
     getArtifactMock.mockResolvedValue({ result: 'ok' })
-    const { loadAcl } = await setup({ features: ['agent_orchestrator.trace.view'] })
+    await setup({ features: ['agent_orchestrator.trace.view'], startedBy: USER_ID })
 
     const res = await GET(makeRequest('output-key', 'output'), { params })
 
     expect(res.status).toBe(200)
-    expect(loadAcl).not.toHaveBeenCalled()
+  })
+
+  it('serves the output kinds of anybody\'s run with trace.view_content', async () => {
+    getArtifactMock.mockResolvedValue({ result: 'ok' })
+    await setup()
+
+    const res = await GET(makeRequest('output-key', 'output'), { params })
+
+    expect(res.status).toBe(200)
+  })
+
+  it('refuses the output kinds of somebody else\'s run to a trace.view holder', async () => {
+    getArtifactMock.mockResolvedValue({ result: 'ok' })
+    await setup({ features: ['agent_orchestrator.trace.view'] })
+
+    const res = await GET(makeRequest('output-key', 'output'), { params })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toMatchObject({ code: 'run_content_forbidden' })
+    expect(getArtifactMock).not.toHaveBeenCalled()
   })
 
   it('serves the llm request content and writes an access log', async () => {

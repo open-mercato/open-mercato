@@ -18,7 +18,8 @@
  *   - virus-scan hook → not-clean rejects with 422 (`UploadScanner`)
  */
 
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager, FindOneOptions } from '@mikro-orm/postgresql'
 import { FormAttachment, FormSubmission } from '../data/entities'
 import type { EncryptionService } from './encryption-service'
 import type { UploadScanner } from './upload-scanner'
@@ -72,6 +73,15 @@ export type StoreUploadArgs = Scope & {
   fieldMaxSizeBytes?: number | null
 }
 
+export type StoreUploadOptions = {
+  /**
+   * Optional hook invoked inside the storing transaction after the submission
+   * row is locked and before the file row is written. Throwing here rolls back
+   * the transaction.
+   */
+  beforeStore?: (trx: EntityManager) => Promise<void>
+}
+
 export type StoredAttachment = {
   id: string
   filename: string
@@ -118,16 +128,9 @@ export class AttachmentService {
    * the renderer puts into the field value. The submission scope is re-derived
    * from the persisted row; a scope mismatch is reported as NOT_FOUND.
    */
-  async storeUpload(args: StoreUploadArgs): Promise<StoredAttachment> {
+  async storeUpload(args: StoreUploadArgs, options?: StoreUploadOptions): Promise<StoredAttachment> {
     const em = this.emFactory()
-    const submission = await this.findScopedSubmission(em, args)
-    if (submission.erasedAt) {
-      throw new AttachmentServiceError(
-        'SUBMISSION_ERASED',
-        'Submission has been erased and cannot accept uploads.',
-        409,
-      )
-    }
+    const submission = await this.findWritableSubmission(em, args)
 
     const sizeBytes = args.bytes.length
     const gate = evaluateUploadGate({
@@ -155,20 +158,25 @@ export class AttachmentService {
     }
 
     const ciphertext = await this.encryption.encrypt(submission.organizationId, args.bytes)
-    const attachment = em.create(FormAttachment, {
-      submissionId: submission.id,
-      organizationId: submission.organizationId,
-      fieldKey: args.fieldKey,
-      kind: 'user_upload',
-      payloadInline: ciphertext,
-      contentType: args.contentType,
-      filename: args.filename,
-      sizeBytes,
-      uploadedBy: args.uploadedBy ?? null,
-      uploadedAt: new Date(),
+    const attachment = await em.transactional(async (trx) => {
+      await this.findWritableSubmission(trx, args, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+      await options?.beforeStore?.(trx)
+      const created = trx.create(FormAttachment, {
+        submissionId: submission.id,
+        organizationId: submission.organizationId,
+        fieldKey: args.fieldKey,
+        kind: 'user_upload',
+        payloadInline: ciphertext,
+        contentType: args.contentType,
+        filename: args.filename,
+        sizeBytes,
+        uploadedBy: args.uploadedBy ?? null,
+        uploadedAt: new Date(),
+      })
+      trx.persist(created)
+      await trx.flush()
+      return created
     })
-    em.persist(attachment)
-    await em.flush()
 
     return {
       id: attachment.id,
@@ -214,13 +222,33 @@ export class AttachmentService {
     }
   }
 
-  private async findScopedSubmission(em: EntityManager, args: Scope & { submissionId: string }): Promise<FormSubmission> {
+  private async findWritableSubmission(
+    em: EntityManager,
+    args: Scope & { submissionId: string },
+    options?: FindOneOptions<FormSubmission>,
+  ): Promise<FormSubmission> {
+    const submission = await this.findScopedSubmission(em, args, options)
+    if (submission.erasedAt) {
+      throw new AttachmentServiceError(
+        'SUBMISSION_ERASED',
+        'Submission has been erased and cannot accept uploads.',
+        409,
+      )
+    }
+    return submission
+  }
+
+  private async findScopedSubmission(
+    em: EntityManager,
+    args: Scope & { submissionId: string },
+    options?: FindOneOptions<FormSubmission>,
+  ): Promise<FormSubmission> {
     const submission = await em.findOne(FormSubmission, {
       id: args.submissionId,
       organizationId: args.organizationId,
       tenantId: args.tenantId,
       deletedAt: null,
-    })
+    }, options)
     if (!submission) {
       throw new AttachmentServiceError('NOT_FOUND', 'Submission not found.', 404)
     }

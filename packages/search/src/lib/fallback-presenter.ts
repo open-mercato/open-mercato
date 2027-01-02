@@ -1,4 +1,5 @@
 import type { SearchResultPresenter } from '@open-mercato/shared/modules/search'
+import { isSecretFieldName } from './secret-fields'
 
 const TITLE_FIELDS_PRIMARY = [
   'display_name', 'displayName',
@@ -54,7 +55,7 @@ function findAnyStringValue(doc: Record<string, unknown>, excludeFields: Set<str
 
   for (const [key, value] of Object.entries(doc)) {
     if (skipFields.has(key)) continue
-    if (key.startsWith('cf:') || key.startsWith('cf_')) continue
+    if (key.startsWith('cf:') || key.startsWith('cf_') || isSecretFieldName(key)) continue
     if (typeof value === 'string' && value.trim().length > 0 && value.length < 200) {
       return value.trim()
     }

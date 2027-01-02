@@ -1,4 +1,5 @@
 import type { AwilixContainer } from 'awilix'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { signJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { AgentDelegationGrant, AgentPrincipal } from '../data/entities'
 import { AGENT_TOKEN_AUDIENCE } from '../lib/identity/agentTokenService'
@@ -13,9 +14,10 @@ const principalsByKey = new Map<string, AgentPrincipal>()
 let principalSeq = 0
 
 jest.mock('../lib/identity/agentPrincipalService', () => ({
+  ...jest.requireActual('../lib/identity/agentPrincipalService'),
   provisionAgentPrincipal: jest.fn(
     async (
-      _container: unknown,
+      container: AwilixContainer,
       scope: { tenantId: string; organizationId: string },
       input: { agentDefinitionId: string; credentialMode: string },
     ) => {
@@ -39,6 +41,12 @@ jest.mock('../lib/identity/agentPrincipalService', () => ({
           enabled: true,
         } as unknown as AgentPrincipal
         principalsByKey.set(key, principal)
+        container.resolve<ReturnType<typeof createFakeEm>>('em').__seed(User, {
+          id: principal.userId,
+          tenantId: scope.tenantId,
+          kind: 'agent',
+          deletedAt: null,
+        })
       }
       return {
         principal,
@@ -104,6 +112,10 @@ function createFakeEm() {
     },
     async find(entity: unknown, where: Record<string, unknown>) {
       return storeFor(entity).filter((row) => matches(row, where))
+    },
+    __seed(entity: unknown, row: Record<string, unknown>) {
+      storeFor(entity).push(row)
+      return row
     },
     __stores: stores,
   }
@@ -285,6 +297,93 @@ describe('auth.md / ID-JAG self-registration (Wave 4 Phase 4)', () => {
       const tokenB = verifyJwt(resB!.token.accessToken, { audience: AGENT_TOKEN_AUDIENCE })!
       expect(tokenA.organizationId).toBe(ORG_A)
       expect(tokenB.organizationId).toBe(ORG_B)
+    })
+
+    it.each([
+      ['disabled', { enabled: false, deletedAt: null }],
+      ['deleted', { enabled: true, deletedAt: new Date() }],
+    ])('refuses a valid assertion for a %s agent before writing anything', async (_state, state) => {
+      const em = createFakeEm()
+      em.__seed(AgentPrincipal, {
+        id: '99999999-9999-4999-8999-0000000000ff',
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        agentDefinitionId: 'deals.health_check',
+        ...state,
+      })
+      const claims = verifyIdJagAssertion(signAssertion(baseClaims()))!
+
+      expect(await registerAgentViaIdJag(createContainer(em), claims)).toBeNull()
+      expect(provisionCalls).toEqual([])
+      expect(em.__stores.get(AgentDelegationGrant) ?? []).toEqual([])
+    })
+
+    it.each([
+      ['was deleted', { deletedAt: new Date() }],
+      ['is not an agent user', { kind: 'human' }],
+    ])('refuses a valid assertion before writing anything when the user of the agent %s', async (_state, change) => {
+      const em = createFakeEm()
+      const userId = '88888888-8888-4888-8888-0000000000ff'
+      em.__seed(AgentPrincipal, {
+        id: '99999999-9999-4999-8999-0000000000ff',
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        userId,
+        agentDefinitionId: 'deals.health_check',
+        enabled: true,
+        deletedAt: null,
+      })
+      const user = em.__seed(User, { id: userId, tenantId: TENANT_A, kind: 'agent', deletedAt: null })
+      const claims = verifyIdJagAssertion(signAssertion(baseClaims()))!
+      expect(await registerAgentViaIdJag(createContainer(em), claims)).not.toBeNull()
+
+      Object.assign(user, change)
+      provisionCalls.length = 0
+      em.__stores.delete(AgentDelegationGrant)
+      expect(await registerAgentViaIdJag(createContainer(em), claims)).toBeNull()
+      expect(provisionCalls).toEqual([])
+      expect(em.__stores.get(AgentDelegationGrant) ?? []).toEqual([])
+    })
+
+    it('issues again once the agent is enabled, and is not affected by another organization', async () => {
+      const em = createFakeEm()
+      const principalRow = em.__seed(AgentPrincipal, {
+        id: '99999999-9999-4999-8999-0000000000ff',
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        userId: '88888888-8888-4888-8888-0000000000ff',
+        agentDefinitionId: 'deals.health_check',
+        enabled: false,
+        deletedAt: null,
+      })
+      em.__seed(User, {
+        id: '88888888-8888-4888-8888-0000000000ff',
+        tenantId: TENANT_A,
+        kind: 'agent',
+        deletedAt: null,
+      })
+      em.__seed(AgentPrincipal, {
+        id: '99999999-9999-4999-8999-0000000000fe',
+        tenantId: TENANT_A,
+        organizationId: ORG_B,
+        agentDefinitionId: 'deals.health_check',
+        enabled: false,
+        deletedAt: null,
+      })
+      const claims = verifyIdJagAssertion(signAssertion(baseClaims()))!
+      expect(await registerAgentViaIdJag(createContainer(em), claims)).toBeNull()
+
+      principalRow.enabled = true
+      expect(await registerAgentViaIdJag(createContainer(em), claims)).not.toBeNull()
+    })
+
+    it('refuses when the agent is disabled while the assertion is being processed', async () => {
+      const em = createFakeEm()
+      const claims = verifyIdJagAssertion(signAssertion(baseClaims()))!
+      const first = await registerAgentViaIdJag(createContainer(em), claims)
+      first!.principal.enabled = false
+
+      expect(await registerAgentViaIdJag(createContainer(em), claims)).toBeNull()
     })
 
     it('does not resurrect a revoked grant on re-registration', async () => {

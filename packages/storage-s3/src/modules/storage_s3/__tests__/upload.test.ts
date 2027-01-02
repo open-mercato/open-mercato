@@ -24,6 +24,7 @@ const mockResolveCredentials = jest.fn()
 const mockReserve = jest.fn()
 const mockReconcileStandaloneObjects = jest.fn()
 const mockRelease = jest.fn()
+const mockMarkStored = jest.fn()
 let quotaServiceRegistered = false
 const mockCreateRequestContainer = jest.fn(async () => ({
   resolve: (key: string) => {
@@ -33,9 +34,13 @@ const mockCreateRequestContainer = jest.fn(async () => ({
         reserve: (...args: unknown[]) => mockReserve(...args),
         reconcileStandaloneObjects: (...args: unknown[]) => mockReconcileStandaloneObjects(...args),
         release: (...args: unknown[]) => mockRelease(...args),
+        beginStorage: async () => undefined,
+        markStored: (...args: unknown[]) => mockMarkStored(...args),
+        completeStandalone: async () => undefined,
       }
     }
     if (quotaServiceRegistered && key === 'storageS3QuotaRecoveryScheduler') return jest.fn()
+    if (key === 'attachmentRawObjectGuard') return null
     throw new Error(`Unexpected dependency: ${key}`)
   },
 }))
@@ -45,6 +50,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 const mockListObjects = jest.fn()
 const mockPutObject = jest.fn()
+const mockDeleteStrict = jest.fn()
 let configuredPathPrefix = ''
 jest.mock('../lib/s3-driver', () => ({
   S3StorageDriver: jest.fn().mockImplementation(() => ({
@@ -52,9 +58,11 @@ jest.mock('../lib/s3-driver', () => ({
     getPathPrefix: () => configuredPathPrefix,
     listObjects: (...args: unknown[]) => mockListObjects(...args),
     putObject: (...args: unknown[]) => mockPutObject(...args),
+    deleteStrict: (...args: unknown[]) => mockDeleteStrict(...args),
   })),
 }))
 
+import { StorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import { POST } from '../api/post/storage-providers/s3/upload'
 
 describe('storage_s3 direct upload route', () => {
@@ -124,6 +132,49 @@ describe('storage_s3 direct upload route', () => {
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toMatchObject({ bucket: 'test-bucket', size: 4 })
     expect(mockPutObject).toHaveBeenCalledTimes(1)
+  })
+
+  describe('cleanup after a failed write', () => {
+    const key = 'uploads/org_org-1/tenant_tenant-1/report.txt'
+
+    beforeEach(() => {
+      quotaServiceRegistered = true
+      mockReserve.mockResolvedValue({ id: 'reservation-1', leaseToken: 'lease-1', expiresAt: new Date(Date.now() + 60_000) })
+      mockDeleteStrict.mockResolvedValue(undefined)
+      mockRelease.mockResolvedValue(undefined)
+      mockMarkStored.mockResolvedValue(undefined)
+    })
+
+    function uploadRequest(): Request {
+      const form = new FormData()
+      form.set('file', new File([new TextEncoder().encode('safe')], 'report.txt', { type: 'text/plain' }))
+      form.set('key', key)
+      return new Request('http://example.test/api/storage-providers/s3/upload', { method: 'POST', body: form })
+    }
+
+    it('keeps an object that existed before the upload and releases the reservation', async () => {
+      mockPutObject.mockRejectedValueOnce(new StorageDriverError('object_already_exists', 'exists'))
+
+      const response = await POST(uploadRequest())
+
+      expect(response.status).toBe(500)
+      expect(mockDeleteStrict).not.toHaveBeenCalled()
+      expect(mockRelease).toHaveBeenCalledWith('reservation-1', 'lease-1')
+    })
+
+    it.each([
+      ['the write fails', () => mockPutObject.mockRejectedValueOnce(new Error('connection reset'))],
+      ['the stored object cannot be recorded', () => mockMarkStored.mockRejectedValueOnce(new Error('database down'))],
+    ])('removes its own object before it releases the reservation when %s', async (_case, fail) => {
+      fail()
+
+      const response = await POST(uploadRequest())
+
+      expect(response.status).toBe(500)
+      expect(mockDeleteStrict).toHaveBeenCalledWith('', key)
+      expect(mockRelease).toHaveBeenCalledWith('reservation-1', 'lease-1')
+      expect(mockDeleteStrict.mock.invocationCallOrder[0]).toBeLessThan(mockRelease.mock.invocationCallOrder[0])
+    })
   })
 
   // Regression guards for the quota-admission responses #4076 shipped unlocalized

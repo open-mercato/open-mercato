@@ -6,6 +6,13 @@ import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
 } from '../openapi'
+import {
+  readListRows,
+  redactRunChildRows,
+  rejectRunContentFilters,
+  resolveRunContentCacheScope,
+} from '../../lib/access/runContentList'
+import { contentRedactedSchema } from '../../lib/access/runContentRedaction'
 
 const ENTITY_TYPE = 'agent_orchestrator:agent_context_bundle'
 
@@ -27,6 +34,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof contextBundleListQuerySc
   list: {
     schema: contextBundleListQuerySchema,
     entityId: ENTITY_TYPE,
+    cacheScope: (_query, ctx) => resolveRunContentCacheScope(ctx),
     fields: [
       'id',
       'agent_run_id',
@@ -59,6 +67,10 @@ const crud = makeCrudRoute<never, never, z.infer<typeof contextBundleListQuerySc
       return filters
     },
   },
+  hooks: {
+    beforeList: (query) => rejectRunContentFilters('contextBundle', query),
+    afterList: (payload, ctx) => redactRunChildRows(ctx, 'contextBundle', readListRows(payload)),
+  },
 })
 
 export const GET = crud.GET
@@ -69,13 +81,14 @@ const contextBundleListItemSchema = z.object({
   workflow_instance_id: z.string().uuid().nullable().optional(),
   step_id: z.string().nullable().optional(),
   capability: z.string(),
-  routed_sources: z.unknown(),
+  routed_sources: z.unknown().nullable(),
   pruned_sources: z.unknown().nullable().optional(),
-  sources: z.unknown(),
+  sources: z.unknown().nullable(),
   token_budget: z.number(),
   tokens_used: z.number(),
   redaction_applied: z.unknown().nullable().optional(),
   payload_ref: z.string().nullable().optional(),
+  contentRedacted: contentRedactedSchema,
   organization_id: z.string().uuid().nullable().optional(),
   tenant_id: z.string().uuid().nullable().optional(),
   created_at: z.string().nullable().optional(),

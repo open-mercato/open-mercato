@@ -73,6 +73,8 @@ type RunRow = {
   output?: unknown
   outputArtifactKey?: string | null
   definitionHash?: string | null
+  invokerKind?: string
+  invokerUserId?: string
 }
 
 const DEFAULT_RUNS: RunRow[] = [
@@ -91,6 +93,8 @@ const DEFAULT_RUNS: RunRow[] = [
     output: { answer: 'Left answer', score: 0.9 },
     outputArtifactKey: null,
     definitionHash: 'hash-1',
+    invokerKind: 'user',
+    invokerUserId: USER_ID,
   },
   {
     id: RIGHT_RUN_ID,
@@ -107,6 +111,8 @@ const DEFAULT_RUNS: RunRow[] = [
     output: { answer: 'Right answer', score: 0.9 },
     outputArtifactKey: null,
     definitionHash: 'hash-2',
+    invokerKind: 'user',
+    invokerUserId: USER_ID,
   },
   {
     id: FOREIGN_RUN_ID,
@@ -330,6 +336,23 @@ describe('GET /api/agent_orchestrator/runs/:id/compare', () => {
 
     expect(badWith.status).toBe(422)
     expect(badStep.status).toBe(422)
+  })
+
+  it('hides the final output diff when one of the runs was started by somebody else', async () => {
+    RUNS[1] = { ...RUNS[1], invokerUserId: '99999999-9999-4999-8999-999999999999' }
+    await setup({ features: ['agent_orchestrator.trace.view'] })
+
+    const res = await GET(makeRequest({ with: RIGHT_RUN_ID }), { params: Promise.resolve({ id: LEFT_RUN_ID }) })
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(responseSchema.safeParse(body).success).toBe(true)
+    expect(body.contentRedacted).toBe(true)
+    expect(body.diff.output).toBeNull()
+    expect(body.left.outputSource).toBe('none')
+    expect(body.right.outputSource).toBe('none')
+    expect(body.metrics.delta.durationMs).toBe(300)
+    expect(JSON.stringify(body)).not.toContain('answer')
   })
 
   it('returns metrics, manifest, params and final output diff without view_content while hiding llm request/response', async () => {

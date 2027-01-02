@@ -1,4 +1,6 @@
 {
+  "api_keys.audit.personalKeyCreated": "Utworzono osobisty klucz API",
+  "api_keys.audit.revokedAfterPasswordChange": "Klucz API unieważniony po zmianie hasła",
   "api_keys.copy.prefix": "Prefiks: {prefix}",
   "api_keys.copy.subtitle": "Przechowuj ten sekret bezpiecznie. Po zamknięciu tego ekranu nie będzie już widoczny.",
   "api_keys.copy.title": "Skopiuj klucz API",
@@ -7,8 +9,10 @@
   "api_keys.errors.notFound": "Nie znaleziono",
   "api_keys.errors.organizationMustMatchCreator": "Klucz API przypisany do organizacji musi używać organizacji Twojego konta. Wybierz tę organizację, aby utworzyć działający klucz.",
   "api_keys.errors.organizationOutOfScope": "Organizacja poza zakresem",
+  "api_keys.errors.reservedName": "Ta nazwa jest zastrzeżona. Wybierz inną nazwę.",
   "api_keys.errors.roleNotFound": "Nie znaleziono roli {identifier}",
   "api_keys.errors.roleWrongTenant": "Rola {role} należy do innego najemcy",
+  "api_keys.errors.sessionEnded": "Twoja sesja wygasła. Zaloguj się ponownie.",
   "api_keys.errors.tenantMustMatchCreator": "Klucz API musi dotyczyć najemcy Twojego konta. Przełącz się na konto w tym najemcy, aby utworzyć działający klucz.",
   "api_keys.errors.tenantRequired": "Wymagany jest kontekst najemcy",
   "api_keys.form.description": "Opis",

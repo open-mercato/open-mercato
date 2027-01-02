@@ -5,6 +5,7 @@ import type { McpToolContext } from '@open-mercato/ai-assistant/modules/ai_assis
 import { tavilyAdapterModule } from '@open-mercato/web-research-tavily'
 import { firecrawlAdapterModule } from '@open-mercato/web-research-firecrawl'
 import { webFetchTool, webSearchTool } from '../tools'
+import { withinAgentRun } from './agentRunFixture'
 
 jest.mock('node:dns/promises', () => ({
   lookup: jest.fn(async () => [{ address: '127.0.0.1', family: 4 }]),
@@ -144,7 +145,7 @@ describe('web search API response byte limit vs page-fetch guardrail', () => {
     activeAdapterId = 'tavily'
     activeBaseUrl = `${origin}/tavily`
 
-    const result = (await webSearchTool.handler({ query: 'open mercato', includeContent: true, limit: 10 }, buildContext())) as {
+    const result = (await withinAgentRun(() => webSearchTool.handler({ query: 'open mercato', includeContent: true, limit: 10 }, buildContext()))) as {
       ok: boolean
       results: Array<{ url: string; content: string | null }>
     }
@@ -158,7 +159,7 @@ describe('web search API response byte limit vs page-fetch guardrail', () => {
     activeAdapterId = 'firecrawl'
     activeBaseUrl = `${origin}/firecrawl`
 
-    const result = (await webSearchTool.handler({ query: 'open mercato', limit: 10 }, buildContext())) as {
+    const result = (await withinAgentRun(() => webSearchTool.handler({ query: 'open mercato', limit: 10 }, buildContext()))) as {
       ok: boolean
       results: Array<{ url: string; content: string | null }>
     }
@@ -169,7 +170,7 @@ describe('web search API response byte limit vs page-fetch guardrail', () => {
   })
 
   it('still enforces the 128 KiB maxFetchBytes guardrail on web_fetch', async () => {
-    const result = (await webFetchTool.handler({ url: `${origin}/page`, render: 'never' }, buildContext())) as {
+    const result = (await withinAgentRun(() => webFetchTool.handler({ url: `${origin}/page`, render: 'never' }, buildContext()))) as {
       ok: boolean
       truncated: boolean
       text: string
@@ -184,7 +185,7 @@ describe('web search API response byte limit vs page-fetch guardrail', () => {
     activeAdapterId = 'tavily'
     activeBaseUrl = `${origin}/oversized`
 
-    const result = (await webSearchTool.handler({ query: 'oversized', limit: 1 }, buildContext())) as {
+    const result = (await withinAgentRun(() => webSearchTool.handler({ query: 'oversized', limit: 1 }, buildContext()))) as {
       ok: boolean
       results: unknown[]
       diagnostics: { adapters: Array<{ id: string; status: string; reason?: string }> }

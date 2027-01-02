@@ -14,6 +14,7 @@ import {
   canRenderInlineAttachment,
   detectAttachmentMimeType,
 } from '../../../../../lib/security'
+import { refuseAttachmentStorageTarget } from '../../../../../lib/raw-object-http'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
   createReservedPartitionDeniedResponse,
@@ -58,6 +59,8 @@ export async function GET(req: Request, ctx: RouteContext) {
   if (hasReservedStoragePartitionTarget({ namespace: parsed.data.namespace, key: parsed.data.key })) {
     return createReservedPartitionDeniedResponse(t)
   }
+  const attachmentDenial = await refuseAttachmentStorageTarget(resolved.ctx, parsed.data, t)
+  if (attachmentDenial) return attachmentDenial
 
   const forceDownload = parseBooleanWithDefault(parsed.data.download, true)
   const fileName = path.posix.basename(parsed.data.key)
@@ -126,8 +129,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Missing key', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Access denied', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Access denied, or the object belongs to an attachment', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Object missing', schema: z.object({ error: z.string(), code: z.string() }) },
+        { status: 503, description: 'Attachment ownership could not be verified', schema: z.object({ error: z.string(), code: z.string() }) },
       ],
     },
   },

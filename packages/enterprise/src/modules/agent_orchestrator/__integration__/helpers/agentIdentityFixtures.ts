@@ -156,6 +156,10 @@ export async function createExternalAgentClient(
       organizationId: scope.organizationId,
       roles: [roleId],
     })
+    const agentUserId = userId
+    await withClient(async (client) => {
+      await client.query("update users set kind = 'agent' where id = $1", [agentUserId])
+    })
 
     principalId = await insertAgentPrincipalRow({
       tenantId: scope.tenantId,

@@ -20,6 +20,7 @@ import {
 } from '@open-mercato/shared/lib/storage/storage-host'
 import { Attachment, AttachmentPartition, AttachmentQuotaReservation } from '../../data/entities'
 import { ensureDefaultPartitions, DEFAULT_ATTACHMENT_PARTITIONS, DATA_EXIT_PARTITION_CODE, RESERVED_SYSTEM_PARTITION_CODES, sanitizePartitionCode, isPartitionSettingsLocked } from '../../lib/partitions'
+import { isRawStorageName } from '../../lib/reserved-partitions'
 import { attachmentPartitionVisibility } from '../../lib/partitionScope'
 import { resolvePartitionEnvKey } from '../../lib/partitionEnv'
 import { getDeclaredAttachmentAccessRequirements, getInitialLibraryExcludedEntities } from '../../lib/access-protection'
@@ -347,7 +348,7 @@ export async function POST(req: Request) {
   const conflict = () => {
     return NextResponse.json({ error: 'Partition code already exists.' }, { status: 409 })
   }
-  if (DEFAULT_CODES.has(code) || RESERVED_SYSTEM_PARTITION_CODES.has(code)) return conflict()
+  if (DEFAULT_CODES.has(code) || RESERVED_SYSTEM_PARTITION_CODES.has(code) || isRawStorageName(code)) return conflict()
   try {
     return await em.transactional(async (tx) => {
       await tx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [`attachment-partition:${scope.tenantId}:${code}`])

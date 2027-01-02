@@ -20,6 +20,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { ContentHiddenLabel } from '../../../../components/ContentHiddenNotice'
 import { EvalCaseLabel } from '../../../../components/EvalCaseLabel'
 import { formatDateTime, formatDurationMs } from '../../../../components/types'
 import {
@@ -231,6 +232,10 @@ export function EvalResultsDrawer({ open, onOpenChange, suiteRunId, agentLabel }
                           </div>
                           {caseRun.errorMessage ? (
                             <p className="mt-1.5 text-xs text-status-warning-text">{caseRun.errorMessage}</p>
+                          ) : caseRun.contentRedacted && caseRun.status === 'error' ? (
+                            <p className="mt-1.5 text-xs">
+                              <ContentHiddenLabel />
+                            </p>
                           ) : null}
                           {caseRun.agentRunId ? (
                             <Button asChild variant="ghost" size="sm" className="mt-1 -ml-2">

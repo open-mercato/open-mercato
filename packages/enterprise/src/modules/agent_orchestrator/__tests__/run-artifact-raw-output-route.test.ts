@@ -27,7 +27,15 @@ const OTHER_ORG = '44444444-4444-4444-8444-444444444444'
 const RUN_ID = '33333333-3333-4333-8333-333333333333'
 const RAW_KEY = 'agent-trace-artifacts/raw-output-key.json'
 
-const RUN = { id: RUN_ID, tenantId: TENANT, organizationId: ORG, outputArtifactKey: null, rawOutputKey: RAW_KEY }
+const RUN = {
+  id: RUN_ID,
+  tenantId: TENANT,
+  organizationId: ORG,
+  outputArtifactKey: null,
+  rawOutputKey: RAW_KEY,
+  invokerKind: 'user',
+  invokerUserId: 'user',
+}
 
 function makeRequest(key: string, kind = 'raw_output') {
   const query = new URLSearchParams({ key, kind })

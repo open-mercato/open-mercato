@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
-import { AgentEvalAssertion, AgentEvalCase } from '../data/entities'
+import { AgentEvalAssertion, AgentEvalCase, AgentRun } from '../data/entities'
 
 jest.mock('@open-mercato/shared/lib/commands/flush', () => ({
   withAtomicFlush: async (em: { flush?: () => Promise<void> }, phases: Array<() => unknown>) => {
@@ -45,7 +45,10 @@ const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
 const OTHER_ORG = '99999999-9999-4999-8999-999999999999'
 const USER = '33333333-3333-4333-8333-333333333333'
+const OTHER_USER = '44444444-4444-4444-8444-444444444444'
 const AGENT = 'content_review.validator'
+const CASE_ID = '66666666-6666-4666-8666-666666666666'
+const RUN_ID = '55555555-5555-4555-8555-555555555555'
 
 type Row = Record<string, unknown>
 
@@ -389,8 +392,8 @@ describe('agent_orchestrator.evalSets.import command', () => {
       id: existingId,
       tenantId: TENANT,
       organizationId: ORG,
-      sourceType: 'correction',
-      sourceId: '55555555-5555-4555-8555-555555555555',
+      sourceType: 'manual',
+      sourceId: null,
       agentDefinitionId: AGENT,
       name: null,
       input: { content: 'old' },
@@ -403,7 +406,7 @@ describe('agent_orchestrator.evalSets.import command', () => {
     const result = await runImport(em, sampleFile({ assertions: [], cases: [{ key: existingId, input: { content: 'new' } }] }))
     expect(result.cases).toEqual([{ key: existingId, id: existingId, status: 'draft', change: 'updated' }])
     expect(storeFor(AgentEvalCase)).toHaveLength(1)
-    expect(storeFor(AgentEvalCase)[0]).toMatchObject({ sourceType: 'correction', input: { content: 'new' }, status: 'draft' })
+    expect(storeFor(AgentEvalCase)[0]).toMatchObject({ sourceType: 'manual', input: { content: 'new' }, status: 'draft' })
   })
 
   it('does not touch rows of another organization', async () => {
@@ -511,6 +514,68 @@ describe('agent_orchestrator.evalSets.import command', () => {
     expect(again.created.cases).toBe(2)
     expect(storeFor(AgentEvalAssertion)).toHaveLength(2)
     expect(storeFor(AgentEvalAssertion).every((row) => row.deletedAt === null)).toBe(true)
+  })
+
+  describe('a case drafted from an agent run', () => {
+    const importAs = (em: EntityManager, file: unknown, features: string[], auth?: null) =>
+      importEvalSetCommand.execute(
+        { tenantId: TENANT, organizationId: ORG, userId: USER, file, approve: false },
+        makeCtx(em, {
+          container: {
+            resolve: (name: string) =>
+              name === 'em' ? em : { loadAcl: async () => ({ isSuperAdmin: false, features, organizations: null }) },
+          } as unknown as CommandRuntimeContext['container'],
+          ...(auth === null ? { auth } : {}),
+        }),
+      )
+
+    function seeded(runStartedBy: string) {
+      const fake = createFakeEm()
+      const scope = { tenantId: TENANT, organizationId: ORG }
+      const evalCase: Row = {
+        ...scope,
+        id: CASE_ID,
+        agentDefinitionId: AGENT,
+        sourceType: 'golden_run',
+        sourceId: RUN_ID,
+        name: null,
+        input: { content: 'kept' },
+        expected: null,
+        assertions: [],
+        status: 'draft',
+        deletedAt: null,
+      }
+      fake.storeFor(AgentEvalCase).push(evalCase)
+      fake.storeFor(AgentRun).push({ ...scope, id: RUN_ID, source: 'runtime', invokerKind: 'user', invokerUserId: runStartedBy })
+      return { ...fake, evalCase }
+    }
+
+    const fileWith = (content: string) => sampleFile({ assertions: [], cases: [{ key: CASE_ID, input: { content } }] })
+
+    it.each(['changed', 'kept'])('is refused when the caller may not view the run (input %s)', async (content) => {
+      const { em, evalCase, flush } = seeded(OTHER_USER)
+
+      await expect(importAs(em, fileWith(content), ['agent_orchestrator.eval.manage'])).rejects.toMatchObject({
+        status: 403,
+        body: { code: 'run_content_forbidden' },
+      })
+      expect(evalCase.input).toEqual({ content: 'kept' })
+      expect(flush).not.toHaveBeenCalled()
+    })
+
+    it('is updated by the person who started the run, by a content viewer and by the CLI', async () => {
+      const own = seeded(USER)
+      await importAs(own.em, fileWith('changed'), ['agent_orchestrator.eval.manage'])
+      expect(own.evalCase).toMatchObject({ sourceType: 'golden_run', sourceId: RUN_ID, input: { content: 'changed' } })
+
+      const viewer = seeded(OTHER_USER)
+      await importAs(viewer.em, fileWith('changed'), ['agent_orchestrator.trace.view_content'])
+      expect(viewer.evalCase.input).toEqual({ content: 'changed' })
+
+      const cli = seeded(OTHER_USER)
+      await importAs(cli.em, fileWith('changed'), [], null)
+      expect(cli.evalCase.input).toEqual({ content: 'changed' })
+    })
   })
 
   it('refuses undo without the eval.manage feature', async () => {

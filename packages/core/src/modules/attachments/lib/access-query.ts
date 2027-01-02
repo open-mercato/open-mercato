@@ -7,7 +7,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AttachmentPartition, type Attachment } from '../data/entities'
 import { attachmentAccessRequirementsSchema } from '../data/validators'
 import { getAttachmentAccessRegistry } from './access-registry'
-import { evaluateAttachmentAccess, type AttachmentAccessContext } from './access-runner'
+import { evaluateAttachmentAccess, prefetchAttachmentAccess, type AttachmentAccessContext } from './access-runner'
 import type { AttachmentAccessAction, AttachmentAccessRecord } from './access-types'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -145,6 +145,8 @@ export async function scanAuthorizedAttachments(input: {
       if (input.context.parentFeatureCache) {
         await primeAttachmentParentFeatures(input.context.container, batch, input.context.parentFeatureCache, 'view')
       }
+      if (timedOut) return emptyResult
+      await prefetchAttachmentAccess({ auth: input.auth, attachments: batch, action: 'metadata', context: input.context })
       if (timedOut) return emptyResult
       for (const attachment of batch) {
         if (timedOut) return emptyResult

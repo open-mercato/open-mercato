@@ -14,6 +14,14 @@ const enqueueMock = jest.fn<Promise<string>, [unknown, unknown?]>()
 const sendSignalMock = jest.fn<Promise<void>, [unknown, unknown, unknown]>()
 const completeWorkflowMock = jest.fn<Promise<void>, [unknown, unknown, string, string, unknown?]>()
 
+const mockInactiveActorIds = new Set<string>()
+jest.mock('../../../auth/lib/activeStaffUser', () => ({
+  resolveActiveStaffActorId: async (_em: unknown, actorId?: string | null) => {
+    const candidate = actorId?.trim()
+    return candidate && !mockInactiveActorIds.has(candidate) ? candidate : null
+  },
+}))
+
 jest.mock('@open-mercato/queue', () => ({
   createModuleQueue: jest.fn(() => ({ enqueue: enqueueMock })),
 }))
@@ -84,6 +92,7 @@ function makeJob(): WorkflowActivityJobInvokeAgent {
 }
 
 beforeEach(() => {
+  mockInactiveActorIds.clear()
   enqueueMock.mockReset().mockResolvedValue('job-1')
   sendSignalMock.mockReset().mockResolvedValue(undefined)
   completeWorkflowMock.mockReset().mockResolvedValue(undefined)
@@ -222,6 +231,27 @@ describe('executeInvokeAgent (enqueue + park)', () => {
     ])
   })
 
+  it('refuses to queue an agent for a starter that is no longer active', async () => {
+    mockInactiveActorIds.add('user-1')
+    const em = { findOne: jest.fn(async () => null) } as unknown as EntityManager
+    const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
+
+    const result = await executeActivity(em, container, {
+      activityId: 'invoke',
+      activityName: 'Invoke',
+      activityType: 'INVOKE_AGENT',
+      config: { agentId: 'a', input: {}, onResult: { alwaysAsk: true } },
+      retryPolicy: { maxAttempts: 3, initialIntervalMs: 1, backoffCoefficient: 1, maxIntervalMs: 1 },
+    }, makeContext())
+
+    expect(result).toMatchObject({
+      success: false,
+      retryCount: 1,
+      error: expect.stringContaining('has no active staff account'),
+    })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
   it('refuses to queue an event-triggered activity without a workflow definition grant', async () => {
     const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
     const context = makeContext()
@@ -357,6 +387,23 @@ describe('handleInvokeAgentJob (run agent off-transaction + resume)', () => {
     } as unknown as AwilixContainer
     return { em, container, invokeAgentForWorkflow }
   }
+
+  it('fails a queued job whose starter was deactivated after it was enqueued', async () => {
+    mockInactiveActorIds.add('user-1')
+    const { em, container, invokeAgentForWorkflow } = makeDeps({
+      id: 'instance-1', currentStepId: stepId, status: 'PAUSED', tenantId, organizationId,
+    })
+    em.flush = jest.fn()
+
+    await handleInvokeAgentJob(em, container, makeJob())
+
+    expect(invokeAgentForWorkflow).not.toHaveBeenCalled()
+    expect(sendSignalMock).not.toHaveBeenCalled()
+    expect(completeWorkflowMock).toHaveBeenCalledWith(
+      em, container, 'instance-1', 'FAILED',
+      expect.objectContaining({ error: expect.stringContaining('has no active staff account') }),
+    )
+  })
 
   it('refuses a persisted legacy actor before dispatching a previously queued agent', async () => {
     const { em, container, invokeAgentForWorkflow } = makeDeps({

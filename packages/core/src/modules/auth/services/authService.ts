@@ -18,6 +18,11 @@ import {
   type SessionEligibilityProof,
 } from '../lib/sessionEligibility'
 import { isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
+import {
+  lockUserBoundApiKeys,
+  revokeUserBoundApiKeys,
+  type ApiKeyRevocationLog,
+} from '@open-mercato/core/modules/api_keys/lib/userBoundKeys'
 
 const logger = createLogger('auth').child({ component: 'auth-service' })
 
@@ -281,13 +286,18 @@ export class AuthService {
     return user != null
   }
 
-  async confirmPasswordReset(token: string, newPassword: string): Promise<User | null> {
+  async confirmPasswordReset(
+    token: string,
+    newPassword: string,
+    options: { actionLog?: ApiKeyRevocationLog | null } = {},
+  ): Promise<User | null> {
     if (!isWithinPasswordByteLimit(newPassword)) return null
     const row = await this.findUnconsumedPasswordReset(token)
     if (!row) return null
     const passwordHash = await getPasswordHasher().hash(newPassword)
     const userId = String(row.user.id)
     return this.em.transactional(async (txEm) => {
+      await lockUserBoundApiKeys(txEm, userId)
       const user = await findOneWithDecryption(
         txEm, User, { id: userId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
@@ -305,6 +315,7 @@ export class AuthService {
       await txEm.flush()
       await txEm.nativeDelete(Session, { user: userId })
       await txEm.nativeDelete(LoginToken, { user: userId, usedAt: null })
+      await revokeUserBoundApiKeys(txEm, { userId, actorUserId: 'system:password-reset', actionLog: options.actionLog })
       return user
     })
   }

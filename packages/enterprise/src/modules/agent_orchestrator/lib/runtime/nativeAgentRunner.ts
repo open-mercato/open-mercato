@@ -8,6 +8,7 @@ import {
 import { createModelFactory } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import type { AiChatRequestContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/attachment-bridge-types'
 import type {
+  AiAgentCallObserver,
   AiAgentModelCallEndEvent,
   AiAgentModelCallStartEvent,
   AiAgentPromptResolvedEvent,
@@ -58,7 +59,20 @@ import {
 import { integrityOutcomeFromChecks, readCheckRuleId } from '../guardrails/integrity/summary'
 import { ContextResolverImpl, ContextModuleNotFoundError } from '../context/contextResolver'
 import { resolveContextModule } from '../context/registry'
-import { getCurrentRunToolCallSink, withRunContext, type RunToolCallSink } from './runContext'
+import {
+  getCurrentRunToolCallSink,
+  getCurrentRunWebAccess,
+  withRunContext,
+  type RunToolCallSink,
+} from './runContext'
+import {
+  createRunWebAccess,
+  isInputEnteredByPerson,
+  markPrivateDataRead,
+  toolNamesOfModelCall,
+  toolNamesOfStep,
+  trackToolCalls,
+} from './runWebAccess'
 import { resolveInvoker } from '../access/agentInvokeAccess'
 import { runWithProviderBudget } from './providerBudget'
 import { computeRunCost } from '../pricing/runCost'
@@ -415,7 +429,7 @@ export class NativeAgentRunner {
               modelCalls.observer.onModelCallEnd(event)
             },
           }
-    const primaryObserver = progress
+    const traceObserver: AiAgentCallObserver | undefined = progress
       ? {
           ...promptObserver,
           onModelCallStart(event: AiAgentModelCallStartEvent): void {
@@ -430,8 +444,23 @@ export class NativeAgentRunner {
       : traceEnabled
         ? runObserver
         : undefined
-    const integrityRules = entry.integrity?.length ? entry.integrity : null
+    const webAccess =
+      getCurrentRunWebAccess() ?? createRunWebAccess({ inputEnteredByPerson: isInputEnteredByPerson(ctx) })
+    if (hasAttachments) markPrivateDataRead(webAccess)
+    // The model call ends before any of its tools starts, so a private read
+    // limits web access for the tools called next to it as well.
     const effectiveTools = resolveAgentEffectiveTools(entry)
+    const primaryObserver: AiAgentCallObserver | undefined =
+      effectiveTools.length === 0
+        ? traceObserver
+        : {
+            ...traceObserver,
+            onModelCallEnd(event: AiAgentModelCallEndEvent): void | Promise<void> {
+              trackToolCalls(webAccess, toolNamesOfModelCall(event))
+              return traceObserver?.onModelCallEnd?.(event)
+            },
+          }
+    const integrityRules = entry.integrity?.length ? entry.integrity : null
     const collectToolCalls = integrityRules !== null || effectiveTools.length > 0
     const integrityToolCalls: IntegrityToolCall[] = []
     const parentToolCallSink = getCurrentRunToolCallSink()
@@ -513,6 +542,7 @@ export class NativeAgentRunner {
       collectToolCalls ||
       parentToolCallSink !== undefined
     const onAgentStepFinish = async (event: unknown): Promise<void> => {
+      trackToolCalls(webAccess, toolNamesOfStep(event))
       if (traceEnabled || collectToolCalls || parentToolCallSink) {
         const record = buildNativeStepRecord(event, Date.now())
         stepRecords.push(traceEnabled ? record : { ...record, toolCalls: [] })
@@ -816,6 +846,7 @@ export class NativeAgentRunner {
             runToolCallSink,
             agentId,
             runAbort.signal,
+            webAccess,
           ),
         )
         const raced = await Promise.race([
@@ -1030,6 +1061,7 @@ export class NativeAgentRunner {
               runToolCallSink,
               agentId,
               runAbort.signal,
+              webAccess,
             ),
           )
           const repairRaced = await Promise.race([

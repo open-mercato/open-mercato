@@ -12,20 +12,24 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
+import {
+  bindDefinitionTarget,
+  workflowRouteAuth,
+  type WorkflowRouteAuth,
+  resolveWorkflowOrganizationId,
+  isWorkflowUuid,
+} from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { LockMode } from '@mikro-orm/core'
-import type { EntityManager } from '@mikro-orm/postgresql'
-import { activeRunCount } from '../../../../lib/definition-write-safety'
-import { authorizeWorkflowDefinitionEdit, normalizeGrantedFeatures, syncWorkflowDefinitionPrincipal } from '../../../../lib/definition-grant'
 import { WorkflowDefinition } from '../../../../data/entities'
+import { RESET_WORKFLOW_DEFINITION_COMMAND, type DefinitionTarget } from '../../../../commands/definitions'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { serializeCodeWorkflowDefinition } from '../../serialize'
 import { workflowDefinitionResetResponseSchema, workflowErrorSchema } from '../../../openapi'
 import { getCodeWorkflow } from '../../../../lib/code-registry'
-import { invalidateTriggerCache } from '../../../../lib/event-trigger-service'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const logger = createLogger('workflows')
 
@@ -126,48 +130,23 @@ export async function POST(
       return guardResult.response
     }
 
-    // Look up the original code definition before deleting
+    const ctx: CommandRuntimeContext = {
+      container,
+      auth,
+      organizationScope: scope,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+      request,
+      beforeTransactionalWrite: bindDefinitionTarget(params.id),
+    }
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    const { result: removed } = await commandBus.execute<DefinitionTarget, WorkflowDefinition>(
+      RESET_WORKFLOW_DEFINITION_COMMAND,
+      { input: { id: params.id }, ctx },
+    )
     const codeDef = getCodeWorkflow(definition.codeWorkflowId)
 
-    const removedSnapshot = {
-      id: String(definition.id),
-      workflowId: definition.workflowId,
-      codeWorkflowId: definition.codeWorkflowId,
-      tenantId: definition.tenantId,
-      organizationId: definition.organizationId,
-    }
-
-    await em.transactional(async (tx: EntityManager) => {
-      const current = await findOneWithDecryption(tx, WorkflowDefinition, {
-        id: definition.id, tenantId, organizationId, deletedAt: null,
-      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId, organizationId })
-      if (!current || current.codeWorkflowId !== definition.codeWorkflowId) {
-        throw new CrudHttpError(409, { error: 'Workflow definition changed' })
-      }
-      const denial = await authorizeWorkflowDefinitionEdit(rbacService, {
-        userId: auth.sub, scope: { tenantId, organizationId }, current, requested: [], executionChanged: true,
-      })
-      if (denial) throw new CrudHttpError(denial.status, denial.body)
-      const activeInstances = await activeRunCount(tx, current)
-      if (activeInstances > 0) {
-        throw new CrudHttpError(409, { error: 'Cannot reset workflow definition with active instances' })
-      }
-      const previousFeatures = normalizeGrantedFeatures(current.grantedFeatures)
-      current.grantedFeatures = null
-      current.deletedAt = new Date()
-      current.updatedAt = current.deletedAt
-      current.updatedBy = auth.sub
-      await syncWorkflowDefinitionPrincipal(container, current, { previousFeatures, transactionalEm: tx })
-      await tx.flush()
-    })
-
-    // Trigger ownership falls back to the code registry, so the cached snapshot
-    // still holds the embedded triggers of a row that no longer exists (#4425).
-    if (removedSnapshot.tenantId) {
-      invalidateTriggerCache(removedSnapshot.tenantId, removedSnapshot.organizationId ?? undefined)
-    }
-
-    await guardResult.runAfterSuccess(removedSnapshot.id)
+    await guardResult.runAfterSuccess(removed.id)
 
     try {
       const eventBus = container.resolve('eventBus') as
@@ -177,18 +156,14 @@ export async function POST(
         await eventBus.emitEvent(
           'workflows.definition.reset_to_code',
           {
-            id: removedSnapshot.id,
-            workflowId: removedSnapshot.workflowId,
-            codeWorkflowId: removedSnapshot.codeWorkflowId,
-            tenantId: removedSnapshot.tenantId,
-            organizationId: removedSnapshot.organizationId,
+            id: removed.id,
+            workflowId: removed.workflowId,
+            codeWorkflowId: removed.codeWorkflowId,
+            tenantId: removed.tenantId,
+            organizationId: removed.organizationId,
             userId: auth.sub ?? null,
           },
-          {
-            tenantId: removedSnapshot.tenantId,
-            organizationId: removedSnapshot.organizationId,
-            persistent: true,
-          },
+          { tenantId: removed.tenantId, organizationId: removed.organizationId, persistent: true },
         )
       }
     } catch (eventError) {
@@ -211,6 +186,8 @@ export async function POST(
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     logger.error('Error resetting workflow definition to code', { err: error })
     reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_by_id_reset_to_code.post' })
     return NextResponse.json(

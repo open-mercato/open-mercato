@@ -15,7 +15,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({ resolve: () => ({ resolve: credentialsResolveMock }) }),
+  createRequestContainer: async () => ({
+    resolve: (key: string) => key === 'attachmentRawObjectGuard' ? null : { resolve: credentialsResolveMock },
+  }),
 }))
 
 import { GET as download } from '../api/get/storage-providers/s3/download'

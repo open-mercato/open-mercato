@@ -19,6 +19,7 @@ import { FormSubmission, FormVersion } from '../data/entities'
 import { isFormCompilationError, type FormVersionCompiler } from '../services/form-version-compiler'
 import type { RolePolicyResolution, RolePolicyService } from '../services/role-policy-service'
 import { isAttachmentServiceError } from '../services/attachment-service'
+import { isDistributionServiceError } from '../services/distribution-service'
 import { resolveMaxUploadBytes } from '../services/upload-validation'
 
 const logger = createLogger('forms').child({ component: 'api/attachments' })
@@ -62,7 +63,7 @@ export async function mapAttachmentError(error: unknown): Promise<NextResponse> 
   if (isCrudHttpError(error)) {
     return crudHttpErrorResponse(error)
   }
-  if (isAttachmentServiceError(error)) {
+  if (isAttachmentServiceError(error) || isDistributionServiceError(error)) {
     return NextResponse.json({ error: error.code, message: error.message }, { status: error.httpStatus })
   }
   if (isFormCompilationError(error)) {

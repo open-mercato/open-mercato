@@ -2,6 +2,8 @@ import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asClass, asFunction } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { ApiKeyRevocationLog } from '@open-mercato/core/modules/api_keys/lib/userBoundKeys'
 import { PasswordService } from './services/PasswordService'
 import { MfaProviderRegistry } from './lib/mfa-provider-registry'
 import { isMfaProviderSetup } from './lib/mfa-provider-interface'
@@ -40,7 +42,10 @@ export function register(container: AppContainer) {
     return mfaProviderRegistry
     }),
     customerMfaPrincipalResolver: asScopedService((scope) => new CustomerMfaPrincipalResolver(scope)),
-    passwordService: asClass(PasswordService).scoped(),
+    passwordService: asScopedService((scope) => new PasswordService(
+      scope.resolve<EntityManager>('em'),
+      tryResolve<ApiKeyRevocationLog>(scope, 'actionLogService'),
+    )),
     mfaService: asClass(MfaService).scoped(),
     mfaVerificationService: asClass(MfaVerificationService).scoped(),
     mfaEnforcementService: asClass(MfaEnforcementService).scoped(),

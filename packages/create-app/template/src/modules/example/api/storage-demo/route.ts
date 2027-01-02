@@ -11,6 +11,7 @@ import {
   OPTIMISTIC_LOCK_HEADER_NAME,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -33,6 +34,9 @@ import { exampleErrorSchema, exampleTag } from '../openapi'
  *
  * Notice that this route has ZERO imports from `@open-mercato/core/modules/attachments`
  * or any cloud storage SDK — it depends only on `@open-mercato/shared/lib/storage/*`.
+ * A route that takes object keys from its caller asks the optional
+ * `attachmentRawObjectGuard` service which of them belong to attachments, and leaves
+ * those to the attachment routes.
  */
 export const EXAMPLE_STORAGE_NAMESPACE = 'example-demo' as const
 const MAX_DEMO_CONTENT_BYTES = 65_536
@@ -170,6 +174,7 @@ function resolveDemoContentType(fileName: string): string | null {
 }
 
 function mapDemoStorageError(error: unknown, t: TranslateFn, operation: string): NextResponse {
+  if (error instanceof CrudHttpError) return NextResponse.json(error.body, { status: error.status })
   if (isStorageDriverError(error)) {
     switch (error.code) {
       case 'object_not_found':
@@ -278,6 +283,65 @@ function readExpectedVersionHeader(request: Request): string | null {
   return null
 }
 
+function demoObjectPrefix(scope: StorageScope): string {
+  return `${EXAMPLE_STORAGE_NAMESPACE}/org_${scope.organizationId}/tenant_${scope.tenantId}/`
+}
+
+type AttachmentObjectGuard = {
+  findProtectedKeys(keys: readonly string[], scope: StorageScope): Promise<ReadonlySet<string>>
+  isProtectedPrefix(prefix: string, scope: StorageScope): Promise<boolean>
+}
+
+function createAttachmentCheckError(error: unknown, t: TranslateFn): CrudHttpError {
+  logger.error('Attachment ownership check failed', { err: error })
+  getTelemetryRuntime()?.reportError(error, { module: 'example', code: 'storage_demo.attachment_check' })
+  return new CrudHttpError(503, {
+    error: t('example.storage.error.operationFailed', 'Storage operation failed.'),
+    code: 'STORAGE_ATTACHMENT_CHECK_UNAVAILABLE',
+  })
+}
+
+/** Which of the keys belong to attachments; none when the attachments module is not enabled. */
+async function findAttachmentKeys(
+  ctx: ResolvedDemoContext,
+  keys: readonly string[],
+  t: TranslateFn,
+): Promise<ReadonlySet<string>> {
+  try {
+    const guard = tryResolve<AttachmentObjectGuard>(ctx.container, 'attachmentRawObjectGuard')
+    return guard ? await guard.findProtectedKeys(keys, ctx.scope) : new Set<string>()
+  } catch (error) {
+    throw createAttachmentCheckError(error, t)
+  }
+}
+
+function denyAccess(t: TranslateFn): CrudHttpError {
+  return new CrudHttpError(403, {
+    error: t('example.storage.error.accessDenied', 'Access denied for the requested storage key.'),
+    code: 'STORAGE_ACCESS_DENIED',
+  })
+}
+
+/** The demo works with its own files only, and never with one an attachment owns. */
+async function assertDemoKey(ctx: ResolvedDemoContext, key: string, t: TranslateFn): Promise<void> {
+  const ownPrefix = demoObjectPrefix(ctx.scope)
+  if (!key.startsWith(ownPrefix) && !key.startsWith(`public/${ownPrefix}`)) throw denyAccess(t)
+  // Drivers that separate partitions keep the object below its namespace.
+  const storedKeys = [key, `${EXAMPLE_STORAGE_NAMESPACE}/${key}`]
+  if ((await findAttachmentKeys(ctx, storedKeys, t)).size > 0) throw denyAccess(t)
+}
+
+async function assertDemoNamespace(ctx: ResolvedDemoContext, t: TranslateFn): Promise<void> {
+  let isPartition = false
+  try {
+    const guard = tryResolve<AttachmentObjectGuard>(ctx.container, 'attachmentRawObjectGuard')
+    isPartition = guard ? await guard.isProtectedPrefix(demoObjectPrefix(ctx.scope), ctx.scope) : false
+  } catch (error) {
+    throw createAttachmentCheckError(error, t)
+  }
+  if (isPartition) throw denyAccess(t)
+}
+
 function relativeKeyPrefix(key: string, scope: StorageScope): string | undefined {
   const marker = `/org_${scope.organizationId}/tenant_${scope.tenantId}/`
   const index = key.indexOf(marker)
@@ -346,6 +410,9 @@ export async function GET(request: Request) {
     const defaultProviderKey = storage.getDefaultProviderKey()
     const selectedProviderKey = rawProvider ?? defaultProviderKey
 
+    if (previewKey) await assertDemoKey(resolved.ctx, previewKey, t)
+    else await assertDemoNamespace(resolved.ctx, t)
+
     if (previewKey) {
       const client = await resolveClient(storage, selectedProviderKey, resolved.ctx)
       const { buffer, contentType } = await client.getObject({
@@ -379,7 +446,8 @@ export async function GET(request: Request) {
         namespace: EXAMPLE_STORAGE_NAMESPACE,
         maxKeys: 50,
       })
-      files = listed.files.map((file) => ({
+      const attachmentKeys = await findAttachmentKeys(resolved.ctx, listed.files.map((file) => file.key), t)
+      files = listed.files.filter((file) => !attachmentKeys.has(file.key)).map((file) => ({
         key: file.key,
         size: file.size,
         lastModified: file.lastModified instanceof Date ? file.lastModified.toISOString() : String(file.lastModified),
@@ -449,6 +517,7 @@ export async function POST(request: Request) {
     }
 
     if (parsed.data.action === 'public-url') {
+      await assertDemoKey(resolved.ctx, parsed.data.key, t)
       const client = await resolveClient(storage, parsed.data.providerKey, resolved.ctx)
       const result = client.getPublicUrl({
         key: parsed.data.key,
@@ -488,6 +557,8 @@ export async function POST(request: Request) {
       )
     }
 
+    await assertDemoNamespace(resolved.ctx, t)
+
     const client = await resolveClient(storage, parsed.data.providerKey, resolved.ctx)
     const item = await client.putObject({
       namespace: EXAMPLE_STORAGE_NAMESPACE,
@@ -521,6 +592,7 @@ export async function DELETE(request: Request) {
     const storageResult = resolveStorageService(resolved.ctx.container, t)
     if (!storageResult.ok) return storageResult.response
     const { storage } = storageResult
+    await assertDemoKey(resolved.ctx, parsed.data.key, t)
     const client = await resolveClient(storage, parsed.data.providerKey, resolved.ctx)
     const versionConflict = await checkDemoObjectVersion(request, client, parsed.data.key, resolved.ctx.scope)
     if (versionConflict) return versionConflict
@@ -551,8 +623,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid query parameter', schema: exampleErrorSchema },
         { status: 401, description: 'Unauthorized', schema: exampleErrorSchema },
-        { status: 403, description: 'Forbidden', schema: exampleErrorSchema },
+        { status: 403, description: 'Forbidden, or the object belongs to an attachment', schema: exampleErrorSchema },
         { status: 404, description: 'Object or provider not found', schema: exampleErrorSchema },
+        { status: 503, description: 'Attachment ownership could not be verified', schema: exampleErrorSchema },
       ],
     },
     POST: {
@@ -569,9 +642,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation error', schema: exampleErrorSchema },
         { status: 401, description: 'Unauthorized', schema: exampleErrorSchema },
-        { status: 403, description: 'Forbidden', schema: exampleErrorSchema },
+        { status: 403, description: 'Forbidden, or the object belongs to an attachment', schema: exampleErrorSchema },
         { status: 413, description: 'Content exceeds demo limit', schema: exampleErrorSchema },
-        { status: 503, description: 'Provider unavailable or Enterprise required', schema: exampleErrorSchema },
+        { status: 503, description: 'Provider unavailable, Enterprise required, or attachment ownership could not be verified', schema: exampleErrorSchema },
       ],
     },
     DELETE: {
@@ -587,8 +660,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid delete payload', schema: exampleErrorSchema },
         { status: 401, description: 'Unauthorized', schema: exampleErrorSchema },
-        { status: 403, description: 'Forbidden', schema: exampleErrorSchema },
+        { status: 403, description: 'Forbidden, or the object belongs to an attachment', schema: exampleErrorSchema },
         { status: 409, description: 'Object changed since the expected version', schema: exampleErrorSchema },
+        { status: 503, description: 'Attachment ownership could not be verified', schema: exampleErrorSchema },
       ],
     },
   },

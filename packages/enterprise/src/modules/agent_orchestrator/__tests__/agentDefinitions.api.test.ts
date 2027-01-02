@@ -877,6 +877,8 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
       organizationId: ORG,
       agentId: 'custom.demo',
       source: 'runtime',
+      invokerKind: 'user',
+      invokerUserId: USER,
       input: {},
     })
     runMock.mockRejectedValueOnce(new AgentDefinitionStaleError('custom.demo', 'skill bar removed'))

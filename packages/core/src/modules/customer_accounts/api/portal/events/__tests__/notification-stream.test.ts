@@ -11,6 +11,8 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
 
 jest.mock('@open-mercato/shared/modules/events', () => ({
   isPortalBroadcastEvent: (...args: [string]) => mockIsPortalBroadcastEvent(...args),
+  isBroadcastEvent: () => false,
+  isOrganizationWidePortalEvent: () => false,
   isPrivateCrossProcessBroadcastEvent: () => false,
 }))
 
@@ -92,13 +94,12 @@ describe('Portal notification SSE stream — scoped delivery', () => {
         notification: { id: 'notification-a' },
       })
 
-      await expect(readPayload(readers[0])).resolves.toMatchObject({
+      const delivered = await readPayload(readers[0])
+      expect(delivered).toMatchObject({
         id: 'notifications.notification.created',
-        payload: {
-          recipientUserId: 'customer-a',
-          notification: { id: 'notification-a' },
-        },
+        payload: { notification: { id: 'notification-a' } },
       })
+      expect(delivered.payload).not.toHaveProperty('recipientUserId')
       await Promise.all(excludedReads.map(expectNoPayload))
     } finally {
       await Promise.all(readers.map((reader) => reader.cancel().catch(() => undefined)))

@@ -34,6 +34,7 @@ export async function persistCustomEntityMetadata(
   ent.label = input.label
   ent.description = input.description ?? null
   ent.isActive = input.isActive ?? true
+  if (ent.isActive) ent.deletedAt = null
   ent.labelField = input.labelField ?? ent.labelField ?? null
   ent.defaultEditor = input.defaultEditor ?? ent.defaultEditor ?? null
   ent.showInSidebar = input.showInSidebar ?? ent.showInSidebar ?? false

@@ -471,6 +471,31 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
     expect(onChange).toHaveBeenCalledWith('tools', ['customers.get_deal'])
   })
 
+  it('warns in ToolsInspector when own or inherited tools combine private data with web access', () => {
+    const renderTools = (tools: string[], inherited: string[]) => (
+      <ToolsInspector
+        form={{ ...initialCreateForm(), tools }}
+        catalogTools={[]}
+        inheritedTools={new Set(inherited)}
+        disabled={false}
+        onChange={jest.fn()}
+      />
+    )
+    const { rerender } = renderWithProviders(renderTools(['agent_orchestrator.web_search', 'agent_orchestrator.web_fetch'], []), { dict })
+    expect(screen.queryByTestId('tools-private-data-web-warning')).toBeNull()
+
+    rerender(renderTools(['customers.get_deal'], []))
+    expect(screen.queryByTestId('tools-private-data-web-warning')).toBeNull()
+
+    rerender(renderTools(['customers.get_deal', 'agent_orchestrator.web_fetch'], []))
+    expect(screen.getByTestId('tools-private-data-web-warning').textContent).toContain(
+      dict['agent_orchestrator.authoring.tools.webWithPrivateDataTitle'],
+    )
+
+    rerender(renderTools(['agent_orchestrator.web_search'], ['sales.get_order']))
+    expect(screen.getByTestId('tools-private-data-web-warning')).toBeTruthy()
+  })
+
   it('manages required permissions in AccessInspector with locked base permission, 20-permission cap, and deduplicated tool permissions', () => {
     const onChange = jest.fn()
     const availableFeatures = [

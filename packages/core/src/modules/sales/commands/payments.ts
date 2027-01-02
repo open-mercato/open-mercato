@@ -69,6 +69,8 @@ import { assertRecurringOrderStatusAllowed } from '../lib/recurringOrderGuard'
 import { hasRecurringPeriods } from '../lib/recurrenceStore'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { recordCrudConflict } from '@open-mercato/shared/lib/crud/conflict-metrics'
+import { buildOptimisticLockConflictBody } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -483,6 +485,49 @@ export async function recomputeOrderPaymentTotals(
   return totals
 }
 
+type Translate = (key: string, fallback: string) => string
+
+function isSameCurrency(left: string, right: string): boolean {
+  return left.trim().toUpperCase() === right.trim().toUpperCase()
+}
+
+function paymentCurrencyMatchesOrder(
+  paymentCurrencyCode: string | null | undefined,
+  orderCurrencyCode: string | null | undefined,
+): boolean {
+  return !paymentCurrencyCode || !orderCurrencyCode || isSameCurrency(paymentCurrencyCode, orderCurrencyCode)
+}
+
+function assertPaymentCurrencyMatchesOrder(
+  paymentCurrencyCode: string | null | undefined,
+  orderCurrencyCode: string | null | undefined,
+  translate: Translate,
+): void {
+  if (paymentCurrencyMatchesOrder(paymentCurrencyCode, orderCurrencyCode)) return
+  throw new CrudHttpError(400, {
+    error: translate('sales.payments.currency_mismatch', 'Payment currency must match the order currency.'),
+  })
+}
+
+/** An order keeps its currency while it has payments in another one. Call it with the order row locked. */
+export async function assertOrderCurrencyChangeAllowed(
+  em: EntityManager,
+  order: SalesOrder,
+  nextCurrencyCode: string,
+): Promise<void> {
+  if (!order.currencyCode || isSameCurrency(order.currencyCode, nextCurrencyCode)) return
+  const scope: PaymentScope = { tenantId: order.tenantId, organizationId: order.organizationId }
+  // An order restore replaces these rows through native deletes, so they stay out of the identity map.
+  const options = { disableIdentityMap: true }
+  const payments = await findWithDecryption(em, SalesPayment, { order: order.id, deletedAt: null, ...scope }, options, scope)
+  const allocations = await findWithDecryption(em, SalesPaymentAllocation, { order: order.id, ...scope }, options, scope)
+  if ([...payments, ...allocations].every((entry) => isSameCurrency(entry.currencyCode, nextCurrencyCode))) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(400, {
+    error: translate('sales.documents.detail.currencyLocked', 'Currency cannot be changed after adding items or payments.'),
+  })
+}
+
 type PaymentScope = { tenantId: string; organizationId: string }
 type OrderIdSource = string | null | undefined | ReadonlyArray<string | null | undefined>
 
@@ -490,6 +535,36 @@ const resolveRefId = (ref: unknown): string | null => {
   if (typeof ref === 'string') return ref.length > 0 ? ref : null
   if (ref && typeof ref === 'object' && 'id' in ref && typeof ref.id === 'string') return ref.id
   return null
+}
+
+type OrderCurrencyEntry = { orderId?: string | null; currencyCode?: string | null }
+
+const toOrderCurrencyEntry = (row: SalesPayment | SalesPaymentAllocation): OrderCurrencyEntry => ({
+  orderId: resolveRefId(row.order),
+  currencyCode: row.currencyCode,
+})
+
+const orderCurrencyKey = ({ orderId, currencyCode }: OrderCurrencyEntry): string =>
+  `${(orderId ?? '').toLowerCase()}:${(currencyCode ?? '').trim().toUpperCase()}`
+
+// Each stored entry covers one entry with the same order and currency, so a row that
+// already differs from its order stays editable while every new or changed entry must match.
+function assertChangedCurrenciesMatchOrders(
+  entries: readonly OrderCurrencyEntry[],
+  storedEntries: readonly OrderCurrencyEntry[],
+  lockedOrders: Map<string, SalesOrder>,
+  translate: Translate,
+): void {
+  const unclaimedKeys = storedEntries.map(orderCurrencyKey)
+  for (const entry of entries) {
+    const storedIndex = unclaimedKeys.indexOf(orderCurrencyKey(entry))
+    if (storedIndex >= 0) {
+      unclaimedKeys.splice(storedIndex, 1)
+      continue
+    }
+    const order = entry.orderId ? lockedOrders.get(entry.orderId.toLowerCase()) : undefined
+    assertPaymentCurrencyMatchesOrder(entry.currencyCode, order?.currencyCode, translate)
+  }
 }
 
 function collectAffectedOrderIds(...sources: OrderIdSource[]): string[] {
@@ -556,6 +631,32 @@ async function lockPaymentOrders(
   return lockOrdersForPaymentProjection(tx, addedOrderIds, scope, locked)
 }
 
+// The payment was read before its orders were locked. Call it with those orders locked: it
+// takes the row lock and refuses when the payment has meanwhile moved to an order outside the set.
+async function lockPaymentRow(
+  tx: EntityManager,
+  payment: SalesPayment,
+  lockedOrders: Map<string, SalesOrder>,
+  scope: PaymentScope,
+): Promise<void> {
+  const readOrderId = resolveRefId(payment.order)
+  const readVersion = (payment.updatedAt ?? new Date()).toISOString()
+  const current = await findOneWithDecryption(
+    tx,
+    SalesPayment,
+    { id: payment.id, organizationId: scope.organizationId, tenantId: scope.tenantId },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    scope,
+  )
+  const currentOrderId = current ? resolveRefId(current.order) : null
+  if (current && (!currentOrderId || currentOrderId === readOrderId || lockedOrders.has(currentOrderId))) return
+  recordCrudConflict('optimistic_lock', 'sales.payment', 'command')
+  throw new CrudHttpError(
+    409,
+    buildOptimisticLockConflictBody(current?.updatedAt?.toISOString() ?? readVersion, readVersion),
+  )
+}
+
 async function recomputeLockedOrders(
   tx: EntityManager,
   locked: Map<string, SalesOrder>,
@@ -593,6 +694,13 @@ async function restorePaymentWithOrderProjections(
     const lockedOrders = live
       ? await lockPaymentOrders(tx, live, [resolveRefId(live.order), ...knownOrderIds], scope)
       : await lockOrdersForPaymentProjection(tx, collectAffectedOrderIds(...knownOrderIds), scope, new Map())
+    if (live) await lockPaymentRow(tx, live, lockedOrders, scope)
+    const storedAllocations = live
+      ? await findWithDecryption(tx, SalesPaymentAllocation, { payment: live, ...scope }, { refresh: true }, scope)
+      : []
+    const { translate } = await resolveTranslations()
+    assertChangedCurrenciesMatchOrders([snapshot], live ? [toOrderCurrencyEntry(live)] : [], lockedOrders, translate)
+    assertChangedCurrenciesMatchOrders(snapshot.allocations, storedAllocations.map(toOrderCurrencyEntry), lockedOrders, translate)
     await restorePaymentSnapshot(tx, snapshot)
     await tx.flush()
     if (options.beforeRecompute) await options.beforeRecompute(tx, lockedOrders)
@@ -600,8 +708,6 @@ async function restorePaymentWithOrderProjections(
     return { lockedOrders, totals }
   })
 }
-
-type Translate = (key: string, fallback: string) => string
 
 type OperationKeyRequest = PaymentScope & { orderId: string; operationKey: string; amount: string; currencyCode: string }
 
@@ -751,15 +857,8 @@ const createPaymentCommand: CommandHandler<
           })
         }
       }
-      if (
-        order.currencyCode &&
-        input.currencyCode &&
-        order.currencyCode.toUpperCase() !== input.currencyCode.toUpperCase()
-      ) {
-        throw new CrudHttpError(400, {
-          error: translate('sales.payments.currency_mismatch', 'Payment currency must match the order currency.'),
-        })
-      }
+      assertPaymentCurrencyMatchesOrder(input.currencyCode, order.currencyCode, translate)
+      assertChangedCurrenciesMatchOrders(allocationInputs, [], lockedOrders, translate)
       const ledgerCurrency = operationKeyRequest ? assertOperationKeyCurrency(operationKeyCurrency, translate) : null
       let paymentMethod: SalesPaymentMethod | null = null
       if (input.paymentMethodId) {
@@ -1214,6 +1313,7 @@ const updatePaymentCommand: CommandHandler<
     // allocations rebuild in one transaction so a mid-write failure cannot
     // leave the payment and its allocations partially committed (#2336).
     const scope: PaymentScope = { tenantId: payment.tenantId, organizationId: payment.organizationId }
+    const allocationInputs = resolveAllocationInputs(input.allocations, rawInput)
     let statusTransition = null as OrderStatusTransition | null
     let createdNotificationOrder = null as SalesOrder | null
     const { lockedOrders, orderTotals } = await em.transactional(async (tx) => {
@@ -1227,8 +1327,12 @@ const updatePaymentCommand: CommandHandler<
         ],
         scope,
       )
-      const lockedPreviousOrder = previousOrderId ? lockedOrders.get(previousOrderId) : null
+      await lockPaymentRow(tx, payment, lockedOrders, scope)
+      const storedEntry = toOrderCurrencyEntry(payment)
+      const lockedPreviousOrder = storedEntry.orderId ? lockedOrders.get(storedEntry.orderId) : null
       await enforceSalesDocumentOptimisticLock(ctx, lockedPreviousOrder, SALES_RESOURCE_KIND_ORDER)
+      const existingAllocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment, ...scope }, { refresh: true }, scope)
+      const storedAllocationEntries = existingAllocations.map(toOrderCurrencyEntry)
       const orderVersions = Array.from(lockedOrders.values(), (order) => ({ order, version: order.updatedAt.getTime() }))
       const status = input.statusEntryId !== undefined
         ? await resolveDictionaryEntryValue(tx, input.statusEntryId ?? null, scope)
@@ -1245,18 +1349,40 @@ const updatePaymentCommand: CommandHandler<
             'sales.payments.order_not_found'
           )
           ensureSameScope(order, resolvedOrganizationId, resolvedTenantId)
-          if (
-            order.currencyCode &&
-            input.currencyCode &&
-            order.currencyCode.toUpperCase() !== input.currencyCode.toUpperCase()
-          ) {
-            throw new CrudHttpError(400, {
-              error: translate('sales.payments.currency_mismatch', 'Payment currency must match the order currency.'),
-            })
-          }
           payment.order = order
         }
       }
+      const nextEntry: OrderCurrencyEntry = {
+        orderId: resolveRefId(payment.order),
+        currencyCode: input.currencyCode ?? payment.currencyCode,
+      }
+      // A simple payment carries a single auto-created allocation covering the full
+      // amount (see create). Unless the caller manages allocations explicitly, it follows
+      // the order, amount and currency of the payment, because recomputeOrderPaymentTotals
+      // sums allocations in preference to the payment amount (#2455).
+      const followsPayment =
+        input.allocations === undefined &&
+        (input.amount !== undefined || input.currencyCode !== undefined || nextEntry.orderId !== storedEntry.orderId)
+      const defaultAllocation =
+        followsPayment &&
+        existingAllocations.length === 1 &&
+        resolveRefId(existingAllocations[0].invoice) === null &&
+        [storedEntry.orderId, nextEntry.orderId].includes(storedAllocationEntries[0].orderId)
+          ? existingAllocations[0]
+          : null
+      // An amount edit of a payment that already differs from its order leaves the currency of the allocation alone.
+      const keepsAllocationCurrency =
+        orderCurrencyKey(nextEntry) === orderCurrencyKey(storedEntry) &&
+        !paymentCurrencyMatchesOrder(nextEntry.currencyCode, lockedPreviousOrder?.currencyCode)
+      const nextAllocationEntries = allocationInputs.length
+        ? allocationInputs.map(({ orderId, currencyCode }) => ({ orderId: orderId ?? nextEntry.orderId, currencyCode }))
+        : defaultAllocation && keepsAllocationCurrency
+          ? storedAllocationEntries
+          : defaultAllocation || input.allocations
+            ? [nextEntry]
+            : []
+      assertChangedCurrenciesMatchOrders([nextEntry], [storedEntry], lockedOrders, translate)
+      assertChangedCurrenciesMatchOrders(nextAllocationEntries, storedAllocationEntries, lockedOrders, translate)
       if (input.paymentMethodId !== undefined) {
         if (!input.paymentMethodId) {
           payment.paymentMethod = null
@@ -1350,7 +1476,6 @@ const updatePaymentCommand: CommandHandler<
       await tx.flush()
 
       if (input.allocations !== undefined) {
-        const existingAllocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment }, {}, { tenantId: payment.tenantId, organizationId: payment.organizationId })
         await purgeRecordCustomFieldValues(
           tx,
           E.sales.sales_payment_allocation,
@@ -1358,7 +1483,6 @@ const updatePaymentCommand: CommandHandler<
           payment.tenantId,
         )
         existingAllocations.forEach((allocation) => tx.remove(allocation))
-        const allocationInputs = resolveAllocationInputs(input.allocations, rawInput)
         const paymentOrderId =
           (typeof payment.order === 'string' ? payment.order : payment.order?.id) ?? null
         const orderCache = new Map<string, SalesOrder>()
@@ -1446,29 +1570,11 @@ const updatePaymentCommand: CommandHandler<
           })
           tx.persist(entity)
         }
-      } else if (input.amount !== undefined || input.currencyCode !== undefined) {
-        // The caller changed the payment amount/currency without managing
-        // allocations explicitly. A simple payment carries a single
-        // auto-created allocation covering the full amount (see create); keep
-        // it in sync so recomputeOrderPaymentTotals — which sums allocations in
-        // preference to the payment amount — does not report a stale paid total
-        // after a payment edit (#2455).
-        const existingAllocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment }, {}, { tenantId: payment.tenantId, organizationId: payment.organizationId })
-        const paymentOrderId =
-          (typeof payment.order === 'string' ? payment.order : payment.order?.id) ?? null
-        const isDefaultAllocation = (allocation: SalesPaymentAllocation): boolean => {
-          const allocationOrderId =
-            typeof allocation.order === 'string' ? allocation.order : allocation.order?.id ?? null
-          const allocationInvoiceId =
-            typeof allocation.invoice === 'string' ? allocation.invoice : allocation.invoice?.id ?? null
-          return allocationInvoiceId === null && allocationOrderId === paymentOrderId
-        }
-        if (existingAllocations.length === 1 && isDefaultAllocation(existingAllocations[0])) {
-          const [allocation] = existingAllocations
-          allocation.amount = toNumericString(payment.amount) ?? '0'
-          allocation.currencyCode = payment.currencyCode
-          tx.persist(allocation)
-        }
+      } else if (defaultAllocation) {
+        defaultAllocation.order = currentOrder ?? null
+        defaultAllocation.amount = toNumericString(payment.amount) ?? '0'
+        if (!keepsAllocationCurrency) defaultAllocation.currencyCode = payment.currencyCode
+        tx.persist(defaultAllocation)
       }
       const orderTotals = await recomputeLockedOrders(tx, lockedOrders)
       for (const { order, version } of orderVersions) {

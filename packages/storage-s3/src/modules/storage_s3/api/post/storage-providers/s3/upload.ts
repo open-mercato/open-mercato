@@ -2,11 +2,13 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   isReservedStoragePath,
   resolveStorageProviderRequest,
 } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+import { refuseAttachmentObject } from '@open-mercato/core/modules/attachments/lib/raw-object-http'
 import {
   detectAttachmentMimeType,
   hasDangerousExecutableExtension,
@@ -220,6 +222,9 @@ export async function POST(req: Request) {
     keyOverride ??
     `${uploadPrefix}${Date.now()}_${randomUUID().slice(0, 8)}_${safeName}`
 
+  const attachmentDenial = await refuseAttachmentObject(request.ctx, key, t)
+  if (attachmentDenial) return attachmentDenial
+
   let attachmentQuotaService: AttachmentQuotaService | null = null
   let recoveryScheduler: ((
     payload: { reservationId: string; tenantId: string; organizationId: string },
@@ -293,8 +298,9 @@ export async function POST(req: Request) {
     }
   } catch (error) {
     if (reservation) {
+      const belongsToAnotherUpload = isStorageDriverError(error) && error.code === 'object_already_exists'
       try {
-        await driver.deleteStrict('', key)
+        if (!belongsToAnotherUpload) await driver.deleteStrict('', key)
         await attachmentQuotaService!.release(reservation.id, reservation.leaseToken)
       } catch {
         // Retain the reservation when object absence cannot be proven.
@@ -331,10 +337,10 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Upload result', schema: responseSchema }],
       errors: [
         { status: 409, description: 'Stored S3 credentials cannot be opened (with `code`), or the target storage key already exists (`error` only)', schema: z.object({ error: z.string(), code: z.string().optional() }) },
-        { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Stored S3 credentials temporarily unreadable, or attachment ownership could not be verified', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Missing file, blocked file type, or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Key override not scoped to this tenant or targets a reserved system partition', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Key override not scoped to this tenant, targets a reserved system partition, or belongs to an attachment', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Upload too large or tenant storage quota exceeded', schema: z.object({ error: z.string() }) },
       ],
     },

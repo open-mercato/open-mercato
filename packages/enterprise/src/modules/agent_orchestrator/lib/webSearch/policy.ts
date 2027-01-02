@@ -1,5 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import { z } from 'zod'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   DEFAULT_POLICY,
@@ -42,6 +43,11 @@ export type WebSearchGuardrails = {
   readonly fetchesPerRun: number
   readonly callsPerTenantPerMinute: number
   readonly maxFetchBytes: number
+  /**
+   * Lets a run keep searching the web after it has read workspace data. Off
+   * unless set: a search query is sent to an outside provider.
+   */
+  readonly searchAfterPrivateData?: boolean
 }
 
 export type WebSearchSettings = {
@@ -125,6 +131,7 @@ export function resolveEnvSettings(env: NodeJS.ProcessEnv = process.env): {
         GUARDRAIL_DEFAULTS.callsPerTenantPerMinute,
       ),
       maxFetchBytes: positiveInt(env.OM_WEB_FETCH_MAX_BYTES, GUARDRAIL_DEFAULTS.maxFetchBytes),
+      searchAfterPrivateData: parseBooleanWithDefault(env.OM_WEB_SEARCH_AFTER_PRIVATE_DATA, false),
     },
   }
 }
@@ -176,6 +183,7 @@ export const guardrailsSchema = z.object({
   fetchesPerRun: z.number().int().min(1).optional(),
   callsPerTenantPerMinute: z.number().int().min(1).optional(),
   maxFetchBytes: z.number().int().min(1024).optional(),
+  searchAfterPrivateData: z.boolean().optional(),
 }).strict()
 
 const FORBIDDEN_OPTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -367,6 +375,7 @@ export async function resolveWebSearchSettingsFromStored(
       callsPerTenantPerMinute:
         storedGuardrails.callsPerTenantPerMinute ?? base.guardrails.callsPerTenantPerMinute,
       maxFetchBytes: storedGuardrails.maxFetchBytes ?? base.guardrails.maxFetchBytes,
+      searchAfterPrivateData: storedGuardrails.searchAfterPrivateData ?? base.guardrails.searchAfterPrivateData,
     },
     adapterOptions,
     ...(unreadableSecrets ? { unreadableSecrets } : {}),

@@ -1,7 +1,10 @@
 const mockLoggerError = jest.fn()
 const mockLoggerWarn = jest.fn()
 
+import { execFile } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { resolve as resolvePath } from 'node:path'
+import { promisify } from 'node:util'
 
 jest.mock('happy-dom', () => {
   const { JSDOM } = jest.requireActual<typeof import('jsdom')>('jsdom')
@@ -76,6 +79,7 @@ import {
   type onLoadDocumentPayload,
   type onStoreDocumentPayload,
 } from '@hocuspocus/server'
+import { WebSocket as CollabWebSocket } from 'ws'
 import * as Y from 'yjs'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { htmlToYDoc } from '../lib/collabMaterializer'
@@ -1075,7 +1079,10 @@ beforeEach(() => {
 describe('documents collaboration v2 server contract', () => {
   it('sets a finite WebSocket payload ceiling above the stored Yjs limit envelope', () => {
     expect(COLLAB_SERVER_TRANSPORT_OPTIONS).toEqual({
+      WebSocket: CollabWebSocket,
       maxPayload: DOCUMENTS_COLLAB_MAX_PAYLOAD_BYTES,
+      maxFragments: 16 * 1024,
+      maxBufferedChunks: 256 * 1024,
     })
     expect(COLLAB_SERVER_TRANSPORT_OPTIONS.maxPayload).toBeLessThan(16 * 1024 * 1024)
   })
@@ -1138,6 +1145,29 @@ describe('documents collaboration v2 server contract', () => {
       await runtime.destroy()
       errorSpy.mockRestore()
     }
+  })
+
+  it('closes a connection that exceeds the fragment limit in the ESM transport the server ships with', async () => {
+    const { WebSocket: _connectionClass, ...limits } = COLLAB_SERVER_TRANSPORT_OPTIONS
+    const probe = `
+      import { Server } from '@hocuspocus/server'
+      import { WebSocket } from 'ws'
+      const websocketOptions = { ...${JSON.stringify(limits)}, WebSocket, maxFragments: 8 }
+      const server = new Server({ port: 0, address: '127.0.0.1', quiet: true, stopOnSignals: false, websocketOptions })
+      await server.listen()
+      const client = new WebSocket(server.webSocketURL)
+      client.once('close', (code) => { console.log('closed ' + code); process.exit(0) })
+      client.once('open', () => {
+        for (let sent = 0; sent < 9; sent += 1) client.send(Buffer.alloc(0), { binary: true, fin: false })
+      })
+      setTimeout(() => { console.log('still open'); process.exit(0) }, 10000)
+    `
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      ['--input-type=module', '--eval', probe],
+      { cwd: resolvePath(__dirname, '../../../..'), timeout: 25_000 },
+    )
+    expect(stdout.trim()).toBe('closed 1008')
   })
 
   it('rejects expensive awareness, control, and read-only sync frames before decoding', () => {

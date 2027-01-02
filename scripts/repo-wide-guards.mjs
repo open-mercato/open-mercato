@@ -204,6 +204,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/__tests__/route-auth-org-id-coverage.test.ts',
         scans: 'every packages/*/src/modules/*/api tree and hardened scope helpers — direct auth.orgId, resolveActiveOrganizationId(auth), and resolveOrganizationScopeFilter(scope, auth) bypasses (#13899)',
       },
+      {
+        path: 'src/modules/api_keys/__tests__/route-key-creation.test.ts',
+        scans: 'every packages/*/src/modules and apps/mercato api/ route file — API keys are created through a command instead of directly (#15228)',
+      },
     ],
   },
   {
@@ -355,6 +359,10 @@ export const REPO_WIDE_GUARDS = [
     workspaceDir: 'packages/search',
     jestConfig: 'jest.config.cjs',
     tests: [
+      {
+        path: 'src/__tests__/module-search-configs.test.ts',
+        scans: 'every search.ts and migration snapshot under packages/*, apps/mercato and the create-app template — no secret or excluded field is returnable or indexed (#15228)',
+      },
       {
         path: 'src/modules/search/__tests__/global-search-acl.test.ts',
         scans: 'every packages/core and packages/checkout module search.ts — searchable entities declare the view feature the global-search route filters on (#5163)',

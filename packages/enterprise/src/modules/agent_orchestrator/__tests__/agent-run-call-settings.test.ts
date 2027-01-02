@@ -123,7 +123,18 @@ async function callRerun(body?: unknown) {
     new Map<unknown, Row[]>([
       [
         AgentRun,
-        [{ id: SOURCE_RUN_ID, tenantId: TENANT, organizationId: ORG, agentId: AGENT_ID, input: { q: 1 }, deletedAt: null }],
+        [
+          {
+            id: SOURCE_RUN_ID,
+            tenantId: TENANT,
+            organizationId: ORG,
+            agentId: AGENT_ID,
+            invokerKind: 'user',
+            invokerUserId: USER,
+            input: { q: 1 },
+            deletedAt: null,
+          },
+        ],
       ],
     ]),
   )

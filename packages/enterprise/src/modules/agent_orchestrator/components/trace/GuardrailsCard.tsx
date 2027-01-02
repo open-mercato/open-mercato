@@ -10,6 +10,7 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { ContentHiddenNotice } from '../ContentHiddenNotice'
 import type { GuardrailCheckView, IntegrityOutcomeView, RunReviewDetailView } from '../types'
 import { guardrailKindLabelKey, humanizeRuleId } from '../guardrailEvidence'
 import { InspectorCard } from './InspectorCard'
@@ -224,7 +225,7 @@ export function GuardrailsCard({
         <ul className="space-y-1.5">
           {checks.map((check) => {
             const open = openId === check.id
-            const expandable = check.evidence != null || check.guardrailSetVersion != null
+            const expandable = check.evidence != null || check.guardrailSetVersion != null || check.contentRedacted === true
             return (
               <li key={check.id} className="overflow-hidden rounded-lg border border-border">
                 <button
@@ -305,6 +306,8 @@ export function GuardrailsCard({
                         </p>
                         <JsonDisplay data={check.evidence} />
                       </div>
+                    ) : check.contentRedacted ? (
+                      <ContentHiddenNotice />
                     ) : null}
                   </div>
                 ) : null}

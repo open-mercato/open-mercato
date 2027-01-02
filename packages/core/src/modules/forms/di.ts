@@ -22,6 +22,7 @@ import {
   type AccessAuditEvent,
 } from './services/access-audit-logger'
 import { AnonymizeService } from './services/anonymize-service'
+import { resolvePortalSubmissionRecipients } from './lib/portal-submission-recipients'
 import { AnalyticsService } from './services/analytics-service'
 import { ConsentRecordService } from './services/consent-record-service'
 import { ExportService } from './services/export-service'
@@ -145,6 +146,7 @@ export function register(container: AppContainer): void {
           }
           await accessAuditLogger.log(em, event)
         },
+        resolvePortalRecipients: (args) => resolvePortalSubmissionRecipients(em, args),
       })
     }).proxy().scoped()).resolve(scope)
     }),

@@ -22,6 +22,7 @@ import { DefaultAttachmentService } from './lib/attachment-service'
 import { createAttachmentsPrivacyHandler } from './lib/privacy'
 import { createAttachmentQuotaService, type AttachmentQuotaService } from './lib/quota-service'
 import { scheduleAttachmentQuotaRecovery } from './lib/quota-recovery-queue'
+import { ATTACHMENT_RAW_OBJECT_GUARD_DI_KEY, DefaultAttachmentRawObjectGuard } from './lib/raw-object-guard'
 import { AttachmentTargetAccessService } from './lib/target-access-service'
 import { ScopedAttachmentUploadService } from './lib/scoped-upload-service'
 import {
@@ -87,6 +88,11 @@ export function register(container: AppContainer) {
       .proxy()).resolve(container)),
     attachmentQuotaService: asFunction(({ em }: { em: ConstructorParameters<typeof StorageDriverFactory>[0] }) =>
       createAttachmentQuotaService(em),
+    )
+      .scoped()
+      .proxy(),
+    [ATTACHMENT_RAW_OBJECT_GUARD_DI_KEY]: asFunction(({ em }: { em: EntityManager }) =>
+      new DefaultAttachmentRawObjectGuard(em),
     )
       .scoped()
       .proxy(),

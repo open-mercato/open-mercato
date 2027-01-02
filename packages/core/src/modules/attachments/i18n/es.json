@@ -247,6 +247,8 @@
   "attachments.storageProviders.edition.enterprise": "Edición Enterprise",
   "attachments.storageProviders.edition.oss": "Código abierto",
   "attachments.storageProviders.errors.accessDenied": "Acceso denegado para la clave de almacenamiento solicitada.",
+  "attachments.storageProviders.errors.attachmentCheckUnavailable": "No se pudo comprobar si este objeto pertenece a un archivo adjunto. Inténtelo de nuevo en breve.",
+  "attachments.storageProviders.errors.attachmentObjectDenied": "Acceso denegado: este objeto pertenece a un archivo adjunto. Utilice la API de archivos adjuntos.",
   "attachments.storageProviders.errors.capabilityUnsupported": "Este proveedor de almacenamiento no admite la operación solicitada.",
   "attachments.storageProviders.errors.enterpriseRequired": "Este proveedor de almacenamiento requiere módulos Enterprise (OM_ENABLE_ENTERPRISE_MODULES=true).",
   "attachments.storageProviders.errors.fileRequired": "El campo de archivo es obligatorio.",

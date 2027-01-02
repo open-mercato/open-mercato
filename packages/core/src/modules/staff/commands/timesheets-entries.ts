@@ -35,11 +35,16 @@ import {
   type TimeTrackingSettings,
 } from '../lib/time-tracking/settings'
 import {
-  isProjectAccessibleOnDate,
   MANAGE_PROJECTS_FEATURE,
   resolveProjectAccess,
   type ProjectAccess,
 } from '../lib/time-tracking/access'
+import {
+  resolveTimeEntryWriteDenial,
+  type TimeEntryWriteAccess,
+  type TimeEntryWriteDenial,
+  type TimeEntryWriteTarget,
+} from '../lib/time-tracking/timeEntryAccess'
 import { resolveFeatureAccess } from '../lib/time-tracking/featureAccess'
 // Imported for the command ids AND for the registration side effect: the tag
 // commands must be in the registry before this file asks the bus to run one.
@@ -489,18 +494,12 @@ async function resolveEntryProjectAccess(
   })
 }
 
-export type TimeEntryWriteAccess = {
-  access: ProjectAccess
-  hasManageAll: boolean
+export {
+  resolveTimeEntryWriteDenial,
+  type TimeEntryWriteAccess,
+  type TimeEntryWriteDenial,
+  type TimeEntryWriteTarget,
 }
-
-export type TimeEntryWriteTarget = {
-  projectId: string | null
-  entryStaffMemberId: string
-  date: Date | string | null | undefined
-}
-
-export type TimeEntryWriteDenial = 'notAssigned' | 'outsideAssignmentWindow' | 'notOwner'
 
 /**
  * Resolved once per request so the grid bulk save answers every row with the same
@@ -557,28 +556,6 @@ async function resolveOwnStaffMemberIdsForTimer(
     return resolved
   }
   return writeAccess.access.staffMemberId ? [writeAccess.access.staffMemberId] : []
-}
-
-/**
- * Every entry write intersects the caller's project access. An entry that names a
- * project is writable by a project manager or by a member assigned to it today
- * (D-12) whose assignment also covers the entry's own date; an entry with no
- * project belongs to nobody else, so only the member who logged it may touch it.
- * `staff.timesheets.manage_all` stays a superset of both, which is what it has
- * always meant on this route.
- */
-export function resolveTimeEntryWriteDenial(
-  write: TimeEntryWriteAccess,
-  target: TimeEntryWriteTarget,
-): TimeEntryWriteDenial | null {
-  if (write.hasManageAll || write.access.canManageAll) return null
-  if (target.projectId) {
-    if (!write.access.projectIds.includes(target.projectId)) return 'notAssigned'
-    return isProjectAccessibleOnDate(write.access, target.projectId, target.date) ? null : 'outsideAssignmentWindow'
-  }
-  const ownMemberIds = write.access.staffMemberIds ?? (write.access.staffMemberId ? [write.access.staffMemberId] : [])
-  if (target.entryStaffMemberId && ownMemberIds.includes(target.entryStaffMemberId)) return null
-  return 'notOwner'
 }
 
 export function translateTimeEntryWriteDenial(

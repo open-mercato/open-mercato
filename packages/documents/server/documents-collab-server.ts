@@ -29,6 +29,7 @@ import type {
   onStatelessPayload,
   Server as HocuspocusServer,
 } from '@hocuspocus/server'
+import { WebSocket as CollabWebSocket } from 'ws'
 import * as Y from 'yjs'
 import { collabContentSaveRequestSchema } from '@open-mercato/documents/modules/documents/data/validators'
 import { containsDocumentSnapshot } from '@open-mercato/documents/modules/documents/lib/collabPersistence'
@@ -88,8 +89,16 @@ export const DOCUMENTS_COLLAB_MAX_AWARENESS_STATE_BYTES = 8 * 1024
 export const DOCUMENTS_COLLAB_MAX_AWARENESS_CLIENT_IDS_PER_CONNECTION = 1
 export const DOCUMENTS_COLLAB_MAX_AWARENESS_CLIENT_IDS_PER_ROOM = 256
 const MAX_YJS_CLIENT_ID = 0xffff_ffff
+export const DOCUMENTS_COLLAB_MAX_MESSAGE_FRAGMENTS = 16 * 1024
+export const DOCUMENTS_COLLAB_MAX_BUFFERED_CHUNKS = 256 * 1024
+// The Hocuspocus transport bundles its own copy of `ws`. Supplying the connection class keeps frame
+// parsing on the version this repository pins, and the limits are stated because the bundled server
+// would otherwise apply its own, higher defaults.
 export const COLLAB_SERVER_TRANSPORT_OPTIONS = {
+  WebSocket: CollabWebSocket,
   maxPayload: DOCUMENTS_COLLAB_MAX_PAYLOAD_BYTES,
+  maxFragments: DOCUMENTS_COLLAB_MAX_MESSAGE_FRAGMENTS,
+  maxBufferedChunks: DOCUMENTS_COLLAB_MAX_BUFFERED_CHUNKS,
 } as const
 export const DOCUMENTS_COLLAB_MAX_PENDING_MESSAGES = 128
 export const DOCUMENTS_COLLAB_MAX_PENDING_BYTES = DOCUMENTS_COLLAB_MAX_PAYLOAD_BYTES * 2

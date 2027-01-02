@@ -3,7 +3,10 @@ import { LockMode, MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { compare, hash } from 'bcryptjs'
 import type { StartedTestContainer } from 'testcontainers'
 import { LoginToken, PasswordReset, Role, Session, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { emitSecurityEvent } from '../../events'
@@ -28,8 +31,9 @@ describeWithPostgres('PasswordService credential revocation against PostgreSQL (
       driver: PostgreSqlDriver,
       host: postgres.getHost(), port: postgres.getMappedPort(5432),
       dbName: 'password_test', user: 'password_test', password: 'password_test',
-      entities: [User, Session, PasswordReset, LoginToken, Role, UserRole, Tenant, Organization],
+      entities: [User, Session, PasswordReset, LoginToken, Role, UserRole, Tenant, Organization, ApiKey, EncryptionMap],
     })
+    registerEntityIds({ api_keys: { api_key: 'api_keys:api_key' } })
     await orm.schema.create()
   }, 120_000)
 
@@ -87,6 +91,32 @@ describeWithPostgres('PasswordService credential revocation against PostgreSQL (
     expect(await compare('StrongPass2!', stored.passwordHash!)).toBe(true)
     expect(await compare('CurrentPass1!', stored.passwordHash!)).toBe(false)
     expect(emitSecurityEvent).toHaveBeenCalledTimes(2)
+  })
+
+  test('revokes only the keys that act as the user', async () => {
+    const target = await createCredentials()
+    const control = await createCredentials()
+    const em = orm.em.fork()
+    const keyFor = (owner: typeof target, sessionUserId: string | null) => em.create(ApiKey, {
+      name: 'Key', keyHash: randomUUID(), keyPrefix: randomUUID().slice(0, 12), tenantId: owner.user.tenantId,
+      rolesJson: [randomUUID()], createdBy: owner.user.id, sessionUserId, createdAt: new Date(),
+    })
+    const personal = keyFor(target, target.user.id)
+    const issuedForOrganization = keyFor(target, null)
+    const colleague = keyFor(control, control.user.id)
+    await em.persist([personal, issuedForOrganization, colleague]).flush()
+    const actionLog = { log: jest.fn().mockResolvedValue(null) }
+
+    await new PasswordService(orm.em.fork(), actionLog)
+      .changePassword(target.user.id, 'CurrentPass1!', 'StrongPass2!', target.caller.id)
+
+    const live = await orm.em.fork().find(ApiKey, { deletedAt: null })
+    expect(live.map((key) => key.id).sort()).toEqual([issuedForOrganization.id, colleague.id].sort())
+    expect(actionLog.log).toHaveBeenCalledTimes(1)
+    expect(actionLog.log).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceId: personal.id, actorUserId: target.user.id }),
+      expect.anything(),
+    )
   })
 
   test('rolls back password and deleted sessions if consuming reset tokens fails', async () => {

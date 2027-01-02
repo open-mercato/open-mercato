@@ -24,6 +24,10 @@ const createModuleQueueMock = jest.fn((name: string) => {
 // The worker reports the skip through the structured-logging facade, not a raw
 // `console.warn`, so the assertion has to observe the facade.
 const loggerWarnMock = jest.fn()
+jest.mock('../../../auth/lib/activeStaffUser', () => ({
+  resolveActiveStaffActorId: async (_em: unknown, actorId?: string | null) => actorId?.trim() || null,
+}))
+
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const stub = {
     warn: (...args: unknown[]) => loggerWarnMock(...args),

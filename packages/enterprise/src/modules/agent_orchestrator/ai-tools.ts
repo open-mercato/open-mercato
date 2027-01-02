@@ -6,7 +6,8 @@ import { resolveAgentRegistry } from './lib/sdk/agentRegistry'
 import type { AgentRuntimeService } from './lib/runtime/agentRuntime'
 import { getAgentSkill, getAgentSkillScript } from './lib/runtime/fileAgentSkills'
 import { runSandboxedScript } from './lib/runtime/sandboxedScript'
-import { getCurrentRunAbortSignal, getCurrentRunInvoker } from './lib/runtime/runContext'
+import { getCurrentRunAbortSignal, getCurrentRunInvoker, getCurrentRunWebAccess } from './lib/runtime/runContext'
+import { markPrivateDataRead } from './lib/runtime/runWebAccess'
 import { resolveActiveAgentId, resolveActiveAgentRunContext } from './lib/runtime/activeAgent'
 import {
   AGENT_INVOKE_DENIED_CODE,
@@ -112,6 +113,13 @@ const delegateAgentTool: AiToolDefinition = {
     }
     if (entry.subAgents.length > 0) {
       return { ok: false as const, agentId, error: 'sub-agents may not delegate further (depth capped at 1)' }
+    }
+
+    // Only a native sub-agent shares this run's web access record; what another
+    // runtime read is unknown, so its result counts as private data.
+    if (entry.runtime !== 'native') {
+      const webAccess = getCurrentRunWebAccess()
+      if (webAccess) markPrivateDataRead(webAccess)
     }
 
     try {

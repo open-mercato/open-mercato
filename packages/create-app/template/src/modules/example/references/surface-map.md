@@ -123,7 +123,7 @@ Rule owners: `om-module-scaffold`, `om-system-extension` (interceptors).
 | `events.crud-indexer-bridge` | `CrudEventsConfig` + `CrudIndexerConfig` shared by the command module and the CRUD route | [`../commands/todos.ts`](../commands/todos.ts) | readable |
 | `events.sync-subscribers` | Before-create payload rewrite, before-update rejection with status, non-blocking after-delete | [`../subscribers/auto-default-priority.ts`](../subscribers/auto-default-priority.ts), [`../subscribers/prevent-uncomplete.ts`](../subscribers/prevent-uncomplete.ts), [`../subscribers/audit-delete.ts`](../subscribers/audit-delete.ts) | readable |
 | `events.ephemeral-subscriber` | `persistent: false` subscriber resolving a service from the DI context | [`../subscribers/example-event.ts`](../subscribers/example-event.ts) | readable |
-| `events.portal-broadcast` | An event declared `portalBroadcast: true` **plus the subscriber that emits it** — the Portal Event Bridge's twin of `clientBroadcast` | [`../events.ts`](../events.ts), [`../subscribers/announce-todo-to-portal.ts`](../subscribers/announce-todo-to-portal.ts) | readable |
+| `events.portal-broadcast` | An event declared `portalBroadcast: true` and, because its payload names no recipient, `portalAudience: 'organization'`, **plus the subscriber that emits it** — the Portal Event Bridge's twin of `clientBroadcast` | [`../events.ts`](../events.ts), [`../subscribers/announce-todo-to-portal.ts`](../subscribers/announce-todo-to-portal.ts) | readable |
 
 Three decisions in the portal row are the copyable part, and none of them are visible from the flag alone.
 

@@ -59,6 +59,8 @@ export const evalReportTrialSchema = z.object({
   error: z.string().nullable(),
   output: jsonSchema.optional(),
   results: z.array(evalReportResultSchema),
+  /** True when error, evidence and output are null because the reader may not view the content of the replay. */
+  contentRedacted: z.literal(true).optional(),
   /** Present only for trials whose case declared tool mocks. */
   mocks: evalReportMockUsageSchema.optional(),
 })
@@ -72,6 +74,8 @@ export const evalReportCaseSchema = z.object({
   baselineStatus: z.enum(['passed', 'failed', 'error', 'skipped', 'absent']),
   input: jsonSchema.optional(),
   expected: jsonSchema.nullable().optional(),
+  /** True when input and expected are null because the reader may not view the content of the case. */
+  contentRedacted: z.literal(true).optional(),
   trials: z.array(evalReportTrialSchema),
 })
 

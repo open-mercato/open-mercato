@@ -5,6 +5,7 @@ import { LockMode } from '@mikro-orm/core'
 import { NextRequest } from 'next/server'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import '../commands/submission'
+import { PATCH as publicSave } from '../api/public/submissions/[id]/route'
 import { POST as publicSubmit } from '../api/public/submissions/[id]/submit/route'
 import {
   Form,
@@ -379,6 +380,88 @@ afterAll(() => {
 beforeEach(() => {
   jest.clearAllMocks()
   activePrincipal = null
+})
+
+describe('public submission submit re-checks its invitation', () => {
+  async function submitAs(changes: Partial<FormInvitation>, submissionStatus: FormSubmission['status'] = 'draft') {
+    const fixture = await createFixture(3)
+    const visitor = await fixture.startVisitor()
+    const submissionId = visitor.view.submission.id
+    activePrincipal = {
+      source: 'token', principal: visitor.invitation.id, role: 'participant',
+      organizationId: ORG_ID, tenantId: TENANT_ID, submissionId,
+    }
+    Object.assign((await fixture.readInvitation(visitor.invitation.id)) as FormInvitation, changes)
+    Object.assign((await fixture.readSubmission(submissionId)) as FormSubmission, { status: submissionStatus })
+    const response = await publicSubmit(buildSubmitRequest(visitor.view.revision.id), { params: { id: submissionId } })
+    return { fixture, response, submissionId }
+  }
+
+  it.each([
+    ['revoked', { status: 'revoked' as const }, 410],
+    ['expired', { expiresAt: new Date('2026-12-26T12:00:00Z') }, 410],
+    ['linked to another submission', { submissionId: randomUUID() }, 404],
+  ])('refuses the response when the invitation is %s', async (_state, changes, status) => {
+    const { fixture, response, submissionId } = await submitAs(changes)
+
+    expect(response.status).toBe(status)
+    expect((await fixture.readSubmission(submissionId))?.status).toBe('draft')
+    expect((await fixture.readDistribution())?.responseCount).toBe(0)
+  })
+
+  it('accepts the same response again after staff reopened it', async () => {
+    const { response } = await submitAs({ status: 'submitted' }, 'reopened')
+    expect(response.status).toBe(200)
+  })
+
+  it('locks the submission, then the invitation, then the distribution', async () => {
+    await submitAs({})
+    const locked = activeEm.recordedLockModes.map((entry) => entry.entity)
+    expect(locked.slice(locked.indexOf('FormSubmission'), locked.indexOf('FormSubmission') + 3))
+      .toEqual(['FormSubmission', 'FormInvitation', 'FormDistribution'])
+  })
+})
+
+describe('public submission autosave re-checks its invitation', () => {
+  async function saveAs(changes: Partial<FormInvitation>) {
+    const fixture = await createFixture(3)
+    const visitor = await fixture.startVisitor()
+    const submissionId = visitor.view.submission.id
+    activePrincipal = {
+      source: 'token', principal: visitor.invitation.id, role: 'participant',
+      organizationId: ORG_ID, tenantId: TENANT_ID, submissionId,
+    }
+    Object.assign((await fixture.readInvitation(visitor.invitation.id)) as FormInvitation, changes)
+    activeEm.recordedLockModes = []
+    const response = await publicSave(new NextRequest('https://example.test/api/forms/public/submissions/sub', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ base_revision_id: visitor.view.revision.id, patch: { full_name: 'Jan Kowalski' } }),
+    }), { params: { id: submissionId } })
+    const revisions = await activeEm.find<FormSubmissionRevision>(FormSubmissionRevision, { submissionId })
+    return { response, revisions }
+  }
+
+  it.each([
+    ['revoked', { status: 'revoked' as const }, 410],
+    ['expired', { expiresAt: new Date('2026-12-26T12:00:00Z') }, 410],
+    ['linked to another submission', { submissionId: randomUUID() }, 404],
+  ])('stores no revision when the invitation is %s', async (_state, changes, status) => {
+    const { response, revisions } = await saveAs(changes)
+
+    expect(response.status).toBe(status)
+    expect(revisions).toHaveLength(1)
+    expect(emittedSubmissionEvents.map((event) => event.eventId)).not.toContain('forms.submission.revision_appended')
+  })
+
+  it('stores a revision for a live invitation and locks the submission before the invitation', async () => {
+    const { response, revisions } = await saveAs({})
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ access_token: expect.any(String) })
+    expect(revisions).toHaveLength(2)
+    expect(activeEm.recordedLockModes.map((entry) => entry.entity)).toEqual(['FormSubmission', 'FormInvitation'])
+  })
 })
 
 describe('public submission submit response-limit atomicity (#13995)', () => {

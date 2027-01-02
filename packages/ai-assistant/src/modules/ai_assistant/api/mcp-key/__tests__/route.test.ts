@@ -9,7 +9,7 @@
 
 const authMock = jest.fn()
 const createRequestContainerMock = jest.fn()
-const createApiKeyMock = jest.fn()
+const executeCommandMock = jest.fn()
 const findWithDecryptionMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -20,10 +20,6 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => createRequestContainerMock(...args),
 }))
 
-jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
-  createApiKey: (...args: unknown[]) => createApiKeyMock(...args),
-}))
-
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
 }))
@@ -32,6 +28,8 @@ jest.mock('@open-mercato/core/modules/auth/data/entities', () => ({
   UserRole: class UserRole {},
 }))
 
+import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { POST } from '../route'
 
 function buildRequest(body: unknown): Request {
@@ -50,21 +48,26 @@ describe('POST /api/ai_assistant/mcp-key', () => {
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     authMock.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
     createRequestContainerMock.mockResolvedValue({
-      resolve: (name: string) => (name === 'em' ? {} : null),
+      resolve: (name: string) => {
+        if (name === 'em') return {}
+        if (name === 'commandBus') return { execute: executeCommandMock }
+        return null
+      },
     })
     findWithDecryptionMock.mockResolvedValue([
       { role: { id: 'role-a' } },
       { role: { id: 'role-b' } },
     ])
-    createApiKeyMock.mockResolvedValue({
-      record: {
+    executeCommandMock.mockResolvedValue({
+      result: {
         id: 'key-1',
         name: 'My MCP Key',
         keyPrefix: 'omk_abc1234',
+        secret: 'omk_abc1234.deadbeef',
         tenantId: 'tenant-1',
         organizationId: 'org-1',
+        roles: [{ id: 'role-a', name: 'A' }, { id: 'role-b', name: 'B' }],
       },
-      secret: 'omk_abc1234.deadbeef',
     })
   })
 
@@ -78,7 +81,7 @@ describe('POST /api/ai_assistant/mcp-key', () => {
     const response = await POST(buildRequest({ name: 'My MCP Key' }) as any)
 
     expect(response.status).toBe(401)
-    expect(createApiKeyMock).not.toHaveBeenCalled()
+    expect(executeCommandMock).not.toHaveBeenCalled()
   })
 
   it('creates a key carrying exactly the caller\'s own roles (no escalation)', async () => {
@@ -86,16 +89,51 @@ describe('POST /api/ai_assistant/mcp-key', () => {
 
     expect(response.status).toBe(200)
     const json = (await response.json()) as Record<string, unknown>
-    expect(json.secret).toBe('omk_abc1234.deadbeef')
-    expect(json.roles).toEqual(['role-a', 'role-b'])
+    expect(json).toEqual({
+      id: 'key-1',
+      name: 'My MCP Key',
+      keyPrefix: 'omk_abc1234',
+      secret: 'omk_abc1234.deadbeef',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      roles: ['role-a', 'role-b'],
+    })
+    expect(response.headers.get('cache-control')).toBe('no-store')
 
-    expect(createApiKeyMock).toHaveBeenCalledTimes(1)
-    const [, input] = createApiKeyMock.mock.calls[0]
-    expect(input.roles).toEqual(['role-a', 'role-b'])
-    expect(input.tenantId).toBe('tenant-1')
+    expect(executeCommandMock).toHaveBeenCalledTimes(1)
+    const [commandId, { input, ctx }] = executeCommandMock.mock.calls[0]
+    expect(commandId).toBe('api_keys.personal_keys.create')
+    expect(input.roleIds).toEqual(['role-a', 'role-b'])
     expect(input.organizationId).toBe('org-1')
-    expect(input.createdBy).toBe('user-1')
-    expect(input.sessionUserId).toBe('user-1')
+    expect(ctx.auth).toMatchObject({ sub: 'user-1', tenantId: 'tenant-1' })
+  })
+
+  it('returns the refusal of the command to the caller', async () => {
+    executeCommandMock.mockRejectedValueOnce(new CrudHttpError(400, { error: 'This name is reserved.' }))
+
+    const response = await POST(buildRequest({ name: '__mcp_server__' }) as any)
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'This name is reserved.' })
+  })
+
+  it('returns the refusal of a command interceptor with its status', async () => {
+    executeCommandMock.mockRejectedValueOnce(
+      new CommandInterceptorError('Key creation is paused.', { status: 423, body: { error: 'Key creation is paused.', code: 'paused' } }),
+    )
+
+    const response = await POST(buildRequest({}) as any)
+
+    expect(response.status).toBe(423)
+    expect(await response.json()).toEqual({ error: 'Key creation is paused.', code: 'paused' })
+  })
+
+  it('answers 500 when a command interceptor gives no status', async () => {
+    executeCommandMock.mockRejectedValueOnce(new CommandInterceptorError('Key creation is paused.'))
+
+    const response = await POST(buildRequest({}) as any)
+
+    expect(response.status).toBe(500)
   })
 
   it('scopes the role lookup to the caller\'s tenant', async () => {
@@ -116,7 +154,7 @@ describe('POST /api/ai_assistant/mcp-key', () => {
 
     expect(response.status).toBe(403)
     expect(findWithDecryptionMock).not.toHaveBeenCalled()
-    expect(createApiKeyMock).not.toHaveBeenCalled()
+    expect(executeCommandMock).not.toHaveBeenCalled()
   })
 
   it('ignores malformed role links when resolving ids', async () => {
@@ -129,12 +167,12 @@ describe('POST /api/ai_assistant/mcp-key', () => {
 
     await POST(buildRequest({}) as any)
 
-    const [, input] = createApiKeyMock.mock.calls[0]
-    expect(input.roles).toEqual(['role-a'])
+    const [, { input }] = executeCommandMock.mock.calls[0]
+    expect(input.roleIds).toEqual(['role-a'])
   })
 
   it('returns 500 with a generic message when key creation fails', async () => {
-    createApiKeyMock.mockRejectedValueOnce(new Error('db down'))
+    executeCommandMock.mockRejectedValueOnce(new Error('db down'))
 
     const response = await POST(buildRequest({}) as any)
 

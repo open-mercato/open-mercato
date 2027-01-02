@@ -535,6 +535,8 @@ registerGatewayAdapter(mockGatewayAdapter)
 
 The mock adapter simulates the full payment lifecycle in-memory without external API calls.
 
+The example module registers its mock gateways in development and integration tests. With `NODE_ENV=production` they stay off, because they settle payments without moving money. An unset `NODE_ENV` counts as non-production. Set `OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS=true` for a demo deployment that must accept mock payments.
+
 ## Publishing gateway providers
 
 Custom payment gateway adapters you build can be published as npm packages with [`create-mercato-module`](./publishing-custom-modules) and listed in the [Payments & Finance](https://modules.openmercato.com/c/payments-finance) category of Open Mercato Modules, which gives your provider visibility and one-command installation for all Open Mercato users. See [Modules catalog: Publish and list your module](./official-modules#publishing-your-module) for details.

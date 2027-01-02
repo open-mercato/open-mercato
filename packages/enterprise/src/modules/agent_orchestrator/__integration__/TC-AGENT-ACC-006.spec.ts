@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { deleteAgentRunsByIds, insertAgentRunFixtures } from './helpers/agentPerfFixtures'
+import { deleteAgentRunsByIds, insertAgentRunFixtures, stampAgentRunColumns } from './helpers/agentPerfFixtures'
 import {
   AGENT_RUN_FEATURE,
   AGENTS_LIST_PATH,
@@ -24,7 +24,8 @@ import {
  * The caller's role first holds `agent_orchestrator.agents.view` (the feature
  * `support.ticket_triage` requires) and the agent is listed as invocable for it;
  * the feature is then removed from the role through the ACL API and the re-run
- * of a run of that agent answers 403 `agent_invoke_denied`.
+ * of a run of that agent answers 403 `agent_invoke_denied`. The caller started the
+ * source run, because only then may its input be used again.
  *
  * The source run is seeded through dbFixtures (a real run needs a model); the
  * re-run of an allowed caller would execute the agent, so it is not exercised.
@@ -56,6 +57,7 @@ test.describe('TC-AGENT-ACC-006: re-run after the invoke permission is revoked',
         ])),
       )
       const [runId] = runIds
+      await stampAgentRunColumns(runId, { invokerKind: 'user', invokerUserId: caller.userId })
 
       const before = await apiRequest(request, 'GET', AGENTS_LIST_PATH, { token: caller.token })
       expect(before.status(), await before.text()).toBe(200)

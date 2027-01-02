@@ -12,6 +12,14 @@ import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import { invalidateDictionaryCache } from '@open-mercato/shared/lib/i18n/server'
 import workflowsPl from '../../i18n/pl.json'
 
+const mockInactiveActorIds = new Set<string>()
+jest.mock('../../../auth/lib/activeStaffUser', () => ({
+  resolveActiveStaffActorId: async (_em: unknown, actorId?: string | null) => {
+    const candidate = actorId?.trim()
+    return candidate && !mockInactiveActorIds.has(candidate) ? candidate : null
+  },
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(async (em: any, Entity: any, query: any) => em.findOne(Entity, query)),
   findWithDecryption: jest.fn(async (em: any, Entity: any, query: any, opts: any) => em.find(Entity, query, opts)),
@@ -894,6 +902,22 @@ describe('executeCallApi', () => {
       expect(result.retryCount).toBe(1)
       expect(mockFetch).not.toHaveBeenCalled()
       expect(createdApiKeys).toHaveLength(0)
+    })
+
+    it('refuses without a key or a retry when the starter is no longer active', async () => {
+      mockInactiveActorIds.add(mockContext.workflowInstance.metadata.initiatedBy)
+
+      try {
+        const result = await executeWithRetries('/api/sales/orders')
+
+        expect(result.success).toBe(false)
+        expect(result.error).toContain('has no active staff account')
+        expect(result.retryCount).toBe(1)
+        expect(mockFetch).not.toHaveBeenCalled()
+        expect(createdApiKeys).toHaveLength(0)
+      } finally {
+        mockInactiveActorIds.clear()
+      }
     })
 
     it('does not resend a request whose response belongs to another tenant', async () => {

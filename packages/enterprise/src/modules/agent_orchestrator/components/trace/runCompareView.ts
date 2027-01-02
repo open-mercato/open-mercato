@@ -100,6 +100,7 @@ const responseDiffSchema = z.object({
 export const runCompareResultSchema = z.object({
   step: z.number(),
   content: z.enum(['included', 'forbidden']),
+  contentRedacted: z.boolean().optional(),
   left: compareSideSchema,
   right: compareSideSchema,
   metrics: z.object({
@@ -110,7 +111,7 @@ export const runCompareResultSchema = z.object({
   diff: z.object({
     manifest: z.array(fieldDiffSchema),
     params: z.array(fieldDiffSchema),
-    output: jsonDiffSchema,
+    output: jsonDiffSchema.nullable(),
     request: requestDiffSchema.optional(),
     response: responseDiffSchema.optional(),
   }),

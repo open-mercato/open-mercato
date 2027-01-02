@@ -247,6 +247,8 @@
   "attachments.storageProviders.edition.enterprise": "Enterprise",
   "attachments.storageProviders.edition.oss": "OSS",
   "attachments.storageProviders.errors.accessDenied": "Access denied for the requested storage key.",
+  "attachments.storageProviders.errors.attachmentCheckUnavailable": "Could not verify whether this object belongs to an attachment. Try again shortly.",
+  "attachments.storageProviders.errors.attachmentObjectDenied": "Access denied: this object belongs to an attachment. Use the attachments API instead.",
   "attachments.storageProviders.errors.capabilityUnsupported": "This storage provider does not support the requested operation.",
   "attachments.storageProviders.errors.enterpriseRequired": "This storage provider requires Enterprise modules (OM_ENABLE_ENTERPRISE_MODULES=true).",
   "attachments.storageProviders.errors.fileRequired": "file field is required.",

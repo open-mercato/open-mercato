@@ -11,6 +11,14 @@ const mockLoggerInstance = {
 }
 mockLoggerInstance.child.mockImplementation(() => mockLoggerInstance)
 
+const mockInactiveActorIds = new Set<string>()
+jest.mock('../../../auth/lib/activeStaffUser', () => ({
+  resolveActiveStaffActorId: async (_em: unknown, actorId?: string | null) => {
+    const candidate = actorId?.trim()
+    return candidate && !mockInactiveActorIds.has(candidate) ? candidate : null
+  },
+}))
+
 jest.mock('@open-mercato/shared/lib/logger', () => ({
   createLogger: jest.fn(() => mockLoggerInstance),
 }))
@@ -1067,6 +1075,35 @@ describe('Activity Executor (Unit Tests)', () => {
         expect(result.error).toBe('Activity failed after 1 attempts: UPDATE_ENTITY requires an authenticated workflow user')
         expect(mockLoggerInstance.error).not.toHaveBeenCalledWith('Activity failed; will retry', expect.anything())
         expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      })
+
+      test('refuses UPDATE_ENTITY on the first attempt when the acting user is no longer active', async () => {
+        const mockCommandBus = { execute: jest.fn().mockResolvedValue({ result: {} }) }
+        registerWorkflowSafeCommands([
+          { commandId: 'sales.orders.update', requiredFeatures: ['sales.orders.manage'], defaultEnabled: true },
+        ])
+        mockContainer.resolve.mockReturnValue(mockCommandBus)
+        mockInactiveActorIds.add('user-123')
+
+        try {
+          const result = await runWithoutBackoff(
+            {
+              activityId: 'set_pending_status',
+              activityName: 'Set Order to Pending Approval',
+              activityType: 'UPDATE_ENTITY',
+              config: { commandId: 'sales.orders.update', input: { id: 'order-123' } },
+              retryPolicy: salesOrderApprovalRetryPolicy,
+            },
+            mockContext,
+          )
+
+          expect(result.success).toBe(false)
+          expect(result.retryCount).toBe(1)
+          expect(result.error).toContain('has no active staff account')
+          expect(mockCommandBus.execute).not.toHaveBeenCalled()
+        } finally {
+          mockInactiveActorIds.clear()
+        }
       })
 
       test('fails an UPDATE_ENTITY for an undeclared command on the first attempt', async () => {

@@ -1,6 +1,7 @@
 import type { Module } from '@open-mercato/shared/modules/registry'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import attachments from '@open-mercato/core/modules/attachments/upgrades'
+import auditLogs from '@open-mercato/core/modules/audit_logs/upgrades'
 import cart from '@open-mercato/cart/modules/cart/upgrades'
 import customers from '@open-mercato/core/modules/customers/upgrades'
 import devices from '@open-mercato/core/modules/devices/upgrades'
@@ -14,6 +15,7 @@ export const SHIPPED_UPGRADE_ACTION_MODULES: Module[] = [
   { id: 'configs' },
   { id: 'entities' },
   { id: 'attachments', upgradeActions: attachments },
+  { id: 'audit_logs', upgradeActions: auditLogs },
   { id: 'cart', upgradeActions: cart },
   { id: 'customers', upgradeActions: customers },
   { id: 'devices', upgradeActions: devices },

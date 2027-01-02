@@ -12,6 +12,7 @@ import { InjectionMode, asValue, createContainer } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { EXAMPLE_TODO_SUMMARY_SERVICE, register } from '../di'
+import { areExamplePaymentProvidersEnabled } from '../lib/examplePaymentProviders'
 import type { TodoSummaryService } from '../lib/todoSummaryCache'
 import * as gatewayRegistry from '@open-mercato/shared/modules/payment_gateways/types'
 import * as shippingRegistry from '@open-mercato/core/modules/shipping_carriers/lib/adapter-registry'
@@ -188,6 +189,35 @@ describe('example process activation', () => {
     expect(resolveCalendarEventType('visit')).toMatchObject({ key: 'visit', adminConfigurable: false })
     for (const provider of providers) expect(provider.register).toHaveBeenCalledTimes(provider.count)
     await current.dispose()
+  })
+
+  it('registers the mock payment gateways in production only when asked to', () => {
+    const providers = watchProviderRegistrations()
+    const payment = providers.slice(0, 3)
+    const others = providers.slice(3)
+    const env = process.env
+    try {
+      process.env = { ...env, NODE_ENV: 'production', OM_INTEGRATION_TEST: '', OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS: '' }
+      register(createContainer({ injectionMode: InjectionMode.CLASSIC }))
+      for (const provider of payment) expect(provider.register).not.toHaveBeenCalled()
+      for (const provider of others) expect(provider.register).toHaveBeenCalledTimes(provider.count)
+
+      process.env = { ...process.env, OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS: 'true' }
+      register(createContainer({ injectionMode: InjectionMode.CLASSIC }))
+      for (const provider of payment) expect(provider.register).toHaveBeenCalledTimes(provider.count)
+    } finally {
+      process.env = env
+    }
+  })
+
+  it.each([
+    [{ NODE_ENV: 'development' }, true],
+    [{ NODE_ENV: 'production' }, false],
+    [{ NODE_ENV: 'production', OM_INTEGRATION_TEST: 'true' }, true],
+    [{ NODE_ENV: 'production', OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS: 'true' }, true],
+    [{ NODE_ENV: 'development', OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS: 'false' }, false],
+  ] as const)('decides mock payment availability for %j', (env, expected) => {
+    expect(areExamplePaymentProvidersEnabled(env as NodeJS.ProcessEnv)).toBe(expected)
   })
 
   it('publishes legacy providers immediately without an activation step', () => {

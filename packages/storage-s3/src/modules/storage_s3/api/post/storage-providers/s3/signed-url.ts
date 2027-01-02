@@ -6,6 +6,7 @@ import {
   isReservedStoragePath,
   resolveStorageProviderRequest,
 } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+import { refuseAttachmentObject } from '@open-mercato/core/modules/attachments/lib/raw-object-http'
 import { isS3KeyAddressableByScope, isS3KeyScopedToTenant } from '../../../../lib/key-scope'
 import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import type { S3StorageDriver } from '../../../../lib/s3-driver'
@@ -59,6 +60,9 @@ export async function POST(req: Request) {
   if (!canAccessKey) {
     return NextResponse.json({ error: t('storage_s3.errors.keyAccessDenied', 'Access denied: key is not scoped to this tenant.') }, { status: 403 })
   }
+
+  const attachmentDenial = await refuseAttachmentObject(request.ctx, key, t)
+  if (attachmentDenial) return attachmentDenial
 
   let driver: S3StorageDriver | null
   try {
@@ -151,10 +155,10 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Pre-signed URL and expiry', schema: responseSchema }],
       errors: [
         { status: 409, description: 'Stored S3 credentials cannot be opened (with `code`), or the target storage key already exists (`error` only)', schema: z.object({ error: z.string(), code: z.string().optional() }) },
-        { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Stored S3 credentials temporarily unreadable, or attachment ownership could not be verified', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Invalid payload or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Key not scoped to this tenant or targets a reserved system partition', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Key not scoped to this tenant, targets a reserved system partition, or belongs to an attachment', schema: z.object({ error: z.string() }) },
       ],
     },
   },

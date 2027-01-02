@@ -12,6 +12,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { ContentHiddenNotice } from '../../components/ContentHiddenNotice'
 import { mapRunDetail, type EvalResultView, type RunDetailView } from '../../components/types'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 
@@ -147,11 +148,11 @@ export function PlaygroundEvalPanel({ runId, agentId }: { runId: string; agentId
                 <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                   <div>
                     <p className="mb-1 text-overline font-semibold uppercase tracking-widest text-muted-foreground">{t('agent_orchestrator.playground.eval.actual', 'Actual')}</p>
-                    <JsonDisplay data={detail?.run.output ?? null} />
+                    {detail?.run.contentRedacted ? <ContentHiddenNotice /> : <JsonDisplay data={detail?.run.output ?? null} />}
                   </div>
                   <div>
                     <p className="mb-1 text-overline font-semibold uppercase tracking-widest text-muted-foreground">{t('agent_orchestrator.playground.eval.expected', 'Expected (golden)')}</p>
-                    <JsonDisplay data={matched.expected ?? null} />
+                    {matched.contentRedacted ? <ContentHiddenNotice /> : <JsonDisplay data={matched.expected ?? null} />}
                   </div>
                 </div>
               </section>

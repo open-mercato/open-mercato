@@ -18,6 +18,7 @@ import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities
 import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 import * as moduleRegistry from '@open-mercato/shared/modules/registry'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
 import { canonicalRotationTimestamp, createPostgresRotationDataset, UnmappedRotationEntityError } from '../postgres-dataset'
 import { prepareRotationVerification, verifyRotationData } from '../verifier'
 import { RotationArtifactStore } from '../store'
@@ -104,9 +105,9 @@ native('native PostgreSQL persisted verification', () => {
     } as unknown as EntityManager
     return { tenantId, organizationId: null, dryRun: false, entityManager, previousKey: sourceSecret }
   }
-  async function dataset(connection = client) {
+  async function dataset(connection = client, declaredMaps?: readonly ModuleEncryptionMap[]) {
     return createPostgresRotationDataset({
-      context: await inputContext(connection),
+      context: { ...await inputContext(connection), declaredMaps },
       providers: {
         previousKms: { isHealthy: () => true, getTenantDek: async () => ({ tenantId, key: source, fetchedAt: 0 }), createTenantDek: async () => null },
         kms: { isHealthy: () => true, getTenantDek: async () => ({ tenantId, key: target, fetchedAt: 0 }), createTenantDek: async () => null },
@@ -140,6 +141,26 @@ native('native PostgreSQL persisted verification', () => {
     await expect(verifyRotationData(prepared, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '2' })
     await client.query('UPDATE access_logs SET resource_id=$2,context_json=$3 WHERE id=$1', [id, resource, context])
     await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
+  })
+  test('verifies a field that a locked entity declares and its stored map lacks', async () => {
+    await client.query(`DELETE FROM fixture_records;
+      CREATE TABLE access_logs(id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, resource_id text, context_json jsonb);`)
+    await client.query('INSERT INTO encryption_maps VALUES($1,$2,$3,NULL,$4,true,NULL)', [
+      randomUUID(), 'audit_logs:access_log', tenantId, JSON.stringify([{ field: 'resource_id' }]),
+    ])
+    const resource = (key: string) => encryptWithAesGcm('synthetic audit resource', key).raw
+    const context = (key: string) => JSON.stringify(encryptWithAesGcm('{"declared":true}', key).raw)
+    await client.query('INSERT INTO access_logs VALUES($1,$2,NULL,$3,$4)', [randomUUID(), tenantId, resource(source), context(source)])
+    const reader = await dataset(client, [
+      { entityId: 'audit_logs:access_log', fields: [{ field: 'resource_id' }, { field: 'context_json' }] },
+    ])
+    const artifacts = store()
+    const prepared = await prepareRotationVerification(reader, artifacts)
+
+    await client.query('UPDATE access_logs SET resource_id=$1', [resource(target)])
+    await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow()
+    await client.query('UPDATE access_logs SET context_json=$1', [context(target)])
+    await expect(verifyRotationData(prepared, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '1' })
   })
   test('rotates standalone values with scoped writes and verifies the target key independently', async () => {
     await client.query(`

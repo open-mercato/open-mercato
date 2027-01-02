@@ -18,6 +18,7 @@ import {
   isActiveContentAttachment,
 } from '../../../../../lib/security'
 import { resolveAttachmentMaxBytes } from '../../../../../lib/upload-limits'
+import { refuseAttachmentStorageTarget } from '../../../../../lib/raw-object-http'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
   createReservedPartitionDeniedResponse,
@@ -80,6 +81,10 @@ export async function POST(req: Request, ctx: RouteContext) {
   }
 
   const { operation, expiresIn, contentType, size, namespace, fileName, visibility } = parsed.data
+  if (operation === 'download' && parsed.data.key) {
+    const downloadDenial = await refuseAttachmentStorageTarget(resolved.ctx, { key: parsed.data.key, namespace }, t)
+    if (downloadDenial) return downloadDenial
+  }
 
   try {
     const storage = resolved.ctx.container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
@@ -180,6 +185,8 @@ export async function POST(req: Request, ctx: RouteContext) {
       scope: resolved.ctx.scope,
       fileName: safeFileName,
     })
+    const uploadDenial = await refuseAttachmentStorageTarget(resolved.ctx, { key: targetKey, namespace }, t)
+    if (uploadDenial) return uploadDenial
 
     const uploadToken = randomBytes(32).toString('base64url')
     const tokenHash = createHash('sha256').update(uploadToken).digest('hex')
@@ -235,9 +242,10 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Access denied', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Access denied, or the object belongs to an attachment', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Upload limit or quota exceeded', schema: z.object({ error: z.string() }) },
         { status: 501, description: 'Provider does not support signed URLs', schema: z.object({ error: z.string(), code: z.string() }) },
+        { status: 503, description: 'Attachment ownership could not be verified', schema: z.object({ error: z.string(), code: z.string() }) },
       ],
     },
   },

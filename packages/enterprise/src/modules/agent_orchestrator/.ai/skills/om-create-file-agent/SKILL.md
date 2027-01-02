@@ -53,7 +53,10 @@ The agent **never writes domain data**: it returns a typed result (`research` or
      `agent_orchestrator.web_search` and `agent_orchestrator.web_fetch` features and run
      server-side via `@open-mercato/web-research` (never the sandbox); the tenant must grant
      the required feature(s), and adapters are configured via `OM_WEB_SEARCH_ADAPTERS`
-     (`model-native` default, or per-tenant settings at **Agents → Web search**). See
+     (`model-native` default, or per-tenant settings at **Agents → Web search**). Web first,
+     workspace data later: once a run has read workspace data, `web_search` is refused and
+     `web_fetch` opens only links from earlier searches or allow-listed hosts, so instruct the
+     agent to search before it reads records. See
      `.ai/docs/agent-orchestrator/identity-and-web-egress.md` and spec
      `2026-07-11-agent-web-search-tool.md`.
 3. **Sandbox.** Local `tools/*.ts` and `skills/**/scripts/*.ts` run in `isolated-vm`:

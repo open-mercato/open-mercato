@@ -20,10 +20,9 @@ const logger = createLogger('staff').child({ component: 'subscribers/time-report
  *
  * Two invariants this file exists to hold:
  *
- *  1. **No recipients, no event.** The portal SSE stream falls back to an
- *     organization-wide audience for a payload with no `recipientUserIds`, and one
- *     organization serves many customers. Emitting an unpinned report event would
- *     be a cross-customer disclosure.
+ *  1. **No recipients, no event.** One organization serves many customers, so a
+ *     report event names the portal users of its own customer. The portal SSE
+ *     stream drops a payload without recipients.
  *  2. **No money on the wire.** The payload carries the reference and the period
  *     only. Amounts are gated on `staff.timesheets.rates.view`, which SSE cannot
  *     apply, and a portal user never holds it in any case.

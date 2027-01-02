@@ -93,6 +93,8 @@ describe('guardrail-block 422 contract (subclass before parent)', () => {
       organizationId: ORG,
       agentId: AGENT_ID,
       input: { deal: { id: 'deal-1' } },
+      invokerKind: 'user',
+      invokerUserId: USER,
     })
   }
 

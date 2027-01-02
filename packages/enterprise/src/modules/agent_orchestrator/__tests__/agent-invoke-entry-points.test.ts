@@ -158,7 +158,19 @@ async function viaRerunRoute(auth: Record<string, unknown> = SESSION_AUTH): Prom
     new Map<unknown, Row[]>([
       [
         AgentRun,
-        [{ id: SOURCE_RUN_ID, tenantId: TENANT, organizationId: ORG, agentId: AGENT_ID, input: { question: 'q' }, deletedAt: null }],
+        [
+          {
+            id: SOURCE_RUN_ID,
+            tenantId: TENANT,
+            organizationId: ORG,
+            agentId: AGENT_ID,
+            input: { question: 'q' },
+            invokerKind: auth.isApiKey ? 'api_key' : 'user',
+            invokerUserId: auth.isApiKey ? null : auth.sub,
+            invokerApiKeyId: auth.keyId ?? null,
+            deletedAt: null,
+          },
+        ],
       ],
     ]),
   )

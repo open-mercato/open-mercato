@@ -138,6 +138,16 @@ function buildIndexSource(
  */
 const UNRESTRICTED_PROJECT_ACCESS_FEATURE = 'staff.timesheets.projects.manage'
 
+/** Readable only with `staff.timesheets.rates.view`, which a project result does not check. */
+const TIME_PROJECT_MONEY_FIELDS = [
+  'hourly_rate',
+  'currency_code',
+  'budget_kind',
+  'budget_value',
+  'budget_warn_at_percent',
+  'budget_alerted_at_percent',
+]
+
 const projectIdSchema = z.string().uuid()
 
 export async function filterVisibleTimeProjects(ctx: SearchResultVisibilityContext): Promise<SearchResult[]> {
@@ -318,6 +328,8 @@ export const searchConfig: SearchModuleConfig = {
       resolveUrl: async (ctx) => buildStaffTimeProjectHref(ctx.record.id),
       fieldPolicy: {
         searchable: ['name', 'code', 'description', 'project_type', 'cost_center'],
+        excluded: TIME_PROJECT_MONEY_FIELDS,
+        tokenExcluded: TIME_PROJECT_MONEY_FIELDS,
       },
     },
     {
@@ -375,6 +387,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['reference', 'title'],
         excluded: ['total_amount', 'customer_snapshot'],
+        tokenExcluded: ['total_amount'],
       },
     },
     {
@@ -441,6 +454,7 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['notes'],
         literalSearchFields: ['notes'],
         excluded: ['rate_override_amount', 'rate_currency_code'],
+        tokenExcluded: ['rate_override_amount', 'rate_currency_code'],
       },
     },
   ],

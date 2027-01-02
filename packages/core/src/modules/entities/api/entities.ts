@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { z } from 'zod'
 import { resolveDefinitionScopeFromOrganizationScope } from '../lib/definition-scope'
@@ -19,6 +21,10 @@ import {
   validateCustomEntityPrivacyPolicyAgainstDefs,
 } from '../lib/custom-entity-privacy'
 import { canReadEntityMetadata, getDeclaredCustomEntityRestriction } from '../lib/entityAcl'
+import {
+  assertEntityRestrictionChangeAllowed,
+  entityRestrictionRefusedSchema,
+} from '../lib/entityRestriction'
 import {
   beginEntitiesMutationGuard,
   ENTITY_DEFINITION_RESOURCE_KIND,
@@ -154,6 +160,21 @@ export async function GET(req: Request) {
 
 const entityWriteSchema = upsertCustomEntitySchema.extend({ accessRestricted: z.boolean().optional() })
 
+/** Runs the checks and the write in one transaction, and rolls back when `write` answers with a response. */
+async function writeInTransaction<T>(em: EntityManager, write: () => Promise<T | NextResponse>): Promise<T | NextResponse> {
+  await em.begin()
+  try {
+    const result = await write()
+    if (result instanceof NextResponse) await em.rollback()
+    else await em.commit()
+    return result
+  } catch (err) {
+    try { await em.rollback() } catch {}
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
+  }
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -181,71 +202,75 @@ export async function POST(req: Request) {
   }
 
   const where: any = { entityId: input.entityId, organizationId: auth.orgId ?? null, tenantId: auth.tenantId ?? null }
-  let ent = await em.findOne(CustomEntity, where)
-  if (ent) {
-    try {
+  const saved = await writeInTransaction(em, async () => {
+    const current: CustomEntity | null = await em.findOne(CustomEntity, where, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    if (current) {
       await enforceCommandOptimisticLockWithGuards(container, {
         resourceKind: CUSTOM_ENTITY_DEFINITION_RESOURCE_KIND,
-        resourceId: ent.id,
-        current: ent.updatedAt ?? null,
+        resourceId: current.id,
+        current: current.updatedAt ?? null,
         request: req,
       })
-    } catch (lockError) {
-      if (isCrudHttpError(lockError)) {
-        return NextResponse.json(lockError.body, { status: lockError.status })
-      }
-      throw lockError
     }
-  }
 
-  const guard = await beginEntitiesMutationGuard({
-    container,
-    auth,
-    req,
-    resourceKind: ENTITY_DEFINITION_RESOURCE_KIND,
-    resourceId: ent ? ent.id : input.entityId,
-    operation: ent ? 'update' : 'create',
-    mutationPayload: input as unknown as Record<string, unknown>,
-  })
-  if (guard.blockedResponse) return guard.blockedResponse
-  if (guard.modifiedPayload) {
-    const transformed = entityWriteSchema.safeParse({ ...guard.modifiedPayload, entityId: input.entityId })
-    if (!transformed.success) {
-      return NextResponse.json({ error: 'Validation failed', details: transformed.error.flatten() }, { status: 400 })
-    }
-    input = transformed.data
-  }
-
-  const explicitPrivacyPolicy = input.privacyPolicy
-  const privacyPolicyExplicit = explicitPrivacyPolicy !== undefined
-  if (explicitPrivacyPolicy != null) {
-    const defsByKey = await loadScopedActiveCustomFieldDefs(em, input.entityId, {
-      tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
+    const guard = await beginEntitiesMutationGuard({
+      container,
+      auth,
+      req,
+      resourceKind: ENTITY_DEFINITION_RESOURCE_KIND,
+      resourceId: current ? current.id : input.entityId,
+      operation: current ? 'update' : 'create',
+      mutationPayload: input as unknown as Record<string, unknown>,
     })
-    const policyCheck = validateCustomEntityPrivacyPolicyAgainstDefs(explicitPrivacyPolicy, defsByKey)
-    if (!policyCheck.ok) {
-      return NextResponse.json(
-        { error: 'Validation failed', details: { fieldErrors: policyCheck.errors } },
-        { status: 400 },
-      )
+    if (guard.blockedResponse) return guard.blockedResponse
+    if (guard.modifiedPayload) {
+      const transformed = entityWriteSchema.safeParse({ ...guard.modifiedPayload, entityId: input.entityId })
+      if (!transformed.success) {
+        return NextResponse.json({ error: 'Validation failed', details: transformed.error.flatten() }, { status: 400 })
+      }
+      input = transformed.data
     }
-  }
 
-  ent = await persistCustomEntityMetadata(
-    em,
-    container,
-    where,
-    ent,
-    {
-      ...input,
-      accessRestricted: input.accessRestricted ?? false,
-      privacyPolicy: input.privacyPolicy ?? null,
-    },
-    input.accessRestricted !== undefined,
-    privacyPolicyExplicit,
-  )
-  await em.flush()
+    const explicitPrivacyPolicy = input.privacyPolicy
+    const privacyPolicyExplicit = explicitPrivacyPolicy !== undefined
+    if (explicitPrivacyPolicy != null) {
+      const defsByKey = await loadScopedActiveCustomFieldDefs(em, input.entityId, {
+        tenantId: auth.tenantId ?? null,
+        organizationId: auth.orgId ?? null,
+      })
+      const policyCheck = validateCustomEntityPrivacyPolicyAgainstDefs(explicitPrivacyPolicy, defsByKey)
+      if (!policyCheck.ok) {
+        return NextResponse.json(
+          { error: 'Validation failed', details: { fieldErrors: policyCheck.errors } },
+          { status: 400 },
+        )
+      }
+    }
+
+    await assertEntityRestrictionChangeAllowed(container, auth.sub, current, {
+      accessRestricted: input.accessRestricted,
+      isActive: input.isActive ?? true,
+    })
+
+    const ent = await persistCustomEntityMetadata(
+      em,
+      container,
+      where,
+      current,
+      {
+        ...input,
+        accessRestricted: input.accessRestricted ?? false,
+        privacyPolicy: input.privacyPolicy ?? null,
+      },
+      input.accessRestricted !== undefined,
+      privacyPolicyExplicit,
+    )
+    await em.flush()
+    return { ent, guard }
+  })
+  if (saved instanceof NextResponse) return saved
+  const { ent, guard } = saved
+
   await guard.runAfterSuccess()
   await invalidateCustomEntityNavigation(container, auth.tenantId)
   return NextResponse.json({
@@ -273,25 +298,32 @@ export async function DELETE(req: Request) {
   const em = resolve('em') as any
 
   const where: any = { entityId, organizationId: auth.orgId ?? null, tenantId: auth.tenantId ?? null }
-  const ent = await em.findOne(CustomEntity, where)
-  if (!ent) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  const guard = await writeInTransaction(em, async () => {
+    const ent: CustomEntity | null = await em.findOne(CustomEntity, where, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    if (!ent) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  const guard = await beginEntitiesMutationGuard({
-    container,
-    auth,
-    req,
-    resourceKind: ENTITY_DEFINITION_RESOURCE_KIND,
-    resourceId: ent.id,
-    operation: 'delete',
-    mutationPayload: { entityId },
+    await assertEntityRestrictionChangeAllowed(container, auth.sub, ent, { isActive: false })
+
+    const guard = await beginEntitiesMutationGuard({
+      container,
+      auth,
+      req,
+      resourceKind: ENTITY_DEFINITION_RESOURCE_KIND,
+      resourceId: ent.id,
+      operation: 'delete',
+      mutationPayload: { entityId },
+    })
+    if (guard.blockedResponse) return guard.blockedResponse
+
+    ent.isActive = false
+    ent.updatedAt = new Date()
+    ent.deletedAt = ent.deletedAt ?? new Date()
+    em.persist(ent)
+    await em.flush()
+    return guard
   })
-  if (guard.blockedResponse) return guard.blockedResponse
+  if (guard instanceof NextResponse) return guard
 
-  ent.isActive = false
-  ent.updatedAt = new Date()
-  ent.deletedAt = ent.deletedAt ?? new Date()
-  em.persist(ent)
-  await em.flush()
   await guard.runAfterSuccess()
   // Invalidate sidebar/nav cache for tenant scope (also when tenantId is null)
   try {
@@ -382,6 +414,11 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Missing authentication',
           schema: z.object({ error: z.string() }),
         },
+        {
+          status: 403,
+          description: 'Lowering the access restriction requires the manage permission of this entity',
+          schema: entityRestrictionRefusedSchema,
+        },
       ],
     },
     DELETE: {
@@ -406,6 +443,11 @@ export const openApi: OpenApiRouteDoc = {
           status: 401,
           description: 'Missing authentication',
           schema: z.object({ error: z.string() }),
+        },
+        {
+          status: 403,
+          description: 'Lowering the access restriction requires the manage permission of this entity',
+          schema: entityRestrictionRefusedSchema,
         },
         {
           status: 404,

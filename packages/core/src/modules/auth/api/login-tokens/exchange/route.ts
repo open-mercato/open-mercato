@@ -22,7 +22,9 @@ import { EMBEDDED_MODE_COOKIE, buildEmbeddedModeCookieOptions } from '@open-merc
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { isUserEffectivelySuperAdmin } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import { isLoginTokenIssuerStillAllowed } from '@open-mercato/core/modules/auth/lib/loginTokenAuthority'
 import { resolveLoginClientMeta } from '@open-mercato/core/modules/auth/lib/loginClientMeta'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { buildSafeRedirectResponse, resolveTrustedRedirectBase } from '@open-mercato/core/modules/auth/lib/requestRedirect'
@@ -212,6 +214,11 @@ async function exchange(
   const organizationId = user.organizationId ? String(user.organizationId) : null
   if (await isUserEffectivelySuperAdmin(em, String(user.id))) {
     logger.warn('Login token exchange rejected', { reason: 'super_admin_target', loginTokenId: String(record.id) })
+    return failRedirect(req)
+  }
+  const rbacService = container.resolve('rbacService') as RbacService
+  if (!(await isLoginTokenIssuerStillAllowed({ em, rbacService, issuedBy: record.issuedBy, targetUser: user }))) {
+    logger.warn('Login token exchange rejected', { reason: 'issuer_not_allowed', loginTokenId: String(record.id) })
     return failRedirect(req)
   }
 

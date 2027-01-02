@@ -189,7 +189,12 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid body or missing tenant/organization context', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing agent_orchestrator.eval.manage', schema: errorSchema },
+        {
+          status: 403,
+          description:
+            'Missing agent_orchestrator.eval.manage, or the file names a case drafted from a run whose content the caller may not view (code `run_content_forbidden`; nothing was imported)',
+          schema: errorSchema,
+        },
         {
           status: 409,
           description: 'One or more versioned cases changed after export. Nothing was imported.',

@@ -74,11 +74,15 @@ export function ComposeViewDialog({ open, onOpenChange, catalog, titleFor, illus
     setError(null)
     setResult(null)
     try {
-      const call = await apiCall<ComposeResponse>('/api/dashboards/compose', {
+      const call = await apiCall<ComposeResponse & { error?: string }>('/api/dashboards/compose', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ goal: trimmed }),
       })
+      if (call.status === 429 && call.result?.error) {
+        setError(call.result.error)
+        return
+      }
       if (!call.ok || !call.result) throw new Error(`[internal] compose failed (${call.status})`)
       setResult(call.result)
       if (!call.result.view) setError(t('dashboard.v2.compose.empty'))

@@ -27,6 +27,7 @@ export const searchConfig: SearchModuleConfig = {
     // Fulltext: control field indexing
     fieldPolicy: {
       searchable: ['name', 'description'],
+      returnable: ['status'],            // further fields that search_get may answer with, no index change
       hashOnly: ['email', 'phone'],      // omit from plaintext search fields
       excluded: ['password', 'api_key'], // omit from fulltext and vector field selection
     },

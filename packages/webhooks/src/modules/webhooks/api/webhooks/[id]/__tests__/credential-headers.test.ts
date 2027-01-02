@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { createCommandHarness } from '../../../../__tests__/helpers/commandHarness'
+
 const WEBHOOK_ID = '123e4567-e89b-12d3-a456-426614174237'
 const REDACTED = '••••••••'
 const DESTINATION = 'https://example.com/hook?ref=sample'
@@ -52,26 +54,9 @@ const mockRbac = {
   loadAcl: jest.fn(async () => ({ isSuperAdmin: false, features: grantedFeatures, organizations: null })),
 }
 
-const mockEm = {
-  fork: jest.fn(() => mockEm),
-  flush: jest.fn(async () => undefined),
-}
-
-const mockContainer = {
-  resolve: (token: string) => {
-    if (token === 'em') return mockEm
-    if (token === 'rbacService') return mockRbac
-    if (token === 'cache') return null
-    if (token === 'commandOptimisticLockGuardService') throw new Error('not registered')
-    return null
-  },
-}
+const { container: mockContainer, em: mockEm } = createCommandHarness((token) => (token === 'rbacService' ? mockRbac : undefined))
 
 const authContext = { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1', roles: [] }
-
-jest.mock('../../../../events', () => ({
-  emitWebhooksEvent: jest.fn(async () => undefined),
-}))
 
 jest.mock('../../../../lib/subscription-cache', () => ({
   invalidateWebhookSubscriptionCacheFor: jest.fn(async () => undefined),

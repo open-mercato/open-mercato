@@ -123,7 +123,7 @@ function evalRunSummary(entry: { callSettings?: unknown; tools?: unknown }): Row
 }
 
 async function build(seed: Map<unknown, Row[]>) {
-  const report = await buildEvalReport(createFakeEm(seed), SCOPE, 'suite-1', { now: FIXED_NOW, env: {} })
+  const report = await buildEvalReport(createFakeEm(seed), SCOPE, 'suite-1', { viewer: 'operator', now: FIXED_NOW, env: {} })
   expect(() => evalReportSchema.parse(report)).not.toThrow()
   return report
 }

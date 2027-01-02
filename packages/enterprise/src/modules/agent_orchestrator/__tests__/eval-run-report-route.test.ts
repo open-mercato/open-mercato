@@ -73,7 +73,7 @@ describe('GET /api/agent_orchestrator/eval-runs/:id/report', () => {
       forkedEm,
       { tenantId: TENANT, organizationId: ORG },
       SUITE_RUN_ID,
-      { includePayloads: false, partial: false, evidenceMaxChars: undefined },
+      { includePayloads: false, partial: false, evidenceMaxChars: undefined, viewer: expect.any(Object) },
     )
   })
 
@@ -99,6 +99,7 @@ describe('GET /api/agent_orchestrator/eval-runs/:id/report', () => {
       includePayloads: true,
       partial: true,
       evidenceMaxChars: 500,
+      viewer: expect.any(Object),
     })
   })
 

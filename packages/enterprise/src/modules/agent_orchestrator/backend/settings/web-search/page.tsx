@@ -82,6 +82,7 @@ type Guardrails = {
   fetchesPerRun: number
   callsPerTenantPerMinute: number
   maxFetchBytes: number
+  searchAfterPrivateData?: boolean
 }
 
 type SettingsResponse = {
@@ -298,26 +299,30 @@ function PageSave({
   )
 }
 
-function ToggleRow({
-  label,
-  hint,
-  checked,
-  disabled,
-  onChange,
-}: {
+type ToggleProps = {
   label: string
   hint?: string
   checked: boolean
   disabled?: boolean
   onChange: (next: boolean) => void
-}) {
+}
+
+function ToggleField({ label, hint, checked, disabled, onChange }: ToggleProps) {
   return (
-    <div className="flex items-start gap-3 rounded-lg border border-border p-3">
+    <div className="flex items-start gap-3">
       <Switch checked={checked} disabled={disabled} onCheckedChange={onChange} />
       <div className="min-w-0">
         <Label>{label}</Label>
         {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
       </div>
+    </div>
+  )
+}
+
+function ToggleRow(props: ToggleProps) {
+  return (
+    <div className="rounded-lg border border-border p-3">
+      <ToggleField {...props} />
     </div>
   )
 }
@@ -920,6 +925,21 @@ export default function WebSearchSettingsPage() {
             </FieldGroup>
 
             <FieldGroup title={t('agent_orchestrator.settings.webSearch.groupEgress', 'Network egress')}>
+              <ToggleField
+                label={t(
+                  'agent_orchestrator.settings.webSearch.searchAfterPrivateData',
+                  'Allow web search after a run has read workspace data',
+                )}
+                hint={t(
+                  'agent_orchestrator.settings.webSearch.searchAfterPrivateDataHint',
+                  'Off by default: search queries go to outside providers, and the agent could put workspace data into a query. Opening pages stays limited to earlier search results and the allowed domains list.',
+                )}
+                checked={guardrails?.searchAfterPrivateData === true}
+                disabled={readOnly}
+                onChange={(checked) =>
+                  setGuardrails((current) => (current ? { ...current, searchAfterPrivateData: checked } : current))
+                }
+              />
               <div className="space-y-1.5">
                 <Label>
                   {t('agent_orchestrator.settings.webSearch.allowPrivateHosts', 'Reachable internal hosts')}

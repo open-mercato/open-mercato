@@ -2,6 +2,10 @@
 import { GET, POST, openApi } from '@open-mercato/core/modules/entities/api/encryption'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { EncryptionMapVersionConflictError } from '@open-mercato/core/modules/entities/lib/encryption-maps'
+import { commandRegistry } from '@open-mercato/shared/lib/commands'
+import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import { defaultEncryptionMaps as auditLogMaps } from '@open-mercato/core/modules/audit_logs/encryption'
+import { defaultEncryptionMaps as authMaps } from '@open-mercato/core/modules/auth/encryption'
 
 // Deterministic version instants. The optimistic-lock check is a pure ISO-string
 // equality compare of two version tokens (see optimistic-lock-command.ts) — it
@@ -44,6 +48,13 @@ const mockResolveOrganizationScopeForRequest = jest.fn(async () => ({
   allowedIds: ['o-1'],
 }))
 
+const mockCommandBus = {
+  execute: jest.fn(async (id: string, { input, ctx }: { input: unknown; ctx: never }) => ({
+    result: await commandRegistry.get(id)!.execute(input, ctx),
+    logEntry: null,
+  })),
+}
+
 let mockGuardService: any = null
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -51,6 +62,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     resolve: (k: string) => {
       if (k === 'em') return mockEm
       if (k === 'tenantEncryptionService') return mockEncSvc
+      if (k === 'commandBus') return mockCommandBus
       if (k === 'crudMutationGuardService') {
         if (!mockGuardService) throw new Error('not registered')
         return mockGuardService
@@ -77,6 +89,15 @@ jest.mock('@open-mercato/core/modules/entities/lib/encryption-maps', () => {
 })
 
 describe('entities/encryption API', () => {
+  beforeAll(() => {
+    registerModules([
+      { id: 'auth', defaultEncryptionMaps: authMaps },
+      { id: 'audit_logs', defaultEncryptionMaps: auditLogMaps },
+    ])
+  })
+
+  afterAll(() => registerModules([]))
+
   beforeEach(() => {
     jest.clearAllMocks()
     mockGuardService = null
@@ -162,6 +183,39 @@ describe('entities/encryption API', () => {
       expect.objectContaining({ orderBy: { createdAt: 'asc', id: 'asc' } }),
     )
     await expect(res.json()).resolves.toMatchObject({ organizationId: 'o-2', fields: [{ field: 'notes' }] })
+  })
+
+  it('lists the hash column each field may use', async () => {
+    mockMapRepo.find.mockResolvedValue([])
+    const res = await GET(new Request('http://x/api/entities/encryption?entityId=auth:user'))
+    await expect(res.json()).resolves.toMatchObject({ hashFields: [{ field: 'email', hashField: 'email_hash' }] })
+  })
+
+  it.each(auditLogMaps.map((map) => map.entityId))('refuses to change the encryption settings of %s', async (entityId) => {
+    const res = await POST(new Request('http://x/api/entities/encryption', {
+      method: 'POST',
+      body: JSON.stringify({ entityId, fields: [{ field: 'id' }] }),
+      headers: { 'content-type': 'application/json' },
+    }))
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toMatchObject({ code: 'encryption_settings_locked', error: expect.any(String) })
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    expect(mockUpsertCanonicalEncryptionMap).not.toHaveBeenCalled()
+    expect(mockEncSvc.invalidateMap).not.toHaveBeenCalled()
+  })
+
+  it('refuses a hash field the module does not declare for the field', async () => {
+    mockMapRepo.find.mockResolvedValue([])
+    const res = await POST(new Request('http://x/api/entities/encryption', {
+      method: 'POST',
+      body: JSON.stringify({ entityId: 'auth:user', fields: [{ field: 'email', hashField: 'name' }] }),
+      headers: { 'content-type': 'application/json' },
+    }))
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toMatchObject({ code: 'encryption_hash_field_not_allowed', fields: ['email'] })
+    expect(mockUpsertCanonicalEncryptionMap).not.toHaveBeenCalled()
   })
 
   it('creates map on POST and invalidates cache', async () => {

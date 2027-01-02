@@ -13,6 +13,7 @@ import { KbdShortcut } from '@open-mercato/ui/primitives/kbd'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { normalizeProposalEnvelope } from '../data/proposalEnvelope'
+import { ContentHiddenNotice } from './ContentHiddenNotice'
 import { ProposalOptionList } from './ProposalOptionList'
 import { formatConfidence, type AdHocProposalView, type ProposalView } from './types'
 import { agentAvatarIcon } from './agentChips'
@@ -255,16 +256,20 @@ export function ProposalCard({
             the verdict, which is the whole point of the envelope. */}
         <section className="space-y-2">
           <SectionHeader title={t('agent_orchestrator.proposal.options.heading')} count={optionCount} />
-          <ProposalOptionList
-            agentLabel={agentLabel ? { id: agentId, label: agentLabel } : undefined}
-            payload={payload}
-            selectedOptionId={selectedOptionId}
-            onSelect={onSelectOption}
-            disabled={busy || !canDispose || !isPending}
-            autoDispositionBlock={proposal?.autoDispositionBlock ?? null}
-            heldRuleIds={heldIntegrityRuleIds(proposal?.guardResults ?? [])}
-            showChooseHint={!!onSelectOption && isPending && optionCount > 1}
-          />
+          {proposal?.contentRedacted ? (
+            <ContentHiddenNotice />
+          ) : (
+            <ProposalOptionList
+              agentLabel={agentLabel ? { id: agentId, label: agentLabel } : undefined}
+              payload={payload}
+              selectedOptionId={selectedOptionId}
+              onSelect={onSelectOption}
+              disabled={busy || !canDispose || !isPending}
+              autoDispositionBlock={proposal?.autoDispositionBlock ?? null}
+              heldRuleIds={heldIntegrityRuleIds(proposal?.guardResults ?? [])}
+              showChooseHint={!!onSelectOption && isPending && optionCount > 1}
+            />
+          )}
         </section>
 
         {/* Inspect run */}

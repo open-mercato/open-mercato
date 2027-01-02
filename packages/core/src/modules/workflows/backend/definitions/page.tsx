@@ -17,6 +17,7 @@ import { ConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { flashDefinitionActionError } from '../../components/flashDefinitionActionError'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
@@ -171,80 +172,94 @@ function ScopedWorkflowDefinitionsListPage({ scopeVersion }: { scopeVersion: num
   const confirmDelete = async () => {
     if (!deleteTarget) return
 
-    const result = await withScopedApiRequestHeaders(
-      buildOptimisticLockHeader(deleteTarget.updatedAt),
-      () => apiCall(`/api/workflows/definitions/${deleteTarget.id}`, {
-        method: 'DELETE',
-      }),
-    )
+    try {
+      const result = await withScopedApiRequestHeaders(
+        buildOptimisticLockHeader(deleteTarget.updatedAt),
+        () => apiCall(`/api/workflows/definitions/${deleteTarget.id}`, {
+          method: 'DELETE',
+        }),
+      )
 
-    if (result.ok) {
-      flash(t('workflows.messages.deleted'), 'success')
-      queryClient.invalidateQueries({ queryKey: ['workflow-definitions'] })
-    } else {
-      const conflictError = Object.assign(new Error(t('workflows.messages.deleteFailed')), {
-        status: result.status,
-        ...(result.result && typeof result.result === 'object' ? result.result : {}),
-      })
-      if (!surfaceRecordConflict(conflictError, t)) {
-        flash(t('workflows.messages.deleteFailed'), 'error')
+      if (result.ok) {
+        flash(t('workflows.messages.deleted'), 'success')
+        queryClient.invalidateQueries({ queryKey: ['workflow-definitions'] })
+      } else {
+        const conflictError = Object.assign(new Error(t('workflows.messages.deleteFailed')), {
+          status: result.status,
+          ...(result.result && typeof result.result === 'object' ? result.result : {}),
+        })
+        if (!surfaceRecordConflict(conflictError, t)) {
+          flash(t('workflows.messages.deleteFailed'), 'error')
+        }
       }
+    } catch (error) {
+      flashDefinitionActionError(error, t('workflows.messages.deleteFailed'))
+    } finally {
+      setDeleteTarget(null)
     }
-    setDeleteTarget(null)
   }
 
   const handleToggleEnabled = async (id: string, currentEnabled: boolean, updatedAt: string | null) => {
-    const result = await withScopedApiRequestHeaders(
-      buildOptimisticLockHeader(updatedAt),
-      () => apiCall(`/api/workflows/definitions/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          enabled: !currentEnabled,
+    try {
+      const result = await withScopedApiRequestHeaders(
+        buildOptimisticLockHeader(updatedAt),
+        () => apiCall(`/api/workflows/definitions/${id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: !currentEnabled,
+          }),
         }),
-      }),
-    )
+      )
 
-    if (result.ok) {
-      flash(t('workflows.messages.updated'), 'success')
-      queryClient.invalidateQueries({ queryKey: ['workflow-definitions'] })
-    } else {
-      const conflictError = Object.assign(new Error(t('workflows.messages.updateFailed')), {
-        status: result.status,
-        ...(result.result && typeof result.result === 'object' ? result.result : {}),
-      })
-      if (!surfaceRecordConflict(conflictError, t)) {
-        flash(t('workflows.messages.updateFailed'), 'error')
+      if (result.ok) {
+        flash(t('workflows.messages.updated'), 'success')
+        queryClient.invalidateQueries({ queryKey: ['workflow-definitions'] })
+      } else {
+        const conflictError = Object.assign(new Error(t('workflows.messages.updateFailed')), {
+          status: result.status,
+          ...(result.result && typeof result.result === 'object' ? result.result : {}),
+        })
+        if (!surfaceRecordConflict(conflictError, t)) {
+          flash(t('workflows.messages.updateFailed'), 'error')
+        }
       }
+    } catch (error) {
+      flashDefinitionActionError(error, t('workflows.messages.updateFailed'))
     }
   }
 
   const handleDuplicate = async (definition: WorkflowDefinition) => {
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const duplicateWorkflowId = buildDuplicateWorkflowId(definition.workflowId, attempt)
-      const result = await apiCall<CreateDefinitionResponse>('/api/workflows/definitions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workflowId: duplicateWorkflowId,
-          workflowName: definition.workflowName,
-          description: definition.description,
-          version: definition.version,
-          definition: definition.definition,
-          metadata: definition.metadata,
-          enabled: definition.enabled,
-        }),
-      })
+    try {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const duplicateWorkflowId = buildDuplicateWorkflowId(definition.workflowId, attempt)
+        const result = await apiCall<CreateDefinitionResponse>('/api/workflows/definitions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workflowId: duplicateWorkflowId,
+            workflowName: definition.workflowName,
+            description: definition.description,
+            version: definition.version,
+            definition: definition.definition,
+            metadata: definition.metadata,
+            enabled: definition.enabled,
+          }),
+        })
 
-      if (result.ok) {
-        flash(t('workflows.messages.workflowDuplicated'), 'success')
-        queryClient.invalidateQueries({ queryKey: ['workflow-definitions'] })
-        return
-      }
+        if (result.ok) {
+          flash(t('workflows.messages.workflowDuplicated'), 'success')
+          queryClient.invalidateQueries({ queryKey: ['workflow-definitions'] })
+          return
+        }
 
-      if (result.status !== 409) {
-        break
+        if (result.status !== 409) {
+          break
+        }
       }
+    } catch (error) {
+      flashDefinitionActionError(error, t('workflows.errors.createFailed'))
+      return
     }
 
     flash(t('workflows.errors.createFailed'), 'error')

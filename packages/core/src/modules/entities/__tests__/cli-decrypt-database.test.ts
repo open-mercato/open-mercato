@@ -6,10 +6,14 @@ import {
   decryptWithAesGcmStrict,
 } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { registerCliModules } from '@open-mercato/shared/modules/registry'
 
 registerEntityIds({
   audit_logs: {
     access_log: 'audit_logs:access_log',
+  },
+  customers: {
+    customer_entity: 'customers:customer_entity',
   },
 } as any)
 
@@ -93,6 +97,10 @@ describe('entities decrypt-database CLI', () => {
     execute.mockReset()
     mockDecrypt.mockReset()
     getAllMetadata.mockReturnValue([accessLogMetadata])
+    registerCliModules([{
+      id: 'audit_logs',
+      defaultEncryptionMaps: [{ entityId: 'audit_logs:access_log', fields: [{ field: 'resource_id', hashField: 'email_hash' }] }],
+    }])
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     execute.mockImplementation(async (sql: string) => sql.includes('RETURNING') ? [{ id: 'row-1' }] : [])
     // Reset isTenantDataEncryptionEnabled to true so tests that mock it false don't pollute subsequent tests
@@ -397,6 +405,49 @@ describe('entities decrypt-database CLI', () => {
     expect(params).not.toContain('row-2')
   })
 
+  it('decrypts an audit field the module declares even when the stored map does not list it', async () => {
+    registerCliModules([{
+      id: 'audit_logs',
+      defaultEncryptionMaps: [{ entityId: 'audit_logs:access_log', fields: [{ field: 'resource_id' }, { field: 'action_label' }] }],
+    }])
+    getAllMetadata.mockReturnValue([{
+      ...accessLogMetadata,
+      properties: {
+        ...accessLogMetadata.properties,
+        actionLabel: { name: 'actionLabel', fieldNames: ['action_label'], columnTypes: ['text'], type: 'text' },
+      },
+    }])
+    setupDefaultMapFind([makeMap({ fieldsJson: [{ field: 'resource_id' }] })])
+    setupScopesAndRows([{ id: 'row-1', resource_id: 'sealed-resource', action_label: 'sealed-label' }])
+    mockDecrypt.mockImplementation((value: string) => value.replace('sealed', 'plain'))
+
+    jest.spyOn(console, 'log').mockImplementation()
+    await getCmd().run(['--tenant', 'tenant-1', '--confirm', 'tenant-1'])
+
+    const updateCalls = execute.mock.calls.filter((call) => String(call[0]).startsWith('UPDATE'))
+    expect(updateCalls).toHaveLength(1)
+    expect(updateCalls[0][0]).toContain('"action_label" = ?')
+    expect(updateCalls[0][1]).toEqual(expect.arrayContaining(['plain-resource', 'plain-label']))
+  })
+
+  it('leaves a column alone that a stored hash rule names but the audit module does not declare', async () => {
+    registerCliModules([{
+      id: 'audit_logs',
+      defaultEncryptionMaps: [{ entityId: 'audit_logs:access_log', fields: [{ field: 'resource_id' }] }],
+    }])
+    setupDefaultMapFind([makeMap({ fieldsJson: [{ field: 'resource_id', hashField: 'email_hash' }] })])
+    setupScopesAndRows([{ id: 'row-1', resource_id: 'iv:cipher:tag:v1', email_hash: 'kept' }])
+    mockDecrypt.mockReturnValueOnce('decrypted-value')
+
+    jest.spyOn(console, 'log').mockImplementation()
+    await getCmd().run(['--tenant', 'tenant-1', '--confirm', 'tenant-1'])
+
+    const updateCalls = execute.mock.calls.filter((call) => String(call[0]).startsWith('UPDATE'))
+    expect(updateCalls).toHaveLength(1)
+    expect(updateCalls[0][0]).not.toContain('email_hash')
+    expect(updateCalls[0][1]).toContain('decrypted-value')
+  })
+
   it('skips NULL field values silently without warning or update', async () => {
     setupDefaultMapFind()
     setupScopesAndRows([{ id: 'row-1', resource_id: null, email_hash: null }])
@@ -589,7 +640,11 @@ describe('entities decrypt-database CLI', () => {
   })
 
   it('missing hashField column: fails before reading or updating rows', async () => {
-    setupDefaultMapFind([makeMap({ fieldsJson: [{ field: 'resource_id', hashField: 'nonexistent_hash' }] })])
+    getAllMetadata.mockReturnValue([{ ...accessLogMetadata, className: 'CustomerEntity', name: 'CustomerEntity', tableName: 'customer_entities' }])
+    setupDefaultMapFind([makeMap({
+      entityId: 'customers:customer_entity',
+      fieldsJson: [{ field: 'resource_id', hashField: 'nonexistent_hash' }],
+    })])
 
     await expect(
       getCmd().run(['--tenant', 'tenant-1', '--confirm', 'tenant-1']),

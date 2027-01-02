@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import { V1_FIELD_TYPES } from '../schema/field-type-registry'
 import { FILE_TYPE, readFileRefs } from '../schema/file-field'
 import {
@@ -173,12 +174,16 @@ describe('AttachmentService scan hook (SEC-4)', () => {
   const tenantId = 'tenant-1'
   const submissionId = 'sub-1'
 
-  function buildEm(persisted: Record<string, unknown>[]) {
+  function buildEm(persisted: Record<string, unknown>[], erasedBeforeStoring = false) {
     const submissionRow = { id: submissionId, organizationId, tenantId, deletedAt: null }
-    return {
-      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+    const em = {
+      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>, options?: { lockMode?: unknown }) => {
         // The service first re-fetches the scoped submission row.
-        if (where.id === submissionId) return submissionRow
+        if (where.id === submissionId) {
+          return erasedBeforeStoring && options?.lockMode !== undefined
+            ? { ...submissionRow, erasedAt: new Date() }
+            : submissionRow
+        }
         return null
       }),
       create: jest.fn((_entity: unknown, data: Record<string, unknown>) => {
@@ -189,7 +194,9 @@ describe('AttachmentService scan hook (SEC-4)', () => {
         persisted.push(row)
       }),
       flush: jest.fn(async () => undefined),
+      transactional: async <Result,>(work: (trx: unknown) => Promise<Result>): Promise<Result> => work(em),
     }
+    return em
   }
 
   const encryption: EncryptionService = {
@@ -264,6 +271,42 @@ describe('AttachmentService scan hook (SEC-4)', () => {
       service.storeUpload({ ...baseArgs, contentType: 'application/x-msdownload' }),
     ).rejects.toBeInstanceOf(AttachmentServiceError)
     expect(scanner.scan).not.toHaveBeenCalled()
+    expect(persisted).toHaveLength(0)
+  })
+
+  it('stores no file when the check before storing refuses it, and locks the submission first', async () => {
+    const persisted: Record<string, unknown>[] = []
+    const em = buildEm(persisted)
+    const service = new AttachmentService({
+      emFactory: () => em as never,
+      encryptionService: encryption,
+      scanner: new NoopUploadScanner(),
+      hardCeilingBytes: 10 * 1024,
+    })
+    const refusal = new Error('refused')
+    const beforeStore = jest.fn(async () => {
+      expect(em.findOne).toHaveBeenLastCalledWith(
+        expect.anything(),
+        { id: submissionId, organizationId, tenantId, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      throw refusal
+    })
+
+    await expect(service.storeUpload(baseArgs, { beforeStore })).rejects.toBe(refusal)
+    expect(beforeStore).toHaveBeenCalledTimes(1)
+    expect(persisted).toHaveLength(0)
+  })
+
+  it('stores no file for a submission erased while the file was scanned', async () => {
+    const persisted: Record<string, unknown>[] = []
+    const service = new AttachmentService({
+      emFactory: () => buildEm(persisted, true) as never,
+      encryptionService: encryption,
+      scanner: new NoopUploadScanner(),
+      hardCeilingBytes: 10 * 1024,
+    })
+    await expect(service.storeUpload(baseArgs)).rejects.toMatchObject({ code: 'SUBMISSION_ERASED', httpStatus: 409 })
     expect(persisted).toHaveLength(0)
   })
 })

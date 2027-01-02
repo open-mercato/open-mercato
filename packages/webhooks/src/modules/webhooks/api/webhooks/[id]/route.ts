@@ -1,23 +1,27 @@
 import { z } from 'zod'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getZodIssueTranslation } from '@open-mercato/shared/lib/i18n/translate'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { emitWebhooksEvent } from '../../../events'
 import {
   canRevealWebhookCredentialHeaders,
   findScopedWebhook,
   json,
   resolveWebhookRequestScope,
   serializeWebhookDetail,
-  translateWebhookCustomHeadersRejection,
+  type WebhookRequestScope,
 } from '../../helpers'
 import { webhookUpdateSchema } from '../../../data/validators'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type {
+  WebhookDeleteCommandInput,
+  WebhookDeleteCommandResult,
+  WebhookUpdateCommandInput,
+  WebhookUpdateCommandResult,
+} from '../../../commands/webhooks'
 import { invalidateWebhookSubscriptionCacheFor } from '../../../lib/subscription-cache'
-import { applyWebhookActiveState } from '../../../lib/activation'
-import { planWebhookCustomHeadersUpdate } from '../../../lib/custom-headers'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['webhooks.view'] },
@@ -62,6 +66,25 @@ const webhookDetailResponseSchema = z.object({
 const errorSchema = z.object({ error: z.string(), details: z.unknown().optional() })
 const deleteResponseSchema = z.object({ success: z.literal(true) })
 
+function buildCommandContext(scope: WebhookRequestScope, request: Request): CommandRuntimeContext {
+  return {
+    container: scope.container,
+    auth: scope.auth ? { ...scope.auth, tenantId: scope.tenantId } : null,
+    tenantId: scope.tenantId,
+    organizationScope: null,
+    selectedOrganizationId: scope.organizationId,
+    organizationIds: scope.allowedOrganizationIds,
+    request,
+  }
+}
+
+function commandErrorResponse(err: unknown): Response {
+  if (isCrudHttpError(err)) return json(err.body, { status: err.status })
+  const rejection = getCommandInterceptorHttpRejection(err)
+  if (rejection) return json(rejection.body, { status: rejection.status })
+  throw err
+}
+
 export async function GET(request: Request, context: RouteContext): Promise<Response> {
   const scope = await resolveWebhookRequestScope(request, context.auth)
   if (scope instanceof Response) return scope
@@ -82,25 +105,6 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
   if (scope instanceof Response) return scope
 
   const params = await context.params
-  const em = scope.em.fork()
-  const webhook = await findScopedWebhook(em, scope, params.id)
-
-  if (!webhook) {
-    return json({ error: 'Webhook not found' }, { status: 404 })
-  }
-
-  try {
-    await enforceCommandOptimisticLockWithGuards(scope.container, {
-      resourceKind: 'webhooks.endpoint',
-      resourceId: webhook.id,
-      current: webhook.updatedAt ?? null,
-      request,
-    })
-  } catch (err) {
-    if (isCrudHttpError(err)) return json(err.body, { status: err.status })
-    throw err
-  }
-
   const parsed = webhookUpdateSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) {
     const { translate } = await resolveTranslations()
@@ -118,43 +122,17 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
     )
   }
 
-  const input = parsed.data
-  const revealCredentialHeaders = await canRevealWebhookCredentialHeaders(scope.container, scope.auth, webhook)
-  const headersUpdate = planWebhookCustomHeadersUpdate({
-    current: webhook,
-    next: input,
-    canRevealCredentials: revealCredentialHeaders,
-  })
-  if (!headersUpdate.ok) {
-    return json({ error: await translateWebhookCustomHeadersRejection(headersUpdate) }, { status: 400 })
+  try {
+    const commandBus = scope.container.resolve('commandBus') as CommandBus
+    const { result } = await commandBus.execute<WebhookUpdateCommandInput, WebhookUpdateCommandResult>(
+      'webhooks.webhooks.update',
+      { input: { ...parsed.data, id: params.id }, ctx: buildCommandContext(scope, request) },
+    )
+    await invalidateWebhookSubscriptionCacheFor(scope.container, result.webhook.tenantId)
+    return json(serializeWebhookDetail(result.webhook, { revealCredentialHeaders: result.canRevealCredentials }))
+  } catch (err) {
+    return commandErrorResponse(err)
   }
-
-  if (input.name !== undefined) webhook.name = input.name
-  if (input.description !== undefined) webhook.description = input.description
-  if (input.url !== undefined) webhook.url = input.url
-  if (input.subscribedEvents !== undefined) webhook.subscribedEvents = input.subscribedEvents
-  if (input.httpMethod !== undefined) webhook.httpMethod = input.httpMethod
-  if (headersUpdate.customHeaders !== undefined) webhook.customHeaders = headersUpdate.customHeaders
-  if (input.deliveryStrategy !== undefined) webhook.deliveryStrategy = input.deliveryStrategy
-  if (input.strategyConfig !== undefined) webhook.strategyConfig = input.strategyConfig
-  if (input.maxRetries !== undefined) webhook.maxRetries = input.maxRetries
-  if (input.timeoutMs !== undefined) webhook.timeoutMs = input.timeoutMs
-  if (input.rateLimitPerMinute !== undefined) webhook.rateLimitPerMinute = input.rateLimitPerMinute
-  if (input.autoDisableThreshold !== undefined) webhook.autoDisableThreshold = input.autoDisableThreshold
-  if (input.integrationId !== undefined) webhook.integrationId = input.integrationId
-  if (input.isActive !== undefined) applyWebhookActiveState(webhook, input.isActive)
-
-  await em.flush()
-
-  await invalidateWebhookSubscriptionCacheFor(scope.container, webhook.tenantId)
-
-  await emitWebhooksEvent('webhooks.webhook.updated', {
-    webhookId: webhook.id,
-    organizationId: webhook.organizationId,
-    tenantId: webhook.tenantId,
-  }, { persistent: true })
-
-  return json(serializeWebhookDetail(webhook, { revealCredentialHeaders }))
 }
 
 export async function DELETE(request: Request, context: RouteContext): Promise<Response> {
@@ -162,38 +140,17 @@ export async function DELETE(request: Request, context: RouteContext): Promise<R
   if (scope instanceof Response) return scope
 
   const params = await context.params
-  const em = scope.em.fork()
-  const webhook = await findScopedWebhook(em, scope, params.id)
-  const { translate } = await resolveTranslations()
-
-  if (!webhook) {
-    return json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
-  }
-
   try {
-    await enforceCommandOptimisticLockWithGuards(scope.container, {
-      resourceKind: 'webhooks.endpoint',
-      resourceId: webhook.id,
-      current: webhook.updatedAt ?? null,
-      request,
-    })
+    const commandBus = scope.container.resolve('commandBus') as CommandBus
+    const { result } = await commandBus.execute<WebhookDeleteCommandInput, WebhookDeleteCommandResult>(
+      'webhooks.webhooks.delete',
+      { input: { id: params.id }, ctx: buildCommandContext(scope, request) },
+    )
+    await invalidateWebhookSubscriptionCacheFor(scope.container, result.tenantId)
+    return json({ success: true })
   } catch (err) {
-    if (isCrudHttpError(err)) return json(err.body, { status: err.status })
-    throw err
+    return commandErrorResponse(err)
   }
-
-  webhook.deletedAt = new Date()
-  await em.flush()
-
-  await invalidateWebhookSubscriptionCacheFor(scope.container, webhook.tenantId)
-
-  await emitWebhooksEvent('webhooks.webhook.deleted', {
-    webhookId: webhook.id,
-    organizationId: webhook.organizationId,
-    tenantId: webhook.tenantId,
-  }, { persistent: true })
-
-  return json({ success: true })
 }
 
 export const openApi: OpenApiRouteDoc = {

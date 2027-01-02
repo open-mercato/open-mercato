@@ -25,6 +25,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (token === 'integrationCredentialsService') {
         return { resolve: credentialsResolveMock }
       }
+      if (token === 'attachmentRawObjectGuard') return null
       throw new Error(`Unexpected container token: ${token}`)
     },
   }),

@@ -13,6 +13,14 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
+const mockLockUserBoundApiKeys = jest.fn()
+const mockRevokeUserBoundApiKeys = jest.fn()
+
+jest.mock('@open-mercato/core/modules/api_keys/lib/userBoundKeys', () => ({
+  lockUserBoundApiKeys: (...args: unknown[]) => mockLockUserBoundApiKeys(...args),
+  revokeUserBoundApiKeys: (...args: unknown[]) => mockRevokeUserBoundApiKeys(...args),
+}))
+
 function makeEm() {
   const calls: any[] = []
   const persisted: any[] = []
@@ -34,6 +42,11 @@ function makeEm() {
 }
 
 describe('AuthService', () => {
+  beforeEach(() => {
+    mockLockUserBoundApiKeys.mockClear()
+    mockRevokeUserBoundApiKeys.mockClear()
+  })
+
   it('verifyPassword returns false when no hash', async () => {
     const { em } = makeEm()
     const svc = new AuthService(em)
@@ -413,6 +426,29 @@ describe('AuthService', () => {
     expect(em.nativeDelete).toHaveBeenCalledWith(LoginToken, { user: 'u1', usedAt: null })
   })
 
+  it('confirmPasswordReset revokes the keys that act as the user once its sessions are deleted', async () => {
+    const { em } = makeEm()
+    em.findOne.mockResolvedValueOnce({
+      id: 'reset-1',
+      token: hashAuthToken('raw-token-value'),
+      expiresAt: new Date(Date.now() + 60000),
+      usedAt: null,
+      user: { id: 'u1' },
+    })
+    em.nativeUpdate.mockResolvedValueOnce(1)
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: 'u1', passwordHash: 'old-hash', deletedAt: null })
+    const actionLog = { log: jest.fn() }
+
+    await new AuthService(em).confirmPasswordReset('raw-token-value', 'NewSecurePass1!', { actionLog })
+
+    expect(mockLockUserBoundApiKeys).toHaveBeenCalledWith(em, 'u1')
+    expect(mockRevokeUserBoundApiKeys.mock.calls).toEqual([
+      [em, { userId: 'u1', actorUserId: 'system:password-reset', actionLog }],
+    ])
+    expect(mockRevokeUserBoundApiKeys.mock.invocationCallOrder[0])
+      .toBeGreaterThan(em.nativeDelete.mock.invocationCallOrder[0])
+  })
+
   it('confirmPasswordReset returns null when nativeUpdate affects 0 rows (token already consumed)', async () => {
     const { em } = makeEm()
     const resetRow = {
@@ -433,6 +469,7 @@ describe('AuthService', () => {
     expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
     expect(em.flush).not.toHaveBeenCalled()
     expect(em.nativeDelete).not.toHaveBeenCalled()
+    expect(mockRevokeUserBoundApiKeys).not.toHaveBeenCalled()
   })
 
   it('confirmPasswordReset does not set usedAt via ORM — only via nativeUpdate', async () => {

@@ -16,8 +16,8 @@ const events = [
    * Portal Event Bridge (`portalBroadcast: true`) — the customer-facing twin of
    * `clientBroadcast`. The portal SSE endpoint
    * (`customer_accounts/api/portal/events/stream.ts`) forwards only events carrying
-   * this flag, filtered by the connected customer's tenant/organization and, when the
-   * payload names them, by `recipientUserId(s)`.
+   * this flag to the customers named in `recipientUserId(s)`. This payload names nobody,
+   * so the definition opts into every customer of the organization with `portalAudience`.
    *
    * Three deliberate choices, all copyable:
    *
@@ -39,6 +39,7 @@ const events = [
     entity: 'todo_announcement',
     category: 'lifecycle',
     portalBroadcast: true,
+    portalAudience: 'organization',
   },
 ] as const
 

@@ -3,7 +3,9 @@
  *
  * Server-Sent Events endpoint that bridges server-side events to the customer portal.
  * Only events with `portalBroadcast: true` in their EventDefinition are sent.
- * Events are scoped to the authenticated customer's tenant and organization.
+ * Events are scoped to the authenticated customer's tenant and organization, and delivered only to the
+ * recipients their payload names unless the definition declares `portalAudience: 'organization'`.
+ * The fields that name recipients only route the event and are not part of the delivered payload.
  *
  * Uses customer JWT auth (cookie or Bearer token) instead of staff auth.
  * The customer session is re-checked periodically and every connection has a
@@ -14,7 +16,13 @@
 
 import { NextResponse } from 'next/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { isPortalBroadcastEvent, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
+import {
+  isBroadcastEvent,
+  isOrganizationWidePortalEvent,
+  isPortalBroadcastEvent,
+  isPrivateCrossProcessBroadcastEvent,
+} from '@open-mercato/shared/modules/events'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveSseConnectionBounds } from '@open-mercato/shared/lib/sse/connectionBounds'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
@@ -23,8 +31,17 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
+const logger = createLogger('customer_accounts').child({ component: 'portal-event-stream' })
+
 const HEARTBEAT_INTERVAL_MS = 30_000
 const MAX_PAYLOAD_BYTES = 4096
+const RECIPIENT_ROUTING_FIELDS: ReadonlySet<string> = new Set([
+  'recipientUserId',
+  'recipientUserIds',
+  'portalRecipientUserIds',
+  'recipientRoleId',
+  'recipientRoleIds',
+])
 const PORTAL_EVENT_REQUIRED_FEATURES = new Map([
   ['warranty_claims.claim.portal_status_changed', 'portal.warranty_claims.view'],
   ['warranty_claims.claim.comment_added', 'portal.warranty_claims.view'],
@@ -99,8 +116,9 @@ function normalizeAudience(data: Record<string, unknown>): PortalAudience {
   if (typeof data.recipientUserId === 'string' && data.recipientUserId.trim().length > 0) {
     recipientUserScopes.add(data.recipientUserId.trim())
   }
-  if (Array.isArray(data.recipientUserIds)) {
-    for (const userId of data.recipientUserIds) {
+  for (const recipients of [data.recipientUserIds, data.portalRecipientUserIds]) {
+    if (!Array.isArray(recipients)) continue
+    for (const userId of recipients) {
       if (typeof userId === 'string' && userId.trim().length > 0) {
         recipientUserScopes.add(userId.trim())
       }
@@ -112,6 +130,10 @@ function normalizeAudience(data: Record<string, unknown>): PortalAudience {
     organizationScopes: Array.from(organizationScopes),
     recipientUserScopes: Array.from(recipientUserScopes),
   }
+}
+
+function withoutRecipientRouting(data: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(data).filter(([field]) => !RECIPIENT_ROUTING_FIELDS.has(field)))
 }
 
 function trustedOrganizationScopes(options?: TrustedEmitScope): string[] {
@@ -157,6 +179,18 @@ function matchesAudience(conn: PortalSseConnection, audience: PortalAudience): b
 }
 
 const portalConnections = new Set<PortalSseConnection>()
+const reportedUnaddressedEvents = new Set<string>()
+
+/** An empty list is an answer: the emitter looked for recipients and found none. */
+function listsRecipients(data: Record<string, unknown>): boolean {
+  return Array.isArray(data.recipientUserIds) || Array.isArray(data.portalRecipientUserIds)
+}
+
+function warnUnaddressedEvent(eventName: string): void {
+  if (reportedUnaddressedEvents.has(eventName)) return
+  reportedUnaddressedEvents.add(eventName)
+  logger.warn('Portal event dropped because its payload names no recipient', { eventName })
+}
 
 let portalTapRegistered = false
 let portalTapPromise: Promise<void> | null = null
@@ -184,12 +218,15 @@ async function broadcastPortalEvent(
   const audience = applyTrustedScope(normalizeAudience(data), options)
   if (!audience) return
   const requiredFeature = PORTAL_EVENT_REQUIRED_FEATURES.get(eventName)
-  if (requiredFeature && audience.recipientUserScopes.length === 0) return
+  if (audience.recipientUserScopes.length === 0 && (requiredFeature || !isOrganizationWidePortalEvent(eventName))) {
+    if (!isBroadcastEvent(eventName) && !listsRecipients(data)) warnUnaddressedEvent(eventName)
+    return
+  }
   const organizationId = audience.organizationScopes[0] ?? ''
 
   let ssePayload = JSON.stringify({
     id: eventName,
-    payload: data,
+    payload: withoutRecipientRouting(data),
     timestamp: Date.now(),
     organizationId,
   })
@@ -439,7 +476,7 @@ export async function GET(req: Request): Promise<Response> {
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Subscribe to portal events via SSE (Portal Event Bridge)',
-  description: 'Server-bounded SSE connection that receives server-side events marked with portalBroadcast: true. Events are filtered by the customer\'s tenant, organization, recipient user audience, and applicable feature permissions. The customer session is revalidated periodically and the connection is closed once the session is no longer valid or its bounded lifetime ends; clients must reconnect.',
+  description: 'Server-bounded SSE connection that receives server-side events marked with portalBroadcast: true. Events are filtered by the customer\'s tenant, organization, recipient user audience, and applicable feature permissions. An event that names no recipient is dropped unless its definition declares an organization-wide portal audience. The customer session is revalidated periodically and the connection is closed once the session is no longer valid or its bounded lifetime ends; clients must reconnect.',
   tags: ['Customer Portal'],
   responses: [
     {

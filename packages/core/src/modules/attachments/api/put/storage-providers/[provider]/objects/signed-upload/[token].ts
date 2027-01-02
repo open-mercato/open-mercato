@@ -19,6 +19,7 @@ import {
   hasDangerousExecutableExtension,
   isActiveContentAttachment,
 } from '../../../../../../lib/security'
+import { refuseAttachmentStorageTarget } from '../../../../../../lib/raw-object-http'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
   StorageUploadBodyTooLargeError,
@@ -74,12 +75,12 @@ export async function PUT(req: Request, ctx: RouteContext) {
       { status: 410 },
     )
   }
-  if (
-    hasReservedStoragePartitionTarget({
-      namespace: reservation.partitionCode,
-      key: reservation.storagePath,
-    })
-  ) {
+  const scope = { tenantId: reservation.tenantId, organizationId: reservation.organizationId }
+  const partitionCode = reservation.partitionCode ?? 'storage'
+  const targetDenial = hasReservedStoragePartitionTarget({ namespace: partitionCode, key: reservation.storagePath })
+    ? createReservedPartitionDeniedResponse(t)
+    : await refuseAttachmentStorageTarget({ container, scope }, { key: reservation.storagePath, namespace: partitionCode }, t)
+  if (targetDenial) {
     await quotaService.release(reservation.id, reservation.leaseToken).catch((error: unknown) => {
       getTelemetryRuntime()?.reportError(error, {
         module: 'attachments',
@@ -87,7 +88,7 @@ export async function PUT(req: Request, ctx: RouteContext) {
         attributes: { tenantId: reservation.tenantId, reservationId: reservation.id },
       })
     })
-    return createReservedPartitionDeniedResponse(t)
+    return targetDenial
   }
 
   const declaredLengthHeader = req.headers.get('content-length')
@@ -137,14 +138,13 @@ export async function PUT(req: Request, ctx: RouteContext) {
 
   let objectStored = false
   try {
-    const scope = { tenantId: reservation.tenantId, organizationId: reservation.organizationId }
     const driver = await resolveStorageProvider(provider, {
       scope,
       namespace: reservation.partitionCode ?? undefined,
       env: process.env,
     })
     const stored = await driver.store({
-      partitionCode: reservation.partitionCode ?? 'storage',
+      partitionCode,
       orgId: reservation.organizationId,
       tenantId: reservation.tenantId,
       fileName,
@@ -209,9 +209,10 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Upload completed', schema: z.record(z.string(), z.unknown()) }],
       errors: [
         { status: 400, description: 'Blocked file type or invalid payload', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Reserved storage partition denied', schema: z.object({ error: z.string(), code: z.string().optional() }) },
+        { status: 403, description: 'Reserved storage partition or attachment object denied', schema: z.object({ error: z.string(), code: z.string().optional() }) },
         { status: 410, description: 'Invalid or expired upload token', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Reserved upload size exceeded', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Attachment ownership could not be verified; the reservation is released, so request a new signed upload', schema: z.object({ error: z.string(), code: z.string() }) },
       ],
     },
   },

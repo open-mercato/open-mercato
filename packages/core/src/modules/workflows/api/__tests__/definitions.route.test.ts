@@ -364,8 +364,8 @@ describe('Workflow Definitions API', () => {
         id: 'existing-definition', workflowId: validDefinition.workflowId,
         tenantId: testTenantId, organizationId: existingOrganizationId, deletedAt: null,
       }
-      mockEm.findOne.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
-        Object.entries(where).every(([key, value]) => Reflect.get(existing, key) === value) ? existing : null,
+      mockEm.find.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
+        Object.entries(where).every(([key, value]) => Reflect.get(existing, key) === value) ? [existing] : [],
       )
       mockEm.create.mockReturnValue({ id: 'new-definition', ...validDefinition, tenantId: testTenantId, organizationId: testOrgId })
       const response = await createDefinition(new NextRequest('http://localhost/api/workflows/definitions', {
@@ -420,11 +420,11 @@ describe('Workflow Definitions API', () => {
     })
 
     test('should prevent duplicate workflowId even with a different version', async () => {
-      mockEm.findOne.mockResolvedValue({
+      mockEm.find.mockResolvedValue([{
         id: 'existing-def',
         workflowId: 'test-workflow',
         version: 1,
-      })
+      }])
 
       const request = new NextRequest('http://localhost/api/workflows/definitions', {
         method: 'POST',
@@ -439,10 +439,10 @@ describe('Workflow Definitions API', () => {
 
       expect(response.status).toBe(409)
       expect(data.error).toContain('already exists')
-      expect(mockEm.findOne).toHaveBeenCalledWith(
+      expect(mockEm.find).toHaveBeenCalledWith(
         WorkflowDefinition,
-        { workflowId: 'test-workflow', tenantId: testTenantId, organizationId: testOrgId, deletedAt: null },
-        { fields: ['id'], orderBy: { version: 'DESC' } }
+        { workflowId: 'test-workflow', tenantId: testTenantId, organizationId: testOrgId },
+        { fields: ['id', 'createdBy', 'deletedAt'] }
       )
     })
 
@@ -583,11 +583,11 @@ describe('Workflow Definitions API', () => {
     })
 
     test('should prevent duplicate workflowId', async () => {
-      mockEm.findOne.mockResolvedValue({
+      mockEm.find.mockResolvedValue([{
         id: 'existing-def',
         workflowId: 'test-workflow',
         version: 1,
-      })
+      }])
 
       const request = new NextRequest('http://localhost/api/workflows/definitions', {
         method: 'POST',
@@ -1384,7 +1384,8 @@ describe('Workflow Definitions API', () => {
       }
       const transactionalEm = {
         ...mockEm,
-        findOne: jest.fn(async () => operation === 'create' ? null : record),
+        findOne: jest.fn(async () => record),
+        find: jest.fn(async () => operation === 'create' ? [] : [record]),
         count: jest.fn(async () => 0),
         create: jest.fn((_entity: unknown, data: object) => ({ ...data, id: resourceId })),
         persist: jest.fn(),
@@ -1414,7 +1415,8 @@ describe('Workflow Definitions API', () => {
       expect(transactionalEm.flush).toHaveBeenCalledTimes(1)
       expect(beforeTransactionalWrite).toHaveBeenCalledWith(transactionalEm, expect.any(Object))
       expect(beforeTransactionalWrite.mock.calls[0][1]).toMatchObject(input)
-      expect(beforeTransactionalWrite.mock.invocationCallOrder[0]).toBeLessThan(transactionalEm.findOne.mock.invocationCallOrder[0])
+      const firstRead = operation === 'create' ? transactionalEm.find : transactionalEm.findOne
+      expect(beforeTransactionalWrite.mock.invocationCallOrder[0]).toBeLessThan(firstRead.mock.invocationCallOrder[0])
       if (operation !== 'delete') {
         expect(provisionExecutionPrincipalMock).toHaveBeenCalledWith(
           mockContainer,

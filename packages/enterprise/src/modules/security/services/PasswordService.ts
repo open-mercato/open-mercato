@@ -1,5 +1,10 @@
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import {
+  lockUserBoundApiKeys,
+  revokeUserBoundApiKeys,
+  type ApiKeyRevocationLog,
+} from '@open-mercato/core/modules/api_keys/lib/userBoundKeys'
 import { LoginToken, PasswordReset, Session, User } from '@open-mercato/core/modules/auth/data/entities'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { validatePassword } from '@open-mercato/shared/lib/auth/passwordPolicy'
@@ -24,7 +29,7 @@ export class PasswordServiceError extends Error {
 }
 
 export class PasswordService {
-  constructor(private em: EntityManager) {}
+  constructor(private em: EntityManager, private actionLog?: ApiKeyRevocationLog | null) {}
 
   validatePasswordPolicy(password: string): PasswordPolicyValidation {
     const validation = validatePassword(password)
@@ -47,6 +52,7 @@ export class PasswordService {
     currentSessionId?: string | null,
   ): Promise<void> {
     const eventPayload = await this.em.transactional(async (em) => {
+      await lockUserBoundApiKeys(em, userId)
       const user = await findOneWithDecryption(
         em,
         User,
@@ -91,6 +97,7 @@ export class PasswordService {
       await em.nativeUpdate(PasswordReset, { user: userId, usedAt: null }, { usedAt: changedAt })
       await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
       await em.flush()
+      await revokeUserBoundApiKeys(em, { userId, actorUserId: userId, actionLog: this.actionLog })
       return {
         userId,
         tenantId: user.tenantId ?? null,

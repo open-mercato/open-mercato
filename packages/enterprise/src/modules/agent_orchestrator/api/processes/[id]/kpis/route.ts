@@ -7,6 +7,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ProcessDefinition } from '../../../../data/entities'
 import { processKpiQuerySchema } from '../../../../data/validators'
+import { createRunContentViewer } from '../../../../lib/access/runContentAccess'
 import { computeProcessKpiSnapshot } from '../../../../lib/processes/kpis/snapshotService'
 import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { agentOrchestratorTag } from '../../../openapi'
@@ -15,7 +16,9 @@ import { agentOrchestratorTag } from '../../../openapi'
  * The analytic view of one process: its goal, each KPI against its target
  * (value, previous-window value, status, sparkline), value vs AI cost, and the
  * automatic "why" insights for KPIs at risk or off track. Computed on read
- * from the process's cases in the window.
+ * from the process's cases in the window. Correction reasons are free text
+ * about what agent runs produced, so only holders of
+ * `agent_orchestrator.trace.view_content` get them; others get the counts.
  */
 
 export const metadata = {
@@ -46,11 +49,13 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
   )
   if (!definition) return NextResponse.json({ error: 'Process definition not found' }, { status: 404 })
 
+  const viewer = createRunContentViewer(container, auth, auth.tenantId)
   const snapshot = await computeProcessKpiSnapshot(
     em,
     { tenantId: auth.tenantId, organizationId },
     { id: definition.id, goal: definition.goal, kpis: definition.kpis, valueModel: definition.valueModel, milestones: definition.milestones },
     parsed.data.window,
+    { correctionReasons: await viewer.holdsContentFeature(organizationId) },
   )
   return NextResponse.json(snapshot)
 }
@@ -78,7 +83,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Goal, KPIs, value vs cost and automatic insights of a process',
       description:
-        'Computes every KPI the process definition declares over its cases created in the window (7d, 30d or 90d), compares it with the previous window and its target, and derives deterministic insights — the case segment, agent, correction reasons, cost or duration outliers and SLA stages that explain a KPI at risk or off track. Gated by agent_orchestrator.processes.view.',
+        'Computes every KPI the process definition declares over its cases created in the window (7d, 30d or 90d), compares it with the previous window and its target, and derives deterministic insights — the case segment, agent, correction reasons, cost or duration outliers and SLA stages that explain a KPI at risk or off track. Gated by agent_orchestrator.processes.view; the correction reasons insight is included only for callers who also hold agent_orchestrator.trace.view_content.',
       query: processKpiQuerySchema,
       responses: [
         {

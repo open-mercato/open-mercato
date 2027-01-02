@@ -20,7 +20,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ t: (key: string) => key }),
 }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({ resolve: () => ({ resolve: mockResolveCredentials }) }),
+  createRequestContainer: async () => ({
+    resolve: (key: string) => key === 'attachmentRawObjectGuard' ? null : { resolve: mockResolveCredentials },
+  }),
 }))
 
 import { S3Client } from '@aws-sdk/client-s3'

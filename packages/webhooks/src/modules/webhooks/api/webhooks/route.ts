@@ -5,29 +5,24 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { WebhookEntity } from '../../data/entities'
 import { webhookCreateSchema, webhookUpdateSchema, webhookListQuerySchema } from '../../data/validators'
-import { generateWebhookSecret } from '@open-mercato/shared/lib/webhooks'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
+import { isUuid } from '@open-mercato/shared/lib/crud/ids'
+import { guardWriteBody } from '@open-mercato/shared/lib/crud/write-payload'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { WebhookCreateInput, WebhookUpdateInput } from '../../data/validators'
+import type {
+  WebhookCreateCommandResult,
+  WebhookDeleteCommandInput,
+  WebhookDeleteCommandResult,
+  WebhookUpdateCommandInput,
+  WebhookUpdateCommandResult,
+} from '../../commands/webhooks'
 import { invalidateWebhookSubscriptionCacheFor } from '../../lib/subscription-cache'
-import { applyWebhookActiveState } from '../../lib/activation'
-import { planWebhookCustomHeadersUpdate } from '../../lib/custom-headers'
 import { WEBHOOK_REDACTED_URL } from '../../lib/destination-redaction'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { cacheWebhookSecretAccess, canRevealWebhookCredentialHeaders, serializeWebhookListItem, translateWebhookCustomHeadersRejection } from '../helpers'
-
-type WebhookCrudCtx = CrudCtx & {
-  __webhookSecret?: string
-  __revealDestination?: boolean
-}
-
-type CreatedWebhook = WebhookEntity & {
-  __revealSecret?: string
-  __revealDestination?: boolean
-}
+import { CrudHttpError, badRequest } from '@open-mercato/shared/lib/crud/errors'
+import { cacheWebhookSecretAccess, serializeWebhookListItem } from '../helpers'
 
 function json(payload: unknown, init: ResponseInit = { status: 200 }) {
   return new Response(JSON.stringify(payload), {
@@ -73,10 +68,20 @@ const webhookCreateResponseSchema = z.object({
 const successResponseSchema = z.object({ success: z.literal(true) })
 const errorSchema = z.object({ error: z.string() })
 
-function resolveTenantIdForInvalidation(entity: unknown, ctx: CrudCtx): string | null {
-  const entityTenantId = (entity as { tenantId?: unknown } | null)?.tenantId
-  if (typeof entityTenantId === 'string' && entityTenantId.length > 0) return entityTenantId
-  return ctx.auth?.tenantId ?? null
+function guardedWriteSchema(schema: z.ZodTypeAny): z.ZodTypeAny {
+  return z.preprocess((body) => guardWriteBody(schema, body, undefined).body, schema)
+}
+
+async function requireExistingWebhookTarget(id: unknown, ctx: CrudCtx): Promise<string> {
+  const { translate } = await resolveTranslations()
+  if (!isUuid(id)) throw badRequest(translate('webhooks.errors.invalidRequest', 'Invalid request payload'))
+  if (!ctx.selectedOrganizationId) {
+    throw new CrudHttpError(400, {
+      error: translate('webhooks.errors.orgRequired', 'Organization context required'),
+      code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+    })
+  }
+  return id
 }
 
 const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeof webhookListQuerySchema>>({
@@ -89,68 +94,45 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
   orm: { entity: WebhookEntity, orgField: 'organizationId' },
   events: { module: 'webhooks', entity: 'webhook', persistent: true },
   list: { schema: webhookListQuerySchema },
-  create: {
-    schema: webhookCreateSchema,
-    mapToEntity: (input, ctx) => {
-      const scopedCtx = ctx as WebhookCrudCtx
-      const secret = scopedCtx.__webhookSecret
-      if (!secret) throw new Error('Webhook secret not prepared')
-      return {
-        name: input.name,
-        description: input.description ?? null,
-        url: input.url,
-        secret,
-        subscribedEvents: input.subscribedEvents,
-        httpMethod: input.httpMethod ?? 'POST',
-        customHeaders: input.customHeaders ?? null,
-        deliveryStrategy: input.deliveryStrategy ?? 'http',
-        strategyConfig: input.strategyConfig ?? null,
-        maxRetries: input.maxRetries ?? 10,
-        timeoutMs: input.timeoutMs ?? 15000,
-        rateLimitPerMinute: input.rateLimitPerMinute ?? 0,
-        autoDisableThreshold: input.autoDisableThreshold ?? 100,
-        integrationId: input.integrationId ?? null,
-        organizationId: ctx.auth?.orgId ?? '',
-        tenantId: ctx.auth?.tenantId ?? '',
-      }
+  actions: {
+    create: {
+      commandId: 'webhooks.webhooks.create',
+      schema: guardedWriteSchema(webhookCreateSchema),
+      response: async ({ result, ctx }: { result: WebhookCreateCommandResult; ctx: CrudCtx }) => {
+        const { webhook, secret, canRevealCredentials } = result
+        await invalidateWebhookSubscriptionCacheFor(ctx.container, webhook.tenantId)
+        return {
+          id: webhook.id,
+          name: webhook.name,
+          url: canRevealCredentials ? webhook.url : WEBHOOK_REDACTED_URL,
+          secret,
+          subscribedEvents: webhook.subscribedEvents,
+          isActive: webhook.isActive,
+        }
+      },
     },
-    response: (entity: CreatedWebhook) => ({
-      id: entity.id,
-      name: entity.name,
-      url: entity.__revealDestination ? entity.url : WEBHOOK_REDACTED_URL,
-      secret: entity.__revealSecret ?? '***',
-      subscribedEvents: entity.subscribedEvents,
-      isActive: entity.isActive,
-    }),
-  },
-  update: {
-    schema: webhookUpdateSchema,
-    applyToEntity: async (entity: WebhookEntity, input, ctx) => {
-      const headersUpdate = planWebhookCustomHeadersUpdate({
-        current: entity,
-        next: input,
-        canRevealCredentials: await canRevealWebhookCredentialHeaders(ctx.container, ctx.auth, entity),
-      })
-      if (!headersUpdate.ok) {
-        throw new CrudHttpError(400, { error: await translateWebhookCustomHeadersRejection(headersUpdate) })
-      }
-      if (input.name !== undefined) entity.name = input.name
-      if (input.description !== undefined) entity.description = input.description
-      if (input.url !== undefined) entity.url = input.url
-      if (input.subscribedEvents !== undefined) entity.subscribedEvents = input.subscribedEvents
-      if (input.httpMethod !== undefined) entity.httpMethod = input.httpMethod
-      if (headersUpdate.customHeaders !== undefined) entity.customHeaders = headersUpdate.customHeaders
-      if (input.deliveryStrategy !== undefined) entity.deliveryStrategy = input.deliveryStrategy
-      if (input.strategyConfig !== undefined) entity.strategyConfig = input.strategyConfig
-      if (input.maxRetries !== undefined) entity.maxRetries = input.maxRetries
-      if (input.timeoutMs !== undefined) entity.timeoutMs = input.timeoutMs
-      if (input.rateLimitPerMinute !== undefined) entity.rateLimitPerMinute = input.rateLimitPerMinute
-      if (input.autoDisableThreshold !== undefined) entity.autoDisableThreshold = input.autoDisableThreshold
-      if (input.integrationId !== undefined) entity.integrationId = input.integrationId
-      if (input.isActive !== undefined) applyWebhookActiveState(entity, input.isActive)
+    update: {
+      commandId: 'webhooks.webhooks.update',
+      schema: guardedWriteSchema(webhookUpdateSchema),
+      mapInput: async (
+        { parsed, ctx }: { parsed: WebhookUpdateInput; ctx: CrudCtx },
+      ): Promise<WebhookUpdateCommandInput> => ({ ...parsed, id: await requireExistingWebhookTarget(parsed.id, ctx) }),
+      response: async ({ result, ctx }: { result: WebhookUpdateCommandResult; ctx: CrudCtx }) => {
+        await invalidateWebhookSubscriptionCacheFor(ctx.container, result.webhook.tenantId)
+        return { success: true }
+      },
+    },
+    delete: {
+      commandId: 'webhooks.webhooks.delete',
+      mapInput: async (
+        { parsed, ctx }: { parsed: { query?: { id?: unknown } }; ctx: CrudCtx },
+      ): Promise<WebhookDeleteCommandInput> => ({ id: await requireExistingWebhookTarget(parsed.query?.id, ctx) }),
+      response: async ({ result, ctx }: { result: WebhookDeleteCommandResult; ctx: CrudCtx }) => {
+        await invalidateWebhookSubscriptionCacheFor(ctx.container, result.tenantId)
+        return { success: true }
+      },
     },
   },
-  del: { idFrom: 'query' },
   hooks: {
     beforeList: async (query, ctx) => {
       const auth = ctx.auth
@@ -227,68 +209,6 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       }
 
       throw json(payload)
-    },
-    beforeCreate: async (input, ctx) => {
-      const auth = ctx.auth
-      const { translate } = await resolveTranslations()
-      if (!auth?.tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
-      if (!auth?.orgId) throw json({ error: translate('webhooks.errors.orgRequired', 'Organization context required') }, { status: 400 })
-
-      const scopedCtx = ctx as WebhookCrudCtx
-      scopedCtx.__revealDestination = await canRevealWebhookCredentialHeaders(ctx.container, auth, {
-        tenantId: auth.tenantId,
-        organizationId: ctx.selectedOrganizationId ?? auth.orgId,
-      })
-      scopedCtx.__webhookSecret = generateWebhookSecret()
-
-      return input
-    },
-    afterCreate: async (entity, ctx) => {
-      const scopedCtx = ctx as WebhookCrudCtx
-      if (scopedCtx.__webhookSecret) {
-        const created = entity as CreatedWebhook
-        created.__revealSecret = scopedCtx.__webhookSecret
-        created.__revealDestination = scopedCtx.__revealDestination
-      }
-      await invalidateWebhookSubscriptionCacheFor(ctx.container, resolveTenantIdForInvalidation(entity, ctx))
-    },
-    afterUpdate: async (entity, ctx) => {
-      await invalidateWebhookSubscriptionCacheFor(ctx.container, resolveTenantIdForInvalidation(entity, ctx))
-    },
-    afterDelete: async (_id, ctx) => {
-      await invalidateWebhookSubscriptionCacheFor(ctx.container, ctx.auth?.tenantId ?? null)
-    },
-    beforeDelete: async (id, ctx) => {
-      const auth = ctx.auth
-      const { translate } = await resolveTranslations()
-      if (!auth?.tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
-      if (!isGuidShape(id)) {
-        throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
-      }
-
-      const organizationIds = Array.isArray(ctx.organizationIds) ? ctx.organizationIds : null
-      if (organizationIds && organizationIds.length === 0) {
-        throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
-      }
-
-      const selectedId = ctx.organizationScope ? ctx.selectedOrganizationId : auth.orgId
-      const scopedOrganizationIds = organizationIds
-        ?? ctx.organizationScope?.filterIds
-        ?? (selectedId ? [selectedId] : ctx.organizationScope?.allowedIds ?? null)
-      const em = ctx.container.resolve('em') as EntityManager
-      const record = await findOneWithDecryption(
-        em,
-        WebhookEntity,
-        {
-          id,
-          deletedAt: null,
-          tenantId: auth.tenantId,
-          ...(scopedOrganizationIds ? { organizationId: { $in: scopedOrganizationIds } } : {}),
-        },
-        {},
-        { tenantId: auth.tenantId, organizationId: selectedId ?? null },
-      )
-      if (!record) throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
     },
   },
 })

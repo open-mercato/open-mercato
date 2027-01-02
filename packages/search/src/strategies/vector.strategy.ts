@@ -9,9 +9,11 @@ import type {
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
+import type { SearchFieldPolicy } from '@open-mercato/shared/modules/search'
 import type { VectorDriver, VectorDriverDocument, VectorDriverListParams } from '../vector/types'
 import { searchDebugWarn } from '../lib/debug'
 import { plaintextSearchFields } from '../lib/plaintext-fields'
+import { extractSearchableFields } from '../lib/field-policy'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { decryptVectorResultFields } from '../vector/lib/result-decryption'
 import { STRATEGY_AVAILABILITY_CACHE_KEY, type StrategyAvailabilityCacheKey } from '../service'
@@ -34,6 +36,8 @@ export type VectorStrategyConfig = {
   /** Default limit for search results */
   defaultLimit?: number
   encryptionService?: TenantDataEncryptionService | null
+  /** Field policy of an entity, applied to the text built for records whose config has no `buildSource` */
+  fieldPolicyResolver?: (entityId: EntityId) => SearchFieldPolicy | undefined
 }
 
 function projectPresenter(
@@ -77,6 +81,7 @@ export class VectorSearchStrategy implements SearchStrategy {
 
   private readonly defaultLimit: number
   private readonly encryptionService: TenantDataEncryptionService | null
+  private readonly fieldPolicyResolver: VectorStrategyConfig['fieldPolicyResolver']
   private ready = false
   private readyPromise: Promise<void> | null = null
 
@@ -87,6 +92,7 @@ export class VectorSearchStrategy implements SearchStrategy {
   ) {
     this.defaultLimit = config?.defaultLimit ?? 20
     this.encryptionService = config?.encryptionService ?? null
+    this.fieldPolicyResolver = config?.fieldPolicyResolver
   }
 
   /** @internal */
@@ -292,7 +298,8 @@ export class VectorSearchStrategy implements SearchStrategy {
     }
 
     // Add string fields from record
-    for (const [, value] of Object.entries(plaintextSearchFields(record))) {
+    const fieldPolicy = this.fieldPolicyResolver?.(record.entityId as EntityId)
+    for (const value of Object.values(extractSearchableFields(plaintextSearchFields(record), { fieldPolicy }))) {
       if (typeof value === 'string' && value.trim()) {
         parts.push(value)
       }

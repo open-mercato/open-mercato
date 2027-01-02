@@ -59,8 +59,6 @@ type LineDraft = {
   faultCode: string
   faultDescription: string
   qtyClaimed: string
-  purchaseDate?: string
-  warrantyMonths?: number
 }
 
 type PortalClaimLineInput = {
@@ -72,8 +70,6 @@ type PortalClaimLineInput = {
   faultCode?: string
   faultDescription: string
   qtyClaimed: number
-  purchaseDate?: string
-  warrantyMonths?: number
 }
 
 type PortalIntakePayload = {
@@ -560,8 +556,6 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
           productName: line.name ?? undefined,
           sku: line.sku ?? '',
           qtyClaimed,
-          purchaseDate: line.purchaseDate ?? undefined,
-          warrantyMonths: line.warrantyMonths ?? undefined,
         }
       })
       .filter((line): line is LineDraft => line !== null)
@@ -616,8 +610,6 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
       faultCode: optionalText(line.faultCode),
       faultDescription: line.faultDescription.trim(),
       qtyClaimed: Number(line.qtyClaimed),
-      purchaseDate: line.purchaseDate,
-      warrantyMonths: line.warrantyMonths,
     }))
 
     return {

@@ -252,6 +252,23 @@ describe('search_aggregate tool', () => {
     expect(mockQuery).not.toHaveBeenCalled()
   })
 
+  it.each(['passwordHash', 'accessToken', 'internal_code'])('rejects groupBy on %s even when it is declared searchable', async (groupBy) => {
+    const { ctx, mockQuery } = makeCtx({ items: [], total: 0 })
+    const { fieldPolicy } = ENTITY_CONFIGS['catalog:product']
+    ENTITY_CONFIGS['catalog:product'].fieldPolicy = {
+      searchable: ['category', 'passwordHash', 'accessToken', 'internal_code'],
+      excluded: ['internalCode'],
+    }
+    try {
+      await expect(
+        aggregateTool.handler({ entityType: 'catalog:product', groupBy, limit: 20 }, ctx),
+      ).rejects.toThrow(/not an allowed grouping key/)
+      expect(mockQuery).not.toHaveBeenCalled()
+    } finally {
+      ENTITY_CONFIGS['catalog:product'].fieldPolicy = fieldPolicy
+    }
+  })
+
   it('rejects groupBy on a field not in the searchable allowlist (e.g. PII enumeration)', async () => {
     const { ctx, mockQuery } = makeCtx({ items: [{ email: 'a@b.c' }], total: 1 })
 

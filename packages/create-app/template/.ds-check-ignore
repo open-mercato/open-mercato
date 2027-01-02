@@ -220,12 +220,6 @@
     {
       "file": "src/modules/example/backend/payments/page.tsx",
       "rule": "hardcoded-palette",
-      "match": "text-emerald-500",
-      "reason": "Existing scaffold styling retained as a bounded migration baseline."
-    },
-    {
-      "file": "src/modules/example/backend/payments/page.tsx",
-      "rule": "hardcoded-palette",
       "match": "text-indigo-500",
       "reason": "Existing scaffold styling retained as a bounded migration baseline."
     },

@@ -1,4 +1,6 @@
 {
+  "api_keys.audit.personalKeyCreated": "개인 API 키가 생성되었습니다",
+  "api_keys.audit.revokedAfterPasswordChange": "비밀번호 변경 후 API 키가 해지되었습니다",
   "api_keys.copy.prefix": "접두사: {prefix}",
   "api_keys.copy.subtitle": "이 비밀 값을 안전하게 보관하세요. 이 화면을 닫으면 다시 볼 수 없습니다.",
   "api_keys.copy.title": "API 키 복사",
@@ -7,8 +9,10 @@
   "api_keys.errors.notFound": "찾을 수 없습니다",
   "api_keys.errors.organizationMustMatchCreator": "조직 범위 API 키는 계정의 조직을 사용해야 합니다. 사용 가능한 키를 만들려면 해당 조직을 선택하세요.",
   "api_keys.errors.organizationOutOfScope": "조직이 범위를 벗어났습니다",
+  "api_keys.errors.reservedName": "예약된 이름입니다. 다른 이름을 선택하세요.",
   "api_keys.errors.roleNotFound": "역할 {identifier}을(를) 찾을 수 없습니다",
   "api_keys.errors.roleWrongTenant": "역할 {role}은(는) 다른 테넌트에 속합니다",
+  "api_keys.errors.sessionEnded": "세션이 종료되었습니다. 다시 로그인하세요.",
   "api_keys.errors.tenantMustMatchCreator": "API 키는 계정의 테넌트를 대상으로 해야 합니다. 사용 가능한 키를 만들려면 해당 테넌트의 계정으로 전환하세요.",
   "api_keys.errors.tenantRequired": "테넌트 컨텍스트가 필요합니다",
   "api_keys.form.description": "설명",

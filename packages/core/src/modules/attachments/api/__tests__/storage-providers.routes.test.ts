@@ -45,6 +45,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: jest.fn() }),
+  reportTelemetryError: jest.fn(),
 }))
 
 import { GET as getCatalog } from '../get/storage-providers'
@@ -292,6 +293,7 @@ describe('storage-providers HTTP API routes', () => {
       resolve: (token: string) => {
         if (token === STORAGE_PROVIDER_SERVICE_DI_KEY) return storageService
         if (token === 'rbacService') return mockRbac
+        if (token === 'attachmentRawObjectGuard') return null
         if (token === 'attachmentQuotaService') return mockQuotaService
         if (token === 'attachmentQuotaRecoveryScheduler') return mockRecoveryScheduler
         throw new Error(`Unexpected token: ${token}`)

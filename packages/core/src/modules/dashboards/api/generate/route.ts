@@ -8,6 +8,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveDashboardAiModel } from '../../lib/dashboardAiModel'
+import { checkDashboardAiRateLimit } from '../../lib/dashboardAiRateLimit'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
@@ -155,6 +156,8 @@ export async function POST(req: Request) {
 
   const model: AiModel | null = resolveDashboardAiModel(container)
   if (model) {
+    const limited = await checkDashboardAiRateLimit(container, 'prompt', auth)
+    if (limited) return limited
     try {
       let streamError: unknown = null
       const result = streamText({
@@ -205,6 +208,7 @@ const generatePostDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid payload', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Missing dashboards.configure feature', schema: dashboardsErrorSchema },
+    { status: 429, description: 'Too many AI requests from this user', schema: dashboardsErrorSchema },
     { status: 503, description: 'Widget registry unavailable', schema: dashboardsErrorSchema },
   ],
 }

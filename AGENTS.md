@@ -203,7 +203,7 @@ Each package's AGENTS.md is the cheat sheet for its own imports (`ui`/`ui:backen
 - Modules: plural, snake_case (folders and `id`). Special cases: `auth`, `example`.
 - **Event IDs**: `module.entity.action` (singular entity, past tense action, e.g., `pos.cart.completed`). use dots as separators.
 - `clientBroadcast: true` in EventDefinition bridges events to browser via SSE (DOM Event Bridge)
-- `portalBroadcast: true` in EventDefinition bridges events to customer portal via SSE (Portal Event Bridge)
+- `portalBroadcast: true` in EventDefinition bridges events to the customers they name via SSE (Portal Event Bridge)
 - JS/TS fields and identifiers: camelCase.
 - Database tables and columns: snake_case; table names plural.
 - Common columns: `id`, `created_at`, `updated_at`, `deleted_at`, `is_active`, `organization_id`, `tenant_id`.

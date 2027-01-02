@@ -434,7 +434,7 @@ const portalClaimLineInputSchema = z
     faultCode: clearableString(120),
     faultDescription: z.string().trim().min(1).max(4000),
     qtyClaimed: positiveDecimal().optional(),
-    // Warranty basis carried from the selected order line so entitlement is preserved (WQA-004).
+    // Accepted for older clients. Entitlement comes from the linked order line, so these stay unverified statements.
     purchaseDate: z.coerce.date().nullable().optional(),
     warrantyMonths: z.coerce.number().int().min(0).max(600).nullable().optional(),
   })
