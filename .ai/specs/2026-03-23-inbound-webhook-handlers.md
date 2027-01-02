@@ -1192,10 +1192,15 @@ all historical ingestion rows.
 
 ---
 
+## Migration & Backward Compatibility for browser SSE event projection (#14673)
+
+`webhooks.inbound.handler_failed` now declares `clientPayloadFields: ['ingestionId', 'organizationId', 'tenantId']` in `packages/webhooks/src/modules/webhooks/events.ts` so browser SSE frames on `/api/events/stream` omit `sourceKey`, `eventType`, `handlerId`, and `errorMessage` from staff sessions lacking `webhooks.view`. Server-side subscribers continue to receive the complete payload unchanged. Deprecation steps 1–3 are requested under the Emergency Security Exception in [the security exception record](../../upgrade-notes/security-exceptions/2026-12-29-domain-and-webhook-browser-event-scoping.md) and [upgrade note](../../upgrade-notes/unreleased/2026-12-29-domain-and-webhook-browser-event-scoping.md).
+
 ## Changelog
 
 | Date | Change |
 |------|--------|
+| 2026-12-29 | Fixed #14673: added `clientPayloadFields: ['ingestionId', 'organizationId', 'tenantId']` to `webhooks.inbound.handler_failed` so browser SSE frames omit `errorMessage`, `sourceKey`, `eventType`, and `handlerId`. |
 | 2026-03-23 | Initial draft |
 | 2026-06-17 | Applied pre-implement analysis remediation: unify inbound on the existing `[endpointId]` route (resolves BC#1 route collision); add a concrete `WebhookEndpointAdapter` deprecation-bridge subsection (§14); correct the Phase 4 `inbox_ops` baseline (encrypted per-tenant secret + Svix already exist); fix dedup cache TTL to milliseconds and clarify the receipt-table durable dedup source of truth (§10.3); add optional `credentialFields` to `WebhookSourceConfig` for the admin UI; clarify credential encryption reuses the integrations map and `WebhookIngestion.payload`/`headers` are encrypted via the webhooks map (§10.1). Phase 1 implementation started. |
 | 2026-06-17 | Phase 1 progress: shared inbound types; `WebhookIngestion`/`InboundEndpointConfig` entities + migration + encryption map; `inbound.processed`/`handler_failed` events; globalThis-backed source/handler registries + wildcard resolution; queue-backed `webhook-inbound-dispatch` worker. **Auto-discovery convention chosen:** implemented via the sanctioned `generators.ts` plugin mechanism (`webhooks/generators.ts`: `webhooks.sources` + `webhooks.handlers` plugins with `bootstrapRegistration`) rather than forking the two core generators. Consequently handlers are declared in a module-root **`webhook-handlers.ts`** barrel (impl files under `webhook-handlers/`) instead of a pure `webhook-handlers/*.ts` folder scan — lower blast-radius, zero `bootstrap.ts`/template edits (§3.2, §6). |
