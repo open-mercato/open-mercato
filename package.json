@@ -327,7 +327,8 @@
     "apache-ignite-client/decimal.js": "10.6.0",
     "parse5": "8.1.1",
     "es-toolkit": "1.53.1",
-    "cron-parser": "5.10.1"
+    "cron-parser": "5.10.1",
+    "htmlparser2/domutils": "4.1.2"
   },
   "dependenciesMeta": {
     "better-sqlite3": {
