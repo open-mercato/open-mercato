@@ -144,7 +144,8 @@ export type RunnerSaveState =
   | { status: 'saving' }
   | { status: 'saved'; savedAt: string }
   | { status: 'conflict'; message: string }
-  | { status: 'error'; message: string }
+  /** `final`: the form no longer accepts these answers, so trying again cannot help. */
+  | { status: 'error'; message: string; final?: boolean }
 
 export type RunnerErrorCode =
   | 'NETWORK'

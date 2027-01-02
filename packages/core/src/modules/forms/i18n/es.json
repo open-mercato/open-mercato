@@ -309,6 +309,7 @@
   "forms.runner.error.generic": "Algo salió mal al cargar el formulario.",
   "forms.runner.error.no_published_version": "Este formulario aún no tiene una versión publicada.",
   "forms.runner.error.not_found": "No pudimos encontrar ese formulario.",
+  "forms.runner.error.submission_closed": "Estas respuestas ya se han enviado o cerrado. Los cambios posteriores no se han enviado.",
   "forms.runner.field.noOptions": "No hay opciones configuradas",
   "forms.runner.field.nps.band.detractor": "Detractor",
   "forms.runner.field.nps.band.passive": "Pasivo",

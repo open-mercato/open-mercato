@@ -59,10 +59,10 @@ const scope = { formKey: 'intake', subjectType: 'customer', subjectId: 'subject'
 
 describe('form runner refusals', () => {
   it.each([
-    [401, 'forms.runner.error.access_ended'],
-    [410, 'forms.runner.error.closed'],
-    [500, 'forms.runner.submit.error'],
-  ])('explains a submit refused with %i', async (status, message) => {
+    [401, { status: 'error', message: 'forms.runner.error.access_ended', final: true }],
+    [410, { status: 'error', message: 'forms.runner.error.closed', final: true }],
+    [500, { status: 'error', message: 'forms.runner.submit.error' }],
+  ])('explains a submit refused with %i', async (status, saveState) => {
     const runtime = client('form')
     runtime.submit.mockResolvedValue({ status, result: null })
     const { result } = renderHook(() => useFormRunner({ ...scope, client: runtime }))
@@ -72,7 +72,7 @@ describe('form runner refusals', () => {
     await act(() => result.current.submit())
 
     expect(result.current.stage).toBe('review')
-    expect(result.current.saveState).toEqual({ status: 'error', message })
+    expect(result.current.saveState).toEqual(saveState)
   })
 })
 

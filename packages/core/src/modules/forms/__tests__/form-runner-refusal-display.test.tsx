@@ -75,9 +75,7 @@ describe('FormRunner — refused requests', () => {
     expect(screen.getByText('forms.runner.review.actions.submit')).toBeTruthy()
   })
 
-  it('repeats the reason of a refused save below the questions', async () => {
-    const client = buildClient('text')
-    client.save.mockResolvedValue({ status: 401, result: null })
+  async function answerAndWaitForAutosave(client: RuntimeClient) {
     const { container } = renderRunner(client)
     await screen.findByText('forms.runner.section.actions.review')
     jest.useFakeTimers()
@@ -87,6 +85,25 @@ describe('FormRunner — refused requests', () => {
     } finally {
       jest.useRealTimers()
     }
+    return container
+  }
+
+  it('does not alarm guests when a save is refused because later answers are still missing', async () => {
+    const client = buildClient('text')
+    client.save.mockResolvedValue({ status: 422, result: null })
+
+    await answerAndWaitForAutosave(client)
+
+    expect(client.save).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('status').textContent).toBe('forms.runner.save.error')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('repeats below the questions that access to the form has ended', async () => {
+    const client = buildClient('text')
+    client.save.mockResolvedValue({ status: 401, result: null })
+
+    const container = await answerAndWaitForAutosave(client)
 
     expect(screen.getByRole('alert').textContent).toBe('forms.runner.error.access_ended')
     expect(screen.getByRole('status').textContent).toBe('forms.runner.error.access_ended')
@@ -94,11 +111,12 @@ describe('FormRunner — refused requests', () => {
   })
 
   it.each([
-    ['ALREADY_SUBMITTED', 'forms.runner.error.already_submitted'],
-    ['SUBMISSION_ERASED', 'forms.runner.error.closed'],
-  ])('does not ask to submit again after %s', async (error, message) => {
+    [409, 'ALREADY_SUBMITTED', 'forms.runner.error.already_submitted'],
+    [409, 'SUBMISSION_ERASED', 'forms.runner.error.closed'],
+    [422, 'INVALID_STATUS', 'forms.runner.error.submission_closed'],
+  ])('does not ask to submit again after %i %s', async (status, error, message) => {
     const client = buildClient('text')
-    client.submit.mockResolvedValue({ status: 409, result: null, error })
+    client.submit.mockResolvedValue({ status, result: null, error })
     renderRunner(client)
     fireEvent.click(await screen.findByText('forms.runner.section.actions.review'))
 
@@ -106,6 +124,18 @@ describe('FormRunner — refused requests', () => {
 
     expect(await screen.findByText(message)).toBeTruthy()
     expect(screen.queryByText('forms.runner.review.changed_elsewhere')).toBeNull()
+  })
+
+  it('hides technical details when the connection drops', async () => {
+    const client = buildClient('text')
+    client.submit.mockRejectedValue(new TypeError('Failed to fetch'))
+    renderRunner(client)
+    fireEvent.click(await screen.findByText('forms.runner.section.actions.review'))
+
+    fireEvent.click(await screen.findByText('forms.runner.review.actions.submit'))
+
+    expect(await screen.findByText('forms.runner.submit.error')).toBeTruthy()
+    expect(screen.queryByText('Failed to fetch')).toBeNull()
   })
 
   it('asks to submit again when the form was changed elsewhere', async () => {

@@ -386,9 +386,9 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
         : t('forms.runner.save_indicator.refreshed')
       setSaveState({ status: 'conflict', message })
       setDirtyKey((prev) => prev + 1)
-    } catch (error) {
+    } catch {
       if (generation !== submissionGeneration.current) return
-      setSaveState({ status: 'error', message: extractErrorMessage(error) })
+      setSaveState({ status: 'error', message: t('forms.runner.save.error') })
     }
   }, [client, submission, t])
 
@@ -407,12 +407,17 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
         patch: dirtySnapshot,
       })
       if (generation !== submissionGeneration.current) return
+      const refusal = finalRefusalMessageKey(response.status)
+      if (refusal) {
+        setSaveState({ status: 'error', message: t(refusal), final: true })
+        return
+      }
       if (response.status === 409) {
         await handleConflict()
         return
       }
       if (response.status < 200 || response.status >= 300 || !response.result) {
-        throw new Error(t(refusalMessageKey(response.status) ?? 'forms.runner.save.error'))
+        throw new Error(`[internal] Saving was refused with status ${response.status}.`)
       }
       const nextRevision = response.result.revision
       submissionRevisionRef.current = nextRevision
@@ -429,9 +434,9 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
       } else {
         setSaveState({ status: 'saved', savedAt: stamp })
       }
-    } catch (error) {
+    } catch {
       if (generation !== submissionGeneration.current) return
-      setSaveState({ status: 'error', message: extractErrorMessage(error) })
+      setSaveState({ status: 'error', message: t('forms.runner.save.error') })
     } finally {
       if (generation === submissionGeneration.current) flushingRef.current = false
     }
@@ -507,8 +512,12 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
         submit_metadata: { locale },
       })
       if (generation !== submissionGeneration.current) return
-      const finalRefusal = finalRefusalMessageKey(response.error)
-      if (finalRefusal) throw new Error(t(finalRefusal))
+      const refusal = finalRefusalMessageKey(response.status, response.error)
+      if (refusal) {
+        setSaveState({ status: 'error', message: t(refusal), final: true })
+        setStage('review')
+        return
+      }
       if (response.status === 409) {
         await handleConflict()
         if (generation !== submissionGeneration.current) return
@@ -516,13 +525,13 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
         return
       }
       if (response.status < 200 || response.status >= 300 || !response.result) {
-        throw new Error(t(refusalMessageKey(response.status) ?? 'forms.runner.submit.error'))
+        throw new Error(`[internal] Submitting was refused with status ${response.status}.`)
       }
       setSubmission(response.result.submission)
       setStage('completed')
-    } catch (error) {
+    } catch {
       if (generation !== submissionGeneration.current) return
-      setSaveState({ status: 'error', message: extractErrorMessage(error) })
+      setSaveState({ status: 'error', message: t('forms.runner.submit.error') })
       setStage('review')
     }
   }, [client, flushAutosave, handleConflict, locale, submission, submissionRevision, t])
@@ -579,16 +588,12 @@ function isRunnerError(value: unknown): value is RunnerLoadError {
   return !!value && typeof value === 'object' && 'code' in (value as Record<string, unknown>) && 'message' in (value as Record<string, unknown>)
 }
 
-/** Refusals that submitting again cannot resolve. */
-function finalRefusalMessageKey(error: string | undefined): string | null {
-  if (error === 'ALREADY_SUBMITTED') return 'forms.runner.error.already_submitted'
-  if (error === 'SUBMISSION_ERASED') return 'forms.runner.error.closed'
-  return null
-}
-
-function refusalMessageKey(status: number): string | null {
+/** Explains refusals that trying again cannot resolve; `null` for all others. */
+function finalRefusalMessageKey(status: number, error?: string): string | null {
   if (status === 401) return 'forms.runner.error.access_ended'
-  if (status === 410) return 'forms.runner.error.closed'
+  if (error === 'ALREADY_SUBMITTED') return 'forms.runner.error.already_submitted'
+  if (error === 'INVALID_STATUS') return 'forms.runner.error.submission_closed'
+  if (status === 410 || error === 'SUBMISSION_ERASED') return 'forms.runner.error.closed'
   return null
 }
 

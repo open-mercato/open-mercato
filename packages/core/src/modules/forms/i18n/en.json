@@ -309,6 +309,7 @@
   "forms.runner.error.generic": "Something went wrong loading the form.",
   "forms.runner.error.no_published_version": "This form has no published version yet.",
   "forms.runner.error.not_found": "We couldn't find that form.",
+  "forms.runner.error.submission_closed": "These answers have already been submitted or closed. Changes made since then were not sent.",
   "forms.runner.field.noOptions": "No options configured",
   "forms.runner.field.nps.band.detractor": "Detractor",
   "forms.runner.field.nps.band.passive": "Passive",

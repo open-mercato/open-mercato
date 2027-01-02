@@ -309,6 +309,7 @@
   "forms.runner.error.generic": "Coś poszło nie tak podczas wczytywania formularza.",
   "forms.runner.error.no_published_version": "Ten formularz nie ma jeszcze opublikowanej wersji.",
   "forms.runner.error.not_found": "Nie udało się znaleźć tego formularza.",
+  "forms.runner.error.submission_closed": "Te odpowiedzi zostały już wysłane lub zamknięte. Późniejsze zmiany nie zostały wysłane.",
   "forms.runner.field.noOptions": "Brak skonfigurowanych opcji",
   "forms.runner.field.nps.band.detractor": "Krytyk",
   "forms.runner.field.nps.band.passive": "Neutralny",

@@ -309,6 +309,7 @@
   "forms.runner.error.generic": "Something went wrong loading the form.",
   "forms.runner.error.no_published_version": "This form has no published version yet.",
   "forms.runner.error.not_found": "We couldn't find that form.",
+  "forms.runner.error.submission_closed": "이 답변은 이미 제출되었거나 마감되었습니다. 그 이후의 변경 사항은 전송되지 않았습니다.",
   "forms.runner.field.noOptions": "구성된 옵션이 없습니다",
   "forms.runner.field.nps.band.detractor": "Detractor",
   "forms.runner.field.nps.band.passive": "Passive",

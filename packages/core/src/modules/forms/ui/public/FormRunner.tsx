@@ -443,7 +443,7 @@ export function FormRunner(props: FormRunnerProps) {
         })}
       </section>
 
-      {saveState.status === 'error' ? (
+      {saveState.status === 'error' && saveState.final ? (
         <Alert status="error" style="light">
           <AlertDescription>{saveState.message}</AlertDescription>
         </Alert>
