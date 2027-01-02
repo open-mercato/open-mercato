@@ -98,4 +98,50 @@ test.describe('TC-SALES-4056: shipped order-line price lock', () => {
       await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
     }
   })
+
+  test('keeps both unit prices when one stored side is sent back after a shipment', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    test.skip(!(await canManageSalesOrders(request, token)), 'sales.orders.manage not granted on this tenant')
+
+    let orderId: string | null = null
+    try {
+      orderId = await createSalesOrderFixture(request, token, 'USD')
+      // The net is not 120 / 1.2, so a derived counterpart would show.
+      const lineId = await createOrderLineFixture(request, token, orderId, {
+        quantity: 4,
+        name: `TC-SALES-4056 one-sided ${Date.now()}`,
+        unitPriceNet: 100.01,
+        unitPriceGross: 120,
+        taxRate: 20,
+      })
+      await createShipmentFixture(request, token, orderId, [{ orderLineId: lineId, quantity: 1 }])
+
+      let quantity = 4
+      for (const echoed of [{ unitPriceGross: 120 }, { unitPriceNet: 100.01 }]) {
+        for (const path of ['single', 'batch'] as const) {
+          quantity += 1
+          const line = { id: lineId, currencyCode: 'USD', quantity, ...echoed }
+          const label = `${path} ${Object.keys(echoed)[0]}`
+          const update = path === 'single'
+            ? await apiRequest(request, 'PUT', '/api/sales/order-lines', { token, data: { ...line, orderId } })
+            : await apiRequest(request, 'POST', '/api/sales/order-lines/batch', { token, data: { orderId, lines: [line] } })
+          expect(update.ok(), `${label} update should succeed: ${update.status()}`).toBeTruthy()
+
+          const linesResponse = await apiRequest(
+            request,
+            'GET',
+            `/api/sales/order-lines?orderId=${encodeURIComponent(orderId)}&page=1&pageSize=50`,
+            { token },
+          )
+          expect(linesResponse.ok(), `GET order-lines failed: ${linesResponse.status()}`).toBeTruthy()
+          const stored = readItems(await readJsonSafe(linesResponse)).find((item) => item.id === lineId)
+          expect(readNumber(stored?.unit_price_net ?? stored?.unitPriceNet), `${label} net`).toBe(100.01)
+          expect(readNumber(stored?.unit_price_gross ?? stored?.unitPriceGross), `${label} gross`).toBe(120)
+          expect(readNumber(stored?.quantity), `${label} quantity`).toBe(quantity)
+        }
+      }
+    } finally {
+      await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+    }
+  })
 })

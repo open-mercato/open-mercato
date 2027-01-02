@@ -241,6 +241,52 @@ test.describe('TC-SALES-EXT-001: external amounts mode', () => {
     }
   })
 
+  test('a gross-only line write leaves the unit net to the source', async ({ request }) => {
+    const token = await getAuthToken(request)
+    let orderId: string | null = null
+
+    try {
+      orderId = await createExternalOrder(request, token)
+      const before = await readLines(request, token, orderId)
+      const lineA = before.find((line) => String(line.name).endsWith('line A'))
+      expect(lineA, 'line A should be readable').toBeTruthy()
+      const { unitPriceNet: _unitPriceNet, ...grossOnly } = LINE_ONE
+
+      const refused = await request.fetch(resolveUrl('/api/sales/order-lines'), {
+        method: 'POST',
+        headers: jsonHeaders(token),
+        data: { orderId, ...grossOnly, name: 'Mirrored line C', orderTotals: SUPPLIED_TOTALS },
+      })
+      expect(refused.status(), 'a new line without the source unit net should be refused').toBe(400)
+      expect(await readLines(request, token, orderId)).toHaveLength(2)
+
+      const accepted = await request.fetch(resolveUrl('/api/sales/order-lines'), {
+        method: 'PUT',
+        headers: jsonHeaders(token),
+        data: { id: lineA?.id, orderId, ...grossOnly, unitPriceGross: 5.5, orderTotals: SUPPLIED_TOTALS },
+      })
+      expect(
+        accepted.ok(),
+        `a gross-only update should succeed: ${accepted.status()} ${(await accepted.text()).slice(0, 500)}`,
+      ).toBeTruthy()
+
+      const after = await readLines(request, token, orderId)
+      const lineAfter = after.find((line) => line.id === lineA?.id)
+      expect(num(lineAfter?.unit_price_net ?? lineAfter?.unitPriceNet)).toBe(LINE_ONE.unitPriceNet)
+      expect(num(lineAfter?.unit_price_gross ?? lineAfter?.unitPriceGross)).toBe(5.5)
+      expect(lineAmounts(after)).toEqual(lineAmounts(before))
+    } finally {
+      if (orderId) {
+        const cleanup = await request.fetch(resolveUrl('/api/sales/orders'), {
+          method: 'DELETE',
+          headers: jsonHeaders(token),
+          data: { id: orderId },
+        })
+        expect(cleanup.status(), `order cleanup should succeed: ${cleanup.status()}`).toBe(200)
+      }
+    }
+  })
+
   test('a mirrored order keeps its own header and line amounts across writes', async ({ request }) => {
     const token = await getAuthToken(request)
     let orderId: string | null = null
