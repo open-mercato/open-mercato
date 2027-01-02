@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { unsafeCreateReadScope } from '@open-mercato/shared/lib/auth/readScopeUnsafe'
+import { testScope } from '@open-mercato/shared/lib/testing/readScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import {
   isSelectionRejectedByFeatureScope,
@@ -310,7 +310,7 @@ describe('audit_logs authorizedOrgScope helper', () => {
         scope,
         allowedOrganizationIds: [ORG_B],
       }
-      const readScope = unsafeCreateReadScope({
+      const readScope = testScope({
         kind: 'tenant',
         tenantId: TENANT_1,
         organizations: { kind: 'some', ids: [ORG_B] },
@@ -352,7 +352,7 @@ describe('audit_logs authorizedOrgScope helper', () => {
         scope: invalidScope,
         allowedOrganizationIds: [ORG_B],
       }
-      const readScope = unsafeCreateReadScope({ kind: 'none' })
+      const readScope = testScope({ kind: 'none' })
       expect(() =>
         resolveAuthorizedAuditReadScope({
           auth: homeOrgAAuth,
@@ -386,7 +386,7 @@ describe('audit_logs authorizedOrgScope helper', () => {
         scope: multiOrgScope,
         allowedOrganizationIds: [ORG_A, ORG_B],
       }
-      const readScope = unsafeCreateReadScope({
+      const readScope = testScope({
         kind: 'tenant',
         tenantId: TENANT_1,
         organizations: { kind: 'some', ids: [ORG_A] },
@@ -420,7 +420,7 @@ describe('audit_logs authorizedOrgScope helper', () => {
       const resolved = resolveAuthorizedAuditReadScope({
         auth: homeOrgAAuth,
         featureContext,
-        readScope: unsafeCreateReadScope({ kind: 'none' }),
+        readScope: testScope({ kind: 'none' }),
         organizationId: ORG_B,
         request: makeGetRequest('actions/export'),
         emptyScopeBehavior: 'forbid',
@@ -487,11 +487,11 @@ describe('audit_logs routes authorized org scope hardening (GHSA-gc7f-6wj9-chc2)
     )
     mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({
       unrestricted: false,
-      filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.filter((o) => o.id === ORG_B).map((o) => o.id),
+      filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.filter((org) => org.id === ORG_B).map((org) => org.id),
     })
     mockRbac.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
       unrestricted: false,
-      filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.filter((o) => o.id === ORG_B).map((o) => o.id),
+      filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.filter((org) => org.id === ORG_B).map((org) => org.id),
     })
     mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: [], organizations: [ORG_B] })
     mockRbac.loadAclWithEntityManager.mockResolvedValue({ isSuperAdmin: false, features: [], organizations: [ORG_B] })
