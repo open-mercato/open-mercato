@@ -12,6 +12,7 @@ import type { ProgressService } from '../../../../progress/lib/progressService'
 import {
   CUSTOMERS_DEALS_BULK_UPDATE_OWNER_QUEUE,
   getCustomersQueue,
+  toUuidOrNull,
 } from '../../../lib/bulkDeals'
 import {
   dealsBulkUpdateOwnerSchema as requestSchema,
@@ -36,7 +37,8 @@ export const openApi = {
 
 async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promise<NextResponse> {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  const actorSub = typeof auth?.sub === 'string' ? auth.sub.trim() : ''
+  if (!auth?.tenantId || !auth.orgId || !actorSub) {
     return NextResponse.json(
       responseSchema.parse({
         ok: false,
@@ -90,13 +92,16 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
   }
 
   const tenantId = auth.tenantId
+  const progressUserId = auth.isApiKey || actorSub.startsWith('api_key:')
+    ? toUuidOrNull(auth.userId)
+    : toUuidOrNull(actorSub)
   const sameIdSet = (left: string[], right: string[]) =>
     left.length === right.length && left.every((id) => right.includes(id))
   const validate = (currentPayload: typeof payload) =>
     runRouteMutationGuards({
       container,
       req,
-      auth: { tenantId, organizationId, userId: auth.sub },
+      auth: { tenantId, organizationId, userId: actorSub },
       input: {
         resourceKind: 'customers.deal',
         resourceId: currentPayload.ids.join(','),
@@ -180,7 +185,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
       {
         tenantId: auth.tenantId,
         organizationId,
-        userId: auth.sub,
+        userId: progressUserId,
       },
     )
   } catch (createError) {
@@ -199,11 +204,11 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
       scope: {
         organizationId,
         tenantId: auth.tenantId,
-        userId: auth.sub,
+        userId: actorSub,
       },
     }, resolveRouteAccessSubject({
       request: req,
-      auth,
+      auth: { ...auth, sub: actorSub },
       requiredFeatures: metadata.POST.requireFeatures,
       effectiveOrganizationId: organizationId,
     })))
@@ -223,7 +228,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         {
           tenantId: auth.tenantId,
           organizationId,
-          userId: auth.sub,
+          userId: progressUserId,
         },
       )
       .catch((failErr) => {
