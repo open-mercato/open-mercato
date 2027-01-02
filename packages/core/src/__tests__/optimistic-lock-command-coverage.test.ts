@@ -26,7 +26,7 @@ import { assertGuardAllowlist } from '../../../../scripts/lib/guard-allowlist.cj
 // "enabled" site was migrated to `enforceCommandOptimisticLockWithGuards` and
 // therefore no longer appears here. The entries below are intentional OSS-only /
 // exempt sites (the OSS `updated_at` floor still runs via the synchronous helper).
-const COMMAND_GUARD_CEILING = 35
+const COMMAND_GUARD_CEILING = 36
 const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }> = {
   // OSS-only / exempt — record_locks intentionally not engaged; the OSS floor
   // (synchronous `enforceCommandOptimisticLock`) still guards concurrent edits.
@@ -180,6 +180,10 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
   },
   'packages/cart/src/modules/cart/api/current/undo-merge/route.ts': {
     reason: 'OSS-only — cart.mergeUndo locks the cart aggregate, addressed by the buyer\'s own session token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
+    issue: '#12237',
+  },
+  'packages/ledger/src/modules/ledger_posting_rules/commands/postingRulesSettings.ts': {
+    reason: 'OSS-only — posting settings (ledger_posting_rules.settings) are single-admin config, one row per organization holding the clearing and unallocated-cost accounts, guarded on that row\'s updated_at; OSS floor guards concurrent admin edits. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
 }

@@ -186,6 +186,12 @@ export const enabledModules: ModuleEntry[] = [
   // divergence, not drift. To enable it in an app, first run
   // yarn add @open-mercato/ledger, then uncomment the registration.
   // { id: 'ledger_dimensions', from: '@open-mercato/ledger' },
+  // Ledger Posting Rules — cost centres and default account rules. Requires
+  // ledger and ledger_dimensions, so it stays disabled here while they are.
+  // Tracked in TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a
+  // deliberate divergence, not drift. To enable it in an app, first run
+  // yarn add @open-mercato/ledger, then uncomment the registration.
+  // { id: 'ledger_posting_rules', from: '@open-mercato/ledger' },
   { id: 'planner', from: '@open-mercato/core' },
   { id: 'resources', from: '@open-mercato/core' },
   { id: 'staff', from: '@open-mercato/core' },
