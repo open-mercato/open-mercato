@@ -1,6 +1,10 @@
 import crypto from 'node:crypto'
 import type { NormalizedInboundMessage, NormalizedAttachment } from './adapter'
 import { EMAIL_MAX_ATTACHMENT_BYTES } from './email-capabilities'
+import {
+  MAX_INBOUND_EMAIL_HTML_BODY_CHARS,
+  truncateInboundEmailHtml,
+} from './inbound-html-bounds'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('communication_channels').child({ component: 'email-mime' })
@@ -15,6 +19,7 @@ const TOTAL_INBOUND_ATTACHMENTS_MAX_BYTES = EMAIL_MAX_ATTACHMENT_BYTES * 2
 
 export const MAX_OUTBOUND_EMAIL_PLAIN_BODY_CHARS = 50_000
 export const MAX_OUTBOUND_EMAIL_HTML_BODY_CHARS = 100_000
+export { MAX_INBOUND_EMAIL_HTML_BODY_CHARS, truncateInboundEmailHtml }
 
 /**
  * Shared email MIME helpers for the email channel providers (Gmail, IMAP).
@@ -637,7 +642,9 @@ export function normalizeMimeInbound(options: NormalizeMimeInboundOptions): Norm
 
   const from = parsed.from?.value?.[0]
   const subject = parsed.subject?.trim() || undefined
-  const bodyHtml = parsed.html && typeof parsed.html === 'string' ? parsed.html : undefined
+  const rawBodyHtml = parsed.html && typeof parsed.html === 'string' ? parsed.html : undefined
+  const boundedBodyHtml = rawBodyHtml ? truncateInboundEmailHtml(rawBodyHtml) : undefined
+  const bodyHtml = boundedBodyHtml?.html
   const bodyText = typeof parsed.text === 'string' ? parsed.text : undefined
   const body = bodyHtml ?? bodyText ?? ''
   const bodyFormat: 'text' | 'html' = bodyHtml ? 'html' : 'text'
@@ -652,16 +659,20 @@ export function normalizeMimeInbound(options: NormalizeMimeInboundOptions): Norm
     headers: extractHeaders(parsed.headers),
   }
 
+  const providerPayload = { ...(options.channelPayload?.(parsed) ?? {}) }
+  delete providerPayload.htmlTruncated
+
   const channelPayload: Record<string, unknown> = {
+    ...providerPayload,
     subject,
     from: from ? { address: from.address, name: from.name } : null,
     to: parsed.to?.value ?? [],
     cc: parsed.cc?.value ?? [],
     bcc: parsed.bcc?.value ?? [],
     html: bodyHtml ?? null,
+    ...(boundedBodyHtml?.truncated ? { htmlTruncated: true } : {}),
     text: bodyText ?? null,
     messageId,
-    ...(options.channelPayload?.(parsed) ?? {}),
   }
 
   return {

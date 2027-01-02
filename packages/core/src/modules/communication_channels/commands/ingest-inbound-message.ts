@@ -17,7 +17,10 @@ import {
   isOutboundConversationRef,
   adoptProviderConversationRef,
 } from '../lib/outbound-conversation-ref'
-import { stripBrackets } from '../lib/email-mime'
+import {
+  stripBrackets,
+  truncateInboundEmailHtml,
+} from '../lib/email-mime'
 import {
   ChannelThreadMapping,
   CommunicationChannel,
@@ -597,21 +600,23 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     const MAX_COMPOSE_BODY = 50_000
     // Bound the synchronous parse: inbound mail is untrusted and the 5MB body
     // ceiling from `lib/email-capabilities.ts` would otherwise block the ingest
-    // worker on a single oversized document. This cap counts markup bytes while
-    // MAX_COMPOSE_BODY counts text characters, so it can bite first — an
-    // ordinary marketing template or a long quoted thread is easily over 512KB
-    // of markup and still well under 50k characters of text. It therefore
-    // carries the same truncation marker, rather than ending mid-sentence with
-    // nothing to tell the reader the rest exists.
-    const MAX_HTML_PARSE_INPUT = 512 * 1024
+    // worker on a single oversized document. `truncateInboundEmailHtml` counts
+    // markup chars (512 KiB) while MAX_COMPOSE_BODY counts text characters, so
+    // it can bite first — an ordinary marketing template or a long quoted
+    // thread is easily over 512KB of markup and still well under 50k characters
+    // of text. It therefore carries the same truncation marker, rather than
+    // ending mid-sentence with nothing to tell the reader the rest exists.
     const TRUNCATE_MARKER =
       '\n\n[…message truncated by Open Mercato — full body preserved in ExternalMessage.rawPayload]'
     const sourceBody = m.body ?? ''
     const plainAlternative =
       typeof m.channelPayload?.text === 'string' ? m.channelPayload.text.trim() : ''
     const convertHtmlBody = () => {
-      const converted = htmlToPlainText(sourceBody.slice(0, MAX_HTML_PARSE_INPUT))
-      return sourceBody.length > MAX_HTML_PARSE_INPUT ? converted + TRUNCATE_MARKER : converted
+      const bounded = truncateInboundEmailHtml(sourceBody)
+      const converted = htmlToPlainText(bounded.html)
+      return bounded.truncated || m.channelPayload?.htmlTruncated === true
+        ? converted + TRUNCATE_MARKER
+        : converted
     }
     const rawBody = m.bodyFormat === 'html'
       ? (plainAlternative || convertHtmlBody())
@@ -917,6 +922,20 @@ type HubRecordInput = {
   threadMatch: ThreadMatch | null
 }
 
+function boundInboundChannelPayload(
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  const html = payload.html
+  if (typeof html !== 'string') return payload
+  const bounded = truncateInboundEmailHtml(html)
+  if (!bounded.truncated) return payload
+  return {
+    ...payload,
+    html: bounded.html,
+    htmlTruncated: true,
+  }
+}
+
 /**
  * Create and persist the hub-side `ExternalMessage` + `MessageChannelLink`.
  *
@@ -969,7 +988,7 @@ function persistHubRecords(
     channelType: input.channelType,
     direction: 'inbound',
     deliveryStatus: 'received',
-    channelPayload: inbound.channelPayload,
+    channelPayload: boundInboundChannelPayload(inbound.channelPayload),
     channelContentType: inbound.channelContentType,
     channelMetadata: matcherAnnotatedMetadata,
     tenantId: input.scope.tenantId,
@@ -1002,8 +1021,10 @@ async function findLegacyInboundCopy(
   )
   const payload = link?.channelPayload
   if (!link || !payload || payload.messageId !== legacyId) return null
-  if (['subject', 'text', 'html'].some((key) => (payload[key] ?? null) !== (message.channelPayload[key] ?? null))) return null
-  if (!sameInboundRecipients(payload, message.channelPayload)) return null
+  const storedPayload = boundInboundChannelPayload(payload)
+  const incomingPayload = boundInboundChannelPayload(message.channelPayload)
+  if (['subject', 'text', 'html'].some((key) => (storedPayload[key] ?? null) !== (incomingPayload[key] ?? null))) return null
+  if (!sameInboundRecipients(storedPayload, incomingPayload)) return null
   return {
     status: 'duplicate',
     externalMessageId: stored.id,

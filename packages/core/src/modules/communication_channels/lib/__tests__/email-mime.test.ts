@@ -1,4 +1,5 @@
 import {
+  MAX_INBOUND_EMAIL_HTML_BODY_CHARS,
   decodeCursor,
   encodeAddressHeaderWord,
   encodeCursor,
@@ -14,6 +15,7 @@ import {
   sanitizeHeaderValue,
   stripBrackets,
   toAddressList,
+  truncateInboundEmailHtml,
   type ParsedMail,
 } from '../email-mime'
 
@@ -441,6 +443,71 @@ describe('normalizeMimeInbound', () => {
     })
     expect(result.timestamp).toBeNull()
     expect(result.providerTimestamp).toBeNull()
+  })
+
+  it('bounds oversized inbound HTML in both body and channelPayload (#14950)', () => {
+    const oversizedHtml = `<p>${'x'.repeat(MAX_INBOUND_EMAIL_HTML_BODY_CHARS + 1_024)}</p>`
+    const result = normalizeMimeInbound({
+      parsed: { ...baseParsed, html: oversizedHtml, text: undefined },
+      accountIdentifier: 'bob@x.com',
+      fallbackMessageId: 'fallback:1@bob@x.com',
+      resolveConversationId: ({ messageId }) => messageId,
+    })
+
+    expect(result.bodyFormat).toBe('html')
+    expect(result.body.length).toBe(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
+    expect(typeof result.channelPayload.html).toBe('string')
+    expect((result.channelPayload.html as string).length).toBe(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
+    expect(result.channelPayload.htmlTruncated).toBe(true)
+  })
+
+  it('keeps normal inbound HTML untouched without htmlTruncated', () => {
+    const html = '<p>Normal email</p>'
+    const result = normalizeMimeInbound({
+      parsed: { ...baseParsed, html, text: undefined },
+      accountIdentifier: 'bob@x.com',
+      fallbackMessageId: 'fallback:1@bob@x.com',
+      resolveConversationId: ({ messageId }) => messageId,
+    })
+
+    expect(result.channelPayload.html).toBe(html)
+    expect(result.channelPayload.htmlTruncated).toBeUndefined()
+  })
+
+  it('avoids splitting a UTF-16 surrogate pair when truncating inbound HTML', () => {
+    const prefix = 'a'.repeat(MAX_INBOUND_EMAIL_HTML_BODY_CHARS - 1)
+    const bounded = truncateInboundEmailHtml(`${prefix}😀tail`)
+
+    expect(bounded.truncated).toBe(true)
+    expect(bounded.html.length).toBe(MAX_INBOUND_EMAIL_HTML_BODY_CHARS - 1)
+    expect(bounded.html).toBe(prefix)
+  })
+
+  it('prevents provider channelPayload callbacks from overriding canonical html or htmlTruncated (#14950)', () => {
+    const oversizedHtml = `<p>${'x'.repeat(MAX_INBOUND_EMAIL_HTML_BODY_CHARS + 512)}</p>`
+    const truncated = normalizeMimeInbound({
+      parsed: { ...baseParsed, html: oversizedHtml, text: undefined },
+      accountIdentifier: 'bob@x.com',
+      fallbackMessageId: 'fallback:1@bob@x.com',
+      resolveConversationId: ({ messageId }) => messageId,
+      channelPayload: () => ({ html: oversizedHtml, htmlTruncated: false, providerTag: 'kept' }),
+    })
+
+    expect((truncated.channelPayload.html as string).length).toBe(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
+    expect(truncated.channelPayload.htmlTruncated).toBe(true)
+    expect(truncated.channelPayload.providerTag).toBe('kept')
+
+    const normal = normalizeMimeInbound({
+      parsed: { ...baseParsed, html: '<p>Short</p>', text: undefined },
+      accountIdentifier: 'bob@x.com',
+      fallbackMessageId: 'fallback:2@bob@x.com',
+      resolveConversationId: ({ messageId }) => messageId,
+      channelPayload: () => ({ html: '<p>Overridden</p>', htmlTruncated: true, providerTag: 'kept' }),
+    })
+
+    expect(normal.channelPayload.html).toBe('<p>Short</p>')
+    expect(normal.channelPayload.htmlTruncated).toBeUndefined()
+    expect(normal.channelPayload.providerTag).toBe('kept')
   })
 })
 

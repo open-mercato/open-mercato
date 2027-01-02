@@ -31,6 +31,7 @@ import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createInboundEmailContactLookup } from '../../../customers/lib/findPeopleByAddresses'
 import { normalizedInboundMessageSchema } from '../../data/validators'
+import { MAX_INBOUND_EMAIL_HTML_BODY_CHARS } from '../../lib/email-mime'
 import { resolveCommunicationChannelsSystemUserId } from '../../lib/system-user'
 import { composeMessageSchema } from '../../../messages/data/validators'
 import { emitCommunicationChannelsEvent } from '../../events'
@@ -1388,6 +1389,45 @@ describe('ingestInboundMessageCommand — HTML body normalization', () => {
     const { input: composed } = composedInput(commandBus)
     expect(composed.body).toContain('Short enough')
     expect(composed.body).not.toContain('message truncated by Open Mercato')
+  })
+
+  it('bounds persisted channelPayload.html and preserves truncation marker when pre-truncated (#14950)', async () => {
+    primeLookups()
+    const shortRun = makeCtx()
+    const shortHtml = '<html><body><p>Short enough</p></body></html>'
+    await ingestInboundMessageCommand.execute(
+      makeInput(shortHtml, 'html', { html: shortHtml }) as never,
+      shortRun.ctx,
+    )
+    const shortLinkCreate = shortRun.em.create.mock.calls.find(([entity]: [unknown]) => entity === MessageChannelLink)
+    expect(shortLinkCreate?.[1].channelPayload).toEqual({ html: shortHtml })
+
+    primeLookups()
+    const { ctx, em } = makeCtx()
+    const oversizedHtml = `<p>Opening</p><p>${'z'.repeat(MAX_INBOUND_EMAIL_HTML_BODY_CHARS + 2_048)}</p>`
+
+    await ingestInboundMessageCommand.execute(
+      makeInput(oversizedHtml, 'html', { html: oversizedHtml }) as never,
+      ctx,
+    )
+
+    const linkCreate = em.create.mock.calls.find(([entity]: [unknown]) => entity === MessageChannelLink)
+    const storedPayload = linkCreate?.[1].channelPayload as { html?: string; htmlTruncated?: boolean }
+    expect(typeof storedPayload.html).toBe('string')
+    expect(storedPayload.html!.length).toBe(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
+    expect(storedPayload.htmlTruncated).toBe(true)
+
+    primeLookups()
+    const second = makeCtx()
+    const preTruncatedHtml = `<p>Pre-truncated</p>${'a'.repeat(1_000)}`
+    await ingestInboundMessageCommand.execute(
+      makeInput(preTruncatedHtml, 'html', { html: preTruncatedHtml, htmlTruncated: true }) as never,
+      second.ctx,
+    )
+
+    const { input: composed } = composedInput(second.commandBus)
+    expect(composed.body).toContain('Pre-truncated')
+    expect(composed.body).toContain('message truncated by Open Mercato')
   })
 
   it('persists only the separately supplied provider timestamp on ExternalMessage', async () => {

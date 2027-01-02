@@ -1,4 +1,5 @@
 import sanitizeHtml from 'sanitize-html'
+import { truncateInboundEmailHtml } from './inbound-html-bounds'
 
 /**
  * HTML sanitizer for channel-supplied payloads (email MIME, Slack rich-text, future channel types).
@@ -67,7 +68,7 @@ const ALLOWED_SCHEMES_BY_TAG = {
  * CSS-based tracking beacon or legacy-IE script expression past the sanitizer.
  */
 const SAFE_CSS_COLOR =
-  /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$|^rgba?\(\s*[\d.,\s%]+\)$|^hsla?\(\s*[\d.,\s%]+\)$|^[a-z]+$/i
+  /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$|^rgba?\([\d.,\s%]{1,64}\)$|^hsla?\([\d.,\s%]{1,64}\)$|^[a-z]{1,32}$/i
 
 function boundedCssNumber(integer: string): string {
   return String.raw`0*(?:${integer}(?:\.\d+)?|\.\d+)`
@@ -157,7 +158,7 @@ const SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
  */
 export function sanitizeChannelHtml(html: string): string {
   if (!html) return ''
-  return sanitizeHtml(html, SANITIZE_OPTIONS)
+  return sanitizeHtml(truncateInboundEmailHtml(html).html, SANITIZE_OPTIONS)
 }
 
 export default sanitizeChannelHtml

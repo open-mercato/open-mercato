@@ -1,3 +1,4 @@
+import { MAX_INBOUND_EMAIL_HTML_BODY_CHARS } from '../inbound-html-bounds'
 import { sanitizeChannelHtml } from '../sanitize-channel-html'
 
 describe('sanitizeChannelHtml', () => {
@@ -144,8 +145,53 @@ describe('sanitizeChannelHtml', () => {
     const rgb = sanitizeChannelHtml('<p style="color:rgb(10, 20, 30)">hi</p>')
     expect(rgb).toMatch(/color:rgb\(10, 20, 30\)/)
 
+    const rgba = sanitizeChannelHtml('<p style="background-color:rgba( 10, 20, 30, 0.5 )">hi</p>')
+    expect(rgba).toMatch(/background-color:rgba\( 10, 20, 30, 0\.5 \)/)
+
+    const hsl = sanitizeChannelHtml('<p style="color:hsl(120, 100%, 50%)">hi</p>')
+    expect(hsl).toMatch(/color:hsl\(120, 100%, 50%\)/)
+
+    const hsla = sanitizeChannelHtml('<p style="background-color:hsla(120, 100%, 50%, 0.25)">hi</p>')
+    expect(hsla).toMatch(/background-color:hsla\(120, 100%, 50%, 0\.25\)/)
+
     const named = sanitizeChannelHtml('<span style="color:red">hi</span>')
     expect(named).toMatch(/color:red/)
+  })
+
+  it('rejects overlong color function and named color values without quadratic backtracking (#14950)', () => {
+    const longSpaces = ' '.repeat(100_000)
+    const adversarialCases = [
+      `<p style="color:rgb(${longSpaces}">rgb-unclosed</p>`,
+      `<p style="background-color:rgba(${longSpaces}x">rgba-unclosed</p>`,
+      `<p style="color:hsl(${longSpaces}">hsl-unclosed</p>`,
+      `<p style="background-color:hsla(${longSpaces}x">hsla-unclosed</p>`,
+      `<p style="color:rgb(${'1,'.repeat(40)}1)">rgb-over-64</p>`,
+      `<p style="color:hsl(${'1,'.repeat(40)}1)">hsl-over-64</p>`,
+      `<p style="color:${'a'.repeat(100_000)}">named-overlong</p>`,
+    ]
+
+    for (const html of adversarialCases) {
+      const startMs = performance.now()
+      const sanitized = sanitizeChannelHtml(html)
+      const elapsedMs = performance.now() - startMs
+
+      expect(elapsedMs).toBeLessThan(500)
+      expect(sanitized).not.toContain('style=')
+    }
+    expect(sanitizeChannelHtml(adversarialCases[0])).toBe('<p>rgb-unclosed</p>')
+    expect(sanitizeChannelHtml(adversarialCases[2])).toBe('<p>hsl-unclosed</p>')
+  })
+
+  it('bounds oversized legacy HTML input before sanitization (#14950)', () => {
+    const oversized = `<p>Start</p><p>${'x'.repeat(MAX_INBOUND_EMAIL_HTML_BODY_CHARS + 8_192)}</p><p>TAIL-BEYOND-CAP</p>`
+    const startMs = performance.now()
+    const sanitized = sanitizeChannelHtml(oversized)
+    const elapsedMs = performance.now() - startMs
+
+    expect(elapsedMs).toBeLessThan(500)
+    expect(sanitized).toContain('<p>Start</p>')
+    expect(sanitized).not.toContain('TAIL-BEYOND-CAP')
+    expect(sanitized.length).toBeLessThanOrEqual(MAX_INBOUND_EMAIL_HTML_BODY_CHARS + 16)
   })
 
   it.each([

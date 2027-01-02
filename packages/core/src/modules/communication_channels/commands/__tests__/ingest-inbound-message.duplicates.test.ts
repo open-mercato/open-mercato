@@ -31,6 +31,7 @@ import ingestInboundMessageCommand, { type IngestInboundMessageInput } from '../
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { classifyOutboundError } from '../../lib/error-classification'
+import { MAX_INBOUND_EMAIL_HTML_BODY_CHARS, truncateInboundEmailHtml } from '../../lib/email-mime'
 import { matchThread } from '../../lib/thread-matcher'
 import { InboundSourcesChangedError } from '../../lib/inbound-sources-fence'
 import {
@@ -303,6 +304,72 @@ describe('ingest_inbound — duplicate results identify the stored message (#111
       .resolves.toMatchObject({ status: 'duplicate', messageId: old.messageId })
     await expect(ingest('imap:INBOX:6:7@alice@example.com', 'new@example.com')).resolves.toMatchObject({ status: 'created' })
     expect(receivedEvents()).toHaveLength(2)
+  })
+
+  it('deduplicates a pre-fix legacy INBOX row whose stored HTML exceeded the inbound cap (#14950)', async () => {
+    const store = createStore()
+    seedChannel(store)
+    const { ctx } = createRuntime(store)
+    const legacyExternalMessageId = 'imap:9@alice@example.com'
+    const providerTimestamp = new Date('2026-11-20T10:00:00Z')
+    const oversizedHtml = `<p>Legacy</p><p>${'x'.repeat(MAX_INBOUND_EMAIL_HTML_BODY_CHARS + 1_024)}</p>`
+    const conversation = {
+      id: randomUUID(),
+      channelId: CHANNEL_ID,
+      externalConversationId: 'conv-legacy-oversized',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    }
+    const storedExternal = {
+      id: randomUUID(),
+      channelId: CHANNEL_ID,
+      conversationId: conversation.id,
+      externalMessageId: legacyExternalMessageId,
+      direction: 'inbound',
+      senderIdentifier: 'alice@example.com',
+      providerTimestamp,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    }
+    const storedLink = {
+      id: randomUUID(),
+      messageId: randomUUID(),
+      externalConversationId: conversation.id,
+      externalMessageId: storedExternal.id,
+      providerKey: 'imap',
+      direction: 'inbound',
+      channelPayload: { messageId: legacyExternalMessageId, html: oversizedHtml, text: null },
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    }
+    store.table(ExternalConversation).push(conversation)
+    store.table(ExternalMessage).push(storedExternal)
+    store.table(MessageChannelLink).push(storedLink)
+
+    const truncated = truncateInboundEmailHtml(oversizedHtml)
+    const replayInput = emailInput({
+      externalMessageId: 'imap:INBOX:5:9@alice@example.com',
+      providerTimestamp,
+      body: truncated.html,
+      bodyFormat: 'html',
+      channelPayload: {
+        messageId: 'imap:INBOX:5:9@alice@example.com',
+        html: truncated.html,
+        htmlTruncated: true,
+        text: null,
+      },
+      channelMetadata: { legacyExternalMessageId },
+    })
+    // Legacy copy matched by `legacyExternalMessageId` even when stored row held >512 KiB HTML
+    const result = await ingestInboundMessageCommand.execute(
+      { ...replayInput, providerKey: 'imap' } as never,
+      ctx,
+    )
+    expect(result).toMatchObject({
+      status: 'duplicate',
+      messageId: storedLink.messageId,
+      channelLinkId: storedLink.id,
+    })
   })
 
   it('pre-check: reports an outbound stored row as outbound', async () => {
