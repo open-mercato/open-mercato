@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-19-staff-activity-author-reassignment",
+  "title": "Staff activity/comment update lets non-privileged callers rewrite authorUserId",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/staff-activity-author-reassignment",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T00:38:39.845Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/staff/commands/__tests__/activities-comments.author-attribution.test.ts",
+    "red": {
+      "state": "2fbdc9d23329",
+      "code": 1,
+      "at": "2026-12-19T00:38:19.314Z"
+    },
+    "green": {
+      "state": "d3b0fa0fcbd8",
+      "at": "2026-12-19T00:40:07.172Z"
+    }
+  },
+  "gate": {
+    "state": "d3b0fa0fcbd8",
+    "at": "2026-12-19T00:42:45.735Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 12
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 14
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 118
+      }
+    ],
+    "complete": false
+  }
+}
