@@ -81,9 +81,15 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn((...args: unknown[]) => mockFindWithDecryption(...args)),
 }))
 
+const mockResolveProjectAccess = jest.fn(async () => ({
+  canManageAll: true,
+  projectIds: [] as string[],
+  staffMemberId: null as string | null,
+}))
+
 jest.mock('../../../../../lib/time-tracking/access', () => ({
   ...jest.requireActual('../../../../../lib/time-tracking/access'),
-  resolveProjectAccess: jest.fn(async () => ({ canManageAll: true, projectIds: [], staffMemberId: null })),
+  resolveProjectAccess: jest.fn((...args: unknown[]) => mockResolveProjectAccess(...args)),
 }))
 
 jest.mock('../../../../guards', () => ({
@@ -155,6 +161,7 @@ describe('POST /api/staff/timesheets/time-entries/bulk lock gate (T4.2 / TC-TT-0
     mockFindOneWithDecryption.mockResolvedValue({ id: STAFF_MEMBER_ID })
     mockFindWithDecryption.mockResolvedValue([])
     mockRunStaffMutationGuards.mockResolvedValue({ ok: true, afterSuccessCallbacks: [] })
+    mockResolveProjectAccess.mockResolvedValue({ canManageAll: true, projectIds: [], staffMemberId: null })
     mockTrxCreate.mockImplementation((_entity: unknown, data: Record<string, unknown>) => ({
       id: CREATED_ENTRY_ID,
       ...data,
@@ -347,10 +354,227 @@ describe('POST /api/staff/timesheets/time-entries/bulk lock gate (T4.2 / TC-TT-0
     const parentReadIndex = reads.findIndex((read) => read.where.staffMemberId === STAFF_MEMBER_ID)
     const segmentReadIndex = reads.findIndex((read) => 'timeEntryId' in read.where)
     expect(parentReadIndex).toBeGreaterThanOrEqual(0)
-    expect(reads[parentReadIndex].options).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } })
+    expect(reads[parentReadIndex].options).toEqual({
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+      orderBy: { id: 'asc' },
+      refresh: true,
+    })
     expect(reads[parentReadIndex].where).toMatchObject({ deletedAt: null })
     expect(segmentReadIndex).toBeGreaterThan(parentReadIndex)
     expect(existing.deletedAt).toBeInstanceOf(Date)
+  })
+
+  it('refuses with 409 when an existing entry is locked between pre-flight and the transactional row lock (#13985)', async () => {
+    wireEntityManagerFind({ existingIds: [LOCKED_ENTRY_ID, FREE_ENTRY_ID], locked: [] })
+    const lockedAfterPreflight = {
+      id: LOCKED_ENTRY_ID,
+      date: new Date('2026-08-03T00:00:00.000Z'),
+      timeProjectId: PROJECT_ID,
+      durationMinutes: 60,
+      roundedMinutes: 60,
+      notes: null,
+      lockedReportId: REPORT_ID,
+      deletedAt: null,
+    }
+    const unlockedEntry = {
+      id: FREE_ENTRY_ID,
+      date: new Date('2026-08-04T00:00:00.000Z'),
+      timeProjectId: PROJECT_ID,
+      durationMinutes: 60,
+      roundedMinutes: 60,
+      notes: null,
+      lockedReportId: null,
+      deletedAt: null,
+    }
+    mockFindWithDecryption.mockResolvedValue([lockedAfterPreflight, unlockedEntry])
+    const { POST } = await loadRoute()
+
+    const response = await POST(
+      buildRequest([
+        { id: FREE_ENTRY_ID, date: '2026-08-04', timeProjectId: PROJECT_ID, durationMinutes: 90 },
+        { id: LOCKED_ENTRY_ID, date: '2026-08-03', timeProjectId: PROJECT_ID, durationMinutes: 120 },
+      ]),
+    )
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'time_entry_locked',
+      lockedReportId: REPORT_ID,
+      lockedEntryIds: [LOCKED_ENTRY_ID],
+      lockedReportIds: [REPORT_ID],
+    })
+    expect(lockedAfterPreflight.durationMinutes).toBe(60)
+    expect(unlockedEntry.durationMinutes).toBe(60)
+    expect(mockTrxFlush).not.toHaveBeenCalled()
+    expect(mockTrxCreate).not.toHaveBeenCalled()
+  })
+
+  it('refuses with 409 when an id-less cell is locked between pre-flight and the transactional row lock (#13985)', async () => {
+    wireEntityManagerFind({ locked: [] })
+    const lockedOnCell = {
+      id: LOCKED_ENTRY_ID,
+      date: new Date('2026-08-03T00:00:00.000Z'),
+      timeProjectId: PROJECT_ID,
+      durationMinutes: 60,
+      roundedMinutes: 60,
+      notes: null,
+      lockedReportId: REPORT_ID,
+      deletedAt: null,
+    }
+    mockFindWithDecryption.mockResolvedValue([lockedOnCell])
+    const { POST } = await loadRoute()
+    const { LockMode } = await import('@mikro-orm/core')
+
+    const response = await POST(
+      buildRequest([{ date: '2026-08-03', timeProjectId: PROJECT_ID, durationMinutes: 120 }]),
+    )
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'time_entry_locked',
+      lockedReportId: REPORT_ID,
+      lockedEntryIds: [LOCKED_ENTRY_ID],
+      lockedReportIds: [REPORT_ID],
+    })
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_ID, staffMemberId: STAFF_MEMBER_ID, deletedAt: null }),
+      { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(mockTrxCreate).not.toHaveBeenCalled()
+    expect(mockTrxFlush).not.toHaveBeenCalled()
+  })
+
+  it('ignores a locked cross-product cell returned inside the transaction that the payload never touches', async () => {
+    wireEntityManagerFind({ locked: [] })
+    mockFindWithDecryption.mockResolvedValue([
+      {
+        id: LOCKED_ENTRY_ID,
+        date: new Date('2026-08-04T00:00:00.000Z'),
+        timeProjectId: OTHER_PROJECT_ID,
+        durationMinutes: 60,
+        roundedMinutes: 60,
+        lockedReportId: REPORT_ID,
+        deletedAt: null,
+      },
+    ])
+    const { POST } = await loadRoute()
+
+    const response = await POST(
+      buildRequest([
+        { date: '2026-08-03', timeProjectId: PROJECT_ID, durationMinutes: 120 },
+        { date: '2026-08-04', timeProjectId: PROJECT_ID, durationMinutes: 60 },
+      ]),
+    )
+
+    expect(response.status).toBe(200)
+    expect(mockTrxCreate).toHaveBeenCalledTimes(2)
+    expect(mockTrxFlush).toHaveBeenCalledTimes(1)
+  })
+
+  it('locks both existing ids and id-less cells in one ascending-id query and fails wholesale when the id-less cell locks concurrently (#13985)', async () => {
+    wireEntityManagerFind({ existingIds: [FREE_ENTRY_ID], locked: [] })
+    const unlockedExisting = {
+      id: FREE_ENTRY_ID,
+      date: new Date('2026-08-03T00:00:00.000Z'),
+      timeProjectId: PROJECT_ID,
+      durationMinutes: 60,
+      roundedMinutes: 60,
+      notes: null,
+      lockedReportId: null,
+      deletedAt: null,
+    }
+    const lockedIdlessCell = {
+      id: LOCKED_ENTRY_ID,
+      date: new Date('2026-08-04T00:00:00.000Z'),
+      timeProjectId: OTHER_PROJECT_ID,
+      durationMinutes: 60,
+      roundedMinutes: 60,
+      notes: null,
+      lockedReportId: REPORT_ID,
+      deletedAt: null,
+    }
+    mockFindWithDecryption.mockResolvedValue([unlockedExisting, lockedIdlessCell])
+    const { POST } = await loadRoute()
+    const { LockMode } = await import('@mikro-orm/core')
+
+    const response = await POST(
+      buildRequest([
+        { id: FREE_ENTRY_ID, date: '2026-08-03', timeProjectId: PROJECT_ID, durationMinutes: 90 },
+        { date: '2026-08-04', timeProjectId: OTHER_PROJECT_ID, durationMinutes: 30 },
+      ]),
+    )
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'time_entry_locked',
+      lockedReportId: REPORT_ID,
+      lockedEntryIds: [LOCKED_ENTRY_ID],
+      lockedReportIds: [REPORT_ID],
+    })
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        staffMemberId: STAFF_MEMBER_ID,
+        deletedAt: null,
+        $or: expect.arrayContaining([
+          { id: { $in: [FREE_ENTRY_ID] } },
+          expect.objectContaining({ timeProjectId: OTHER_PROJECT_ID }),
+        ]),
+      }),
+      { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(unlockedExisting.durationMinutes).toBe(60)
+    expect(mockTrxCreate).not.toHaveBeenCalled()
+    expect(mockTrxFlush).not.toHaveBeenCalled()
+  })
+
+  it('re-checks write access inside the transaction when an existing row drifts to an unassigned project in place (#13985)', async () => {
+    mockResolveProjectAccess.mockResolvedValue({
+      canManageAll: false,
+      projectIds: [PROJECT_ID],
+      staffMemberId: STAFF_MEMBER_ID,
+    })
+    const managedEntry = {
+      id: FREE_ENTRY_ID,
+      date: new Date('2026-08-03T00:00:00.000Z'),
+      timeProjectId: PROJECT_ID,
+      durationMinutes: 60,
+      roundedMinutes: 60,
+      notes: null,
+      lockedReportId: null,
+      deletedAt: null,
+    }
+    mockEntityManagerFind.mockImplementation(async (_cls: unknown, where: FindWhere) => {
+      if (where.lockedReportId !== undefined) return []
+      if (where.staffMemberId !== undefined) return [managedEntry]
+      return [{ id: PROJECT_ID }, { id: OTHER_PROJECT_ID }]
+    })
+    mockFindWithDecryption.mockImplementation(async () => {
+      // Simulate MikroORM hydrating the managed entity in place on `refresh: true`
+      // after another writer moved the row to an unassigned project.
+      managedEntry.timeProjectId = OTHER_PROJECT_ID
+      return [managedEntry]
+    })
+    const { POST } = await loadRoute()
+
+    const response = await POST(
+      buildRequest([{ id: FREE_ENTRY_ID, date: '2026-08-03', timeProjectId: PROJECT_ID, durationMinutes: 90 }]),
+    )
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false,
+      errors: [expect.objectContaining({ path: 'entries[].timeProjectId', value: OTHER_PROJECT_ID, index: 0 })],
+    })
+    expect(managedEntry.durationMinutes).toBe(60)
+    expect(mockTrxFlush).not.toHaveBeenCalled()
   })
 
   it('falls back to the documented rounding defaults when tenant settings are unreadable', async () => {

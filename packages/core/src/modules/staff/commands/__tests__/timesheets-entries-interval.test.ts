@@ -211,6 +211,7 @@ function makeEm(world: World, entities: Entities) {
     create: jest.fn((_cls: unknown, data: Record<string, unknown>) => data),
     persist: jest.fn(),
     flush: jest.fn(async () => {}),
+    transactional: jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb(em)),
   }
   em.fork.mockReturnValue(em)
   return em

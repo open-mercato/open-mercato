@@ -32,9 +32,11 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn(async (em: { find: Function }, cls: unknown, where: unknown) => em.find(cls, where)),
-  findOneWithDecryption: jest.fn(async (em: { findOne: Function }, cls: unknown, where: unknown) =>
-    em.findOne(cls, where),
+  findWithDecryption: jest.fn(async (em: { find: Function }, cls: unknown, where: unknown, options?: unknown) =>
+    em.find(cls, where, options),
+  ),
+  findOneWithDecryption: jest.fn(async (em: { findOne: Function }, cls: unknown, where: unknown, options?: unknown) =>
+    em.findOne(cls, where, options),
   ),
 }))
 
@@ -349,6 +351,7 @@ describe('staff timesheets lock gate (T4.2 / TC-TT-018)', () => {
 
     it('still lets an unlocked entry through, so the refusal is the lock and not the harness', async () => {
       const { update, entities } = await loadCommands()
+      const { LockMode } = await import('@mikro-orm/core')
       const entry = entryRow()
       const world: World = { projects: [projectRow()], entries: [entry], created: [] }
       const em = makeEm(world, entities)
@@ -357,6 +360,120 @@ describe('staff timesheets lock gate (T4.2 / TC-TT-018)', () => {
       await update.execute({ id: ENTRY_ID, durationMinutes: 240 }, ctx)
 
       expect(entry.durationMinutes).toBe(240)
+      expect(em.transactional).toHaveBeenCalledTimes(1)
+      expect(em.findOne).toHaveBeenCalledWith(
+        entities.StaffTimeEntry,
+        expect.objectContaining({ id: ENTRY_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null }),
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+    })
+
+    it('refuses with 409 when a report closes between pre-flight and the transactional row lock (#13985)', async () => {
+      const { update, entities, lockedCode } = await loadCommands()
+      const { LockMode } = await import('@mikro-orm/core')
+      const entry = entryRow()
+      const world: World = { projects: [projectRow()], entries: [entry], created: [] }
+      const em = makeEm(world, entities)
+      em.transactional.mockImplementation(async (cb: (trx: unknown) => Promise<unknown>) => {
+        // Simulate a concurrent report close freezing the row right before the
+        // update transaction acquires its PESSIMISTIC_WRITE lock.
+        entry.lockedReportId = REPORT_ID
+        entry.lockedAt = new Date('2026-08-01T09:00:00.000Z')
+        return cb(em)
+      })
+      const { ctx, busCalls } = makeCtx(em)
+
+      const error = await update
+        .execute({ id: ENTRY_ID, durationMinutes: 240, tagIds: [TAG_ONE] }, ctx)
+        .catch((err) => err)
+
+      expect(error).toMatchObject({ status: 409 })
+      expect(error.body).toMatchObject({
+        code: lockedCode,
+        lockedReportId: REPORT_ID,
+        lockedEntryIds: [ENTRY_ID],
+        lockedReportIds: [REPORT_ID],
+      })
+      expect(em.findOne).toHaveBeenCalledWith(
+        entities.StaffTimeEntry,
+        expect.objectContaining({ id: ENTRY_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null }),
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      expect(entry.durationMinutes).toBe(60)
+      expect(entry.roundedMinutes).toBe(60)
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(busCalls).toHaveLength(0)
+    })
+
+    it('returns 404 when the entry is deleted between pre-flight and the transactional row lock', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow()
+      const world: World = { projects: [projectRow()], entries: [entry], created: [] }
+      const em = makeEm(world, entities)
+      em.transactional.mockImplementation(async (cb: (trx: unknown) => Promise<unknown>) => {
+        entry.deletedAt = new Date('2026-08-01T09:00:00.000Z')
+        return cb(em)
+      })
+      const { ctx } = makeCtx(em)
+
+      const error = await update.execute({ id: ENTRY_ID, durationMinutes: 240 }, ctx).catch((err) => err)
+
+      expect(error).toMatchObject({ status: 404 })
+      expect(entry.durationMinutes).toBe(60)
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('re-checks project access inside the transaction when the entry moves to an unassigned project before the lock', async () => {
+      const OTHER_PROJECT_ID = '55555555-5555-4555-8555-5555555555ff'
+      mockResolveProjectAccess.mockResolvedValue({
+        canManageAll: false,
+        projectIds: [PROJECT_ID],
+        staffMemberId: STAFF_MEMBER_ID,
+      })
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ timeProjectId: PROJECT_ID })
+      const world: World = { projects: [projectRow()], entries: [entry], created: [] }
+      const em = makeEm(world, entities)
+      em.transactional.mockImplementation(async (cb: (trx: unknown) => Promise<unknown>) => {
+        entry.timeProjectId = OTHER_PROJECT_ID
+        return cb(em)
+      })
+      const { ctx } = makeCtx(em, { manageAll: false })
+
+      const error = await update.execute({ id: ENTRY_ID, durationMinutes: 120 }, ctx).catch((err) => err)
+
+      expect(error).toMatchObject({ status: 403 })
+      expect(entry.durationMinutes).toBe(60)
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('reloads project currency inside the transaction when an explicit same-project update sees concurrent project drift', async () => {
+      const OTHER_PROJECT_ID = '55555555-5555-4555-8555-5555555555ff'
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ timeProjectId: PROJECT_ID, rateCurrencyCode: 'PLN' })
+      const world: World = {
+        projects: [
+          projectRow({ id: PROJECT_ID, currencyCode: 'PLN' }),
+          projectRow({ id: OTHER_PROJECT_ID, currencyCode: 'EUR' }),
+        ],
+        entries: [entry],
+        created: [],
+      }
+      const em = makeEm(world, entities)
+      em.transactional.mockImplementation(async (cb: (trx: unknown) => Promise<unknown>) => {
+        // Another writer moved the row to OTHER_PROJECT_ID (EUR) right before lock.
+        entry.timeProjectId = OTHER_PROJECT_ID
+        entry.rateCurrencyCode = 'EUR'
+        return cb(em)
+      })
+      const { ctx } = makeCtx(em)
+
+      await update.execute({ id: ENTRY_ID, timeProjectId: PROJECT_ID, durationMinutes: 90 }, ctx)
+
+      expect(entry.timeProjectId).toBe(PROJECT_ID)
+      expect(entry.rateCurrencyCode).toBe('PLN')
+      expect(entry.durationMinutes).toBe(90)
+      expect(em.flush).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -449,8 +566,9 @@ describe('staff timesheets lock gate (T4.2 / TC-TT-018)', () => {
       }
     }
 
-    it('refuses to restore the pre-edit values of an entry a report has since locked', async () => {
+    it('refuses to restore the pre-edit values of an entry a report has since locked under a row lock (#13985)', async () => {
       const { update, entities, lockedCode } = await loadCommands()
+      const { LockMode } = await import('@mikro-orm/core')
       const entry = lockedEntryRow({ durationMinutes: 90, roundedMinutes: 90, notes: 'Billed' })
       const world: World = { projects: [projectRow()], entries: [entry], created: [] }
       const em = makeEm(world, entities)
@@ -463,14 +581,21 @@ describe('staff timesheets lock gate (T4.2 / TC-TT-018)', () => {
 
       expect(error).toMatchObject({ status: 409 })
       expect(error.body).toMatchObject({ code: lockedCode, lockedReportId: REPORT_ID, lockedEntryIds: [ENTRY_ID] })
+      expect(em.transactional).toHaveBeenCalledTimes(1)
+      expect(em.findOne).toHaveBeenCalledWith(
+        entities.StaffTimeEntry,
+        expect.objectContaining({ id: ENTRY_ID, tenantId: TENANT_ID, organizationId: ORG_ID }),
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
       expect(entry.durationMinutes).toBe(90)
       expect(entry.roundedMinutes).toBe(90)
       expect(entry.notes).toBe('Billed')
       expect(em.flush).not.toHaveBeenCalled()
     })
 
-    it('still restores the pre-edit values of an unlocked entry', async () => {
+    it('still restores the pre-edit values of an unlocked entry under a row lock', async () => {
       const { update, entities } = await loadCommands()
+      const { LockMode } = await import('@mikro-orm/core')
       const entry = entryRow({ durationMinutes: 90, roundedMinutes: 90 })
       const world: World = { projects: [projectRow()], entries: [entry], created: [] }
       const em = makeEm(world, entities)
@@ -479,6 +604,12 @@ describe('staff timesheets lock gate (T4.2 / TC-TT-018)', () => {
 
       await update.undo({ input: {}, ctx, logEntry: { commandPayload: { undo: { before } } } })
 
+      expect(em.transactional).toHaveBeenCalledTimes(1)
+      expect(em.findOne).toHaveBeenCalledWith(
+        entities.StaffTimeEntry,
+        expect.objectContaining({ id: ENTRY_ID, tenantId: TENANT_ID, organizationId: ORG_ID }),
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
       expect(entry.durationMinutes).toBe(60)
       expect(entry.roundedMinutes).toBe(60)
       expect(em.flush).toHaveBeenCalled()

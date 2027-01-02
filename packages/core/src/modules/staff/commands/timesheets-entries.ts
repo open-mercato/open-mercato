@@ -2491,8 +2491,10 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
 
     // Before ownership, before access, before a single field is read off the
     // request: a frozen entry is frozen for everyone, so nothing below can be
-    // reached with a lock in place.
-    assertTimeEntryUnlocked(entry, (await resolveTranslations()).translate)
+    // reached with a lock in place. Resolved once, before the row lock is taken,
+    // so awaiting an i18n load never widens the PESSIMISTIC_WRITE window.
+    const { translate: lockTranslate } = await resolveTranslations()
+    assertTimeEntryUnlocked(entry, lockTranslate)
 
     // Ownership enforcement: callers without `staff.timesheets.manage_all`
     // can only update entries they own (and must hold `staff.timesheets.manage_own`
@@ -2580,69 +2582,147 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
     }
 
     const notes = resolveTimeEntryNotesInput(parsed)
+    const requestSpecifiedProject = parsed.timeProjectId !== undefined || task !== null
+    const preflightProjectId = entry.timeProjectId ?? null
+    const preflightTaskId = entry.taskId ?? null
+    const preflightDateKey =
+      entry.date instanceof Date ? entry.date.toISOString().slice(0, 10) : String(entry.date ?? '')
 
-    // A `date` move re-anchors the STORED clocks first, so what reconciliation
-    // reasons about is the entry as it will exist on its new day. Order matters:
-    // clocks the request sends explicitly still win over the rebased ones (the
-    // entry dialog rebuilds all three from the new date and would otherwise be
-    // shifted twice), while clocks it omits travel with the entry instead of
-    // being stranded on the old day.
-    const stored = rebaseTimeEntryIntervalToDate({
-      stored: {
-        startedAt: entry.startedAt ?? null,
-        endedAt: entry.endedAt ?? null,
-        durationMinutes: entry.durationMinutes,
-      },
-      fromDate: entry.date,
-      toDate: parsed.date,
-    })
+    // Lock the entry row and re-check the freeze gate inside the same
+    // transaction that commits the write, matching `stopTimerCommand` and
+    // `deleteTimeEntryCommand`: a report close committed between the pre-flight
+    // read and this flush would otherwise be overwritten.
+    const updatedEntry = await em.transactional(async (trx) => {
+      const lockedEntry = await findOneWithDecryption(
+        trx,
+        StaffTimeEntry,
+        { id: entry.id, ...entryScope, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        entryScope,
+      )
+      if (!lockedEntry) {
+        throw new CrudHttpError(404, {
+          error: lockTranslate('staff.timesheets.errors.entryNotFound', 'Time entry not found.'),
+        })
+      }
+      assertTimeEntryUnlocked(lockedEntry, lockTranslate)
 
-    // The three time fields are settled together, before anything is assigned, so
-    // no combination of them can be stored contradicting itself (US-D3, D-8).
-    const interval = reconcileTimeEntryInterval({
-      stored,
-      startedAt: parsed.startedAt,
-      endedAt: parsed.endedAt,
-      durationMinutes: parsed.durationMinutes,
-    })
+      const storedProjectId = lockedEntry.timeProjectId ?? null
+      const storedDateKey =
+        lockedEntry.date instanceof Date ? lockedEntry.date.toISOString().slice(0, 10) : String(lockedEntry.date ?? '')
+      const lockedNextProjectId = requestSpecifiedProject ? nextProjectId : storedProjectId
+      const lockedProjectChanged = lockedNextProjectId !== storedProjectId
 
-    if (parsed.date !== undefined) entry.date = parsed.date
-    if (interval.startedAt !== (entry.startedAt ?? null)) entry.startedAt = interval.startedAt
-    if (interval.endedAt !== (entry.endedAt ?? null)) entry.endedAt = interval.endedAt
-    if (parsed.durationMinutes !== undefined || interval.durationMinutes !== entry.durationMinutes) {
-      entry.durationMinutes = interval.durationMinutes
-      // Raw minutes moved — because the duration was written, or because the
-      // clocks were edited and restated it — so the frozen rounded value is
-      // recomputed from the tenant's current rule. D-7 makes it the only input to
-      // cost, so a clock edit that changes the length of the work and leaves the
-      // rounded twin behind would mis-bill it.
-      entry.roundedMinutes = roundedMinutesFor(interval.durationMinutes, settings, {
-        tenantId: entry.tenantId,
-        organizationId: entry.organizationId,
+      if (storedProjectId !== preflightProjectId || storedDateKey !== preflightDateKey) {
+        const storedDenial = resolveTimeEntryWriteDenial(write, {
+          projectId: storedProjectId,
+          entryStaffMemberId: lockedEntry.staffMemberId,
+          date: lockedEntry.date,
+        })
+        if (storedDenial) {
+          throw new CrudHttpError(403, { error: translateTimeEntryWriteDenial(storedDenial, lockTranslate) })
+        }
+        if (lockedProjectChanged || parsed.date !== undefined) {
+          const targetDenial = resolveTimeEntryWriteDenial(write, {
+            projectId: lockedNextProjectId,
+            entryStaffMemberId: lockedEntry.staffMemberId,
+            date: parsed.date ?? lockedEntry.date,
+          })
+          if (targetDenial) {
+            throw new CrudHttpError(403, { error: translateTimeEntryWriteDenial(targetDenial, lockTranslate) })
+          }
+        }
+      }
+
+      const lockedProject = lockedProjectChanged
+        ? requestedProject ??
+          (lockedNextProjectId !== null
+            ? await requireTimeProjectInScope(trx, lockedNextProjectId, entryScope.tenantId, entryScope.organizationId)
+            : null)
+        : null
+
+      let clearStoredTask = storedTaskLeftBehind
+      if (parsed.taskId === undefined && lockedProject && lockedEntry.taskId) {
+        if (lockedEntry.taskId !== preflightTaskId || !project || lockedProject.id !== project.id) {
+          clearStoredTask = timeEntryStoredTaskLeftBehind(
+            await findOneWithDecryption(
+              trx,
+              StaffTimeTask,
+              { id: lockedEntry.taskId, ...entryScope },
+              undefined,
+              entryScope,
+            ),
+            lockedProject.id,
+          )
+        }
+      } else if (!lockedProject) {
+        clearStoredTask = false
+      }
+
+      // A `date` move re-anchors the STORED clocks first, so what reconciliation
+      // reasons about is the entry as it will exist on its new day. Order matters:
+      // clocks the request sends explicitly still win over the rebased ones (the
+      // entry dialog rebuilds all three from the new date and would otherwise be
+      // shifted twice), while clocks it omits travel with the entry instead of
+      // being stranded on the old day.
+      const stored = rebaseTimeEntryIntervalToDate({
+        stored: {
+          startedAt: lockedEntry.startedAt ?? null,
+          endedAt: lockedEntry.endedAt ?? null,
+          durationMinutes: lockedEntry.durationMinutes,
+        },
+        fromDate: lockedEntry.date,
+        toDate: parsed.date,
       })
-    }
-    if (projectChanged) {
-      entry.timeProjectId = nextProjectId
-      entry.rateCurrencyCode = project?.currencyCode ?? null
-    }
-    if (parsed.taskId !== undefined || parsed.timeProjectId === null) entry.taskId = task?.id ?? null
-    else if (storedTaskLeftBehind) entry.taskId = null
-    if (parsed.customerId !== undefined) entry.customerId = parsed.customerId ?? null
-    if (parsed.dealId !== undefined) entry.dealId = parsed.dealId ?? null
-    if (parsed.orderId !== undefined) entry.orderId = parsed.orderId ?? null
-    if (parsed.isBillable !== undefined) entry.isBillable = parsed.isBillable
-    if (parsed.rateOverrideAmount !== undefined) {
-      entry.rateOverrideAmount = toStoredTimeEntryRateOverride(parsed.rateOverrideAmount, parsed.rateOverrideAmountExact)
-    }
-    if (notes !== undefined) entry.notes = notes
-    entry.updatedAt = new Date()
-    await em.flush()
+
+      // The three time fields are settled together, before anything is assigned, so
+      // no combination of them can be stored contradicting itself (US-D3, D-8).
+      const interval = reconcileTimeEntryInterval({
+        stored,
+        startedAt: parsed.startedAt,
+        endedAt: parsed.endedAt,
+        durationMinutes: parsed.durationMinutes,
+      })
+
+      if (parsed.date !== undefined) lockedEntry.date = parsed.date
+      if (interval.startedAt !== (lockedEntry.startedAt ?? null)) lockedEntry.startedAt = interval.startedAt
+      if (interval.endedAt !== (lockedEntry.endedAt ?? null)) lockedEntry.endedAt = interval.endedAt
+      if (parsed.durationMinutes !== undefined || interval.durationMinutes !== lockedEntry.durationMinutes) {
+        lockedEntry.durationMinutes = interval.durationMinutes
+        // Raw minutes moved — because the duration was written, or because the
+        // clocks were edited and restated it — so the frozen rounded value is
+        // recomputed from the tenant's current rule. D-7 makes it the only input to
+        // cost, so a clock edit that changes the length of the work and leaves the
+        // rounded twin behind would mis-bill it.
+        lockedEntry.roundedMinutes = roundedMinutesFor(interval.durationMinutes, settings, entryScope)
+      }
+      if (lockedProjectChanged) {
+        lockedEntry.timeProjectId = lockedNextProjectId
+        lockedEntry.rateCurrencyCode = lockedProject?.currencyCode ?? null
+      }
+      if (parsed.taskId !== undefined || parsed.timeProjectId === null) lockedEntry.taskId = task?.id ?? null
+      else if (clearStoredTask) lockedEntry.taskId = null
+      if (parsed.customerId !== undefined) lockedEntry.customerId = parsed.customerId ?? null
+      if (parsed.dealId !== undefined) lockedEntry.dealId = parsed.dealId ?? null
+      if (parsed.orderId !== undefined) lockedEntry.orderId = parsed.orderId ?? null
+      if (parsed.isBillable !== undefined) lockedEntry.isBillable = parsed.isBillable
+      if (parsed.rateOverrideAmount !== undefined) {
+        lockedEntry.rateOverrideAmount = toStoredTimeEntryRateOverride(
+          parsed.rateOverrideAmount,
+          parsed.rateOverrideAmountExact,
+        )
+      }
+      if (notes !== undefined) lockedEntry.notes = notes
+      lockedEntry.updatedAt = new Date()
+      await trx.flush()
+      return lockedEntry
+    })
 
     if (parsed.tagIds !== undefined) {
       await syncEntryTags(ctx, {
-        timeEntryId: entry.id,
-        tenantId: entry.tenantId,
-        organizationId: entry.organizationId,
+        timeEntryId: updatedEntry.id,
+        tenantId: updatedEntry.tenantId,
+        organizationId: updatedEntry.organizationId,
         tagIds: parsed.tagIds,
       })
     }
@@ -2650,13 +2730,13 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
     await emitCrudSideEffects({
       dataEngine: ctx.container.resolve('dataEngine'),
       action: 'updated',
-      entity: entry,
-      identifiers: { id: entry.id, organizationId: entry.organizationId, tenantId: entry.tenantId },
+      entity: updatedEntry,
+      identifiers: { id: updatedEntry.id, organizationId: updatedEntry.organizationId, tenantId: updatedEntry.tenantId },
       events: staffTimeEntryCrudEvents,
       indexer: timeEntryCrudIndexer,
     })
 
-    return { timeEntryId: entry.id }
+    return { timeEntryId: updatedEntry.id }
   },
   buildLog: async ({ snapshots, ctx }) => {
     const before = snapshots.before as TimeEntrySnapshot | undefined
@@ -2706,44 +2786,55 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entry = await em.findOne(StaffTimeEntry, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
-    if (!entry) return
     const { translate } = await resolveTranslations()
-    assertTimeEntryUnlocked(entry, translate)
-    // An entry deleted since the edit (a zeroed grid cell, which has no undo of
-    // its own, or a delete) keeps its segments deleted. Restoring the edit would
-    // write `deletedAt: null` and revive the entry without them, so refuse.
-    if (entry.deletedAt) {
-      throw new CrudHttpError(409, {
-        error: translate(
-          'staff.timesheets.errors.undoEntryDeleted',
-          'This time entry has been deleted since, so the change cannot be undone.',
-        ),
-      })
-    }
-    entry.date = before.date as unknown as Date
-    entry.durationMinutes = before.durationMinutes
-    entry.roundedMinutes = before.roundedMinutes ?? null
-    // Restored beside the minutes they belong to: now that an update can move the
-    // clocks, an undo that left them where the edit put them would hand back an
-    // entry whose duration and span disagree.
-    entry.startedAt = before.startedAt ? new Date(before.startedAt) : null
-    entry.endedAt = before.endedAt ? new Date(before.endedAt) : null
-    entry.timeProjectId = before.timeProjectId ?? null
-    entry.taskId = before.taskId ?? null
-    entry.customerId = before.customerId ?? null
-    entry.dealId = before.dealId ?? null
-    entry.orderId = before.orderId ?? null
-    entry.isBillable = before.isBillable ?? true
-    entry.rateOverrideAmount = before.rateOverrideAmount ?? null
-    entry.rateCurrencyCode = before.rateCurrencyCode ?? null
-    entry.notes = before.notes ?? null
-    // Always resolves to null, so this is not a seventh uncascaded soft-delete site:
-    // `execute` only ever resolves entries with `deletedAt: null`, so a log written by
-    // this command can never carry a non-null `before.deletedAt` to restore.
-    entry.deletedAt = before.deletedAt ? new Date(before.deletedAt) : null
-    entry.updatedAt = new Date()
-    await em.flush()
+    const snapshotScope = staffSnapshotScopeFromSnapshot(before)
+    const entry = await em.transactional(async (trx) => {
+      const lockedEntry = await findOneWithDecryption(
+        trx,
+        StaffTimeEntry,
+        scopedStaffSnapshotWhere(before.id, snapshotScope),
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        staffSnapshotDecryptionScope(snapshotScope),
+      )
+      if (!lockedEntry) return null
+      assertTimeEntryUnlocked(lockedEntry, translate)
+      // An entry deleted since the edit (a zeroed grid cell, which has no undo of
+      // its own, or a delete) keeps its segments deleted. Restoring the edit would
+      // write `deletedAt: null` and revive the entry without them, so refuse.
+      if (lockedEntry.deletedAt) {
+        throw new CrudHttpError(409, {
+          error: translate(
+            'staff.timesheets.errors.undoEntryDeleted',
+            'This time entry has been deleted since, so the change cannot be undone.',
+          ),
+        })
+      }
+      lockedEntry.date = before.date as unknown as Date
+      lockedEntry.durationMinutes = before.durationMinutes
+      lockedEntry.roundedMinutes = before.roundedMinutes ?? null
+      // Restored beside the minutes they belong to: now that an update can move the
+      // clocks, an undo that left them where the edit put them would hand back an
+      // entry whose duration and span disagree.
+      lockedEntry.startedAt = before.startedAt ? new Date(before.startedAt) : null
+      lockedEntry.endedAt = before.endedAt ? new Date(before.endedAt) : null
+      lockedEntry.timeProjectId = before.timeProjectId ?? null
+      lockedEntry.taskId = before.taskId ?? null
+      lockedEntry.customerId = before.customerId ?? null
+      lockedEntry.dealId = before.dealId ?? null
+      lockedEntry.orderId = before.orderId ?? null
+      lockedEntry.isBillable = before.isBillable ?? true
+      lockedEntry.rateOverrideAmount = before.rateOverrideAmount ?? null
+      lockedEntry.rateCurrencyCode = before.rateCurrencyCode ?? null
+      lockedEntry.notes = before.notes ?? null
+      // Always resolves to null, so this is not a seventh uncascaded soft-delete site:
+      // `execute` only ever resolves entries with `deletedAt: null`, so a log written by
+      // this command can never carry a non-null `before.deletedAt` to restore.
+      lockedEntry.deletedAt = before.deletedAt ? new Date(before.deletedAt) : null
+      lockedEntry.updatedAt = new Date()
+      await trx.flush()
+      return lockedEntry
+    })
+    if (!entry) return
 
     await emitCrudUndoSideEffects({
       dataEngine: ctx.container.resolve('dataEngine'),

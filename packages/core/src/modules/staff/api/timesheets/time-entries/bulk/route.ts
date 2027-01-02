@@ -13,7 +13,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { withExactAmounts, type WithExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { emitCrudSideEffects, flushCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTimeEntry, StaffTimeProject, StaffTimeTask } from '../../../../data/entities'
@@ -320,7 +320,15 @@ export async function POST(req: Request) {
         { id: { $in: existingIds }, tenantId, organizationId, staffMemberId, deletedAt: null },
         { fields: ['id', 'timeProjectId', 'date'] },
       )
-      for (const entry of resolvedExisting) storedById.set(entry.id, entry)
+      for (const entry of resolvedExisting) {
+        // Store a detached snapshot rather than the managed MikroORM entity:
+        // `em.transactional` carries `em`'s identity map into `trx`, so a later
+        // `refresh: true` lock read hydrates the same instance in place.
+        storedById.set(entry.id, {
+          timeProjectId: entry.timeProjectId ?? null,
+          date: entry.date instanceof Date ? new Date(entry.date.getTime()) : entry.date,
+        })
+      }
       const resolvedIdSet = new Set(resolvedExisting.map((entry) => entry.id))
       const invalidIds = existingIds.filter((id) => !resolvedIdSet.has(id))
       if (invalidIds.length > 0) {
@@ -416,9 +424,9 @@ export async function POST(req: Request) {
         timeProjectId: { $in: [...new Set(idlessRows.map((row) => row.timeProjectId))] },
       })
     }
+    const existingIdSet = new Set(existingIds)
+    const idlessCellSet = new Set(idlessCells)
     if (lockConditions.length > 0) {
-      const existingIdSet = new Set(existingIds)
-      const idlessCellSet = new Set(idlessCells)
       const lockedCandidates = await em.find(
         StaffTimeEntry,
         {
@@ -463,22 +471,112 @@ export async function POST(req: Request) {
       let deleted = 0
       const changes: PendingChange[] = []
 
-      // Locked, and re-read live, before any zeroed row's segments are loaded below:
-      // the segment create route inserts under a PESSIMISTIC_WRITE lock on the same
-      // live parent, so a segment either commits first and is cascaded here, or
-      // waits and then finds its parent deleted. Ordered by id so two batches
-      // touching the same rows always queue on them in the same order.
-      const existingEntries = existingIds.length > 0
-        ? await findWithDecryption(
+      // Locked, and re-read live, before any freeze re-check or segment cascade:
+      // report close locks entries in ascending id order (`loadReportData`) and
+      // segment creation locks the live parent, so locking all target rows and
+      // id-less cell candidates in one ascending-id query serializes with both
+      // without deadlocking. Re-checking `lockedReportId` under that lock closes
+      // the window where a report closes between pre-flight and this transaction.
+      const uniqueIdlessPairs = Array.from(
+        new Map(
+          idlessRows.map((row) => [
+            `${cellDateKey(row.entry.date)}|${row.timeProjectId}`,
+            { date: row.entry.date, timeProjectId: row.timeProjectId },
+          ]),
+        ).values(),
+      )
+      const trxLockWhere: FilterQuery<StaffTimeEntry> | null =
+        existingIds.length > 0 && uniqueIdlessPairs.length > 0
+          ? {
+              tenantId,
+              organizationId,
+              staffMemberId,
+              deletedAt: null,
+              $or: [{ id: { $in: existingIds } }, ...uniqueIdlessPairs],
+            }
+          : existingIds.length > 0
+            ? { id: { $in: existingIds }, tenantId, organizationId, staffMemberId, deletedAt: null }
+            : uniqueIdlessPairs.length === 1
+              ? {
+                  tenantId,
+                  organizationId,
+                  staffMemberId,
+                  deletedAt: null,
+                  date: uniqueIdlessPairs[0].date,
+                  timeProjectId: uniqueIdlessPairs[0].timeProjectId,
+                }
+              : uniqueIdlessPairs.length > 1
+                ? {
+                    tenantId,
+                    organizationId,
+                    staffMemberId,
+                    deletedAt: null,
+                    $or: uniqueIdlessPairs,
+                  }
+                : null
+
+      const lockedEntries = trxLockWhere
+        ? await findWithDecryption<StaffTimeEntry>(
             trx,
             StaffTimeEntry,
-            { id: { $in: existingIds }, tenantId, organizationId, staffMemberId, deletedAt: null },
-            { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } },
+            trxLockWhere,
+            { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
             scopeCtx,
           )
         : []
 
+      const blockedInTrx: LockedTimeEntryRef[] = lockedEntries.filter(
+        (entry) =>
+          Boolean(entry.lockedReportId) &&
+          (existingIdSet.has(entry.id) ||
+            idlessCellSet.has(`${cellDateKey(entry.date)}|${entry.timeProjectId ?? ''}`)),
+      )
+      if (blockedInTrx.length > 0) {
+        throw buildTimeEntryLockedError(
+          blockedInTrx.map((entry) => ({ id: entry.id, lockedReportId: entry.lockedReportId })),
+          translate,
+        )
+      }
+
+      const existingEntries = existingIds.length > 0
+        ? lockedEntries.filter((entry) => existingIdSet.has(entry.id))
+        : []
       const existingMap = new Map(existingEntries.map((entry) => [entry.id, entry]))
+
+      // Re-check write access if an existing row's project or date drifted between
+      // pre-flight and acquiring the row lock.
+      const accessErrorsInTrx: BulkRowError[] = []
+      for (const { index, entry } of resolvedRows) {
+        if (!entry.id) continue
+        const existing = existingMap.get(entry.id)
+        if (!existing) continue
+        const preflightStored = storedById.get(entry.id)
+        const existingProjectId = existing.timeProjectId ?? null
+        const drifted =
+          existingProjectId !== (preflightStored?.timeProjectId ?? null) ||
+          cellDateKey(existing.date) !== cellDateKey(preflightStored?.date)
+        if (!drifted) continue
+        const denial = resolveTimeEntryWriteDenial(writeAccess, {
+          projectId: existingProjectId,
+          entryStaffMemberId: staffMemberId,
+          date: existing.date,
+        })
+        if (!denial) continue
+        accessErrorsInTrx.push({
+          path: 'entries[].timeProjectId',
+          message: translateTimeEntryWriteDenial(denial, translate),
+          value: existingProjectId,
+          index,
+          date: cellDateKey(existing.date),
+        })
+      }
+      if (accessErrorsInTrx.length > 0) {
+        throw new CrudHttpError(403, {
+          ok: false,
+          error: accessErrorsInTrx[0].message,
+          errors: accessErrorsInTrx,
+        })
+      }
 
       // Zeroing a cell cascades to the entry's segments. Their read happens here,
       // once for every zeroed row, because the loop below dirties entries as it
