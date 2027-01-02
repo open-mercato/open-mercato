@@ -3,7 +3,7 @@ import { join, relative, resolve, sep } from 'node:path'
 
 const repoRoot = resolve(__dirname, '../../../..')
 
-const IGNORED_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'generated', 'external'])
+const IGNORED_DIRS = new Set(['node_modules', '.git', '.next', '.docusaurus', 'build', 'coverage', 'dist', 'generated', 'external', 'out'])
 const TEST_PATH_PATTERN = /(\.test\.|\.spec\.|__tests__|__integration__|__mocks__)/
 
 // Intentional all-tenant maintenance emits explicitly authorized with `allowAllTenants: true`.

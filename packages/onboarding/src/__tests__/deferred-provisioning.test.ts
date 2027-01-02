@@ -253,7 +253,7 @@ describe('runDeferredProvisioning single-flight claim', () => {
       expect(emitEvent).toHaveBeenCalledWith(
         'query_index.reindex',
         expect.objectContaining({ entityType }),
-        { persistent: true, deliverInline: false, tenantId: RUN_ARGS.tenantId, enqueue: { jobId: expect.stringMatching(/^onboarding-[\w-]+$/) } },
+        { persistent: true, deliverInline: false, tenantId: RUN_ARGS.tenantId, organizationId: null, enqueue: { jobId: expect.stringMatching(/^onboarding-[\w-]+$/) } },
       )
     }
     expect(markPreparationCompleted).toHaveBeenCalledTimes(1)
