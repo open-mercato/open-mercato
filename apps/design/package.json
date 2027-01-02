@@ -20,7 +20,7 @@
     "@open-mercato/ui": "workspace:*",
     "@tanstack/react-query": "^5.102.8",
     "lucide-react": "^1.34.0",
-    "next": "16.4.5",
+    "next": "16.5.3",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "zod": "^4.6.6"

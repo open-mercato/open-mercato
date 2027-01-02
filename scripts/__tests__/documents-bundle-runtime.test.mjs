@@ -74,6 +74,33 @@ test('Client reference manifests parse into their route and payload', () => {
   )
 })
 
+test('Compact Next.js 16.5+ IIFE client reference manifests parse into their route and payload', () => {
+  const compactSource = [
+    '(() => {',
+    'const p0 = "/_next/static/chunks/", p1 = "static/chunks/";',
+    'const s = [p0 + "list.js", p1 + "entry.js"];',
+    'const e = (id, chunks, async = false) => ({ id, name: "*", chunks, async });',
+    'const m = {',
+    '  clientModules: {',
+    '    "[project]/packages/documents/dist/modules/documents/backend/documents/DocumentsPageClient.js": e(1, [s[0]], false),',
+    '  },',
+    '  entryJSFiles: {',
+    '    "[project]/apps/mercato/src/app/(backend)/backend/[...slug]/page": [s[1]],',
+    '  },',
+    '};',
+    '(globalThis.__RSC_MANIFEST ??= {})["/(backend)/backend/[...slug]/page"] = m;',
+    '})();',
+  ].join('\n')
+
+  const parsed = parseClientReferenceManifest(compactSource)
+  assert.ok(parsed)
+  assert.equal(parsed.route, '/(backend)/backend/[...slug]/page')
+  assert.deepEqual(
+    [...collectEagerRouteChunks(parsed.manifest, isDocumentsListRouteClientModule)].sort(),
+    ['static/chunks/entry.js', 'static/chunks/list.js'],
+  )
+})
+
 test('Eager route chunks cover entry files and tracked sync modules, never async ones', () => {
   const chunks = collectEagerRouteChunks(
     {

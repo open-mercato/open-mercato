@@ -1,3 +1,5 @@
+import vm from 'node:vm'
+
 export const DOCUMENTS_EDITOR_RUNTIME_MARKERS = [
   'node_modules/@tiptap/',
   'node_modules/@hocuspocus/',
@@ -34,12 +36,33 @@ export function parseClientReferenceManifest(source) {
     const route = line.slice(RSC_MANIFEST_ASSIGNMENT_PREFIX.length, separatorAt)
     const payload = line.slice(separatorAt + RSC_MANIFEST_ASSIGNMENT_SEPARATOR.length).replace(/;\s*$/, '')
     try {
-      return { route, manifest: JSON.parse(payload) }
+      const manifest = JSON.parse(payload)
+      if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return null
+      return { route, manifest }
     } catch {
       return null
     }
   }
-  return null
+
+  // Next.js 16.5+ emits a compact IIFE client reference manifest that assigns
+  // `(globalThis.__RSC_MANIFEST ??= {})[route] = m` using local helper tables.
+  if (!source.includes('__RSC_MANIFEST')) return null
+  try {
+    const sandbox = Object.create(null)
+    const context = vm.createContext(sandbox, {
+      codeGeneration: { strings: false, wasm: false },
+    })
+    vm.runInContext(source, context, { timeout: 1000 })
+    const registry = sandbox.__RSC_MANIFEST
+    if (!registry || typeof registry !== 'object') return null
+    const entries = Object.entries(registry)
+    if (entries.length !== 1) return null
+    const [route, manifest] = entries[0]
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return null
+    return { route, manifest }
+  } catch {
+    return null
+  }
 }
 
 export function collectEagerRouteChunks(manifest, isTrackedClientModule) {

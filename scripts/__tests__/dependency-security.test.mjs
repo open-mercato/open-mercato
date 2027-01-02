@@ -91,3 +91,43 @@ test('sanitize-html blocks SMIL attributeName extra-colon javascript: URI bypass
   })
   assert.ok(!sanitized.toLowerCase().includes('javascript:'), `expected javascript: URI to be stripped, got: ${sanitized}`)
 })
+
+test('yarn.lock resolves only patched next versions (>= 16.5.2) for December 2026 security release', async () => {
+  for (const pkg of ['next', 'eslint-config-next', '@next/eslint-plugin-next']) {
+    const versions = await readLockfileVersions(pkg)
+    assert.ok(versions.length > 0, `expected ${pkg} entries in yarn.lock`)
+    for (const version of versions) {
+      assert.ok(
+        semver.gte(version, '16.5.2'),
+        `expected ${pkg} >= 16.5.2 (December 2026 security release), got ${version}`,
+      )
+    }
+  }
+})
+
+test('workspace manifests and create-app template pin next >= 16.5.2', async () => {
+  const manifests = [
+    { file: '../../package.json', entries: [['dependencies', 'next'], ['devDependencies', '@next/eslint-plugin-next']] },
+    { file: '../../apps/mercato/package.json', entries: [['dependencies', 'next'], ['devDependencies', 'eslint-config-next']] },
+    { file: '../../apps/design/package.json', entries: [['dependencies', 'next']] },
+    { file: '../../apps/storefront/package.json', entries: [['dependencies', 'next']] },
+    { file: '../../packages/inbox-ops/package.json', entries: [['peerDependencies', 'next']] },
+    { file: '../../packages/ledger/package.json', entries: [['devDependencies', 'next']] },
+    { file: '../../packages/create-app/template/package.json.template', entries: [['dependencies', 'next'], ['devDependencies', 'eslint-config-next']] },
+  ]
+
+  for (const { file, entries } of manifests) {
+    const raw = await readFile(new URL(file, import.meta.url), 'utf8')
+    const parsed = JSON.parse(raw.replace(/\{\{[A-Z_]+\}\}/g, '0.0.0'))
+    for (const [section, pkg] of entries) {
+      const range = parsed[section]?.[pkg]
+      assert.ok(typeof range === 'string' && range.length > 0, `expected ${file} ${section}.${pkg} to be declared`)
+      const min = semver.minVersion(range)
+      assert.ok(min, `expected valid semver range for ${file} ${section}.${pkg}, got ${range}`)
+      assert.ok(
+        semver.gte(min, '16.5.2'),
+        `expected ${file} ${section}.${pkg} >= 16.5.2, got ${range}`,
+      )
+    }
+  }
+})

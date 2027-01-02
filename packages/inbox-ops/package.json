@@ -104,7 +104,7 @@
     "@mikro-orm/postgresql": "^7.0.14",
     "@open-mercato/ai-assistant": "workspace:*",
     "@open-mercato/shared": "workspace:*",
-    "next": "16.4.5",
+    "next": "16.5.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-is": ">=18.0.0"
