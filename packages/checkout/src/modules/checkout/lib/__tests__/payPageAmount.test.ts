@@ -2,6 +2,7 @@ import {
   applyPayPageAmountValue,
   buildPayPageSubmitBody,
   formatPayPageAmount,
+  formatPayPageAmountInput,
   parsePayPageAmountInput,
   toPayPageAmount,
   validatePayPageCustomAmount,
@@ -44,6 +45,26 @@ describe('pay page amount payload', () => {
     expect(buildPayPageSubmitBody({ ...BASE_SUBMIT_DATA, ...typed }).amount).toBe('1.000000000000000001')
   })
 
+  it('parses Polish decimal comma and space grouping without dropping the decimal separator', () => {
+    expect(parsePayPageAmountInput('150,5', 'pl')).toEqual({ amount: 150.5, amountExact: '150.5' })
+    expect(parsePayPageAmountInput('15,99', 'pl-PL')).toEqual({ amount: 15.99, amountExact: '15.99' })
+    expect(parsePayPageAmountInput('1 234,56', 'pl-PL')).toEqual({ amount: 1234.56, amountExact: '1234.56' })
+    expect(parsePayPageAmountInput('15.99', 'pl-PL')).toEqual({ amount: 15.99, amountExact: '15.99' })
+    expect(parsePayPageAmountInput('1,000000000000000001', 'pl-PL')).toEqual({
+      amount: 1,
+      amountExact: '1.000000000000000001',
+    })
+    expect(parsePayPageAmountInput('15,99abc', 'pl-PL')).toEqual({ amount: null, amountExact: null })
+  })
+
+  it('formats custom amount input values using the active locale decimal separator', () => {
+    expect(formatPayPageAmountInput(150.5, 'pl', '150.5')).toBe('150,5')
+    expect(formatPayPageAmountInput(15.99, 'pl-PL', '15.99')).toBe('15,99')
+    expect(formatPayPageAmountInput(1, 'pl-PL', '1.000000000000000001')).toBe('1,000000000000000001')
+    expect(formatPayPageAmountInput(15.99, 'en-US', '15.99')).toBe('15.99')
+    expect(formatPayPageAmountInput(null, 'pl-PL', null)).toBe('')
+  })
+
   it('submits null when no amount is set', () => {
     expect(parsePayPageAmountInput('')).toEqual({ amount: null, amountExact: null })
     expect(parsePayPageAmountInput('abc')).toEqual({ amount: null, amountExact: null })
@@ -62,6 +83,7 @@ describe('pay page amount payload', () => {
     expect(applyPayPageAmountValue(typed, 1)).toEqual(typed)
     expect(applyPayPageAmountValue(typed, 2)).toEqual({ amount: 2, amountExact: '2' })
     expect(applyPayPageAmountValue(typed, '3.000000000000000003')).toEqual({ amount: 3, amountExact: '3.000000000000000003' })
+    expect(applyPayPageAmountValue(typed, '150,5', 'pl-PL')).toEqual({ amount: 150.5, amountExact: '150.5' })
     expect(applyPayPageAmountValue(typed, null)).toEqual({ amount: null, amountExact: null })
   })
 })

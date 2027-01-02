@@ -1,10 +1,9 @@
 import {
   compareDecimals,
   decimalToNumber,
-  decimalToString,
-  parseDecimal,
   resolveExactDecimal,
 } from '@open-mercato/shared/lib/decimal'
+import { formatLocaleDecimalInput, parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
 
 /**
@@ -40,10 +39,20 @@ export function toPayPageAmount(legacy: unknown, exact: unknown): PayPageAmount 
   return { amount: decimalToNumber(amountExact), amountExact }
 }
 
-export function parsePayPageAmountInput(value: string): PayPageAmount {
-  const parsed = parseDecimal(value.trim())
-  if (!parsed) return { amount: null, amountExact: null }
-  return { amount: decimalToNumber(parsed), amountExact: decimalToString(parsed) }
+export function parsePayPageAmountInput(value: string, locale?: string): PayPageAmount {
+  const parsed = parseLocaleDecimal(value, locale)
+  if (parsed == null) return { amount: null, amountExact: null }
+  return { amount: decimalToNumber(parsed), amountExact: parsed }
+}
+
+export function formatPayPageAmountInput(
+  value: number | string | null | undefined,
+  locale?: string,
+  exact?: string | null,
+): string {
+  const resolved = resolveExactDecimal(exact, value)
+  if (resolved == null) return ''
+  return formatLocaleDecimalInput(resolved, locale)
 }
 
 /**
@@ -51,8 +60,8 @@ export function parsePayPageAmountInput(value: string): PayPageAmount {
  * exactly; a number keeps the current exact string only while it still stands
  * for the same value, so a widget changing the number is never overridden.
  */
-export function applyPayPageAmountValue(current: PayPageAmount, value: unknown): PayPageAmount {
-  if (typeof value === 'string') return parsePayPageAmountInput(value)
+export function applyPayPageAmountValue(current: PayPageAmount, value: unknown, locale?: string): PayPageAmount {
+  if (typeof value === 'string') return parsePayPageAmountInput(value, locale)
   if (typeof value !== 'number' || !Number.isFinite(value)) return { amount: null, amountExact: null }
   return { amount: value, amountExact: resolveExactDecimal(current.amountExact, value) }
 }
