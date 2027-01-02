@@ -29,6 +29,7 @@ describe('llm-bootstrap — built-in provider registration', () => {
     expect(ids).toContain('litellm')
     expect(ids).toContain('ollama')
     expect(ids).toContain('cheaperinference')
+    expect(ids).toContain('aiapi-network')
 
     expect(ids.length).toBeGreaterThanOrEqual(10)
   })
@@ -98,6 +99,24 @@ describe('llm-bootstrap — built-in provider registration', () => {
       env: { LM_STUDIO_API_KEY: 'local-key', CHEAPER_INFERENCE_API_KEY: 'cheaper-key' },
     })
     expect(picked?.id).toBe('lm-studio')
+  })
+
+  it('aiapi-network provider comes from the OpenAI-compatible preset', () => {
+    registerBuiltInLlmProviders()
+    const aiapi = llmProviderRegistry.get('aiapi-network')
+    expect(aiapi).not.toBeNull()
+    expect(aiapi?.name).toBe('AI API (aiapi.network)')
+    expect(aiapi?.envKeys).toEqual(['AIAPI_NETWORK_API_KEY'])
+    expect(aiapi?.defaultModel).toBe('glm-5.3-flash')
+    expect(aiapi?.usesVendorPrefixedModelIds).toBe(false)
+  })
+
+  it('keeps an already configured provider ahead of AI API', () => {
+    registerBuiltInLlmProviders()
+    const picked = llmProviderRegistry.resolveFirstConfigured({
+      env: { ATLASCLOUD_API_KEY: 'atlas-key', AIAPI_NETWORK_API_KEY: 'aiapi-key' },
+    })
+    expect(picked?.id).toBe('atlas-cloud')
   })
 
   it('atlas-cloud provider comes from the OpenAI-compatible preset', () => {
