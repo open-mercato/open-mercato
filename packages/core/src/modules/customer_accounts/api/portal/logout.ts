@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import {
@@ -19,21 +20,45 @@ export async function POST(req: Request) {
   const sessionRead = readUniqueSessionCookieFromHeader(cookieHeader, CUSTOMER_SESSION_COOKIE_NAME)
   const decodedToken = sessionRead.status === 'present' ? sessionRead.value : null
 
+  let customerSessionService: CustomerSessionService | null = null
   try {
     const container = await createRequestContainer()
-    const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
+    customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'customer_accounts',
+      code: 'customer_accounts.portal_logout_container_failed',
+    })
+  }
+
+  if (customerSessionService) {
+    let revokedCookieSessionId: string | null = null
     if (decodedToken) {
-      const session = await customerSessionService.findByToken(decodedToken)
-      if (session) {
-        await customerSessionService.revokeSession(session.id)
+      try {
+        const session = await customerSessionService.findByToken(decodedToken)
+        if (session) {
+          await customerSessionService.revokeSession(session.id)
+          revokedCookieSessionId = session.id
+        }
+      } catch (error) {
+        reportTelemetryError(error, {
+          module: 'customer_accounts',
+          code: 'customer_accounts.portal_logout_cookie_revoke_failed',
+        })
       }
     }
-    const auth = await getCustomerAuthFromRequest(req)
-    if (auth?.sid) {
-      await customerSessionService.revokeSession(auth.sid)
+
+    try {
+      const auth = await getCustomerAuthFromRequest(req)
+      if (auth?.sid && auth.sid !== revokedCookieSessionId) {
+        await customerSessionService.revokeSession(auth.sid)
+      }
+    } catch (error) {
+      reportTelemetryError(error, {
+        module: 'customer_accounts',
+        code: 'customer_accounts.portal_logout_jwt_revoke_failed',
+      })
     }
-  } catch {
-    // Best effort — clear cookies regardless
   }
 
   const res = NextResponse.json({ ok: true })
