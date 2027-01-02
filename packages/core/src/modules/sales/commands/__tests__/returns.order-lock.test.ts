@@ -3,6 +3,7 @@
 import { LockMode } from '@mikro-orm/core'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { SalesOrder, SalesOrderLine } from '../../data/entities'
 
 jest.mock('../../services/salesDocumentNumberGenerator', () => ({
@@ -37,9 +38,10 @@ const RETURN_LINE_ID = '22222222-2222-4222-8222-222222222222'
 const ADJUSTMENT_ID = '33333333-3333-4333-8333-333333333333'
 
 type EntityConstructor = { name: string }
-type QueryOptions = { refresh?: boolean; lockMode?: LockMode }
+type QueryOptions = { refresh?: boolean; lockMode?: LockMode; populate?: string[]; orderBy?: Record<string, string> }
 type LockPredicate = { column: string; operator: string; value: unknown }
 type LockRecord = { table: string; predicates: LockPredicate[]; noKeyUpdate: boolean }
+type ReturnReadRecord = { where: unknown; options?: QueryOptions; scope?: unknown }
 type LockQuery = {
   select: (column: string) => LockQuery
   where: (column: string, operator: string, value: unknown) => LockQuery
@@ -49,34 +51,86 @@ type LockQuery = {
 type MockState = {
   trace: string[]
   locks: LockRecord[]
+  returnReads: ReturnReadRecord[]
+  orderLineReads: ReturnReadRecord[]
   lockedOrderExists: boolean
+  returnExists: boolean
+  returnExistsAfterLock: boolean | null
+  orderLockGate: Promise<void>
   order: SalesOrder
   orderLine: SalesOrderLine
+  returnHeader: {
+    id: string
+    order: { id: string }
+    organizationId: string
+    tenantId: string
+    returnNumber: string
+    reason: string | null
+    notes: string | null
+    returnedAt: Date | null
+    updatedAt: Date
+    deletedAt: null
+  }
 }
 
 const mockState: MockState = {
   trace: [],
   locks: [],
+  returnReads: [],
+  orderLineReads: [],
   lockedOrderExists: true,
+  returnExists: true,
+  returnExistsAfterLock: null,
+  orderLockGate: Promise.resolve(),
   order: new SalesOrder(),
   orderLine: new SalesOrderLine(),
+  returnHeader: {
+    id: RETURN_ID,
+    order: { id: ORDER_ID },
+    organizationId: ORG_ID,
+    tenantId: TENANT_ID,
+    returnNumber: 'RET-LOCK-0001',
+    reason: null,
+    notes: null,
+    returnedAt: null,
+    updatedAt: new Date('2026-10-05T10:00:00.000Z'),
+    deletedAt: null,
+  },
 }
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn(async (_em: unknown, entity: EntityConstructor, _where: unknown, options?: QueryOptions) => {
+  findOneWithDecryption: jest.fn(async (_em: unknown, entity: EntityConstructor, where: unknown, options?: QueryOptions, scope?: unknown) => {
     if (entity.name === 'SalesOrder') {
       mockState.trace.push(options?.refresh ? 'order-refresh' : 'order-read')
       return mockState.lockedOrderExists || !options?.refresh ? mockState.order : null
     }
     if (entity.name === 'SalesReturn') {
-      mockState.trace.push('return-read')
-      return { id: RETURN_ID, organizationId: ORG_ID, tenantId: TENANT_ID }
+      mockState.trace.push(options?.refresh ? 'return-refresh' : 'return-read')
+      mockState.returnReads.push({ where, options, scope })
+      const exists = options?.refresh && mockState.returnExistsAfterLock !== null
+        ? mockState.returnExistsAfterLock
+        : mockState.returnExists
+      return exists ? mockState.returnHeader : null
     }
     return null
   }),
-  findWithDecryption: jest.fn(async (_em: unknown, entity: EntityConstructor, _where: unknown, options?: QueryOptions) => {
+  findWithDecryption: jest.fn(async (_em: unknown, entity: EntityConstructor, where: unknown, options?: QueryOptions, scope?: unknown) => {
     mockState.trace.push(`${entity.name}:${options?.lockMode === LockMode.PESSIMISTIC_WRITE ? 'for-update' : 'read'}`)
-    if (entity.name === 'SalesOrderLine') return [mockState.orderLine]
+    if (entity.name === 'SalesOrderLine') {
+      mockState.orderLineReads.push({ where, options, scope })
+      return [mockState.orderLine]
+    }
+    if (entity.name === 'SalesReturnLine') {
+      return [{
+        id: RETURN_LINE_ID,
+        orderLine: { id: LINE_ID },
+        quantityReturned: '2',
+        unitPriceNet: '100',
+        unitPriceGross: '100',
+        totalNetAmount: '200',
+        totalGrossAmount: '200',
+      }]
+    }
     if (entity.name === 'SalesShipment') return [{ id: SHIPMENT_ID }]
     if (entity.name === 'SalesShipmentItem') {
       return [{ shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '3' }]
@@ -88,7 +142,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 function resetState() {
   mockState.trace = []
   mockState.locks = []
+  mockState.returnReads = []
+  mockState.orderLineReads = []
   mockState.lockedOrderExists = true
+  mockState.returnExists = true
+  mockState.returnExistsAfterLock = null
+  mockState.orderLockGate = Promise.resolve()
   mockState.order = Object.assign(new SalesOrder(), {
     id: ORDER_ID,
     organizationId: ORG_ID,
@@ -108,10 +167,23 @@ function resetState() {
     unitPriceNet: '100',
     unitPriceGross: '100',
   })
+  mockState.returnHeader = {
+    id: RETURN_ID,
+    order: { id: ORDER_ID },
+    organizationId: ORG_ID,
+    tenantId: TENANT_ID,
+    returnNumber: 'RET-LOCK-0001',
+    reason: null,
+    notes: null,
+    returnedAt: null,
+    updatedAt: new Date('2026-10-05T10:00:00.000Z'),
+    deletedAt: null,
+  }
 }
 
 function makeEm() {
   let active = false
+  let releaseOrderLock: (() => void) | null = null
   const em = {
     fork: () => em,
     transactional: async (work: (trx: unknown) => Promise<unknown>) => {
@@ -119,8 +191,18 @@ function makeEm() {
       return work(em)
     },
     begin: async () => { active = true; mockState.trace.push('transaction') },
-    commit: async () => { active = false; mockState.trace.push('commit') },
-    rollback: async () => { active = false; mockState.trace.push('rollback') },
+    commit: async () => {
+      active = false
+      mockState.trace.push('commit')
+      releaseOrderLock?.()
+      releaseOrderLock = null
+    },
+    rollback: async () => {
+      active = false
+      mockState.trace.push('rollback')
+      releaseOrderLock?.()
+      releaseOrderLock = null
+    },
     isInTransaction: () => active,
     getKysely: () => ({
       selectFrom: (table: string) => {
@@ -131,6 +213,11 @@ function makeEm() {
           where: (column, operator, value) => { record.predicates.push({ column, operator, value }); return query },
           forNoKeyUpdate: () => { record.noKeyUpdate = true; return query },
           executeTakeFirst: async () => {
+            const prev = mockState.orderLockGate
+            let release!: () => void
+            mockState.orderLockGate = new Promise<void>((resolve) => { release = resolve })
+            await prev
+            releaseOrderLock = release
             mockState.trace.push('order-lock')
             return mockState.lockedOrderExists ? { id: ORDER_ID } : undefined
           },
@@ -142,7 +229,11 @@ function makeEm() {
     findOne: jest.fn(async () => null),
     create: (_entity: unknown, data: Record<string, unknown>) => ({ ...data }),
     persist: jest.fn(),
-    remove: jest.fn(),
+    remove: jest.fn((entity: unknown) => {
+      if (entity === mockState.returnHeader) {
+        mockState.returnExistsAfterLock = false
+      }
+    }),
     flush: jest.fn(async () => {}),
     getReference: (_entity: unknown, id: string) => ({ id }),
     getConnection: () => ({ execute: jest.fn(async () => [{ value: 1 }]) }),
@@ -150,10 +241,10 @@ function makeEm() {
   return em
 }
 
-function makeCtx(calculateDocumentTotals: jest.Mock) {
+function makeCtx(calculateDocumentTotals: jest.Mock, em = makeEm()) {
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
   container.register({
-    em: asValue(makeEm()),
+    em: asValue(em),
     dataEngine: asValue({ markOrmEntityChange: jest.fn() }),
     salesCalculationService: asValue({ calculateDocumentTotals }),
   })
@@ -235,14 +326,37 @@ describe('sales return commands take the parent order lock before the order line
     expect(totals).toHaveBeenCalledTimes(1)
   })
 
-  it('locks the scoped order before reading lines when a return is undone', async () => {
+  it('locks the scoped order and verifies the live return before reading lines when a return is undone', async () => {
     const totals = calculation()
     await commandRegistry.get('sales.returns.create')!.undo!({
       logEntry: { commandPayload: { undo: { after: returnSnapshot() } } },
       ctx: makeCtx(totals),
     } as never)
     expectScopedOrderLock()
+    expectLockedBefore('return-refresh')
     expectLockedBefore('SalesOrderLine:read')
+    expect(mockState.trace.indexOf('return-refresh')).toBeLessThan(mockState.trace.indexOf('SalesOrderLine:read'))
+    expect(mockState.returnReads).toEqual([{
+      where: {
+        id: RETURN_ID,
+        order: ORDER_ID,
+        deletedAt: null,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      },
+      options: { refresh: true },
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+    }])
+    expect(mockState.orderLineReads).toEqual([{
+      where: {
+        order: ORDER_ID,
+        deletedAt: null,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      },
+      options: { refresh: true },
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+    }])
     expect(totals).toHaveBeenCalledTimes(1)
   })
 
@@ -255,7 +369,81 @@ describe('sales return commands take the parent order lock before the order line
     } as never)
     expect(mockState.trace).not.toContain('SalesOrderLine:read')
     expect(mockState.trace).not.toContain('return-read')
+    expect(mockState.trace).not.toContain('return-refresh')
     expect(totals).not.toHaveBeenCalled()
+  })
+
+  it('refuses undo with 404 without mutating returnedQuantity when the return is already gone (#14654)', async () => {
+    mockState.returnExists = false
+    mockState.orderLine.returnedQuantity = '3'
+    const em = makeEm()
+    const totals = calculation()
+
+    let caught: unknown
+    try {
+      await commandRegistry.get('sales.returns.create')!.undo!({
+        logEntry: { commandPayload: { undo: { after: returnSnapshot() } } },
+        ctx: makeCtx(totals, em),
+      } as never)
+    } catch (err) {
+      caught = err
+    }
+
+    expect(isCrudHttpError(caught)).toBe(true)
+    expect((caught as CrudHttpError).status).toBe(404)
+    expect((caught as CrudHttpError).body).toMatchObject({ error: 'Return not found.' })
+    expect(mockState.orderLine.returnedQuantity).toBe('3')
+    expect(mockState.trace).toContain('order-lock')
+    expect(mockState.trace).toContain('return-refresh')
+    expect(mockState.trace).toContain('rollback')
+    expect(mockState.trace).not.toContain('SalesOrderLine:read')
+    expect(mockState.trace).not.toContain('commit')
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.remove).not.toHaveBeenCalled()
+    expect(totals).not.toHaveBeenCalled()
+  })
+
+  it('refuses the second concurrent delete with 404 so returnedQuantity is only reversed once (#14654)', async () => {
+    mockState.orderLine.quantity = '5'
+    mockState.orderLine.returnedQuantity = '5'
+    const totalsA = calculation()
+    const totalsB = calculation()
+    const deleteInput = {
+      id: RETURN_ID,
+      orderId: ORDER_ID,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+    }
+    const handler = commandRegistry.get('sales.returns.delete')!
+
+    const [first, second] = await Promise.allSettled([
+      handler.execute(deleteInput, makeCtx(totalsA) as never),
+      handler.execute(deleteInput, makeCtx(totalsB) as never),
+    ])
+
+    const fulfilled = [first, second].filter((result) => result.status === 'fulfilled')
+    const rejected = [first, second].filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+    expect(isCrudHttpError(rejected[0].reason)).toBe(true)
+    expect((rejected[0].reason as CrudHttpError).status).toBe(404)
+    expect((rejected[0].reason as CrudHttpError).body).toMatchObject({ error: 'Return not found.' })
+    expect(mockState.orderLine.returnedQuantity).toBe('3')
+    expect(totalsA.mock.calls.length + totalsB.mock.calls.length).toBe(1)
+
+    const refreshedReads = mockState.returnReads.filter((entry) => entry.options?.refresh === true)
+    expect(refreshedReads).toHaveLength(2)
+    refreshedReads.forEach((entry) => {
+      expect(entry.where).toEqual({
+        id: RETURN_ID,
+        order: ORDER_ID,
+        deletedAt: null,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      })
+      expect(entry.scope).toEqual({ tenantId: TENANT_ID, organizationId: ORG_ID })
+    })
   })
 
   it('locks the scoped order before locking lines when a return is redone', async () => {
