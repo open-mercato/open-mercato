@@ -129,7 +129,11 @@ type TreeRequestRecord = {
   deferred: Deferred<ApiCallResult<{ items: OrganizationTreeNode[] }>>
 }
 
-function setupApiMock(options: { isSuperAdmin: boolean; rolesError?: Error; rolesStatus?: number }) {
+function setupApiMock(options: {
+  isSuperAdmin: boolean
+  rolesError?: Error
+  rolesDeferred?: Deferred<ApiCallResult<{ isSuperAdmin?: boolean }>>
+}) {
   const treeRequests: TreeRequestRecord[] = []
   let rolesSignal: AbortSignal | undefined
   let rolesInit: RequestInit | undefined
@@ -139,11 +143,11 @@ function setupApiMock(options: { isSuperAdmin: boolean; rolesError?: Error; role
     if (url.startsWith('/api/auth/roles')) {
       rolesSignal = init?.signal ?? undefined
       rolesInit = init
+      if (options.rolesDeferred) {
+        return options.rolesDeferred.promise as Promise<ApiCallResult<Record<string, unknown>>>
+      }
       if (options.rolesError) {
         return Promise.reject(options.rolesError)
-      }
-      if (options.rolesStatus && options.rolesStatus >= 400) {
-        return Promise.resolve(makeCallResult(null, false, options.rolesStatus)) as Promise<ApiCallResult<Record<string, unknown>>>
       }
       return Promise.resolve(makeCallResult({ isSuperAdmin: options.isSuperAdmin })) as Promise<ApiCallResult<Record<string, unknown>>>
     }
@@ -442,10 +446,15 @@ describe('CreateOrganizationPage tree loading', () => {
   })
 
   it('suppresses forbidden redirects on the role probe and reports unexpected role check failures', async () => {
-    const forbiddenMock = setupApiMock({ isSuperAdmin: false, rolesStatus: 403 })
+    const rolesDeferred = createDeferred<ApiCallResult<{ isSuperAdmin?: boolean }>>()
+    const forbiddenMock = setupApiMock({ isSuperAdmin: false, rolesDeferred })
     const { unmount } = renderWithProviders(<CreateOrganizationPage />)
-    await waitFor(() => expect(forbiddenMock.treeRequests).toHaveLength(1))
+    await waitFor(() => expect(forbiddenMock.getRolesInit()).toBeDefined())
     expect(forbiddenMock.getRolesInit()?.headers).toEqual({ 'x-om-forbidden-redirect': '0' })
+
+    await act(async () => {
+      rolesDeferred.resolve(makeCallResult({ isSuperAdmin: true }, false, 403))
+    })
     expect(screen.queryByLabelText('Tenant')).not.toBeInTheDocument()
     expect(mockedReportTelemetryError).not.toHaveBeenCalled()
     unmount()

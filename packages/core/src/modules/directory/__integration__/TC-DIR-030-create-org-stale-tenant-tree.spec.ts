@@ -73,7 +73,7 @@ test.describe('TC-DIR-030: Create organization tenant tree race protection (#148
       const abortedTreeUrls: string[] = []
       let holdInitialTree = true
       let holdPrimaryTenantTree = false
-      const initialTreeSeen = createDeferred<HeldRequest>()
+      const heldInitialRequests: HeldRequest[] = []
       const primaryTenantSeen = createDeferred<HeldRequest>()
 
       page.on('requestfailed', (failedRequest) => {
@@ -97,7 +97,6 @@ test.describe('TC-DIR-030: Create organization tenant tree race protection (#148
         const requestedTenantId = url.searchParams.get('tenantId')
 
         if (!requestedTenantId && holdInitialTree) {
-          holdInitialTree = false
           const gate = createDeferred<'fulfill' | 'error'>()
           const settled = createDeferred<void>()
           releaseAllHeld.push(() => gate.resolve('fulfill'))
@@ -106,7 +105,7 @@ test.describe('TC-DIR-030: Create organization tenant tree race protection (#148
             ? await upstream.body().catch(() => Buffer.from('{"items":[]}'))
             : Buffer.from('{"items":[]}')
           const status = upstream?.status() ?? 200
-          initialTreeSeen.resolve({
+          heldInitialRequests.push({
             release: async (mode = 'fulfill') => {
               gate.resolve(mode)
               await settled.promise
@@ -159,16 +158,23 @@ test.describe('TC-DIR-030: Create organization tenant tree race protection (#148
       })
 
       await page.goto('/backend/directory/organizations/create', { waitUntil: 'domcontentloaded' })
-      const heldInitial = await initialTreeSeen.promise
 
       const tenantSelect = page.locator('#tenantId')
       await expect(tenantSelect).toBeVisible()
       await expect(tenantSelect.locator(`option[value="${secondaryTenantId}"]`)).toHaveCount(1)
 
-      const initialTreeRequests = treeUrls.filter((rawUrl) => !new URL(rawUrl).searchParams.get('tenantId'))
-      const activeInitialTreeRequests = initialTreeRequests.length - abortedTreeUrls.filter((rawUrl) => !new URL(rawUrl).searchParams.get('tenantId')).length
-      expect(activeInitialTreeRequests, 'Mount as superadmin must leave exactly one active initial tree read').toBe(1)
+      await expect
+        .poll(
+          () => {
+            const initialTotal = treeUrls.filter((rawUrl) => !new URL(rawUrl).searchParams.get('tenantId')).length
+            const initialAborted = abortedTreeUrls.filter((rawUrl) => !new URL(rawUrl).searchParams.get('tenantId')).length
+            return heldInitialRequests.length > 0 ? initialTotal - initialAborted : 0
+          },
+          { message: 'Mount as superadmin must leave exactly one active initial tree read' },
+        )
+        .toBe(1)
 
+      const abortedBeforeSwitch = abortedTreeUrls.length
       await tenantSelect.selectOption(secondaryTenantId)
 
       const secondaryChildLabel = page.locator('label', { hasText: secondaryOrgName })
@@ -178,12 +184,18 @@ test.describe('TC-DIR-030: Create organization tenant tree race protection (#148
       await expect(parentSelect.locator('option', { hasText: secondaryOrgName })).toHaveCount(1)
       await expect(page.locator('label', { hasText: primaryOrgName })).toHaveCount(0)
 
-      await expect.poll(() => abortedTreeUrls.length).toBeGreaterThanOrEqual(1)
-      await heldInitial.release('fulfill')
+      await expect.poll(() => abortedTreeUrls.length).toBeGreaterThan(abortedBeforeSwitch)
+      for (const held of heldInitialRequests) {
+        await held.release('fulfill')
+      }
       await expect(secondaryChildLabel).toBeVisible()
       await expect(page.locator('label', { hasText: primaryOrgName })).toHaveCount(0)
 
       // Pick both Parent and Child under secondary tenant, then switch to primary (held) and back to secondary; fail superseded primary
+      const acknowledgeBanner = page.getByRole('button', { name: 'Acknowledge' })
+      if (await acknowledgeBanner.isVisible().catch(() => false)) {
+        await acknowledgeBanner.click()
+      }
       await parentSelect.selectOption(secondaryOrgId)
       await expect(parentSelect).toHaveValue(secondaryOrgId)
       await secondaryChildLabel.locator('input[type="checkbox"]').check()
@@ -202,6 +214,7 @@ test.describe('TC-DIR-030: Create organization tenant tree race protection (#148
       await expect(page.locator('label', { hasText: primaryOrgName })).toHaveCount(0)
 
       // Switch back to empty tenant selection -> reloads default scope and clears Tenant 2 children
+      holdInitialTree = false
       await tenantSelect.selectOption('')
       await expect(page.locator('label', { hasText: primaryOrgName })).toBeVisible()
       await expect(parentSelect).toHaveValue('')
@@ -284,10 +297,11 @@ test.describe('TC-DIR-030: Create organization tenant tree race protection (#148
       await expect(page.locator('#parentId')).toBeEnabled()
       await expect(page.locator('label', { hasText: secondaryOrgName })).toHaveCount(0)
       await expect(page.locator('#tenantId')).toHaveCount(0)
-      expect(
-        adminTreeUrls.length - adminAbortedTreeUrls.length,
-        'Regular admin mount should issue a single active tree request',
-      ).toBe(1)
+      await expect
+        .poll(() => adminTreeUrls.length - adminAbortedTreeUrls.length, {
+          message: 'Regular admin mount should issue a single active tree request',
+        })
+        .toBe(1)
       expect(new URL(adminTreeUrls[adminTreeUrls.length - 1]).searchParams.get('tenantId')).toBeNull()
     } finally {
       for (const cleanup of cleanups.reverse()) {
