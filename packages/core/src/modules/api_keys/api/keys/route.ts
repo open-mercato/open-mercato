@@ -13,6 +13,9 @@ import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { assertActorCanGrantRoles } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isSelectionRejectedByFeatureScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CreateApiKeyCommandInput } from '../../commands/keys'
 
@@ -74,6 +77,37 @@ function json(payload: unknown, init: ResponseInit = { status: 200 }) {
   })
 }
 
+function normalizeOrganizationId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed.toLowerCase() : null
+}
+
+function assertValidOrganizationSelection(
+  ctx: CrudCtx,
+  translate: (key: string, fallback?: string) => string,
+  options: { clearCookieOnReject?: boolean } = {},
+): void {
+  const scope = ctx.organizationScope
+  if (!scope?.selectionRejected) return
+  if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
+    throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+  const headers = options.clearCookieOnReject
+    ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+    : undefined
+  throw json(
+    {
+      error: translate(
+        'api.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    },
+    { status: 422, headers },
+  )
+}
+
 async function prepareCreateCommandInput(
   input: z.infer<typeof createApiKeySchema>,
   ctx: CrudCtx,
@@ -83,6 +117,7 @@ async function prepareCreateCommandInput(
   if (!auth?.tenantId) {
     throw json({ error: translate('api_keys.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
   }
+  assertValidOrganizationSelection(ctx, translate)
 
   const requestedTenant = Object.prototype.hasOwnProperty.call(input, 'tenantId')
     ? input.tenantId
@@ -105,6 +140,35 @@ async function prepareCreateCommandInput(
     const message = translate('api_keys.errors.tenantMustMatchCreator')
     throw json({ error: message, fieldErrors: { tenantId: message } }, { status: 400 })
   }
+
+  const scope = ctx.organizationScope ?? null
+  const allowedIds = scope ? scope.allowedIds : []
+  const normalizedAllowedIds = Array.isArray(allowedIds)
+    ? allowedIds.map((id) => id.toLowerCase())
+    : allowedIds
+  const isSuperAdmin = await resolveIsSuperAdmin(ctx)
+  const hasExplicitOrganizationId = Object.prototype.hasOwnProperty.call(input, 'organizationId')
+  const fallbackOrganizationId = scope && scope.selectedId !== undefined
+    ? scope.selectedId
+    : (ctx.selectedOrganizationId ?? null)
+  const organizationId = normalizeOrganizationId(
+    hasExplicitOrganizationId ? (input.organizationId ?? null) : fallbackOrganizationId,
+  )
+  if (
+    (!isSuperAdmin && isExplicitlyEmptyOrganizationScope(scope))
+    || !isOrganizationAccessAllowed({
+      isSuperAdmin,
+      allowedOrganizationIds: normalizedAllowedIds,
+      targetOrganizationId: organizationId,
+    })
+  ) {
+    throw json({ error: translate('api_keys.errors.organizationOutOfScope', 'Organization out of scope') }, { status: 403 })
+  }
+  if (organizationId && creator.organizationId?.toLowerCase() !== organizationId) {
+    const message = translate('api_keys.errors.organizationMustMatchCreator')
+    throw json({ error: message, fieldErrors: { organizationId: message } }, { status: 400 })
+  }
+
   const roleTokens = input.roles.filter((value) => value.trim().length > 0)
   const roleEntities: Role[] = []
   for (const token of roleTokens) {
@@ -138,26 +202,9 @@ async function prepareCreateCommandInput(
     rbacService: ctx.container.resolve('rbacService') as RbacService,
     actorUserId: auth.sub,
     tenantId: normalizedTargetTenantId,
-    organizationId: auth.orgId ?? null,
+    organizationId,
     roles: roleEntities,
   })
-
-  const allowedIds = ctx.organizationScope?.allowedIds ?? null
-  const organizationId = Object.prototype.hasOwnProperty.call(input, 'organizationId')
-    ? input.organizationId ?? null
-    : ctx.selectedOrganizationId ?? auth.orgId ?? null
-  const isSuperAdmin = await resolveIsSuperAdmin(ctx)
-  if (!isOrganizationAccessAllowed({
-    isSuperAdmin,
-    allowedOrganizationIds: allowedIds,
-    targetOrganizationId: organizationId,
-  })) {
-    throw json({ error: translate('api_keys.errors.organizationOutOfScope', 'Organization out of scope') }, { status: 403 })
-  }
-  if (organizationId && creator.organizationId?.toLowerCase() !== organizationId.toLowerCase()) {
-    const message = translate('api_keys.errors.organizationMustMatchCreator')
-    throw json({ error: message, fieldErrors: { organizationId: message } }, { status: 400 })
-  }
 
   return {
     name: input.name,
@@ -191,7 +238,11 @@ const crud = makeCrudRoute<
     },
     delete: {
       commandId: 'api_keys.keys.delete',
-      mapInput: ({ raw }) => ({ id: String(raw.query?.id ?? '') }),
+      mapInput: async ({ raw, ctx }) => {
+        const { translate } = await resolveTranslations()
+        assertValidOrganizationSelection(ctx, translate)
+        return { id: String(raw.query?.id ?? '') }
+      },
       response: () => ({ success: true }),
     },
   },
@@ -200,28 +251,62 @@ const crud = makeCrudRoute<
       const auth = ctx.auth
       const { translate } = await resolveTranslations()
       if (!auth?.tenantId) throw json({ error: translate('api_keys.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      assertValidOrganizationSelection(ctx, translate, { clearCookieOnReject: true })
       const page = Math.max(parseInt(query.page ?? '1', 10) || 1, 1)
       const pageSize = Math.min(Math.max(parseInt(query.pageSize ?? '20', 10) || 20, 1), 200)
       const search = (query.search ?? '').trim().toLowerCase()
 
-      const organizationIds = Array.isArray(ctx.organizationIds) ? ctx.organizationIds : null
-      if (organizationIds && organizationIds.length === 0) {
+      const scope = ctx.organizationScope ?? null
+      const rawOrganizationIds = Array.isArray(ctx.organizationIds) ? ctx.organizationIds : null
+      if (
+        (rawOrganizationIds && rawOrganizationIds.length === 0)
+        || isExplicitlyEmptyOrganizationScope(scope)
+      ) {
         throw json({ items: [], total: 0, page, pageSize, totalPages: 0 })
+      }
+
+      const isSuperAdmin = await resolveIsSuperAdmin(ctx)
+      const allowedIds = scope ? scope.allowedIds : []
+      const tenantWideAccess = isOrganizationAccessAllowed({
+        targetOrganizationId: null,
+        allowedOrganizationIds: allowedIds,
+        isSuperAdmin,
+      })
+
+      let organizationConstraint: { organizationId: string | { $in: string[] } } | null = null
+      const allowedIdSet = Array.isArray(scope?.allowedIds)
+        ? new Set(scope.allowedIds.map((id) => id.trim().toLowerCase()))
+        : null
+      if (rawOrganizationIds?.length) {
+        const effectiveOrganizationIds = !isSuperAdmin && allowedIdSet
+          ? rawOrganizationIds.filter((id) => allowedIdSet.has(id.trim().toLowerCase()))
+          : rawOrganizationIds
+        if (effectiveOrganizationIds.length === 0) {
+          throw json({ items: [], total: 0, page, pageSize, totalPages: 0 })
+        }
+        organizationConstraint = { organizationId: { $in: effectiveOrganizationIds } }
+      } else if (!isSuperAdmin && allowedIdSet && Array.isArray(scope?.allowedIds)) {
+        const selectedId = scope.selectedId && allowedIdSet.has(scope.selectedId.trim().toLowerCase())
+          ? scope.selectedId
+          : null
+        const effectiveOrganizationIds = selectedId ? [selectedId] : scope.allowedIds
+        organizationConstraint = { organizationId: { $in: effectiveOrganizationIds } }
+      } else if (!isSuperAdmin && !scope) {
+        throw json({ items: [], total: 0, page, pageSize, totalPages: 0 })
+      } else {
+        const fallbackOrganizationId = scope && scope.selectedId !== undefined
+          ? scope.selectedId
+          : (ctx.selectedOrganizationId ?? auth.orgId ?? null)
+        if (fallbackOrganizationId) {
+          organizationConstraint = { organizationId: fallbackOrganizationId }
+        }
       }
 
       const em = (ctx.container.resolve('em') as EntityManager)
       const qb = em.createQueryBuilder(ApiKey, 'k')
       qb.where({ deletedAt: null, sessionToken: null, sessionTokenHash: null })
       qb.andWhere({ tenantId: auth.tenantId })
-      const organizationConstraint = organizationIds?.length
-        ? { organizationId: { $in: organizationIds } }
-        : auth.orgId ? { organizationId: auth.orgId } : null
       if (organizationConstraint) {
-        const tenantWideAccess = isOrganizationAccessAllowed({
-          targetOrganizationId: null,
-          allowedOrganizationIds: ctx.organizationScope ? ctx.organizationScope.allowedIds : [],
-          isSuperAdmin: await resolveIsSuperAdmin(ctx),
-        })
         qb.andWhere(tenantWideAccess
           ? { $or: [{ organizationId: null }, organizationConstraint] }
           : organizationConstraint)
@@ -316,6 +401,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Tenant context missing', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden by organization scope', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     POST: {
@@ -338,6 +424,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload or missing tenant context', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Organization outside allowed scope', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     DELETE: {
@@ -356,6 +443,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Organization outside allowed scope', schema: errorSchema },
         { status: 404, description: 'Key not found within scope', schema: errorSchema },
         { status: 409, description: 'The key has changed since it was loaded', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },

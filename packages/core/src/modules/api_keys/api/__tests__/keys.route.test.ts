@@ -46,6 +46,7 @@ const queue: QueueEntry[] = []
 const mockGetAuthFromCookies = jest.fn()
 const mockGetAuthFromRequest = jest.fn()
 const mockResolveScope = jest.fn()
+const mockIsSelectionRejectedByFeatureScope = jest.fn(() => false)
 const mockEm: MockEntityManager = {
   findOne: jest.fn<Promise<unknown>, [unknown, Record<string, unknown>?]>(),
   find: jest.fn<Promise<unknown[]>, [unknown, Record<string, unknown>?]>(),
@@ -92,6 +93,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn((args) => mockResolveScope(args)),
+  isSelectionRejectedByFeatureScope: jest.fn((scope) => mockIsSelectionRejectedByFeatureScope(scope)),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => {
@@ -129,6 +131,8 @@ beforeAll(async () => {
 describe('API Keys route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockIsSelectionRejectedByFeatureScope.mockReset()
+    mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
     mockDataEngine.__queue.length = 0
     mockFindOneWithDecryption.mockReset()
     mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
@@ -221,7 +225,9 @@ describe('API Keys route', () => {
         await mockDataEngine.emitOrmEntityEvent(next)
       }
     })
+    mockRbac.invalidateUserCache.mockReset()
     mockRbac.invalidateUserCache.mockResolvedValue(undefined)
+    mockRbac.loadAcl.mockReset()
     mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false })
     mockHashApiKey.mockClear()
   })
@@ -893,5 +899,165 @@ describe('API Keys route', () => {
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'Not found' })
     expect(mockDataEngine.deleteOrmEntity).not.toHaveBeenCalled()
+  })
+
+  it('checks grantable roles against the target organizationId rather than selected or home auth.orgId', async () => {
+    const orgA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const auth = {
+      sub: 'user-1',
+      tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      orgId: orgA,
+    }
+    mockGetAuthFromCookies.mockResolvedValueOnce(auth)
+    mockGetAuthFromRequest.mockResolvedValueOnce(auth)
+    mockResolveScope.mockResolvedValueOnce({
+      selectedId: orgA,
+      filterIds: [orgA],
+      allowedIds: [orgA, orgB],
+    })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === User) {
+        return {
+          tenantId: '123e4567-e89b-12d3-a456-426614174000',
+          organizationId: orgB,
+        }
+      }
+      if (entity === RoleAcl) {
+        return {
+          isSuperAdmin: false,
+          featuresJson: ['customers.people.view'],
+          organizationsJson: [orgA],
+          tenantId: '123e4567-e89b-12d3-a456-426614174000',
+        }
+      }
+      return null
+    })
+    mockRbac.loadAcl.mockImplementation(async (_sub: string, scope: { tenantId: string | null; organizationId: string | null }) => {
+      if (scope.organizationId === orgA) {
+        return { isSuperAdmin: false, features: ['api_keys.create', 'customers.people.view'], organizations: [orgA, orgB] }
+      }
+      return { isSuperAdmin: false, features: ['api_keys.create'], organizations: [orgA, orgB] }
+    })
+
+    const res = await postHandler(
+      new Request('http://localhost/api/api_keys/keys', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Cross-org role grant key',
+          organizationId: orgB,
+          roles: ['manager'],
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(403)
+    expect(mockRbac.loadAcl).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ tenantId: '123e4567-e89b-12d3-a456-426614174000', organizationId: orgB }),
+    )
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects out-of-scope organization creation before looking up roles or checking role grants', async () => {
+    const orgA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const auth = {
+      sub: 'user-1',
+      tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      orgId: orgA,
+    }
+    mockGetAuthFromCookies.mockResolvedValueOnce(auth)
+    mockGetAuthFromRequest.mockResolvedValueOnce(auth)
+    mockResolveScope.mockResolvedValueOnce({
+      selectedId: orgB,
+      filterIds: [orgB],
+      allowedIds: [orgB],
+    })
+
+    const res = await postHandler(
+      new Request('http://localhost/api/api_keys/keys', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Home-org bypass key',
+          organizationId: orgA,
+          roles: ['manager'],
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(403)
+    await expect(res.json()).resolves.toEqual({ error: 'Organization out of scope' })
+    expect(mockEm.find).not.toHaveBeenCalled()
+    expect(mockEm.findOne).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects POST with 422 when organization selection was rejected and 403 when rejected by feature scope', async () => {
+    mockResolveScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
+      selectionRejected: true,
+    })
+    const staleRes = await postHandler(
+      new Request('http://localhost/api/api_keys/keys', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Stale org key' }),
+      }),
+    )
+    expect(staleRes.status).toBe(422)
+    await expect(staleRes.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(staleRes.headers.get('set-cookie')).toBeNull()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+
+    mockResolveScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
+      selectionRejected: true,
+    })
+    mockIsSelectionRejectedByFeatureScope.mockReturnValueOnce(true)
+    const featureRes = await postHandler(
+      new Request('http://localhost/api/api_keys/keys', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Feature rejected key' }),
+      }),
+    )
+    expect(featureRes.status).toBe(403)
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects DELETE with 422 when organization selection was rejected and 403 when rejected by feature scope', async () => {
+    mockResolveScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
+      selectionRejected: true,
+    })
+    const staleRes = await deleteHandler(
+      new Request('http://localhost/api/api_keys/keys?id=22222222-2222-4222-8222-222222222222', { method: 'DELETE' }),
+    )
+    expect(staleRes.status).toBe(422)
+    await expect(staleRes.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(staleRes.headers.get('set-cookie')).toBeNull()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+
+    mockResolveScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
+      selectionRejected: true,
+    })
+    mockIsSelectionRejectedByFeatureScope.mockReturnValueOnce(true)
+    const featureRes = await deleteHandler(
+      new Request('http://localhost/api/api_keys/keys?id=22222222-2222-4222-8222-222222222222', { method: 'DELETE' }),
+    )
+    expect(featureRes.status).toBe(403)
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 })
