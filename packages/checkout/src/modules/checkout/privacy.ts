@@ -46,6 +46,9 @@ export const privacy: PrivacyModuleDeclaration = {
     checkout_session_events: {
       reason: 'Checkout session audit trail redacted at write time: ids, codes and statuses only (§4.2, §13); no buyer personal data.',
     },
+    checkout_session_attempts: {
+      reason: 'Submit attempt replay record: ids, outcome and a PII-free terminal result (§4.5); no buyer personal data.',
+    },
     checkout_link_slug_owners: {
       reason: 'Public checkout URL reservation keys and tenant/organization ownership; no payer fields or customer-subject references',
     },

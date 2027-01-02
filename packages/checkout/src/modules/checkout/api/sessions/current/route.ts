@@ -5,6 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { updateSessionCommand, type CheckoutSessionUpdateCommandInput } from '../../../commands/session'
 import { checkoutSessionUpdateSchema } from '../../../data/validators'
 import { readCheckoutSessionToken, resolveCurrentSession } from '../../../lib/currentSessionRoute'
+import { releaseStaleCartHolder } from '../../../lib/staleCartHolder'
 import { checkoutSessionRateLimitMessage, runCurrentSessionWrite } from '../../../lib/currentSessionWrite'
 import { clearQuotedTotalsAfterCartChange } from '../../../lib/quotedTotalsInvalidation'
 import {
@@ -50,7 +51,8 @@ export async function GET(req: Request) {
       keyOverride: buildCheckoutSessionScopedRateLimitKey(OTHER_GET_NAMESPACE, hashCheckoutSessionToken(token)),
     })
     if (limited) return limited
-    const { session, view } = await resolveCurrentSession(container, req, token)
+    const { session, scope, view: read } = await resolveCurrentSession(container, req, token)
+    const view = await releaseStaleCartHolder(container, { cartId: session.cartId, view: read }, scope)
     const em = container.resolve('em') as EntityManager
     const current = await clearQuotedTotalsAfterCartChange(em, session, view.updatedAt)
     return NextResponse.json({ session: toCheckoutSessionView(current, { includePii: true }) })

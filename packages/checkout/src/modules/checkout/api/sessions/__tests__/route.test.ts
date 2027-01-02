@@ -113,6 +113,7 @@ function makeContainer() {
   const registrations = (): Record<string, unknown> => ({
     em,
     cartService,
+    salesDocumentLookupService: { findDocumentByCreationKey: jest.fn(async () => null) },
     commandBus: { execute },
     salesCalculationService: new DefaultSalesCalculationService(),
     paymentGatewayDescriptorService: {

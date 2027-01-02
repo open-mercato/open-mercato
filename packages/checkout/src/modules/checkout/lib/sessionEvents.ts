@@ -60,6 +60,35 @@ export type SessionEventKind =
 
 export type SessionEventActor = 'buyer' | 'system' | 'merchant' | 'agent'
 
+/**
+ * §4.2: the submit-path kinds carry ids, codes, statuses, the step, the attempt and the action
+ * names only. A key outside its kind's list is dropped before the row is written, after the
+ * name-based redaction above; the other kinds keep that redaction alone.
+ */
+export const SESSION_EVENT_PAYLOAD_KEYS: Partial<Record<SessionEventKind, readonly string[]>> = {
+  cart_locked: ['attempt', 'cartId', 'purpose'],
+  stock_reserved: ['attempt', 'reservationId', 'status', 'skipped'],
+  document_created: ['attempt', 'salesOrderId', 'duplicate', 'reused'],
+  stock_committed: ['attempt', 'reservationId', 'status', 'skipped'],
+  promotions_registered: ['attempt', 'salesOrderId', 'promotionIds', 'codeIds'],
+  compensation: ['attempt', 'atStep', 'actions', 'failureCode', 'salesOrderId', 'status', 'submitProgress'],
+  failure: ['attempt', 'atStep', 'action', 'actions', 'failureCode', 'code', 'retryCount', 'salesOrderId', 'status'],
+  recovery: ['attempt', 'holderSessionId', 'holderAttempt', 'reason', 'status', 'submitProgress'],
+}
+
+export function restrictSessionEventPayload(
+  kind: SessionEventKind,
+  payload: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  const allowed = SESSION_EVENT_PAYLOAD_KEYS[kind]
+  if (!allowed || !payload) return payload
+  const result: Record<string, unknown> = {}
+  for (const key of allowed) {
+    if (payload[key] !== undefined) result[key] = payload[key]
+  }
+  return result
+}
+
 /** Appends one row to the append-only session audit trail; the payload is redacted here. */
 export async function writeSessionEvent(
   em: EntityManager,
@@ -78,7 +107,7 @@ export async function writeSessionEvent(
     sessionId: input.sessionId,
     kind: input.kind,
     actor: input.actor,
-    payload: redactSessionEventPayload(input.payload ?? null),
+    payload: restrictSessionEventPayload(input.kind, redactSessionEventPayload(input.payload ?? null)),
   })
   em.persist(event)
   await em.flush()

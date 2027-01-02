@@ -101,6 +101,12 @@ export const dataExit: DataExitModuleDeclaration = {
       'checkout:checkout_session_event': {
         allowFields: ['id', 'organization_id', 'session_id', 'kind', 'actor', 'created_at'],
       },
+      'checkout:checkout_session_attempt': {
+        allowFields: [
+          'id', 'organization_id', 'session_id', 'attempt', 'outcome',
+          'sales_order_id', 'sales_quote_id', 'created_at', 'updated_at',
+        ],
+      },
       'checkout:checkout_link_template': {
         allowFields: [...CHECKOUT_LINK_TEMPLATE_ALLOW_FIELDS],
         allowNestedPaths: {

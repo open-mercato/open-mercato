@@ -223,10 +223,12 @@ describe('checkout.link.releaseReservations command (#10697)', () => {
     )
     expect(em.execute).toHaveBeenNthCalledWith(
       2,
-      expect.stringMatching(/is_locked = false/),
+      expect.stringMatching(/active_reservation_count = \(\s*SELECT count\(\*\)/),
       [LINK_ID, ORG_ID, TENANT_ID],
     )
     const [unlockSql] = em.execute.mock.calls[1]
+    expect(unlockSql).toMatch(/link_slot_attempt IS NOT NULL/)
+    expect(unlockSql).toMatch(/is_locked = EXISTS/)
     expect(unlockSql).toMatch(/NOT EXISTS/)
     expect(unlockSql).toMatch(/status IN \('pending', 'processing'\)/)
   })

@@ -65,6 +65,7 @@ describeWithPostgres('expire-checkout-sessions on PostgreSQL', () => {
     const registry: Record<string, unknown> = {
       em: orm.em.fork(),
       cartService: { getCheckoutView: async () => view },
+      salesDocumentLookupService: { findDocumentByCreationKey: async () => null },
     }
     return {
       container: { resolve: (name: string) => registry[name] } as never,

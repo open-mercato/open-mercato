@@ -4,6 +4,7 @@ import type { NotificationTypeDefinition } from '@open-mercato/shared/modules/no
 import { CheckoutTransactionCompletedRenderer } from './widgets/notifications/CheckoutTransactionCompletedRenderer'
 import { CheckoutTransactionFailedRenderer } from './widgets/notifications/CheckoutTransactionFailedRenderer'
 import { CheckoutUsageLimitReachedRenderer } from './widgets/notifications/CheckoutUsageLimitReachedRenderer'
+import { CheckoutSessionAttentionRequiredRenderer } from './widgets/notifications/CheckoutSessionAttentionRequiredRenderer'
 
 export const checkoutNotificationTypes: NotificationTypeDefinition[] = [
   {
@@ -64,6 +65,17 @@ export const checkoutNotificationTypes: NotificationTypeDefinition[] = [
     ],
     linkHref: '/backend/checkout/pay-links/{sourceEntityId}',
     Renderer: CheckoutUsageLimitReachedRenderer,
+    expiresAfterHours: 168,
+  },
+  {
+    type: 'checkout.session.attentionRequired',
+    module: 'checkout',
+    titleKey: 'checkout.notifications.session.attentionRequired.title',
+    bodyKey: 'checkout.notifications.session.attentionRequired.body',
+    icon: 'alert-triangle',
+    severity: 'warning',
+    actions: [],
+    Renderer: CheckoutSessionAttentionRequiredRenderer,
     expiresAfterHours: 168,
   },
 ]
