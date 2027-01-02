@@ -16,9 +16,12 @@ import { CustomerCreditLedgerEntry } from '../../../../../data/entities'
 import { customerCreditLedgerListQuerySchema } from '../../../../../data/validators'
 import {
   creditAccountNotFound,
-  creditAccountScopeFromContext,
   findCreditAccountInScope,
 } from '../../../../../lib/creditAccountScope'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedMultiOrgScope,
+} from '../../../../../lib/authorizedOrgScope'
 
 const logger = createLogger('customer_groups')
 
@@ -101,6 +104,18 @@ export function serializeLedgerEntry(
 export async function GET(req: Request, context: RouteContext) {
   const { translate } = await resolveTranslations()
   try {
+    const auth = await getAuthFromRequest(req)
+    if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
+    const container = await createRequestContainer()
+    const rawOrganizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const authorized = await resolveAuthorizedMultiOrgScope({
+      container,
+      scope: rawOrganizationScope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'empty',
+    })
     const params = paramsSchema.safeParse(await context.params)
     if (!params.success) throw creditAccountNotFound(translate)
     const url = new URL(req.url)
@@ -108,18 +123,11 @@ export async function GET(req: Request, context: RouteContext) {
     if (!query.success) {
       throw new CrudHttpError(400, { error: translate('customer_groups.errors.invalid_input', 'Invalid input') })
     }
-
-    const auth = await getAuthFromRequest(req)
-    if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
-    const container = await createRequestContainer()
-    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const scope = creditAccountScopeFromContext({
-      auth,
-      organizationScope,
-      selectedOrganizationId: organizationScope?.selectedId ?? null,
-    })
     const em = (container.resolve('em') as EntityManager).fork()
-    const account = await findCreditAccountInScope(em, params.data.id, scope)
+    const account = await findCreditAccountInScope(em, params.data.id, {
+      tenantId: authorized.tenantId,
+      organizationIds: authorized.organizationIds,
+    })
     if (!account) throw creditAccountNotFound(translate)
 
     const { page, pageSize } = query.data
@@ -139,7 +147,7 @@ export async function GET(req: Request, context: RouteContext) {
       totalPages: Math.ceil(total / pageSize),
     })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('customer_groups.credit.ledger.get failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customer_groups', code: 'customer_groups.credit_ledger_load_failed' })
     return NextResponse.json(

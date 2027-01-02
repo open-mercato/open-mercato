@@ -248,12 +248,12 @@ describe('POST /api/customer_groups/customer-groups/credit-accounts/:id/adjust',
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
-  it('keeps an explicitly empty organization scope denied', async () => {
+  it('keeps an explicitly empty organization scope denied with 403 without looking up the account', async () => {
     resolveOrganizationScopeMock.mockResolvedValue({ selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID })
 
     const res = await post(VALID_BODY)
 
-    expect(res.status).toBe(404)
+    expect(res.status).toBe(403)
     expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
   })
 

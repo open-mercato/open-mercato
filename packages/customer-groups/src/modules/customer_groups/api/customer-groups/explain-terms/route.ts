@@ -10,7 +10,11 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CustomerGroup } from '../../../data/entities'
-import { findCustomerInScope, organizationIdsFromScope } from '../../../lib/customerScope'
+import { findCustomerInScope } from '../../../lib/customerScope'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedMultiOrgScope,
+} from '../../../lib/authorizedOrgScope'
 import {
   loadCustomerGroupAncestorChain,
   normalizeResolvedTerms,
@@ -88,8 +92,7 @@ export async function GET(req: Request) {
   try {
     const auth = await getAuthFromRequest(req)
     if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
-    const tenantId = auth.tenantId ?? null
-    if (!tenantId) {
+    if (!auth.tenantId && !auth.isSuperAdmin) {
       return NextResponse.json(
         { error: translate('customer_groups.errors.tenant_required', 'Tenant context is required') },
         { status: 400 },
@@ -111,10 +114,17 @@ export async function GET(req: Request) {
     const customerGroupsService = container.resolve<CustomerGroupsService>('customerGroupsService')
 
     // Resolved terms reveal a customer's commercial conditions, so the customer must be
-    // visible in the caller's organization scope (see `lib/customerScope.ts`).
-    // Same fallback as `makeCrudRoute`: an unresolvable scope narrows to the account org.
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req }).catch(() => null)
-    const organizationIds = organizationIdsFromScope(scope, scope ? (scope.selectedId ?? null) : (auth.orgId ?? null))
+    // visible in the caller's authorized organization scope (see `lib/authorizedOrgScope.ts`).
+    const rawScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const authorized = await resolveAuthorizedMultiOrgScope({
+      container,
+      scope: rawScope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'forbidden',
+    })
+    const { tenantId, organizationIds } = authorized
     const customer = await findCustomerInScope(em, customerId, { tenantId, organizationIds })
     if (!customer) {
       throw notFound(translate('customer_groups.errors.customerNotFound', 'Customer not found.'))
@@ -164,7 +174,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json(response)
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('customer_groups.terms.explain failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customer_groups', code: 'customer_groups.terms_explain_failed' })
     return NextResponse.json(

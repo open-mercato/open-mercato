@@ -167,7 +167,12 @@ function tenantDefaultResolvedTerms(): ResolvedTerms {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  resolveOrganizationScopeMock.mockResolvedValue(null)
+  resolveOrganizationScopeMock.mockResolvedValue({
+    selectedId: ORG_ID,
+    filterIds: [ORG_ID],
+    allowedIds: null,
+    tenantId: TENANT_ID,
+  })
   resolveTermsMock.mockResolvedValue(tenantDefaultResolvedTerms())
   process.env.OM_OPTIMISTIC_LOCK = 'all'
   mockAuth.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID } as never)

@@ -1,11 +1,13 @@
 import type { LockMode } from '@mikro-orm/core'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerCreditAccount } from '../data/entities'
 import { organizationIdsFromScope } from './customerScope'
+import { isOrganizationAllowedByScope, isUnresolvedScopeSentinel, normalizeScopeId } from './authorizedOrgScope'
 
 export type CreditAccountScope = {
   tenantId: string | null
@@ -13,7 +15,7 @@ export type CreditAccountScope = {
 }
 
 type CreditAccountScopeSource = {
-  auth: { tenantId?: string | null; orgId?: string | null } | null
+  auth: { tenantId?: string | null; orgId?: string | null; isSuperAdmin?: boolean; roles?: string[] } | null
   organizationScope: OrganizationScope | null
   selectedOrganizationId: string | null
 }
@@ -21,12 +23,40 @@ type CreditAccountScopeSource = {
 type Translate = (key: string, fallback?: string) => string
 
 export function creditAccountScopeFromContext(ctx: CreditAccountScopeSource): CreditAccountScope {
-  const fallbackOrganizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const authTenantId = normalizeScopeId(ctx.auth?.tenantId)
+  const selectedOrganizationId = normalizeScopeId(ctx.selectedOrganizationId)
+  if (!ctx.organizationScope) {
+    return {
+      tenantId: authTenantId,
+      organizationIds: selectedOrganizationId ? [selectedOrganizationId] : [],
+    }
+  }
+  const scopeTenantId = normalizeScopeId(ctx.organizationScope.tenantId)
+  const superAdmin = isSuperAdminAuth(ctx.auth as Parameters<typeof isSuperAdminAuth>[0])
+  const crossTenantMismatch = !superAdmin && Boolean(scopeTenantId && authTenantId && scopeTenantId !== authTenantId)
+  const tenantId = superAdmin ? (scopeTenantId ?? authTenantId) : authTenantId
+  if (
+    !tenantId
+    || crossTenantMismatch
+    || isUnresolvedScopeSentinel(ctx.organizationScope)
+    || ctx.organizationScope.selectionRejected === true
+    || isExplicitlyEmptyOrganizationScope(ctx.organizationScope)
+  ) {
+    return {
+      tenantId,
+      organizationIds: [],
+    }
+  }
+  const scopeSelectedId = normalizeScopeId(ctx.organizationScope.selectedId)
+  if (scopeSelectedId && !isOrganizationAllowedByScope(ctx.organizationScope, scopeSelectedId)) {
+    return { tenantId, organizationIds: [] }
+  }
   return {
-    tenantId: ctx.auth?.tenantId ?? null,
-    organizationIds: ctx.organizationScope?.selectionRejected || isExplicitlyEmptyOrganizationScope(ctx.organizationScope)
-      ? []
-      : organizationIdsFromScope(ctx.organizationScope, fallbackOrganizationId),
+    tenantId,
+    organizationIds: organizationIdsFromScope(
+      ctx.organizationScope,
+      scopeSelectedId ?? selectedOrganizationId,
+    ),
   }
 }
 

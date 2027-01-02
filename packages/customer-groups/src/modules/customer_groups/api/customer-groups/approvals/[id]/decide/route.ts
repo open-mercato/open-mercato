@@ -17,6 +17,10 @@ import {
   staffDeciderUserId,
 } from '../../../../../lib/approvalStaffContext'
 import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+} from '../../../../../lib/authorizedOrgScope'
+import {
   approvalErrorResponseSchema,
   approvalItemResponseSchema,
   approvalNotPendingResponseSchema,
@@ -39,14 +43,19 @@ type RouteContext = { params: Promise<{ id: string }> | { id: string } }
 export async function POST(req: Request, routeContext: RouteContext) {
   const { translate } = await resolveTranslations()
   try {
+    const context = await resolveStaffApprovalContext(req, translate, await createRequestContainer())
     const params = paramsSchema.safeParse(await routeContext.params)
     if (!params.success) throw approvalNotFoundError(translate)
-
-    const context = await resolveStaffApprovalContext(req, translate, await createRequestContainer())
+    const rawBody = await readJsonSafe<unknown>(req, {})
+    assertExplicitBodyScopeMatches(rawBody, {
+      tenantId: context.tenantId,
+      organizationId: context.organizationScope?.selectedId ?? null,
+      scope: context.organizationScope,
+    })
     const current = await findStaffApproval(context, params.data.id)
     if (!current) throw approvalNotFoundError(translate)
 
-    const parsedBody = customerPurchaseApprovalDecideRequestSchema.safeParse(await readJsonSafe<unknown>(req, {}))
+    const parsedBody = customerPurchaseApprovalDecideRequestSchema.safeParse(rawBody)
     if (!parsedBody.success) {
       throw new CrudHttpError(400, { error: translate('customer_groups.errors.invalid_input', 'Invalid input') })
     }
@@ -100,7 +109,7 @@ export async function POST(req: Request, routeContext: RouteContext) {
   } catch (err) {
     const mapped = mapApprovalServiceError(err, translate)
     if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('customer_groups.approvals.decide failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customer_groups', code: 'customer_groups.approvals_decide_failed' })
     return NextResponse.json(

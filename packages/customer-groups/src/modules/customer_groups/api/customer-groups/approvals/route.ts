@@ -8,6 +8,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { customerPurchaseApprovalListQuerySchema } from '../../../data/validators'
 import { resolveStaffApprovalContext, staffApprovalScopeWhere } from '../../../lib/approvalStaffContext'
+import { buildCrudErrorResponse } from '../../../lib/authorizedOrgScope'
 import { andWhere, approvalStatusWhere, loadApprovalIdPage, loadApprovalPageRows } from '../../../lib/approvalListing'
 import {
   approvalErrorResponseSchema,
@@ -25,14 +26,13 @@ export const metadata = {
 export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
   try {
+    const context = await resolveStaffApprovalContext(req, translate, await createRequestContainer())
     const url = new URL(req.url)
     const query = customerPurchaseApprovalListQuerySchema.safeParse(Object.fromEntries(url.searchParams))
     if (!query.success) {
       throw new CrudHttpError(400, { error: translate('customer_groups.errors.invalid_input', 'Invalid input') })
     }
     const { page, pageSize, status, customerId, subjectType } = query.data
-
-    const context = await resolveStaffApprovalContext(req, translate, await createRequestContainer())
     const scopeWhere = staffApprovalScopeWhere(context)
     if (!scopeWhere) return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 0 })
 
@@ -54,7 +54,7 @@ export async function GET(req: Request) {
       totalPages: Math.ceil(idPage.total / pageSize),
     })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('customer_groups.approvals.list failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customer_groups', code: 'customer_groups.approvals_list_failed' })
     return NextResponse.json(

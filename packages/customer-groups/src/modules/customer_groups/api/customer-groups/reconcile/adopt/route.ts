@@ -6,14 +6,19 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { canonicalizeResourceTag, invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  resolveAuthorizedMultiOrgScope,
+} from '../../../../lib/authorizedOrgScope'
+import {
   assertAllOrganizationsAccess,
-  organizationIdsFromScope,
   resolvePermittedOrganizationIdsForFeature,
 } from '../../../../lib/customerScope'
 import { adoptOrphanedCustomerGroups, scanOrphanedCustomerGroupReferences } from '../../../../lib/reconcile'
@@ -45,22 +50,35 @@ export async function POST(req: Request) {
     if (!auth) {
       throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
     }
-    const tenantId = auth.tenantId ?? null
-    if (!tenantId) {
-      return NextResponse.json(
-        { error: translate('customer_groups.errors.tenant_required', 'Tenant context is required') },
-        { status: 400 },
-      )
-    }
-    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = organizationScope ? (organizationScope.selectedId ?? null) : (auth.orgId ?? null)
+    const rawOrganizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const authorized = await resolveAuthorizedMultiOrgScope({
+      container,
+      scope: rawOrganizationScope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'forbidden',
+    })
+    const {
+      tenantId,
+      scope: organizationScope,
+      selectedOrganizationId: organizationId,
+      organizationIds,
+      scopedAuth,
+    } = authorized
+    const rawBody = await readJsonSafe<unknown>(req, null)
+    assertExplicitBodyScopeMatches(rawBody, {
+      tenantId,
+      organizationId,
+      scope: organizationScope,
+    })
     const em = container.resolve<EntityManager>('em')
     const permittedOrgIds = await resolvePermittedOrganizationIdsForFeature(
       {
         container,
-        auth,
+        auth: scopedAuth,
         organizationScope,
-        organizationIds: organizationIdsFromScope(organizationScope, organizationId),
+        organizationIds,
       },
       em,
       'customer_groups.groups.manage',
@@ -102,7 +120,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true, adoptedCount: adopted.length, adopted })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     logger.error('customer_groups.groups.reconcile.adopt failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customer_groups', code: 'customer_groups.reconcile_adopt_failed' })

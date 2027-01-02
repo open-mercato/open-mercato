@@ -21,7 +21,15 @@ import {
 } from '../../../../data/validators'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { organizationIdsFromScope } from '../../../../lib/customerScope'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  isAllOrganizationsCookieSelected,
+  isUnrestrictedAllOrganizationsScope,
+  organizationScopeRequiredError,
+  resolveAuthorizedMultiOrgScope,
+  type AuthorizedMultiOrgScope,
+} from '../../../../lib/authorizedOrgScope'
 import {
   normalizeResolvedTerms,
   TERMS_CURRENCY_SOURCE_BASE_CURRENCY,
@@ -74,26 +82,46 @@ async function resolveGroupId(context: RouteContext, translate: Translate): Prom
 
 type RouteAuth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
 
-async function resolveAuthScope(
+async function resolveAuthorizedTermsContext(
   req: Request,
   translate: Translate,
-): Promise<{ userId: string; scope: Scope; auth: RouteAuth }> {
+  options: { resolveSuperAdminDefaultOrgId?: boolean; rejectRestrictedAllOrgs?: boolean } = {},
+): Promise<{
+  userId: string
+  auth: RouteAuth
+  container: Awaited<ReturnType<typeof createRequestContainer>>
+  authorized: AuthorizedMultiOrgScope
+}> {
   const auth = await getAuthFromRequest(req)
   if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
-  const tenantId = auth.tenantId ?? null
-  if (!tenantId) {
-    throw new CrudHttpError(400, { error: translate('customer_groups.errors.tenant_required', 'Tenant context is required') })
+  const container = await createRequestContainer()
+  const rawScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const authorized = await resolveAuthorizedMultiOrgScope({
+    container,
+    scope: rawScope,
+    auth,
+    request: req,
+    translate,
+    emptyScopeBehavior: 'forbidden',
+    resolveSuperAdminDefaultOrgId: options.resolveSuperAdminDefaultOrgId === true,
+  })
+  if (
+    options.rejectRestrictedAllOrgs
+    && isAllOrganizationsCookieSelected(req)
+    && !isUnrestrictedAllOrganizationsScope(authorized.scope)
+  ) {
+    throw organizationScopeRequiredError(translate)
   }
-  return { userId: auth.sub, scope: { tenantId, organizationId: auth.orgId ?? null }, auth }
+  return { userId: auth.sub, auth: authorized.scopedAuth, container, authorized }
 }
 
 async function loadGroupOrThrow(
   em: EntityManager,
   id: string,
-  scope: Scope,
+  tenantId: string,
   translate: Translate,
 ): Promise<CustomerGroup> {
-  const group = await em.findOne(CustomerGroup, { id, tenantId: scope.tenantId, deletedAt: null })
+  const group = await em.findOne(CustomerGroup, { id, tenantId, deletedAt: null })
   if (!group) throw notFound(translate('customer_groups.errors.group_not_found', 'Customer group not found'))
   return group
 }
@@ -163,15 +191,12 @@ type InheritedTermsValue = {
 }
 
 async function resolveInheritedTerms(
-  req: Request,
-  auth: RouteAuth,
   container: Awaited<ReturnType<typeof createRequestContainer>>,
   em: EntityManager,
   group: CustomerGroup,
   scope: Scope,
 ): Promise<Record<InheritedTermsField, InheritedTermsValue>> {
-  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req }).catch(() => null)
-  const organizationId = organizationScope?.selectedId ?? scope.organizationId
+  const organizationId = scope.organizationId
   const service = container.resolve<CustomerGroupsService>('customerGroupsService')
   const resolved = normalizeResolvedTerms(
     await service.resolveTerms({
@@ -207,22 +232,27 @@ async function resolveInheritedTerms(
 export async function GET(req: Request, context: RouteContext) {
   const { translate } = await resolveTranslations()
   try {
+    const { container, authorized } = await resolveAuthorizedTermsContext(req, translate, {
+      resolveSuperAdminDefaultOrgId: true,
+    })
     const groupId = await resolveGroupId(context, translate)
-    const { scope, auth } = await resolveAuthScope(req, translate)
-    const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager).fork()
+    const scope: Scope = {
+      tenantId: authorized.tenantId,
+      organizationId: authorized.selectedOrganizationId,
+    }
 
-    const group = await loadGroupOrThrow(em, groupId, scope, translate)
+    const group = await loadGroupOrThrow(em, groupId, scope.tenantId, translate)
 
     // No terms row yet is a normal, expected state (spec: "No terms set — inheriting
     // from parent / tenant defaults") — answered as 200 with `terms: null` rather than
     // 404, since the sub-resource's *absence* is itself meaningful data for the caller
     // to render, not an error.
     const terms = await em.findOne(CustomerGroupTerms, { groupId, tenantId: scope.tenantId, deletedAt: null })
-    const inherited = await resolveInheritedTerms(req, auth, container, em, group, scope)
+    const inherited = await resolveInheritedTerms(container, em, group, scope)
     return NextResponse.json({ terms: terms ? serializeTerms(terms) : null, inherited })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('customer_groups.terms.get failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customer_groups', code: 'customer_groups.terms_get_failed' })
     return NextResponse.json(
@@ -237,25 +267,34 @@ const termsBodySchema = z.object({}).passthrough()
 export async function PUT(req: Request, context: RouteContext) {
   const { translate } = await resolveTranslations()
   try {
+    const { userId, auth, container, authorized } = await resolveAuthorizedTermsContext(req, translate, {
+      rejectRestrictedAllOrgs: true,
+    })
     const groupId = await resolveGroupId(context, translate)
-    const { userId, scope, auth } = await resolveAuthScope(req, translate)
-    const container = await createRequestContainer()
+    const {
+      tenantId,
+      scope: organizationScope,
+      selectedOrganizationId,
+      organizationIds,
+    } = authorized
     const em = (container.resolve('em') as EntityManager).fork()
 
-    await loadGroupOrThrow(em, groupId, scope, translate)
+    await loadGroupOrThrow(em, groupId, tenantId, translate)
 
     const rawBody = (await readJsonSafe<Record<string, unknown>>(req, {})) ?? {}
     const rawInput = termsBodySchema.parse(rawBody)
+    assertExplicitBodyScopeMatches(rawInput, {
+      tenantId,
+      organizationId: selectedOrganizationId,
+      scope: organizationScope,
+    })
 
-    const existing = await em.findOne(CustomerGroupTerms, { groupId, tenantId: scope.tenantId, deletedAt: null })
-    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const selectedOrganizationId = organizationScope ? (organizationScope.selectedId ?? null) : scope.organizationId
-    const organizationIds = organizationIdsFromScope(organizationScope, selectedOrganizationId)
+    const existing = await em.findOne(CustomerGroupTerms, { groupId, tenantId, deletedAt: null })
 
     const guarded = await runRouteMutationGuards({
       container,
       req,
-      auth: { userId, tenantId: scope.tenantId, organizationId: selectedOrganizationId },
+      auth: { userId, tenantId, organizationId: selectedOrganizationId },
       input: {
         resourceKind: TERMS_RESOURCE_KIND,
         resourceId: existing?.id ?? groupId,
@@ -275,7 +314,7 @@ export async function PUT(req: Request, context: RouteContext) {
     attachCustomerGroupOperation(response, logEntry)
     return response
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     if (err instanceof z.ZodError) {
       return NextResponse.json(
         { error: translate('customer_groups.errors.invalid_input', 'Invalid input') },
