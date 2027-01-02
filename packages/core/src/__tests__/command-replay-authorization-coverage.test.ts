@@ -552,6 +552,7 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
   ],
   'auth.users.update': [
     { path: 'packages/core/src/modules/auth/api/profile/route.ts', method: 'PUT', kind: 'dynamic-route' },
+    { path: 'packages/core/src/modules/auth/api/profile/email-change/confirm/route.ts', method: 'POST', kind: 'public-route' },
   ],
   'branding_profiles.profile.reset': [
     { path: 'packages/enterprise/src/modules/branding_profiles/api/profile/route.ts', method: 'DELETE', kind: 'route' },

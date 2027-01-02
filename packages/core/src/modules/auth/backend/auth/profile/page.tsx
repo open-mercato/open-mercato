@@ -9,6 +9,7 @@ import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/ap
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { FormSaveBar, FORM_SAVE_BAR_FLOATING_SPACER_CLASS, type FormSaveState } from '@open-mercato/ui/blocks/form-save-bar'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { buildPasswordSchema, formatPasswordRequirements, getPasswordPolicy } from '@open-mercato/shared/lib/auth/passwordPolicy'
@@ -19,6 +20,16 @@ const logger = createLogger('auth').child({ component: 'profile-page' })
 type ProfileResponse = {
   email?: string | null
   name?: string | null
+  pendingEmail?: string | null
+  pendingEmailExpiresAt?: string | null
+}
+
+type ProfileUpdateResponse = {
+  ok?: boolean
+  email?: string | null
+  pendingEmail?: string | null
+  emailChangePending?: boolean
+  emailChangeExpiresAt?: string | null
 }
 
 type ProfileFormValues = {
@@ -34,6 +45,7 @@ export default function AuthProfilePage() {
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [email, setEmail] = React.useState('')
+  const [pendingEmail, setPendingEmail] = React.useState<string | null>(null)
   const [formKey, setFormKey] = React.useState(0)
   const [dirty, setDirty] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
@@ -59,7 +71,13 @@ export default function AuthProfilePage() {
         const { ok, result } = await apiCall<ProfileResponse>('/api/auth/profile')
         if (!ok) throw new Error(t('auth.profile.form.errors.load', 'Failed to load profile.'))
         const resolvedEmail = typeof result?.email === 'string' ? result.email : ''
-        if (!cancelled) setEmail(resolvedEmail)
+        const resolvedPendingEmail = typeof result?.pendingEmail === 'string' && result.pendingEmail.trim().length > 0
+          ? result.pendingEmail
+          : null
+        if (!cancelled) {
+          setEmail(resolvedEmail)
+          setPendingEmail(resolvedPendingEmail)
+        }
       } catch (err) {
         logger.error('Failed to load auth profile', { err })
         if (!cancelled) setError(t('auth.profile.form.errors.load', 'Failed to load profile.'))
@@ -154,7 +172,7 @@ export default function AuthProfilePage() {
     if (emailChanged) payload.email = nextEmail
     if (password) payload.password = password
 
-    await readApiResultOrThrow(
+    const result = await readApiResultOrThrow<ProfileUpdateResponse>(
       '/api/auth/profile',
       {
         method: 'PUT',
@@ -163,6 +181,36 @@ export default function AuthProfilePage() {
       },
       { errorMessage: t('auth.profile.form.errors.save', 'Failed to update profile.') },
     )
+
+    if (result?.emailChangePending) {
+      const targetPendingEmail = typeof result.pendingEmail === 'string' ? result.pendingEmail : nextEmail
+      setPendingEmail(targetPendingEmail)
+      if (typeof result.email === 'string' && result.email.length > 0) {
+        setEmail(result.email)
+      }
+      if (password) {
+        flash(
+          t(
+            'auth.profile.form.passwordUpdatedEmailPending',
+            'Password updated. Confirm your new email address using the link sent to {email}.',
+            { email: targetPendingEmail },
+          ),
+          'success',
+        )
+        router.replace('/login')
+        return
+      }
+      setFormKey((prev) => prev + 1)
+      flash(
+        t(
+          'auth.profile.form.emailConfirmationSent',
+          'Confirmation link sent to {email}. Your current email remains active until confirmed.',
+          { email: targetPendingEmail },
+        ),
+        'success',
+      )
+      return
+    }
 
     flash(t('auth.profile.form.success', 'Profile updated.'), 'success')
     router.replace('/login')
@@ -210,6 +258,20 @@ export default function AuthProfilePage() {
                 {t('auth.profile.subtitle', 'Change password')}
               </p>
             </header>
+            {pendingEmail ? (
+              <Alert status="information" style="lighter" size="default" data-testid="pending-email-change-banner">
+                <AlertTitle>
+                  {t('auth.profile.emailChangePending.title', 'Email confirmation pending')}
+                </AlertTitle>
+                <AlertDescription>
+                  {t(
+                    'auth.profile.emailChangePending.description',
+                    'A confirmation link was sent to {pendingEmail}. Your current sign-in email ({currentEmail}) stays active until you confirm the new address.',
+                    { pendingEmail, currentEmail: email },
+                  )}
+                </AlertDescription>
+              </Alert>
+            ) : null}
             <CrudForm<ProfileFormValues>
               key={formKey}
               formId={formId}

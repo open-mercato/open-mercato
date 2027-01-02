@@ -1,5 +1,6 @@
 import * as findMod from '@open-mercato/shared/lib/encryption/find'
 import {
+  EmailChangeRequest,
   LoginToken,
   PasswordReset,
   Session,
@@ -67,6 +68,7 @@ describe('authPrivacyHandler', () => {
       if (entity === Session) return [{ id: 's-1', token: 'secret-session-token', expiresAt: new Date('2026-12-10T00:00:00.000Z'), createdAt: new Date('2026-12-01T00:00:00.000Z') }]
       if (entity === PasswordReset) return [{ id: 'pr-1', token: 'secret-reset-token', expiresAt: new Date('2026-12-02T00:00:00.000Z'), createdAt: new Date('2026-12-01T00:00:00.000Z') }]
       if (entity === LoginToken) return [{ id: 'lt-1', tenantId, organizationId: null, token: 'secret-login-token-hash', expiresAt: new Date('2026-12-02T00:00:00.000Z'), embedded: true, createdAt: new Date('2026-12-01T00:00:00.000Z') }]
+      if (entity === EmailChangeRequest) return [{ id: 'ecr-1', tenantId, organizationId: null, newEmail: 'new@example.com', token: 'secret-email-change-token-hash', expiresAt: new Date('2026-12-02T00:00:00.000Z'), createdAt: new Date('2026-12-01T00:00:00.000Z') }]
       if (entity === UserSidebarPreference) return []
       if (entity === SidebarVariant) return []
       return []
@@ -74,7 +76,7 @@ describe('authPrivacyHandler', () => {
 
     const em = {
       count: jest.fn(async (entity: unknown) => {
-        if (entity === UserRole || entity === UserConsent || entity === Session || entity === PasswordReset || entity === LoginToken) return 1
+        if (entity === UserRole || entity === UserConsent || entity === Session || entity === PasswordReset || entity === LoginToken || entity === EmailChangeRequest) return 1
         return 0
       }),
     } as any
@@ -85,7 +87,7 @@ describe('authPrivacyHandler', () => {
       subject: { kind: 'auth:user', id: userId },
       lookup: {},
     })
-    expect(count.sections.reduce((s, x) => s + x.records, 0)).toBe(6)
+    expect(count.sections.reduce((s, x) => s + x.records, 0)).toBe(7)
 
     const exported = await handler.exportSubject({
       scope: { tenantId },
@@ -99,7 +101,13 @@ describe('authPrivacyHandler', () => {
     expect(serialized).not.toContain('secret-session-token')
     expect(serialized).not.toContain('secret-reset-token')
     expect(serialized).not.toContain('secret-login-token-hash')
+    expect(serialized).not.toContain('secret-email-change-token-hash')
     expect(serialized).not.toContain('hmac-secret')
+    expect(exported.sections.find((s) => s.key === 'email_change_requests')?.records[0]).toMatchObject({
+      id: 'ecr-1',
+      tenantId,
+      newEmail: 'new@example.com',
+    })
     expect(exported.sections.find((s) => s.key === 'login_tokens')?.records[0]).toMatchObject({
       id: 'lt-1',
       tenantId,

@@ -8,7 +8,7 @@ import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDem
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events/types'
-import { LoginToken, PasswordReset, Role, Session, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { EmailChangeRequest, LoginToken, PasswordReset, Role, Session, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { rebuildHierarchyForTenant } from '@open-mercato/core/modules/directory/lib/hierarchy'
 import { ensureRoles, setupInitialTenant, syncDefaultRoleAcls, syncCustomRoleAcls, mergeDefaultRoleFeatures, OrgSlugExistsError, DerivedUserPasswordRequiredError } from './lib/setup-app'
@@ -889,6 +889,7 @@ const setPassword: ModuleCli = {
       await transaction.flush()
       await transaction.nativeDelete(PasswordReset, { user: current.id, usedAt: null })
       await transaction.nativeDelete(LoginToken, { user: current.id, usedAt: null })
+      await transaction.nativeDelete(EmailChangeRequest, { user: current.id, usedAt: null })
       await transaction.nativeDelete(Session, { user: current.id })
       return true
     })

@@ -13,6 +13,9 @@ export const dataExit: DataExitModuleDeclaration = {
     'auth:login_token': {
       reason: 'Single-use staff login tokens are credentials excluded from tenant exports.',
     },
+    'auth:email_change_request': {
+      reason: 'Single-use staff email-change confirmation tokens are credentials excluded from tenant exports.',
+    },
     'auth:consent_subject': {
       reason: 'Per-subject pseudonymization salts implement Art. 17 consent erasure and must never be exported.',
     },

@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { PROFILE_PENDING_EMAIL_CHANGE, type ProfilePendingEmailChangeRequest } from '../../../lib/profileEmailChange'
 import { PUT } from '../route'
 
 const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
@@ -39,9 +40,25 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
+jest.mock('@open-mercato/shared/lib/email/config', () => ({
+  isEmailDeliveryDisabled: jest.fn(() => false),
+}))
+
 jest.mock('@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail', () => ({
   sendStaffCredentialEmail: jest.fn(async () => undefined),
+  sendStaffCredentialEmailWithResult: jest.fn(async () => ({ accepted: ['new@example.com'], rejected: [], status: 'sent' })),
 }))
+
+jest.mock('@open-mercato/core/modules/auth/lib/profileEmailChange', () => {
+  const actual = jest.requireActual('@open-mercato/core/modules/auth/lib/profileEmailChange')
+  return {
+    ...actual,
+    createPendingEmailChangeRequest: jest.fn(async () => ({
+      rawToken: 'c'.repeat(64),
+      record: { id: 'req-tz-1', expiresAt: new Date('2026-12-31T10:00:00.000Z') },
+    })),
+  }
+})
 
 function put(body: unknown, headers: Record<string, string> = {}): Request {
   return new Request('http://localhost/api/auth/profile', {
@@ -56,9 +73,18 @@ beforeEach(() => {
   mockStoredUser = { id: USER_ID, email: 'ada@example.com', passwordHash: 'stored-hash', tenantId: TENANT_ID, organizationId: ORG_ID, timezone: null, updatedAt: LOADED_AT }
   mockGetAuthFromRequest.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, roles: ['employee'] })
   mockVerifyPassword.mockResolvedValue(true)
-  mockCommandBusExecute.mockImplementation(async (_id: string, { input }: { input: Record<string, unknown> }) => ({
-    result: { id: USER_ID, email: input.email ?? 'ada@example.com', tenantId: TENANT_ID, organizationId: ORG_ID, timezone: input.timezone ?? null, updatedAt: SAVED_AT },
-  }))
+  mockCommandBusExecute.mockImplementation(async (_id: string, { input, ctx }: { input: Record<string, unknown>; ctx?: Record<symbol, unknown> }) => {
+    const pending = ctx?.[PROFILE_PENDING_EMAIL_CHANGE] as ProfilePendingEmailChangeRequest | undefined
+    if (pending) {
+      pending.created = {
+        rawToken: 'c'.repeat(64),
+        record: { id: 'req-tz-1', expiresAt: new Date('2026-12-31T10:00:00.000Z') } as unknown as NonNullable<ProfilePendingEmailChangeRequest['created']>['record'],
+      }
+    }
+    return {
+      result: { id: USER_ID, email: input.email ?? 'ada@example.com', tenantId: TENANT_ID, organizationId: ORG_ID, timezone: input.timezone ?? null, updatedAt: SAVED_AT },
+    }
+  })
 })
 
 describe('PUT /api/auth/profile time zone', () => {
@@ -102,7 +128,7 @@ describe('PUT /api/auth/profile time zone', () => {
     expect(response.headers.get('set-cookie')).toBeNull()
   })
 
-  it('ends the session when the time zone save also changes the email with password confirmation', async () => {
+  it('saves the time zone and starts a pending email confirmation without ending the session immediately', async () => {
     const response = await PUT(put({
       email: 'new@example.com',
       currentPassword: 'current-password',
@@ -110,12 +136,18 @@ describe('PUT /api/auth/profile time zone', () => {
     }))
 
     expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toMatchObject({ email: 'new@example.com', timezone: 'Asia/Tokyo' })
+    await expect(response.json()).resolves.toMatchObject({
+      email: 'ada@example.com',
+      pendingEmail: 'new@example.com',
+      emailChangePending: true,
+      timezone: 'Asia/Tokyo',
+    })
     expect(mockVerifyPassword).toHaveBeenCalledWith(expect.objectContaining({ id: USER_ID }), 'current-password')
-    expect(response.headers.getSetCookie()).toEqual([
-      expect.stringMatching(/^auth_token=;.*Max-Age=0/),
-      expect.stringMatching(/^session_token=;.*Max-Age=0/),
-    ])
+    expect(mockCommandBusExecute).toHaveBeenCalledWith(
+      'auth.users.update',
+      expect.objectContaining({ input: { id: USER_ID, email: undefined, password: undefined, timezone: 'Asia/Tokyo' } }),
+    )
+    expect(response.headers.getSetCookie()).toEqual([])
   })
 
   it('does not end the session when the time zone save repeats the current email', async () => {
@@ -127,7 +159,7 @@ describe('PUT /api/auth/profile time zone', () => {
   })
 
   it('does not send a time zone to the command when the request omits it', async () => {
-    const response = await PUT(put({ email: 'new@example.com', currentPassword: 'current-password' }))
+    const response = await PUT(put({ password: 'Changed2@Secure', currentPassword: 'current-password' }))
 
     expect(response.status).toBe(200)
     expect(mockCommandBusExecute.mock.calls[0][1].input).not.toHaveProperty('timezone')

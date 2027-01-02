@@ -22,8 +22,9 @@ import { setup as messagesSetup } from '../../../messages/setup'
 import messagesRetentionHandle, {
   handleMessagesRetentionPruneJob,
 } from '../../../messages/workers/retention-prune'
-import { LoginToken, PasswordReset, Role, Session, User, UserRole } from '../../data/entities'
+import { EmailChangeRequest, LoginToken, PasswordReset, Role, Session, User, UserRole } from '../../data/entities'
 import {
+  AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_ENV_VAR,
   AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR,
   AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR,
   AUTH_RETENTION_SCHEDULE_KEY,
@@ -71,6 +72,7 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
     sessions: process.env[AUTH_SESSIONS_RETENTION_ENV_VAR],
     resets: process.env[AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR],
     loginTokens: process.env[AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR],
+    emailChangeRequests: process.env[AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_ENV_VAR],
     msgTokens: process.env[MESSAGE_ACCESS_TOKENS_RETENTION_ENV_VAR],
     encryption: process.env.TENANT_DATA_ENCRYPTION,
   }
@@ -237,7 +239,7 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
       dbName: 'auth_ret_pg_test',
       user: 'auth_ret_pg_test',
       password: 'auth_ret_pg_test',
-      entities: [Tenant, Organization, User, Role, UserRole, Session, PasswordReset, LoginToken, Message, MessageRecipient, MessageAccessToken],
+      entities: [Tenant, Organization, User, Role, UserRole, Session, PasswordReset, LoginToken, EmailChangeRequest, Message, MessageRecipient, MessageAccessToken],
       debug: false,
     })
     await orm.schema.create()
@@ -247,12 +249,14 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
     delete process.env[AUTH_SESSIONS_RETENTION_ENV_VAR]
     delete process.env[AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR]
     delete process.env[AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR]
+    delete process.env[AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_ENV_VAR]
     delete process.env[MESSAGE_ACCESS_TOKENS_RETENTION_ENV_VAR]
     const f = fork()
     await f.execute('delete from message_access_tokens')
     await f.execute('delete from message_recipients')
     await f.execute('delete from messages')
     await f.execute('delete from login_tokens')
+    await f.execute('delete from email_change_requests')
     await f.execute('delete from sessions')
     await f.execute('delete from password_resets')
     await f.execute('delete from user_roles')
@@ -269,6 +273,8 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
     else process.env[AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR] = savedEnv.resets
     if (savedEnv.loginTokens === undefined) delete process.env[AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR]
     else process.env[AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR] = savedEnv.loginTokens
+    if (savedEnv.emailChangeRequests === undefined) delete process.env[AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_ENV_VAR]
+    else process.env[AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_ENV_VAR] = savedEnv.emailChangeRequests
     if (savedEnv.msgTokens === undefined) delete process.env[MESSAGE_ACCESS_TOKENS_RETENTION_ENV_VAR]
     else process.env[MESSAGE_ACCESS_TOKENS_RETENTION_ENV_VAR] = savedEnv.msgTokens
     if (savedEnv.encryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
@@ -387,10 +393,11 @@ describeWithPostgres('TC-AUTH-RET-001 against disposable real PostgreSQL', () =>
     expect(await readIds('message_access_tokens')).toEqual(expectedMsgTokens)
   })
 
-  it('honors 0 opt-off independently for sessions, password_resets, login_tokens, and message_access_tokens', async () => {
+  it('honors 0 opt-off independently for sessions, password_resets, login_tokens, email_change_requests, and message_access_tokens', async () => {
     process.env[AUTH_SESSIONS_RETENTION_ENV_VAR] = '0'
     process.env[AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR] = '0'
     process.env[AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR] = '0'
+    process.env[AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_ENV_VAR] = '0'
     process.env[MESSAGE_ACCESS_TOKENS_RETENTION_ENV_VAR] = '0'
 
     const tenantA = await seedTenant('opt-a')

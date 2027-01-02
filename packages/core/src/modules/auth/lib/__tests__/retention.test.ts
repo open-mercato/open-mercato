@@ -7,6 +7,8 @@ import {
 import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import { DAY_MS, resetRetentionWindowWarnings } from '@open-mercato/shared/lib/retention/windows'
 import {
+  AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_ENV_VAR,
+  AUTH_EMAIL_CHANGE_REQUESTS_TABLE,
   AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR,
   AUTH_LOGIN_TOKENS_TABLE,
   AUTH_MODULE_ID,
@@ -15,13 +17,16 @@ import {
   AUTH_RETENTION_SCHEDULE_KEY,
   AUTH_SESSIONS_RETENTION_ENV_VAR,
   AUTH_SESSIONS_TABLE,
+  DEFAULT_AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_DAYS,
   DEFAULT_AUTH_LOGIN_TOKENS_RETENTION_DAYS,
   DEFAULT_AUTH_PASSWORD_RESETS_RETENTION_DAYS,
   DEFAULT_AUTH_SESSIONS_RETENTION_DAYS,
   deleteExpiredOrRevokedSessionsBatch,
+  deleteStaleEmailChangeRequestsBatch,
   deleteStaleLoginTokensBatch,
   deleteStalePasswordResetsBatch,
   pruneAuthOperationalData,
+  readAuthEmailChangeRequestsRetentionDays,
   readAuthLoginTokensRetentionDays,
   readAuthPasswordResetsRetentionDays,
   readAuthSessionsRetentionDays,
@@ -59,6 +64,8 @@ describe('auth operational retention helpers', () => {
       expect(readAuthPasswordResetsRetentionDays({ env: { [AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR]: '' } })).toBe(1)
       expect(readAuthLoginTokensRetentionDays({ env: {} })).toBe(DEFAULT_AUTH_LOGIN_TOKENS_RETENTION_DAYS)
       expect(readAuthLoginTokensRetentionDays({ env: { [AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR]: '' } })).toBe(1)
+      expect(readAuthEmailChangeRequestsRetentionDays({ env: {} })).toBe(DEFAULT_AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_DAYS)
+      expect(readAuthEmailChangeRequestsRetentionDays({ env: { [AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_ENV_VAR]: '' } })).toBe(1)
     })
 
     it('treats 0 as explicit opt-off (null) and accepts positive integers', () => {
@@ -160,15 +167,36 @@ describe('auth operational retention helpers', () => {
       expect(params).toEqual([cutoff, cutoff, 100, cutoff, cutoff])
       expect(mode).toBe('run')
     })
+
+    it('repeats the full used/expired predicate on email_change_requests delete', async () => {
+      const execute = jest.fn(async () => ({ rowCount: 2 }))
+      const cutoff = new Date('2026-12-13T00:00:00.000Z')
+
+      const affected = await deleteStaleEmailChangeRequestsBatch(
+        { execute } as unknown as EntityManager,
+        { cutoff, batchSize: 100 },
+      )
+
+      expect(affected).toBe(2)
+      expect(execute).toHaveBeenCalledTimes(1)
+      const [sql, params, mode] = execute.mock.calls[0]
+      expect(sql).toContain('delete from email_change_requests')
+      expect(sql).toContain('select id from email_change_requests')
+      expect(sql.match(/used_at is not null and used_at < \?/g)).toHaveLength(2)
+      expect(sql.match(/used_at is null and expires_at < \?/g)).toHaveLength(2)
+      expect(params).toEqual([cutoff, cutoff, 100, cutoff, cutoff])
+      expect(mode).toBe('run')
+    })
   })
 
   describe('pruneAuthOperationalData', () => {
-    it('prunes all three tables in bounded batches with 1-day default cutoffs', async () => {
+    it('prunes all four tables in bounded batches with 1-day default cutoffs', async () => {
       const now = new Date('2026-12-14T12:00:00.000Z')
       const expectedCutoff = new Date(now.getTime() - DAY_MS)
       const execute = jest
         .fn()
         .mockResolvedValueOnce({ affectedRows: 2 })
+        .mockResolvedValueOnce({ affectedRows: 1 })
         .mockResolvedValueOnce({ affectedRows: 1 })
         .mockResolvedValueOnce({ affectedRows: 1 })
         .mockResolvedValueOnce({ affectedRows: 1 })
@@ -185,10 +213,10 @@ describe('auth operational retention helpers', () => {
 
       expect(result.moduleId).toBe(AUTH_MODULE_ID)
       expect(result.errors).toEqual([])
-      expect(result.totalAffected).toBe(5)
+      expect(result.totalAffected).toBe(6)
       expect(result.hasMore).toBe(false)
       expect(result.continuationQueued).toBe(false)
-      expect(transactional).toHaveBeenCalledTimes(4)
+      expect(transactional).toHaveBeenCalledTimes(5)
       expect(result.results).toEqual([
         expect.objectContaining({
           table: AUTH_SESSIONS_TABLE,
@@ -214,6 +242,14 @@ describe('auth operational retention helpers', () => {
           batches: 1,
           disabled: false,
         }),
+        expect.objectContaining({
+          table: AUTH_EMAIL_CHANGE_REQUESTS_TABLE,
+          windowDays: 1,
+          cutoff: expectedCutoff,
+          affected: 1,
+          batches: 1,
+          disabled: false,
+        }),
       ])
     })
 
@@ -229,6 +265,7 @@ describe('auth operational retention helpers', () => {
           [AUTH_SESSIONS_RETENTION_ENV_VAR]: '0',
           [AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR]: '2',
           [AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR]: '0',
+          [AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_ENV_VAR]: '0',
         },
         logger,
       })
@@ -252,11 +289,18 @@ describe('auth operational retention helpers', () => {
         windowDays: null,
         affected: 0,
       })
+      expect(result.results[3]).toMatchObject({
+        table: AUTH_EMAIL_CHANGE_REQUESTS_TABLE,
+        disabled: true,
+        windowDays: null,
+        affected: 0,
+      })
     })
 
     it('enqueues a single coalesced continuation on retention-prune when budget or maxBatches is hit', async () => {
       const execute = jest
         .fn()
+        .mockResolvedValueOnce({ affectedRows: 2 })
         .mockResolvedValueOnce({ affectedRows: 2 })
         .mockResolvedValueOnce({ affectedRows: 2 })
         .mockResolvedValueOnce({ affectedRows: 2 })
@@ -284,12 +328,13 @@ describe('auth operational retention helpers', () => {
       )
     })
 
-    it('isolates per-table failures so a sessions error still allows password_resets and login_tokens to prune', async () => {
+    it('isolates per-table failures so a sessions error still allows other auth tables to prune', async () => {
       const execute = jest
         .fn()
         .mockRejectedValueOnce(new Error('transient sessions lock'))
         .mockResolvedValueOnce({ affectedRows: 5 })
         .mockResolvedValueOnce({ affectedRows: 3 })
+        .mockResolvedValueOnce({ affectedRows: 2 })
       const { em } = createMockEm(execute)
       const logger = createSilentLogger()
 
@@ -302,7 +347,7 @@ describe('auth operational retention helpers', () => {
 
       expect(result.errors).toHaveLength(1)
       expect(result.errors[0]?.table).toBe(AUTH_SESSIONS_TABLE)
-      expect(result.results).toHaveLength(2)
+      expect(result.results).toHaveLength(3)
       expect(result.results[0]).toMatchObject({
         table: AUTH_PASSWORD_RESETS_TABLE,
         affected: 5,
@@ -310,6 +355,10 @@ describe('auth operational retention helpers', () => {
       expect(result.results[1]).toMatchObject({
         table: AUTH_LOGIN_TOKENS_TABLE,
         affected: 3,
+      })
+      expect(result.results[2]).toMatchObject({
+        table: AUTH_EMAIL_CHANGE_REQUESTS_TABLE,
+        affected: 2,
       })
     })
   })

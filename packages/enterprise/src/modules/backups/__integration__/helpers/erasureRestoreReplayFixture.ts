@@ -16,6 +16,7 @@ import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services
 import {
   ConsentEvent,
   ConsentSubject,
+  EmailChangeRequest,
   LoginToken,
   PasswordReset,
   Role,
@@ -133,6 +134,7 @@ const REPLAY_FIXTURE_ENTITIES = [
   Session,
   PasswordReset,
   LoginToken,
+  EmailChangeRequest,
   UserSidebarPreference,
   SidebarVariant,
   UserConsent,
@@ -198,6 +200,7 @@ const REPLAY_FIXTURE_ENTITY_IDS = {
     user_acl: 'auth:user_acl',
     session: 'auth:session',
     password_reset: 'auth:password_reset',
+    email_change_request: 'auth:email_change_request',
     user_sidebar_preference: 'auth:user_sidebar_preference',
     sidebar_variant: 'auth:sidebar_variant',
     user_consent: 'auth:user_consent',
@@ -407,6 +410,7 @@ export type IsolatedBackupRestoreReplayEvidence = {
     publicSchemaResidueHits: PublicSchemaResidueHit[]
     deletePersonCount: number
     deleteUserCount: number
+    deleteEmailChangeRequestCount: number
     deletePortalUserCount: number
     deleteCustomFieldsCount: number
     deleteEntityIndexCount: number
@@ -747,6 +751,20 @@ async function seedSyntheticMultiTenantDataset(em: EntityManager): Promise<Synth
     user: delUser,
     token: `reset-del-${suffix}`,
     expiresAt: new Date(Date.now() + 3_600_000),
+    createdAt: now,
+  })
+  const delPendingEmail = `pending-${delEmail}`
+  const delUserEmailChange = em.create(EmailChangeRequest, {
+    id: randomUUID(),
+    user: delUser,
+    tenantId: tenantAId,
+    organizationId: orgAId,
+    newEmail: delPendingEmail,
+    newEmailHash: hashForLookup(delPendingEmail),
+    previousEmailHash: hashForLookup(delEmail),
+    token: `email-change-del-${suffix}`,
+    expiresAt: new Date(Date.now() + 3_600_000),
+    usedAt: null,
     createdAt: now,
   })
   const delUserAcl = em.create(UserAcl, {
@@ -1182,6 +1200,7 @@ async function seedSyntheticMultiTenantDataset(em: EntityManager): Promise<Synth
     delUser,
     delUserSession,
     delUserReset,
+    delUserEmailChange,
     delUserAcl,
     delConsent,
     delPerson,
@@ -2079,6 +2098,13 @@ export async function runIsolatedBackupRestoreErasureReplayVerification(): Promi
           [seeded.tenantA.deleteSubject.userId],
         )
       ).rows[0]?.count ?? -1
+    const deleteEmailChangeRequestCount =
+      (
+        await restoreClient.query<{ count: number }>(
+          'SELECT count(*)::int AS count FROM email_change_requests WHERE user_id = $1',
+          [seeded.tenantA.deleteSubject.userId],
+        )
+      ).rows[0]?.count ?? -1
     const deletePortalUserCount =
       (
         await restoreClient.query<{ count: number }>(
@@ -2312,6 +2338,7 @@ export async function runIsolatedBackupRestoreErasureReplayVerification(): Promi
         publicSchemaResidueHits,
         deletePersonCount,
         deleteUserCount,
+        deleteEmailChangeRequestCount,
         deletePortalUserCount,
         deleteCustomFieldsCount,
         deleteEntityIndexCount,

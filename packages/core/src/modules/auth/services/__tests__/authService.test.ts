@@ -1,5 +1,5 @@
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
-import { LoginToken, PasswordReset, Session, User } from '@open-mercato/core/modules/auth/data/entities'
+import { EmailChangeRequest, LoginToken, PasswordReset, Session, User } from '@open-mercato/core/modules/auth/data/entities'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { AuthSessionRejectedError, capturePasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { LockMode } from '@mikro-orm/core'
@@ -411,6 +411,7 @@ describe('AuthService', () => {
     expect(em.nativeUpdate).toHaveBeenNthCalledWith(2, PasswordReset, { user: 'u1', usedAt: null }, update)
     expect(em.nativeDelete).toHaveBeenCalledWith(Session, { user: 'u1' })
     expect(em.nativeDelete).toHaveBeenCalledWith(LoginToken, { user: 'u1', usedAt: null })
+    expect(em.nativeDelete).toHaveBeenCalledWith(EmailChangeRequest, { user: 'u1', usedAt: null })
   })
 
   it('confirmPasswordReset returns null when nativeUpdate affects 0 rows (token already consumed)', async () => {

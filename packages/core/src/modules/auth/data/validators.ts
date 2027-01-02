@@ -34,6 +34,14 @@ export const validatePasswordResetTokenSchema = z.object({
   token: z.string().min(10),
 })
 
+export const confirmEmailChangeSchema = z.object({
+  token: z.string().trim().regex(/^[0-9a-f]{64}$/),
+})
+
+export const validateEmailChangeTokenSchema = z.object({
+  token: z.string().trim().min(10),
+})
+
 export const refreshSessionRequestSchema = z.object({
   refreshToken: z.string().min(1),
 })

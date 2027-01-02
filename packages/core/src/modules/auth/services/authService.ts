@@ -4,7 +4,7 @@ import { LockMode } from '@mikro-orm/core'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { User, Role, UserRole, Session, PasswordReset, LoginToken, type SessionSsoProvenance } from '@open-mercato/core/modules/auth/data/entities'
+import { User, Role, UserRole, Session, PasswordReset, LoginToken, EmailChangeRequest, type SessionSsoProvenance } from '@open-mercato/core/modules/auth/data/entities'
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { generateAuthToken, hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -305,6 +305,7 @@ export class AuthService {
       await txEm.flush()
       await txEm.nativeDelete(Session, { user: userId })
       await txEm.nativeDelete(LoginToken, { user: userId, usedAt: null })
+      await txEm.nativeDelete(EmailChangeRequest, { user: userId, usedAt: null })
       return user
     })
   }
