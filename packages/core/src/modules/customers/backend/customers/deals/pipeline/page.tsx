@@ -432,6 +432,25 @@ function projectLane(
   return { cards, sorted: sortDeals(cards, sortBy), extra }
 }
 
+/** Companies for the Quick deal dialog, by name; an empty query returns the first ones. */
+async function fetchQuickDealCompanies(query: string, signal?: AbortSignal): Promise<QuickDealCompanyOption[]> {
+  const params = new URLSearchParams({ page: '1', pageSize: '100', sortField: 'display_name', sortDir: 'asc' })
+  if (query) params.set('search', query)
+  const call = await apiCall<{ items?: Array<{ id?: unknown; display_name?: unknown }> }>(
+    `/api/customers/companies?${params.toString()}`,
+    { signal },
+  )
+  if (!call.ok) return []
+  const items = Array.isArray(call.result?.items) ? call.result.items : []
+  const options: QuickDealCompanyOption[] = []
+  for (const item of items) {
+    const id = typeof item.id === 'string' ? item.id : null
+    const displayName = typeof item.display_name === 'string' ? item.display_name.trim() : ''
+    if (id && displayName) options.push({ id, label: displayName })
+  }
+  return options
+}
+
 export default function DealsKanbanPage(): React.ReactElement {
   const t = useT()
   const { payload } = useBackendChrome()
@@ -601,24 +620,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     queryKey: ['customers', 'companies', 'kanban-quick-deal', `scope:${scopeVersion}`],
     staleTime: 300_000,
     enabled: canManageDeals && canViewCompanies,
-    queryFn: async ({ signal }) => {
-      const call = await apiCall<{ items?: Array<{ id?: unknown; display_name?: unknown }> }>(
-        '/api/customers/companies?page=1&pageSize=100&sortField=display_name&sortDir=asc',
-        { signal },
-      )
-      if (!call.ok) return []
-      const items = Array.isArray(call.result?.items) ? call.result!.items! : []
-      const options: QuickDealCompanyOption[] = []
-      for (const item of items) {
-        const id = typeof item.id === 'string' ? item.id : null
-        const displayName =
-          typeof item.display_name === 'string' && item.display_name.trim().length
-            ? item.display_name.trim()
-            : null
-        if (id && displayName) options.push({ id, label: displayName })
-      }
-      return options
-    },
+    queryFn: ({ signal }) => fetchQuickDealCompanies('', signal),
   })
 
   const stagesQuery = useQuery({
@@ -3003,6 +3005,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         currentUserId={currentUserId || undefined}
         currentUserLabel={currentUserLabel}
         companies={canViewCompanies ? companiesQuery.data ?? [] : []}
+        searchCompanies={canViewCompanies ? fetchQuickDealCompanies : undefined}
         defaultProbability={quickDealDefaultProbability}
         currencies={
           currencyDictionary.data
