@@ -7,6 +7,7 @@ export const metadata: ModuleInfo = {
   description: 'Tracks user actions and data accesses with undo support scaffolding.',
   author: 'Open Mercato Team',
   license: 'MIT',
+  optionalRequires: ['entities'],
 }
 
 export { features } from './acl'

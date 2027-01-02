@@ -44,7 +44,7 @@ import {
   type ProposalView,
 } from '../../components/types'
 import { OPTIONAL_REQUEST_INIT } from '../../components/optionalRequest'
-import { shortCaseId, subjectLabelOf } from '../../components/subjectRef'
+import { caseReferenceOf } from '../../components/subjectRef'
 import { useCoalescedReload } from '../../components/useCoalescedReload'
 import { summarizeProposalActions } from '../../components/proposalFactsData'
 import { normalizeProposalEnvelope, rankProposalOptions } from '../../data/proposalEnvelope'
@@ -125,7 +125,8 @@ type QueueRow = {
   /** Tenant-configured agent icon (lucide name) + kind for the avatar glyph. */
   agentIcon: string | null
   agentResultKind: 'research' | 'proposal' | 'artifact'
-  claim: string
+  /** Case reference; null when the run content is hidden from this viewer. */
+  claim: string | null
   proposes: string
   /** Humanized primary action type — the bounded filter vocabulary. */
   proposesType: string | null
@@ -195,9 +196,6 @@ function hasQuickActions(row: QueueRow): boolean {
 function asString(value: unknown): string | null {
   return typeof value === 'string' ? value : null
 }
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
-}
 function fieldOf(item: Record<string, unknown>, ...keys: string[]): string {
   for (const key of keys) {
     const value = asString(item[key])
@@ -251,7 +249,7 @@ function headlineOf(row: QueueRow): string {
 function matchesSearch(row: QueueRow, query: string): boolean {
   const q = query.trim().toLowerCase()
   if (!q) return true
-  return row.claim.toLowerCase().includes(q) || row.agentLabel.toLowerCase().includes(q) || row.proposes.toLowerCase().includes(q)
+  return Boolean(row.claim?.toLowerCase().includes(q)) || row.agentLabel.toLowerCase().includes(q) || row.proposes.toLowerCase().includes(q)
 }
 function matchesFilters(row: QueueRow, agentFilters: string[], proposesFilters: string[]): boolean {
   if (agentFilters.length > 0 && (!row.hasAgentName || !agentFilters.includes(row.agentLabel))) return false
@@ -296,8 +294,7 @@ export default function AgentCaseloadPage() {
   const [metrics, setMetrics] = React.useState<OverviewMetricsView | null>(null)
   const [agentLabels, setAgentLabels] = React.useState<Map<string, string>>(new Map())
   const [agentFacts, setAgentFacts] = React.useState<Map<string, AgentFactView[]>>(new Map())
-  const [runClaims, setRunClaims] = React.useState<Map<string, string>>(new Map())
-  const [runIo, setRunIo] = React.useState<Map<string, { input: unknown; output: unknown }>>(new Map())
+  const [runIo, setRunIo] = React.useState<Map<string, { input: unknown; output: unknown; contentRedacted: boolean }>>(new Map())
   const [runningCount, setRunningCount] = React.useState(0)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -355,7 +352,6 @@ export default function AgentCaseloadPage() {
       setMetrics(null)
       setAgentLabels(new Map())
       setAgentFacts(new Map())
-      setRunClaims(new Map())
       setRunIo(new Map())
       setRunningCount(0)
       setSelectedIds(new Set())
@@ -424,16 +420,12 @@ export default function AgentCaseloadPage() {
         }
         setAgentLabels(labels)
         setAgentFacts(facts)
-        const claims = new Map<string, string>()
         const io = new Map<string, { input: unknown; output: unknown; contentRedacted: boolean }>()
         for (const run of runs) {
           const id = fieldOf(run, 'id')
           if (!id) continue
-          const input = asObject(run.input)
-          claims.set(id, subjectLabelOf(input, id))
           io.set(id, { input: run.input ?? null, output: run.output ?? null, contentRedacted: run.contentRedacted === true })
         }
-        setRunClaims(claims)
         setRunIo(io)
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : t('agent_orchestrator.caseload.error'))
@@ -505,7 +497,7 @@ export default function AgentCaseloadPage() {
         hasAgentName: agentName !== undefined,
         agentIcon: agentIconInfo?.icon ?? null,
         agentResultKind: agentIconInfo?.resultKind ?? 'research',
-        claim: runClaims.get(proposal.runId) || shortCaseId(proposal.id),
+        claim: caseReferenceOf(proposal),
         proposes: summary.display,
         proposesType: summary.typeLabel,
         proposalHidden: proposal.contentRedacted === true,
@@ -526,7 +518,7 @@ export default function AgentCaseloadPage() {
         autoDispositionBlock: proposal.autoDispositionBlock,
       }
     })
-  }, [proposals, agentLabels, agentIcons, runClaims, deferredApprove.pendingUndo, t])
+  }, [proposals, agentLabels, agentIcons, deferredApprove.pendingUndo, t])
 
   // Segment + sort are server-applied; text search and the agent/decision
   // pills narrow the LOADED page only, so both views show the same rows while
@@ -908,7 +900,12 @@ export default function AgentCaseloadPage() {
       {
         accessorKey: 'claim',
         header: t('agent_orchestrator.caseload.col.claim', 'Claim'),
-        cell: ({ row }) => <span className="font-mono text-xs text-foreground">{row.original.claim}</span>,
+        cell: ({ row }) =>
+          row.original.claim === null ? (
+            <ContentHiddenLabel />
+          ) : (
+            <span className="font-mono text-xs text-foreground">{row.original.claim}</span>
+          ),
       },
       {
         accessorKey: 'proposes',
@@ -1620,7 +1617,7 @@ function ExceptionsInbox({
                       <p className="mt-0.5 truncate text-sm font-semibold text-foreground">{headlineOf(row)}</p>
                       <div className="mt-1.5 flex items-center gap-1.5">
                         <GuardRiskChip warn={row.guardWarnCount} block={row.guardBlockCount} />
-                        <span className="inline-flex shrink-0 items-center rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{row.claim}</span>
+                        <span className="inline-flex shrink-0 items-center rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{row.claim ?? <ContentHiddenLabel />}</span>
                         {face ? (
                           <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
                             <face.Icon className={cn('size-3.5', face.color)} />
@@ -1698,7 +1695,7 @@ function DecisionPane({
     <div className="flex h-full flex-col">
       <div className="border-b border-border p-5">
         <div className="flex items-center justify-between gap-2">
-          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{row.claim}</span>
+          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{row.claim ?? <ContentHiddenLabel />}</span>
           <div className="flex shrink-0 items-center gap-2">
             {position ? (
               <span className="text-xs tabular-nums text-muted-foreground">

@@ -156,7 +156,7 @@ export async function POST(req: Request) {
   let proposal = null as z.infer<typeof composedViewSchema> | null
   let source: 'model' | 'heuristic' = 'heuristic'
   if (model) {
-    const limited = await checkDashboardAiRateLimit(container, 'prompt', { userId, tenantId })
+    const limited = await checkDashboardAiRateLimit(container, 'prompt', auth)
     if (limited) return limited
     try {
       const result = await withTimeout(

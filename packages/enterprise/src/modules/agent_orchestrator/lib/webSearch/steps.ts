@@ -31,7 +31,7 @@ export type WebSearchProgressScope = {
 }
 
 export type WebSearchProgressPayload = {
-  readonly id: string | null
+  readonly id?: string
   readonly runId: string | null
   readonly agentId: string | null
   readonly tenantId: string | null
@@ -55,7 +55,7 @@ export type WebSearchProgressPayload = {
 export function toProgressPayload(step: SearchStep, scope: WebSearchProgressScope): WebSearchProgressPayload {
   const detail = scope.recipientUserId ? (step.detail ?? null) : null
   return {
-    id: scope.runId,
+    ...(scope.runId ? { id: scope.runId } : {}),
     runId: scope.runId,
     agentId: scope.agentId,
     tenantId: scope.tenantId,

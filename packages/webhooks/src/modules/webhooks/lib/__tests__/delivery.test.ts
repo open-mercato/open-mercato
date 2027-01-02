@@ -31,7 +31,7 @@ describe('webhooks delivery helpers', () => {
       em,
       webhook,
       eventId: 'customers.person.created',
-      payload: { id: 'person-1' },
+      payload: { id: 'person-1', recipientUserIds: ['user-1'], portalRecipientUserIds: ['customer-1'] },
     })
 
     expect(delivery).toEqual(expect.objectContaining({
@@ -43,7 +43,7 @@ describe('webhooks delivery helpers', () => {
       targetUrl: 'https://example.test/hook',
     }))
     expect((delivery.payload as { type: string; data: Record<string, unknown> }).type).toBe('customers.person.created')
-    expect((delivery.payload as { type: string; data: Record<string, unknown> }).data).toEqual({ id: 'person-1' })
+    expect((delivery.payload as { type: string; data: Record<string, unknown> }).data).toEqual({ id: 'person-1', recipientUserIds: ['user-1'] })
     expect(em.flush).toHaveBeenCalledTimes(1)
   })
 

@@ -4,7 +4,13 @@ import path from 'node:path'
 
 const repoRoot = path.resolve(__dirname, '../../../../../..')
 const ignoredDirectories = new Set(['node_modules', 'dist', '__tests__', '__integration__'])
-const directKeyCreation = /\bcreateApiKey\s*\(/
+const directKeyCreation = /\b(createApiKey|createSessionApiKey)\s*\(/g
+const allowedDirectCreation = [
+  {
+    call: 'packages/ai-assistant/src/modules/ai_assistant/api/session-key/route.ts createSessionApiKey',
+    reason: 'The key of one chat session expires after two hours and is never listed or managed as an API key.',
+  },
+]
 
 function moduleRoots(): string[] {
   const packageRoots = readdirSync(path.join(repoRoot, 'packages'), { withFileTypes: true })
@@ -32,10 +38,12 @@ describe('API key creation in route files', () => {
     expect(names).toContain('packages/ai-assistant/src/modules/ai_assistant/api/mcp-key/route.ts')
   })
 
-  it('goes through a command, so that every new key is recorded', () => {
-    const offenders = routeFiles
-      .filter((file) => directKeyCreation.test(readFileSync(file, 'utf8')))
-      .map((file) => path.relative(repoRoot, file).split(path.sep).join('/'))
-    expect(offenders).toEqual([])
+  it('goes through a command, so that every new key is recorded, except for the named calls', () => {
+    const directCalls = routeFiles.flatMap((file) => {
+      const name = path.relative(repoRoot, file).split(path.sep).join('/')
+      const functions = [...readFileSync(file, 'utf8').matchAll(directKeyCreation)].map((match) => match[1])
+      return [...new Set(functions)].map((functionName) => `${name} ${functionName}`)
+    })
+    expect(directCalls).toEqual(allowedDirectCreation.map(({ call }) => call))
   })
 })

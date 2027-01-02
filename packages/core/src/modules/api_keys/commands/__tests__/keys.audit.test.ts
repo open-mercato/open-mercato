@@ -57,8 +57,14 @@ function buildHarness(auth: Record<string, unknown> = {}) {
     rollback: jest.fn(async () => undefined),
     flush: jest.fn(async () => undefined),
   }
+  const cache = {
+    get: jest.fn(async () => null),
+    set: jest.fn(async (_key: string, _value: unknown, _options?: unknown) => undefined),
+    deleteByTags: jest.fn(async () => undefined),
+  }
   const services: Record<string, unknown> = {
     em,
+    cache,
     actionLogService: { log },
     rbacService: { invalidateUserCache: jest.fn() },
   }
@@ -78,11 +84,11 @@ function buildHarness(auth: Record<string, unknown> = {}) {
     selectedOrganizationId: organizationId,
     organizationIds: [organizationId],
   } as unknown as CommandRuntimeContext
-  return { ctx, em, log }
+  return { ctx, em, log, cache }
 }
 
-function expectNoCredentials(log: jest.Mock) {
-  const recorded = JSON.stringify(log.mock.calls.map(([entry]) => entry))
+function expectNoCredentials(recorder: jest.Mock, recordArgument = 0) {
+  const recorded = JSON.stringify(recorder.mock.calls.map((call) => call[recordArgument]))
   expect(recorded).not.toContain(secret)
   expect(recorded).not.toContain('full-secret-value')
   expect(recorded).not.toContain(keyHash)
@@ -105,12 +111,53 @@ beforeEach(() => {
   mockFindOneWithDecryption.mockResolvedValue({ id: sessionId })
 })
 
+const organizationKeyInput = { name: 'Warehouse sync', tenantId, organizationId, roleIds: [roleId], expiresAt }
+const personalKeyInput: CreatePersonalApiKeyCommandInput = {
+  name: 'Warehouse sync', organizationId, roleIds: [roleId], expiresAt,
+}
+
+describe('API key operation store', () => {
+  it.each([
+    ['api_keys.keys.create', organizationKeyInput],
+    ['api_keys.personal_keys.create', personalKeyInput],
+  ])('returns the full key of %s to the caller only', async (commandId, input) => {
+    const { ctx, cache } = buildHarness()
+
+    const { result } = await new CommandBus().execute<object, CreateApiKeyCommandResult>(commandId, { input, ctx })
+
+    expect(result.secret).toBe(secret)
+    const { secret: _secret, ...stored } = result
+    expect(cache.set).toHaveBeenCalledWith(
+      expect.stringContaining('om:cmd-op:'),
+      expect.objectContaining({ status: 'completed', result: stored }),
+      expect.anything(),
+    )
+    expectNoCredentials(cache.set, 1)
+  })
+})
+
 describe('API key audit records', () => {
+  it.each([
+    ['api_keys.keys.create', organizationKeyInput, mockCreateApiKey],
+    ['api_keys.keys.delete', { id: keyId }, mockDeleteApiKey],
+  ])('leaves no change of %s that could not be recorded', async (commandId, input, write) => {
+    mockDeleteApiKey.mockResolvedValue(true)
+    const { ctx, em, log } = buildHarness()
+    log.mockRejectedValueOnce(new Error('audit log unavailable'))
+
+    await expect(new CommandBus().execute<object>(commandId, { input, ctx })).rejects.toThrow('audit log unavailable')
+
+    expect(write.mock.calls[0][0]).toBe(em)
+    expect(log).toHaveBeenCalledWith(expect.anything(), em)
+    expect(em.rollback).toHaveBeenCalled()
+    expect(em.commit).not.toHaveBeenCalled()
+  })
+
   it('identifies a created organization key without its secret', async () => {
     const { ctx, log } = buildHarness()
 
     const { result } = await new CommandBus().execute<Record<string, unknown>, CreateApiKeyCommandResult>('api_keys.keys.create', {
-      input: { name: 'Warehouse sync', tenantId, organizationId, roleIds: [roleId], expiresAt },
+      input: organizationKeyInput,
       ctx,
     })
 
@@ -138,12 +185,9 @@ describe('API key audit records', () => {
 })
 
 describe('api_keys.personal_keys.create', () => {
-  const input: CreatePersonalApiKeyCommandInput = {
-    name: 'Warehouse sync', organizationId, roleIds: [roleId], expiresAt,
-  }
   const execute = (ctx: CommandRuntimeContext, overrides: Partial<CreatePersonalApiKeyCommandInput> = {}) =>
     new CommandBus().execute<CreatePersonalApiKeyCommandInput, CreateApiKeyCommandResult>(
-      'api_keys.personal_keys.create', { input: { ...input, ...overrides }, ctx },
+      'api_keys.personal_keys.create', { input: { ...personalKeyInput, ...overrides }, ctx },
     )
 
   it('binds the key to the signed-in user and records it in the same transaction', async () => {

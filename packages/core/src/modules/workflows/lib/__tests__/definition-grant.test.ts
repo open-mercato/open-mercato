@@ -33,6 +33,7 @@ import {
   authorizeWorkflowGrantChange,
   definitionDeclaresGrant,
   findUngrantableFeatures,
+  resolveActiveWorkflowExecutionUserId,
   resolveWorkflowDefinitionExecutionUserId,
   syncWorkflowDefinitionPrincipal,
   WorkflowExecutionPrincipalMissingError,
@@ -170,6 +171,33 @@ describe('resolveWorkflowDefinitionExecutionUserId', () => {
     await expect(
       resolveWorkflowDefinitionExecutionUserId({} as never, DEFINITION, 'admin-user'),
     ).rejects.toBeInstanceOf(WorkflowExecutionPrincipalMissingError)
+  })
+})
+
+describe('resolveActiveWorkflowExecutionUserId', () => {
+  const TENANT = '11111111-1111-4111-8111-111111111111'
+  const STARTER = '22222222-2222-4222-8222-222222222222'
+  const resolveFor = (starter: Record<string, unknown>, tenantIsActive = true) => {
+    const em = {
+      findOne: async (entity: { name: string }) =>
+        entity.name === 'Tenant'
+          ? (tenantIsActive ? { id: TENANT, isActive: true } : null)
+          : { id: STARTER, tenantId: TENANT, kind: 'human', isConfirmed: true, ...starter },
+    }
+    return resolveActiveWorkflowExecutionUserId(em as never, { id: 'child', grantedFeatures: null }, STARTER, TENANT)
+  }
+
+  it.each([
+    ['the principal of a granted parent workflow', { kind: 'service', isConfirmed: false }],
+    ['an agent', { kind: 'agent', isConfirmed: false }],
+    ['an active person', {}],
+  ])('runs a workflow without a grant as %s that started it', async (_starter, starter) => {
+    await expect(resolveFor(starter)).resolves.toBe(STARTER)
+  })
+
+  it('refuses a deactivated person and an inactive tenant', async () => {
+    await expect(resolveFor({ isConfirmed: false })).resolves.toBeNull()
+    await expect(resolveFor({ kind: 'service', isConfirmed: false }, false)).resolves.toBeNull()
   })
 })
 

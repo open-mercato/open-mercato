@@ -53,9 +53,15 @@ export function shortCaseId(id: string | null | undefined): string {
 }
 
 /**
- * What a row shows in its "subject" slot: the reference the agent input
- * declared, or the short case id of the record it belongs to.
+ * What a proposal row shows in its "subject" slot: the reference the server read
+ * from the agent input, or the short case id of its run. Null when the server
+ * withheld the content, so the row says "hidden" and no run id stands in for a case.
  */
-export function subjectLabelOf(input: unknown, fallbackId: string | null | undefined): string {
-  return subjectRefOf(input) ?? shortCaseId(fallbackId)
+export function caseReferenceOf(proposal: {
+  subjectRef: string | null
+  runId: string
+  contentRedacted?: boolean
+}): string | null {
+  if (proposal.contentRedacted) return null
+  return proposal.subjectRef ?? shortCaseId(proposal.runId)
 }

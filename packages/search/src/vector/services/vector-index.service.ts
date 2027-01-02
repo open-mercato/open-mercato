@@ -25,7 +25,7 @@ import { EmbeddingService } from './embedding'
 import { logVectorOperation } from '../lib/vector-logs'
 import { reportSearchError, searchDebug, searchDebugWarn, searchWarn } from '../../lib/debug'
 import { extractSearchableFields } from '../../lib/field-policy'
-import { withoutSecretFields } from '../../lib/secret-fields'
+import { isSecretFieldName, withoutSecretFields } from '../../lib/secret-fields'
 import { withoutAccessExcludedFields } from '../../lib/access-excluded-index-fields'
 
 type ContainerResolver = () => unknown
@@ -34,7 +34,7 @@ type CustomFieldExclusionLookup = (entityId: EntityId, tenantId: string | null) 
 const VECTOR_ENTRY_ENCRYPTION_ENTITY_ID = 'vector:vector_search'
 
 function isExcludedCustomField(key: string, exclusion: CustomFieldExclusion): boolean {
-  if (exclusion === 'all') return true
+  if (isSecretFieldName(key) || exclusion === 'all') return true
   return exclusion.has(normalizeDefinitionKey(key))
 }
 
@@ -42,29 +42,34 @@ function withoutExcludedRecordCustomFields(
   record: Record<string, unknown>,
   exclusion: CustomFieldExclusion,
 ): Record<string, unknown> {
-  if (exclusion !== 'all' && exclusion.size === 0) return record
   const filtered: Record<string, unknown> = {}
+  let removed = false
   for (const [key, value] of Object.entries(record)) {
     const isCustomField = key.startsWith('cf:') || key.startsWith('cf_')
-    if (isCustomField && isExcludedCustomField(key.slice(3), exclusion)) continue
+    if (isCustomField && isExcludedCustomField(key.slice(3), exclusion)) {
+      removed = true
+      continue
+    }
     filtered[key] = value
   }
-  return filtered
+  return removed ? filtered : record
 }
 
 function withoutExcludedCustomFields(
   customFields: Record<string, unknown>,
   exclusion: CustomFieldExclusion,
 ): Record<string, unknown> {
-  if (exclusion !== 'all' && exclusion.size === 0) return customFields
   const filtered: Record<string, unknown> = {}
+  let removed = false
   for (const [key, value] of Object.entries(customFields)) {
     const isPrefixed = key.startsWith('cf:') || key.startsWith('cf_')
-    if (isExcludedCustomField(key, exclusion)) continue
-    if (isPrefixed && isExcludedCustomField(key.slice(3), exclusion)) continue
+    if (isExcludedCustomField(key, exclusion) || (isPrefixed && isExcludedCustomField(key.slice(3), exclusion))) {
+      removed = true
+      continue
+    }
     filtered[key] = value
   }
-  return filtered
+  return removed ? filtered : customFields
 }
 
 function applyBuildRecordChanges(

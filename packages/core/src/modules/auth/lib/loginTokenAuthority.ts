@@ -21,7 +21,7 @@ export async function canIssueLoginTokenForUser(
     await assertActorCanManageUserTarget(input)
     return true
   } catch (error) {
-    if (isCrudHttpError(error) && error.status === 403) return false
+    if (isCrudHttpError(error)) return false
     throw error
   }
 }
@@ -37,7 +37,7 @@ export async function isLoginTokenIssuerStillAllowed(
   input: LoginTokenAuthorityInput & { issuedBy: string | null | undefined },
 ): Promise<boolean> {
   const actorUserId = resolveIssuerSubject(input.issuedBy)
-  if (!actorUserId) return true
+  if (!actorUserId) return false
   // A super-admin API key is recognised only in its own tenant, not in the tenant of the target.
   const issuerAcl = await input.rbacService.loadAcl(actorUserId, { tenantId: null, organizationId: null })
   if (issuerAcl.isSuperAdmin) return true

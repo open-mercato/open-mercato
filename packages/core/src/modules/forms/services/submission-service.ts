@@ -187,6 +187,15 @@ export type SubmitOptions = {
   beforeCommit?: (trx: EntityManager, submission: FormSubmission) => Promise<void>
 }
 
+export type SaveOptions = {
+  /**
+   * Optional hook invoked inside the save transaction after the submission row
+   * is locked and may be written, and before the revision is stored. Throwing
+   * here rolls back the transaction.
+   */
+  beforeWrite?: (trx: EntityManager, submission: FormSubmission) => Promise<void>
+}
+
 export type ReopenArgs = Scope & {
   submissionId: string
   reopenedBy: string
@@ -568,7 +577,7 @@ export class SubmissionService {
   // Lifecycle: save
   // --------------------------------------------------------------------------
 
-  async save(args: SaveArgs): Promise<RevisionInsertOutcome> {
+  async save(args: SaveArgs, options?: SaveOptions): Promise<RevisionInsertOutcome> {
     assertSubmissionPayloadSize(args.patch)
     const em = this.emFactory()
     const result = await em.transactional(async (trx) => {
@@ -663,6 +672,8 @@ export class SubmissionService {
           }
         }
       }
+
+      await options?.beforeWrite?.(trx, submission)
 
       // Compile schema + filter patch by role
       const compiled = this.compiler.compile({

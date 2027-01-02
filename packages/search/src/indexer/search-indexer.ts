@@ -21,6 +21,7 @@ import type { VectorIndexJobPayload, VectorBatchRecord } from '../queue/vector-i
 import { reportSearchError, searchDebug, searchDebugWarn, searchError, searchWarn } from '../lib/debug'
 import type { EncryptedCustomFieldKeysResolver } from '../lib/encrypted-custom-field-resolver'
 import { withoutAccessExcludedFields } from '../lib/access-excluded-index-fields'
+import { isSecretFieldName } from '../lib/secret-fields'
 import { normalizeDefinitionKey } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 
 /**
@@ -32,6 +33,7 @@ const MAX_PAGES = 10000
 /**
  * Custom fields kept out of the build context: the normalized keys of encrypted
  * definitions, every custom field when they could not be resolved, or none.
+ * Custom fields with a secret name are always kept out.
  */
 type CustomFieldExclusion = Set<string> | 'all' | null
 
@@ -53,6 +55,7 @@ function mergeCustomFieldExclusions(exclusions: CustomFieldExclusion[]): CustomF
 }
 
 function isExcludedCustomField(key: string, exclusion: CustomFieldExclusion): boolean {
+  if (isSecretFieldName(key)) return true
   if (!exclusion) return false
   if (exclusion === 'all') return true
   return exclusion.has(normalizeDefinitionKey(key))
@@ -62,7 +65,6 @@ function withoutExcludedRecordCustomFields(
   record: Record<string, unknown>,
   exclusion: CustomFieldExclusion,
 ): Record<string, unknown> {
-  if (!exclusion) return record
   const filtered: Record<string, unknown> = {}
   let removed = false
   for (const [key, value] of Object.entries(record)) {
@@ -101,15 +103,17 @@ function withoutExcludedCustomFields(
   customFields: Record<string, unknown>,
   exclusion: CustomFieldExclusion,
 ): Record<string, unknown> {
-  if (!exclusion) return customFields
   const filtered: Record<string, unknown> = {}
+  let removed = false
   for (const [key, value] of Object.entries(customFields)) {
     const isPrefixed = key.startsWith('cf:') || key.startsWith('cf_')
-    if (isExcludedCustomField(key, exclusion)) continue
-    if (isPrefixed && isExcludedCustomField(key.slice(3), exclusion)) continue
+    if (isExcludedCustomField(key, exclusion) || (isPrefixed && isExcludedCustomField(key.slice(3), exclusion))) {
+      removed = true
+      continue
+    }
     filtered[key] = value
   }
-  return filtered
+  return removed ? filtered : customFields
 }
 
 /**
@@ -338,9 +342,10 @@ export class SearchIndexer {
   /**
    * Returns a wrapped QueryEngine that forces skipAutoReindex: true on every query.
    * Used to prevent feedback loops when search indexing callbacks (buildSource, formatResult)
-   * call queryEngine.query() to hydrate related entities. Encrypted custom fields are removed
-   * from the hydrated records, as from the indexed record itself, including those joined in
-   * from `customFieldSources`. A query without a tenant is checked against every tenant's definitions.
+   * call queryEngine.query() to hydrate related entities. Encrypted and secret-named custom
+   * fields are removed from the hydrated records, as from the indexed record itself, including
+   * those joined in from `customFieldSources`. A query without a tenant is checked against every
+   * tenant's definitions.
    */
   private createBuildQueryEngine(exclusions: CustomFieldExclusionLookup): QueryEngine | undefined {
     if (!this.queryEngine) return undefined
@@ -357,7 +362,7 @@ export class SearchIndexer {
         const exclusion = mergeCustomFieldExclusions(
           await Promise.all(sourceEntityIds.map((sourceEntityId) => exclusions(sourceEntityId as EntityId, tenantId))),
         )
-        if (!exclusion || !Array.isArray(result?.items)) return result
+        if (!Array.isArray(result?.items)) return result
         return {
           ...result,
           items: result.items.map((item: Record<string, unknown>) => withoutExcludedRecordCustomFields(item, exclusion)),

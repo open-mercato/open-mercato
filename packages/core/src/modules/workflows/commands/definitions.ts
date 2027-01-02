@@ -8,7 +8,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { WorkflowDefinition, type WorkflowDefinitionData } from '../data/entities'
@@ -19,14 +19,16 @@ import {
   type UpdateWorkflowDefinitionApiInput,
 } from '../data/validators'
 import {
+  authorizeStoredWorkflowSwitch,
   authorizeWorkflowDefinitionEdit,
   authorizeWorkflowGrantChange,
   createExecutionPrivilegeFailure,
+  createWorkflowIdReuseFailure,
   normalizeGrantedFeatures,
   syncWorkflowDefinitionPrincipal,
   WORKFLOW_GRANT_FEATURE,
 } from '../lib/definition-grant'
-import { authorizeCodeOverride } from '../lib/code-override-authorization'
+import { authorizeCodeOverride, hidesAnotherWorkflow, runsAsShipped } from '../lib/code-override-authorization'
 import { assertNoRecursiveSubWorkflow, parseDefinitionMutation } from '../lib/definition-mutation-validation'
 import { activeRunCount, assertWorkflowEditSafe } from '../lib/definition-write-safety'
 import { changesWorkflowExecution, changesWorkflowExecutionMetadata } from '../lib/definition-edit-safety'
@@ -37,8 +39,9 @@ export const CREATE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.create'
 export const UPDATE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.update'
 export const DELETE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.delete'
 export const PUBLISH_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.publish'
+export const RESET_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.reset_to_code'
 
-type DefinitionTarget = { id: string }
+export type DefinitionTarget = { id: string }
 export type UpdateDefinitionCommandInput = DefinitionTarget & { changes: UpdateWorkflowDefinitionApiInput }
 export type PublishDefinitionCommandInput = DefinitionTarget & {
   /** Revision the caller validated. Publishing any other revision is refused. */
@@ -91,6 +94,22 @@ async function findDefinitionForWrite(em: EntityManager, id: string, scope: Defi
   return definition
 }
 
+async function removeDefinition(
+  ctx: CommandRuntimeContext,
+  trx: EntityManager,
+  record: WorkflowDefinition,
+  userId: string,
+): Promise<WorkflowDefinition> {
+  const previousFeatures = normalizeGrantedFeatures(record.grantedFeatures)
+  record.grantedFeatures = null
+  await syncWorkflowDefinitionPrincipal(ctx.container, record, { previousFeatures, transactionalEm: trx })
+  record.deletedAt = new Date()
+  record.updatedAt = record.deletedAt
+  record.updatedBy = userId
+  await trx.flush()
+  return record
+}
+
 async function finishWrite(ctx: CommandRuntimeContext, action: 'created' | 'updated' | 'deleted', definition: WorkflowDefinition) {
   const { id, tenantId, organizationId } = definition
   invalidateTriggerCache(tenantId, organizationId)
@@ -124,19 +143,25 @@ const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, Workflo
     const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.create')
     const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
       await ctx.beforeTransactionalWrite?.(trx, input)
-      const existing = await findOneWithDecryption(
+      const sameId = await findWithDecryption(
         trx,
         WorkflowDefinition,
-        { workflowId: input.workflowId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-        { fields: ['id'], orderBy: { version: 'DESC' } },
-        { tenantId: scope.tenantId, organizationId: scope.organizationId },
+        { workflowId: input.workflowId, ...scope },
+        { fields: ['id', 'createdBy', 'deletedAt'] },
+        scope,
       )
-      if (existing) {
+      if (sameId.some((row) => !row.deletedAt)) {
         throw new CrudHttpError(409, { error: `Workflow definition with ID "${input.workflowId}" already exists` })
       }
-      if (isCodeWorkflow(input.workflowId)
+      // Starts, triggers and sub-workflow steps name a workflow by its id, so they
+      // would run the new workflow in place of the shipped or removed one.
+      const replacesShipped = isCodeWorkflow(input.workflowId)
+      const replacesRemoved = sameId.some((row) => row.createdBy !== userId)
+      if ((replacesShipped || replacesRemoved)
         && !(await rbac.userHasAllFeatures(userId, [WORKFLOW_GRANT_FEATURE], scope))) {
-        const failure = await createExecutionPrivilegeFailure()
+        const failure = replacesShipped
+          ? await createExecutionPrivilegeFailure()
+          : await createWorkflowIdReuseFailure()
         throw new CrudHttpError(failure.status, failure.body)
       }
 
@@ -212,6 +237,7 @@ async function writeCodeOverride(
       current: existing.updatedAt ?? null,
       request: ctx.request,
     })
+    if (existing.deletedAt) existing.grantedFeatures = null
   }
 
   const now = new Date()
@@ -290,6 +316,10 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
         userId, scope, current: record, requested: requestedGrant, executionChanged,
       })
       if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
+      if (input.enabled === false && !executionChanged && await hidesAnotherWorkflow(trx, record)) {
+        const switchFailure = await authorizeStoredWorkflowSwitch(rbac, { userId, scope, current: record, requested: [] })
+        if (switchFailure) throw new CrudHttpError(switchFailure.status, switchFailure.body)
+      }
       if (input.grantedFeatures !== undefined) {
         record.grantedFeatures = requestedGrant.length ? requestedGrant : null
       }
@@ -325,24 +355,47 @@ const deleteDefinition: CommandHandler<DefinitionTarget, WorkflowDefinition> = {
   id: DELETE_WORKFLOW_DEFINITION_COMMAND,
   async execute({ id: rawId }, ctx) {
     const id = definitionIdSchema.parse(rawId)
-    const { scope, em } = await getWriteContext(ctx, 'workflows.definitions.delete')
+    const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.delete')
     const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
       await ctx.beforeTransactionalWrite?.(trx, { id })
       const record = await findDefinitionForWrite(trx, id, scope, ctx)
+      if (await hidesAnotherWorkflow(trx, record)) {
+        const failure = await authorizeStoredWorkflowSwitch(rbac, { userId, scope, current: record, requested: [] })
+        if (failure) throw new CrudHttpError(failure.status, failure.body)
+      }
       const activeInstances = await activeRunCount(trx, record)
       if (activeInstances > 0) {
         throw new CrudHttpError(409, { error: `Cannot delete workflow definition with ${activeInstances} active instance(s)` })
       }
-
-      const previousFeatures = normalizeGrantedFeatures(record.grantedFeatures)
-      record.grantedFeatures = null
-      await syncWorkflowDefinitionPrincipal(ctx.container, record, { previousFeatures, transactionalEm: trx })
-      record.deletedAt = new Date()
-      record.updatedAt = new Date()
-      await trx.flush()
-      return record
+      return removeDefinition(ctx, trx, record, userId)
     })
     return finishWrite(ctx, 'deleted', definition)
+  },
+  buildLog: logDefinition,
+}
+
+const resetDefinition: CommandHandler<DefinitionTarget, WorkflowDefinition> = {
+  id: RESET_WORKFLOW_DEFINITION_COMMAND,
+  async execute({ id: rawId }, ctx) {
+    const id = definitionIdSchema.parse(rawId)
+    const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.edit')
+    const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
+      await ctx.beforeTransactionalWrite?.(trx, { id })
+      const record = await findDefinitionForWrite(trx, id, scope, ctx)
+      if (!record.codeWorkflowId) throw new CrudHttpError(409, { error: 'Workflow definition changed' })
+      const codeDefinition = getCodeWorkflow(record.codeWorkflowId)
+      if (!codeDefinition || !runsAsShipped(codeDefinition, record)) {
+        const failure = await authorizeStoredWorkflowSwitch(rbac, { userId, scope, current: record, requested: [] })
+        if (failure) throw new CrudHttpError(failure.status, failure.body)
+      }
+      if (await activeRunCount(trx, record) > 0) {
+        throw new CrudHttpError(409, { error: 'Cannot reset workflow definition with active instances' })
+      }
+      return removeDefinition(ctx, trx, record, userId)
+    })
+    // Trigger ownership falls back to the code registry (#4425).
+    invalidateTriggerCache(scope.tenantId, scope.organizationId)
+    return definition
   },
   buildLog: logDefinition,
 }
@@ -369,8 +422,8 @@ const publishDefinition: CommandHandler<PublishDefinitionCommandInput, WorkflowD
       // Publishing changes what new runs execute and mints a principal for the new
       // version, so a grant is re-authorized against the publisher even when unchanged.
       const grantedFeatures = normalizeGrantedFeatures(source.grantedFeatures)
-      const failure = await authorizeWorkflowDefinitionEdit(rbac, {
-        userId, scope, current: source, requested: grantedFeatures, executionChanged: true,
+      const failure = await authorizeStoredWorkflowSwitch(rbac, {
+        userId, scope, current: source, requested: grantedFeatures,
       })
       if (failure) throw new CrudHttpError(failure.status, failure.body)
 
@@ -420,4 +473,5 @@ const publishDefinition: CommandHandler<PublishDefinitionCommandInput, WorkflowD
 registerCommand(createDefinition)
 registerCommand(updateDefinition)
 registerCommand(deleteDefinition)
+registerCommand(resetDefinition)
 registerCommand(publishDefinition)

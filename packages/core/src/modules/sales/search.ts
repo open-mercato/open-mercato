@@ -259,6 +259,26 @@ const SALES_DOCUMENT_TOKEN_EXCLUDED_FIELDS: string[] = [
   'metadata',
 ]
 
+const SALES_DOCUMENT_TOTAL_FIELDS: string[] = [
+  'currency_code',
+  'subtotal_net_amount',
+  'subtotal_gross_amount',
+  'discount_total_amount',
+  'tax_total_amount',
+  'grand_total_net_amount',
+  'grand_total_gross_amount',
+]
+
+const SALES_LINE_RETURNABLE_FIELDS: string[] = [
+  'line_number',
+  'status',
+  'currency_code',
+  'total_net_amount',
+  'total_gross_amount',
+]
+
+const SALES_ADJUSTMENT_RETURNABLE_FIELDS: string[] = ['currency_code', 'amount_net', 'amount_gross']
+
 function normalizeText(value: unknown): string | null {
   if (value === null || value === undefined) return null
   if (typeof value === 'string') {
@@ -686,6 +706,24 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 10,
       fieldPolicy: {
+        returnable: [
+          'order_number',
+          'status',
+          'fulfillment_status',
+          'payment_status',
+          'external_reference',
+          'customer_reference',
+          'placed_at',
+          'due_at',
+          'expected_delivery_at',
+          ...SALES_DOCUMENT_TOTAL_FIELDS,
+          'shipping_net_amount',
+          'shipping_gross_amount',
+          'surcharge_total_amount',
+          'paid_total_amount',
+          'refunded_total_amount',
+          'outstanding_amount',
+        ],
         literalSearchFields: ['order_number'],
         excluded: [
           'address_custom_values',
@@ -726,6 +764,17 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 10,
       fieldPolicy: {
+        returnable: [
+          'quote_number',
+          'status',
+          'external_reference',
+          'customer_reference',
+          'placed_at',
+          'sent_at',
+          'valid_from',
+          'valid_until',
+          ...SALES_DOCUMENT_TOTAL_FIELDS,
+        ],
         literalSearchFields: ['quote_number'],
         excluded: [
           'address_custom_values',
@@ -767,6 +816,7 @@ export const searchConfig: SearchModuleConfig = {
       priority: 7,
       fieldPolicy: {
         searchable: ['name', 'description', 'quantity_unit', 'normalized_unit'],
+        returnable: SALES_LINE_RETURNABLE_FIELDS,
         excluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
         tokenExcluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
       },
@@ -797,6 +847,7 @@ export const searchConfig: SearchModuleConfig = {
       priority: 7,
       fieldPolicy: {
         searchable: ['name', 'description', 'quantity_unit', 'normalized_unit'],
+        returnable: SALES_LINE_RETURNABLE_FIELDS,
         excluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
         tokenExcluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
       },
@@ -826,6 +877,7 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 6,
       fieldPolicy: {
+        returnable: SALES_ADJUSTMENT_RETURNABLE_FIELDS,
         excluded: ['metadata'],
         tokenExcluded: ['metadata'],
       },
@@ -851,6 +903,7 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 6,
       fieldPolicy: {
+        returnable: SALES_ADJUSTMENT_RETURNABLE_FIELDS,
         excluded: ['metadata'],
         tokenExcluded: ['metadata'],
       },
@@ -875,6 +928,17 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        returnable: [
+          'shipment_number',
+          'status',
+          'shipped_at',
+          'delivered_at',
+          'currency_code',
+          'declared_value_net',
+          'declared_value_gross',
+        ],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -916,6 +980,15 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 6,
       fieldPolicy: {
+        returnable: [
+          'invoice_number',
+          'status',
+          'issue_date',
+          'due_date',
+          ...SALES_DOCUMENT_TOTAL_FIELDS,
+          'paid_total_amount',
+          'outstanding_amount',
+        ],
         literalSearchFields: ['invoice_number'],
         enumFields: ['status', 'currency_code'],
       },
@@ -942,6 +1015,7 @@ export const searchConfig: SearchModuleConfig = {
       priority: 5,
       fieldPolicy: {
         searchable: ['description', 'quantity_unit', 'normalized_unit'],
+        returnable: SALES_LINE_RETURNABLE_FIELDS,
         excluded: ['uom_snapshot', 'metadata'],
         tokenExcluded: ['uom_snapshot', 'metadata'],
       },
@@ -969,6 +1043,7 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 6,
       fieldPolicy: {
+        returnable: ['credit_memo_number', 'status', 'issue_date', ...SALES_DOCUMENT_TOTAL_FIELDS],
         literalSearchFields: ['credit_memo_number'],
         enumFields: ['status', 'currency_code'],
       },
@@ -995,6 +1070,7 @@ export const searchConfig: SearchModuleConfig = {
       priority: 5,
       fieldPolicy: {
         searchable: ['description', 'quantity_unit', 'normalized_unit'],
+        returnable: SALES_LINE_RETURNABLE_FIELDS,
         excluded: ['uom_snapshot', 'metadata'],
         tokenExcluded: ['uom_snapshot', 'metadata'],
       },
@@ -1021,6 +1097,18 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 8,
+      fieldPolicy: {
+        returnable: [
+          'payment_reference',
+          'status',
+          'received_at',
+          'captured_at',
+          'currency_code',
+          'amount',
+          'captured_amount',
+          'refunded_amount',
+        ],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -1042,6 +1130,9 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 5,
+      fieldPolicy: {
+        returnable: ['currency_code', 'amount'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record

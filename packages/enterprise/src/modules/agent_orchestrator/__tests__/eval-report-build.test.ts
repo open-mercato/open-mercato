@@ -8,6 +8,7 @@ import {
   AgentEvalSuiteRun,
   AgentRun,
 } from '../data/entities'
+import type { RunContentViewer } from '../lib/access/runContentAccess'
 import { buildEvalReport, EvalRunNotFinishedError, percentile } from '../lib/eval/report/buildEvalReport'
 import { evalReportSchema } from '../lib/eval/report/reportSchema'
 import { hashManifest, normalizeManifest, type EvalSetManifest } from '../lib/eval/manifest'
@@ -176,7 +177,7 @@ describe('buildEvalReport', () => {
       }),
     ])
     const { em } = createFakeEm(seed)
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { now: FIXED_NOW, env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', now: FIXED_NOW, env: {} })
     expect(report?.environment.toolMode).toBe('mixed')
     expect(() => evalReportSchema.parse(report)).not.toThrow()
   })
@@ -194,7 +195,7 @@ describe('buildEvalReport', () => {
         mockSummary: { byCaseRun: { 'cr-2': usage }, totals: { cases: 1, used: 1, unused: 1, requiredUnused: 1, unmatched: 0 } },
       }),
     ])
-    const report = await buildEvalReport(createFakeEm(seed).em, SCOPE, 'suite-1', { now: FIXED_NOW, env: {} })
+    const report = await buildEvalReport(createFakeEm(seed).em, SCOPE, 'suite-1', { viewer: 'operator', now: FIXED_NOW, env: {} })
     expect(() => evalReportSchema.parse(report)).not.toThrow()
     expect(report?.environment.mocks).toEqual({ cases: 1, requiredUnused: 1 })
     expect(report?.environment.warnings).toBeUndefined()
@@ -210,14 +211,14 @@ describe('buildEvalReport', () => {
         mockSummary: { totals: { cases: 3, used: 0, unused: 0, requiredUnused: 0, unmatched: 0 }, truncated: true },
       }),
     ])
-    const report = await buildEvalReport(createFakeEm(seed).em, SCOPE, 'suite-1', { now: FIXED_NOW, env: {} })
+    const report = await buildEvalReport(createFakeEm(seed).em, SCOPE, 'suite-1', { viewer: 'operator', now: FIXED_NOW, env: {} })
     expect(report?.environment.warnings).toEqual(['mock_usage_truncated'])
     expect(report?.cases.flatMap((entry) => entry.trials).some((entry) => 'mocks' in entry)).toBe(false)
   })
 
   it('produces a report that validates against the versioned schema', async () => {
     const { em } = createFakeEm(baseSeed())
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { now: FIXED_NOW, env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', now: FIXED_NOW, env: {} })
 
     expect(report).not.toBeNull()
     expect(() => evalReportSchema.parse(report)).not.toThrow()
@@ -260,7 +261,7 @@ describe('buildEvalReport', () => {
 
   it('reports per-trial assertion results with judge feedback and skip reasons', async () => {
     const { em } = createFakeEm(baseSeed())
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
     const first = report?.cases.find((entry) => entry.id === 'case-1')
     const second = report?.cases.find((entry) => entry.id === 'case-2')
 
@@ -280,7 +281,7 @@ describe('buildEvalReport', () => {
 
   it('stays inside the caller tenant and organization', async () => {
     const { em, queried } = createFakeEm(baseSeed())
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(report?.cases.map((entry) => entry.id)).toEqual(['case-1', 'case-2'])
     expect(report?.totals.trials).toBe(2)
@@ -288,12 +289,12 @@ describe('buildEvalReport', () => {
     for (const query of queried) {
       expect(query.where).toMatchObject(SCOPE)
     }
-    expect(await buildEvalReport(em, OTHER_SCOPE, 'suite-1', { env: {} })).toBeNull()
+    expect(await buildEvalReport(em, OTHER_SCOPE, 'suite-1', { viewer: 'operator', env: {} })).toBeNull()
   })
 
   it('excludes case inputs and agent outputs by default', async () => {
     const { em } = createFakeEm(baseSeed())
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
     const serialized = JSON.stringify(report)
 
     expect(serialized).not.toContain('secret input')
@@ -307,7 +308,7 @@ describe('buildEvalReport', () => {
 
   it('includes payloads only on explicit opt-in', async () => {
     const { em } = createFakeEm(baseSeed())
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { includePayloads: true, env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', includePayloads: true, env: {} })
     const first = report?.cases.find((entry) => entry.id === 'case-1')
 
     expect(() => evalReportSchema.parse(report)).not.toThrow()
@@ -316,12 +317,31 @@ describe('buildEvalReport', () => {
     expect(first?.trials[0].output).toEqual({ answer: 'secret output of run-cr-1' })
   })
 
+  it('hides the payloads and the evidence from a viewer who may not read the content of the runs', async () => {
+    const reader: RunContentViewer = {
+      tenantId: SCOPE.tenantId,
+      userId: null,
+      holdsContentFeature: async () => false,
+      mayReviewProposals: async () => false,
+      isStarterOf: () => false,
+    }
+    const report = await buildEvalReport(createFakeEm(baseSeed()).em, SCOPE, 'suite-1', {
+      viewer: reader,
+      includePayloads: true,
+      env: {},
+    })
+
+    expect(() => evalReportSchema.parse(report)).not.toThrow()
+    expect(report?.cases.map((entry) => entry.trials.map((trial) => trial.contentRedacted))).toEqual([[true], [true]])
+    expect(JSON.stringify(report)).not.toMatch(/secret output|well grounded/)
+  })
+
   it('truncates evidence to the configured excerpt length', async () => {
     const seed = baseSeed()
     const results = seed.get(AgentEvalResult) as Row[]
     results[0] = { ...results[0], evidence: { detail: 'x'.repeat(500) } }
     const { em } = createFakeEm(seed)
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { evidenceMaxChars: 120, env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', evidenceMaxChars: 120, env: {} })
     const evidence = report?.cases[0].trials[0].results.find((entry) => entry.assertionKey === 'exact')?.evidence
 
     expect(evidence).toMatchObject({ truncated: true })
@@ -345,7 +365,7 @@ describe('buildEvalReport', () => {
       result('cb-2', 'a-judge', 'faithfulness', false, { severity: 'warn' }),
     )
     const { em } = createFakeEm(seed)
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(report?.baseline).toEqual({ suiteRunId: 'suite-0', manifestHash: null, sameDataset: null, warnings: [] })
     expect(report?.regressions).toEqual(['exact'])
@@ -379,7 +399,7 @@ describe('buildEvalReport', () => {
       result('cb-1', 'a-judge', 'faithfulness', true, { severity: 'gate', evidence: { feedback: 'good' } }),
     )
     const { em } = createFakeEm(seed)
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(report?.regressions).toContain('faithfulness')
     expect(report?.assertions.find((entry) => entry.key === 'faithfulness')).toMatchObject({
@@ -391,7 +411,7 @@ describe('buildEvalReport', () => {
 
   it('marks every case absent and leaves deltas null without a baseline', async () => {
     const { em } = createFakeEm(baseSeed())
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(report?.baseline.suiteRunId).toBeNull()
     expect(report?.regressions).toEqual([])
@@ -408,9 +428,9 @@ describe('buildEvalReport', () => {
     ;(seed.get(AgentEvalCaseRun) as Row[])[1].status = 'pending'
     const { em } = createFakeEm(seed)
 
-    await expect(buildEvalReport(em, SCOPE, 'suite-1', { env: {} })).rejects.toBeInstanceOf(EvalRunNotFinishedError)
+    await expect(buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })).rejects.toBeInstanceOf(EvalRunNotFinishedError)
 
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { partial: true, env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', partial: true, env: {} })
     expect(() => evalReportSchema.parse(report)).not.toThrow()
     expect(report?.status).toBe('running')
     expect(report?.suiteRun.finishedAt).toBeNull()
@@ -426,7 +446,7 @@ describe('buildEvalReport', () => {
       const seed = baseSeed()
       ;(seed.get(AgentEvalSuiteRun) as Row[])[0].evalSetVersion = version
       const { em } = createFakeEm(seed)
-      const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+      const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
       expect(report?.evalSet).toMatchObject({ version, pinKind, label, manifestHash: null })
     }
   })
@@ -451,7 +471,7 @@ describe('buildEvalReport', () => {
       },
     ])
     const { em } = createFakeEm(seed)
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(() => evalReportSchema.parse(report)).not.toThrow()
     expect(report?.evalSet).toEqual({
@@ -472,7 +492,7 @@ describe('buildEvalReport', () => {
     suite.evalSetSnapshotId = 'snap-missing'
     suite.manifestHash = 'sha256:label-run'
     const { em } = createFakeEm(seed)
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(report?.evalSet).toMatchObject({ pinKind: 'label', label: 'release-1', manifestHash: 'sha256:label-run' })
     expect(report?.baseline).toEqual({ suiteRunId: null, manifestHash: null, sameDataset: null, warnings: [expect.stringContaining('eval_set_unresolved')] })
@@ -490,7 +510,7 @@ describe('buildEvalReport', () => {
 
   it('marks the same dataset when the baseline froze the identical manifest', async () => {
     const { em } = createFakeEm(seedWithBaseline('sha256:same', 'sha256:same', 'release-1'))
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(report?.baseline).toEqual({
       suiteRunId: 'suite-0',
@@ -502,7 +522,7 @@ describe('buildEvalReport', () => {
 
   it('warns about dataset drift when a label pin froze different manifests', async () => {
     const { em } = createFakeEm(seedWithBaseline('sha256:current', 'sha256:previous', 'release-1'))
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(report?.baseline.sameDataset).toBe(false)
     expect(report?.baseline.manifestHash).toBe('sha256:previous')
@@ -515,7 +535,7 @@ describe('buildEvalReport', () => {
 
   it('does not warn about drift when the pin is not a label', async () => {
     const { em } = createFakeEm(seedWithBaseline('sha256:current', 'sha256:previous', null))
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(report?.baseline.sameDataset).toBe(false)
     expect(report?.baseline.warnings).toEqual([expect.stringContaining('eval_set_unresolved')])
@@ -523,7 +543,7 @@ describe('buildEvalReport', () => {
 
   it('leaves sameDataset null when the legacy baseline has no manifest hash', async () => {
     const { em } = createFakeEm(seedWithBaseline('sha256:current', null, 'release-1'))
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(() => evalReportSchema.parse(report)).not.toThrow()
     expect(report?.evalSet.manifestHash).toBe('sha256:current')
@@ -584,7 +604,7 @@ describe('buildEvalReport', () => {
 
   it('shows the frozen case content of a pinned run even after the live case was edited', async () => {
     const { em } = createFakeEm(seedWithFrozenCase('stored'))
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {}, includePayloads: true })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {}, includePayloads: true })
 
     expect(() => evalReportSchema.parse(report)).not.toThrow()
     expect(report?.cases[0]).toMatchObject({
@@ -598,7 +618,7 @@ describe('buildEvalReport', () => {
 
   it('keeps frozen payloads opt-in for a pinned run', async () => {
     const { em } = createFakeEm(seedWithFrozenCase('stored'))
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(report?.cases[0].name).toBe('Original name')
     expect(report?.cases[0]).not.toHaveProperty('input')
@@ -607,7 +627,7 @@ describe('buildEvalReport', () => {
 
   it('falls back to live case content with a warning when the frozen eval set cannot be resolved', async () => {
     const { em } = createFakeEm(seedWithFrozenCase('missing'))
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {}, includePayloads: true })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {}, includePayloads: true })
 
     expect(() => evalReportSchema.parse(report)).not.toThrow()
     expect(report?.cases[0]).toMatchObject({
@@ -620,7 +640,7 @@ describe('buildEvalReport', () => {
 
   it('shows live case content for a legacy run without a frozen eval set', async () => {
     const { em } = createFakeEm(seedWithFrozenCase('legacy'))
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {}, includePayloads: true })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {}, includePayloads: true })
 
     expect(report?.cases[0]).toMatchObject({
       name: 'Edited name',
@@ -637,7 +657,7 @@ describe('buildEvalReport', () => {
     ;(seed.get(AgentEvalResult) as Row[]).push(result('cr-1b', 'a-exact', 'exact', false))
     ;(seed.get(AgentRun) as Row[]).push(agentRun('run-cr-1b'))
     const { em } = createFakeEm(seed)
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(report?.totals.flakyCases).toBe(1)
     expect(report?.cases.find((entry) => entry.id === 'case-1')?.flaky).toBe(true)
@@ -649,13 +669,14 @@ describe('buildEvalReport', () => {
   it('stamps the environment from CI variables and the caller', async () => {
     const { em } = createFakeEm(baseSeed())
     const report = await buildEvalReport(em, SCOPE, 'suite-1', {
+      viewer: 'operator',
       cliVersion: '1.2.3',
       env: { OM_EVAL_GIT_SHA: 'abc123', OM_AI_PROVIDER: 'scripted' },
     })
     expect(report?.environment).toMatchObject({ gitSha: 'abc123', cliVersion: '1.2.3', modelMode: 'live' })
     const seed = baseSeed()
     ;(seed.get(AgentEvalSuiteRun) as Row[])[0].modelMode = 'scripted'
-    const offline = await buildEvalReport(createFakeEm(seed).em, SCOPE, 'suite-1', { env: {} })
+    const offline = await buildEvalReport(createFakeEm(seed).em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
     expect(offline?.environment.modelMode).toBe('scripted')
   })
 

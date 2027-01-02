@@ -257,6 +257,77 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
       expect(log).toHaveBeenCalledTimes(1)
     })
 
+    it.each(['cache', 'memory'] as const)('stores the reduced result in %s and returns the full one to the caller', async (storage) => {
+      const cache = createCacheMock()
+      const container = createContainer()
+      if (storage === 'cache') container.register({ cache: asValue(cache) })
+      const commandId = 'test.recovery.reduced-result'
+      const operationId = 'op-reduced-result'
+      const full = { id: 'record-1', secret: 'private-test-value' }
+      const execute = jest.fn(async () => full)
+      registerCommand({
+        id: commandId,
+        execute,
+        toRecoveryResult: ({ id }: typeof full) => ({ id }),
+      })
+      const ctx = {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+        organizationScope: null,
+        selectedOrganizationId: 'org-1',
+        organizationIds: ['org-1'],
+      }
+      const bus = new CommandBus()
+      const options = { input: {}, ctx, operationId }
+
+      await expect(bus.execute(commandId, options)).resolves.toMatchObject({ result: full })
+
+      const stored = await bus.lookupOperation(operationId, ctx)
+      expect(stored).toMatchObject({ status: 'completed', result: { id: 'record-1' } })
+      expect(JSON.stringify(stored)).not.toContain(full.secret)
+      expect(cache.map.size).toBe(storage === 'cache' ? 1 : 0)
+      expect(JSON.stringify([...cache.map.values()])).not.toContain(full.secret)
+      const repeated = await bus.execute(commandId, options)
+      expect(repeated).toMatchObject({ reconciled: true })
+      expect(repeated.result).toEqual({ id: 'record-1' })
+      expect(execute).toHaveBeenCalledTimes(1)
+    })
+
+    it('rebuilds a missing log entry from the reduced result', async () => {
+      const cache = createCacheMock()
+      const container = createContainer()
+      const log = jest.fn(async (payload: Record<string, unknown>) => ({ id: 'log-1', ...payload }))
+      container.register({ cache: asValue(cache), actionLogService: asValue({ log }) })
+      const commandId = 'test.recovery.reduced-result-log'
+      const full = { id: 'record-1', secret: 'private-test-value' }
+      const buildLog = jest.fn(({ result }: { result: { id: string } }) => ({ resourceId: result.id }))
+        .mockImplementationOnce(() => { throw new Error('history unavailable') })
+      registerCommand({
+        id: commandId,
+        isUndoable: false,
+        execute: async () => full,
+        toRecoveryResult: ({ id }: typeof full) => ({ id }),
+        buildLog,
+      })
+      const ctx = {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+        organizationScope: null,
+        selectedOrganizationId: 'org-1',
+        organizationIds: ['org-1'],
+      }
+      const bus = new CommandBus()
+      const options = { input: {}, ctx, operationId: 'op-reduced-result-log' }
+
+      await expect(bus.execute(commandId, options)).rejects.toBeInstanceOf(CommandWriteRecoveryError)
+      expect(JSON.stringify([...cache.map.values()])).not.toContain(full.secret)
+
+      await expect(bus.execute(commandId, options)).resolves.toMatchObject({ reconciled: true, result: { id: 'record-1' } })
+      expect(buildLog).toHaveBeenCalledTimes(2)
+      expect(buildLog.mock.lastCall?.[0].result).toEqual({ id: 'record-1' })
+      expect(log).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'record-1' }))
+    })
+
     it('keeps recovery snapshots and withholds replay data when the input policy is unknown', async () => {
       const container = createContainer()
       const log = jest.fn(async (payload: Record<string, unknown>) => ({ id: 'log-1', ...payload }))

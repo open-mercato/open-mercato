@@ -1,13 +1,14 @@
 /** @jest-environment node */
 
 /**
- * A payment and its order always share one currency. The rule holds for every
- * write: creating, updating, undoing and redoing a payment, and changing the
- * currency of an order that already has payments.
+ * A payment, its allocations and the orders they name share one currency. The rule
+ * holds for every write: creating, updating, undoing and redoing a payment, and
+ * changing or restoring the currency of an order that already has payments.
  */
 
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { SalesOrder, SalesPayment, SalesPaymentAllocation } from '../../data/entities'
 import { DefaultSalesCalculationService } from '../../services/salesCalculationService'
 import { createSalesDocumentLockKyselyFixture } from './salesDocumentLockFixture'
@@ -56,8 +57,10 @@ const scope = { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }
 const MISMATCH = { status: 400, body: { error: 'sales.payments.currency_mismatch' } }
 const LOCKED = { status: 400, body: { error: 'sales.documents.detail.currencyLocked' } }
 
+const CONFLICT = { status: 409, body: { code: OPTIMISTIC_LOCK_CONFLICT_CODE } }
+
 type Row = Record<string, unknown>
-type World = { orders: Row[]; payments: Row[]; allocations: Row[] }
+type World = { orders: Row[]; payments: Row[]; allocations: Row[]; onPaymentLock?: (payment: Row) => void }
 
 const refId = (value: unknown): unknown =>
   value && typeof value === 'object' && 'id' in value ? value.id : value
@@ -90,9 +93,11 @@ function buildWorld(payment?: { order: 'USD' | null; currencyCode?: string }): W
 
 function buildContext(world: World): { ctx: CommandRuntimeContext; em: { flush: jest.Mock } } {
   const em = {
-    findOne: jest.fn(async (entity: unknown, where: Row) => {
+    findOne: jest.fn(async (entity: unknown, where: Row, options?: Row) => {
       const rows = entity === SalesOrder ? world.orders : entity === SalesPayment ? world.payments : []
-      return rows.find((row) => row.id === where.id) ?? null
+      const row = rows.find((entry) => entry.id === where.id) ?? null
+      if (row && entity === SalesPayment && options?.lockMode && options.refresh) world.onPaymentLock?.(row)
+      return row
     }),
     find: jest.fn(async (entity: unknown, where: Row) => {
       const rows = entity === SalesPayment ? world.payments : entity === SalesPaymentAllocation ? world.allocations : []
@@ -177,9 +182,106 @@ describe('sales.payments.update keeps the payment in the currency of its order',
 
   it('accepts a move to an order in another currency together with that currency', async () => {
     const world = buildWorld({ order: 'USD' })
-    await run('sales.payments.update', world, { id: PAYMENT_ID, orderId: EUR_ORDER_ID, currencyCode: 'EUR' })
+    await run('sales.payments.update', world, { id: PAYMENT_ID, orderId: EUR_ORDER_ID, currencyCode: 'EUR', amount: 40 })
     expect(world.payments[0].currencyCode).toBe('EUR')
     expect(refId(world.payments[0].order)).toBe(EUR_ORDER_ID)
+    expect(world.allocations).toHaveLength(1)
+    expect(refId(world.allocations[0].order)).toBe(EUR_ORDER_ID)
+    expect(world.allocations[0]).toMatchObject({ amount: '40', currencyCode: 'EUR' })
+    expect(world.orders[0]).toMatchObject({ paidTotalAmount: '0', outstandingAmount: '100' })
+    expect(world.orders[1]).toMatchObject({ paidTotalAmount: '40', outstandingAmount: '60' })
+  })
+
+  it.each([
+    ['the previous order', 0],
+    ['the new order', 1],
+  ])('moves the single allocation on %s when only the order changes', async (_name, allocatedOrder) => {
+    const world = buildWorld({ order: 'USD' })
+    world.orders[1].currencyCode = 'USD'
+    world.allocations[0].order = world.orders[allocatedOrder]
+    await run('sales.payments.update', world, { id: PAYMENT_ID, orderId: EUR_ORDER_ID })
+    expect(refId(world.allocations[0].order)).toBe(EUR_ORDER_ID)
+    expect(world.orders[0]).toMatchObject({ paidTotalAmount: '0', outstandingAmount: '100' })
+    expect(world.orders[1]).toMatchObject({ paidTotalAmount: '100', outstandingAmount: '0' })
+  })
+
+  it('leaves several allocations where they are when the payment moves', async () => {
+    const world = buildWorld({ order: 'USD' })
+    world.orders[1].currencyCode = 'USD'
+    world.allocations.push({ ...makeAllocation(world.orders[0]), id: 'allocation-2' })
+    await run('sales.payments.update', world, { id: PAYMENT_ID, orderId: EUR_ORDER_ID })
+    expect(world.allocations.map((entry) => refId(entry.order))).toEqual([USD_ORDER_ID, USD_ORDER_ID])
+  })
+
+  it.each([
+    ['an allocation that names an order in another currency', { orderId: EUR_ORDER_ID, amount: 10, currencyCode: 'USD' }],
+    ['an allocation that leaves the order of the payment out', { amount: 10, currencyCode: 'EUR' }],
+  ])('refuses %s', async (_name, allocation) => {
+    const world = buildWorld({ order: 'USD' })
+    await expect(
+      run('sales.payments.update', world, { id: PAYMENT_ID, allocations: [allocation] }),
+    ).rejects.toMatchObject(MISMATCH)
+    expect(world.allocations).toEqual([makeAllocation(world.orders[0])])
+  })
+
+  it('accepts allocations in the currency of the order each of them names', async () => {
+    const world = buildWorld({ order: 'USD' })
+    await run('sales.payments.update', world, {
+      id: PAYMENT_ID,
+      allocations: [
+        { orderId: USD_ORDER_ID, amount: 60, currencyCode: 'USD' },
+        { orderId: EUR_ORDER_ID, amount: 30, currencyCode: 'EUR' },
+      ],
+    })
+    expect(world.orders[0]).toMatchObject({ paidTotalAmount: '60' })
+    expect(world.orders[1]).toMatchObject({ paidTotalAmount: '30' })
+  })
+
+  it('answers 409 when the payment moved to an order that is not locked', async () => {
+    const world = buildWorld({ order: 'USD' })
+    world.onPaymentLock = (payment) => { payment.order = world.orders[1] }
+    const { ctx, em } = buildContext(world)
+    await expect(
+      commandRegistry.get('sales.payments.update')!.execute({ id: PAYMENT_ID, ...scope, amount: 40 }, ctx),
+    ).rejects.toMatchObject(CONFLICT)
+    expect(world.payments[0].amount).toBe('100')
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('checks the currency stored when the payment is locked', async () => {
+    const world = buildWorld({ order: 'USD' })
+    world.onPaymentLock = (payment) => { payment.order = null; payment.currencyCode = 'EUR' }
+    await expect(
+      run('sales.payments.update', world, { id: PAYMENT_ID, orderId: USD_ORDER_ID }),
+    ).rejects.toMatchObject(MISMATCH)
+  })
+
+  it.each([
+    ['leaves order and currency out', {}],
+    ['repeats the stored order, currency and allocations', {
+      orderId: USD_ORDER_ID,
+      currencyCode: 'JPY',
+      allocations: [{ orderId: USD_ORDER_ID, amount: 100, currencyCode: 'JPY' }],
+    }],
+  ])('updates a payment that already differs from its order when the request %s', async (_name, input) => {
+    const world = buildWorld({ order: 'USD', currencyCode: 'JPY' })
+    await run('sales.payments.update', world, { id: PAYMENT_ID, refundedAmount: 25, ...input })
+    expect(world.payments[0]).toMatchObject({ refundedAmount: '25', currencyCode: 'JPY' })
+  })
+
+  it.each([
+    ['another currency', { currencyCode: 'GBP' }],
+    ['another order', { orderId: EUR_ORDER_ID }],
+    ['a further allocation', {
+      allocations: [
+        { orderId: USD_ORDER_ID, amount: 50, currencyCode: 'JPY' },
+        { orderId: USD_ORDER_ID, amount: 50, currencyCode: 'JPY' },
+      ],
+    }],
+  ])('refuses %s for a payment that already differs from its order', async (_name, input) => {
+    await expect(
+      run('sales.payments.update', buildWorld({ order: 'USD', currencyCode: 'JPY' }), { id: PAYMENT_ID, ...input }),
+    ).rejects.toMatchObject(MISMATCH)
   })
 
   it('leaves a payment without an order free to change its currency', async () => {
@@ -199,22 +301,45 @@ describe('sales.payments.create keeps the payment in the currency of its order',
     await run('sales.payments.create', world, { orderId: USD_ORDER_ID, amount: 10, currencyCode: 'USD' })
     expect(world.payments).toHaveLength(1)
   })
+
+  it.each([
+    ['USD', false],
+    ['EUR', true],
+  ])('allocates %s to an order in EUR: %s', async (currencyCode, accepted) => {
+    const world = buildWorld()
+    const created = run('sales.payments.create', world, {
+      orderId: USD_ORDER_ID, amount: 10, currencyCode: 'USD',
+      allocations: [{ orderId: EUR_ORDER_ID, amount: 10, currencyCode }],
+    })
+    if (accepted) await expect(created).resolves.toMatchObject({ paymentId: PAYMENT_ID })
+    else await expect(created).rejects.toMatchObject(MISMATCH)
+    expect(world.allocations).toHaveLength(accepted ? 1 : 0)
+  })
 })
 
 describe('undo and redo of a payment', () => {
-  const snapshot = (currencyCode: string) => ({
+  const snapshot = (currencyCode: string, allocations: Row[] = []) => ({
     id: PAYMENT_ID, ...scope, orderId: USD_ORDER_ID, paymentMethodId: null, paymentReference: null,
     statusEntryId: null, status: null, amount: 100, currencyCode, capturedAmount: 0, refundedAmount: 0,
-    receivedAt: null, capturedAt: null, metadata: null, allocations: [],
+    receivedAt: null, capturedAt: null, metadata: null, allocations,
   })
+  const allocationOnEurOrder = (currencyCode: string) => ({
+    id: 'allocation-2', orderId: EUR_ORDER_ID, invoiceId: null, amount: 40, currencyCode, metadata: null,
+  })
+  const undoUpdate = (world: World, before: Row) => commandRegistry.get('sales.payments.update')!.undo!({
+    input: {},
+    ctx: buildContext(world).ctx,
+    logEntry: { commandPayload: { undo: { before, after: snapshot('USD') } } },
+  } as never)
+  const redoCreate = (world: World, after: Row) => commandRegistry.get('sales.payments.create')!.redo!({
+    input: {},
+    ctx: buildContext(world).ctx,
+    logEntry: { resourceId: PAYMENT_ID, snapshotAfter: after },
+  } as never)
 
   it.each(['JPY', 'USD'])('undoing an update back to %s follows the order currency', async (currencyCode) => {
     const world = buildWorld({ order: 'USD' })
-    const undo = commandRegistry.get('sales.payments.update')!.undo!({
-      input: {},
-      ctx: buildContext(world).ctx,
-      logEntry: { commandPayload: { undo: { before: snapshot(currencyCode), after: snapshot('USD') } } },
-    } as never)
+    const undo = undoUpdate(world, snapshot(currencyCode))
     if (currencyCode === 'USD') await expect(undo).resolves.toBeUndefined()
     else await expect(undo).rejects.toMatchObject(MISMATCH)
     expect(world.payments[0].currencyCode).toBe('USD')
@@ -223,12 +348,48 @@ describe('undo and redo of a payment', () => {
   it('does not redo a payment whose order has moved to another currency', async () => {
     const world = buildWorld()
     world.orders[0].currencyCode = 'EUR'
-    await expect(commandRegistry.get('sales.payments.create')!.redo!({
+    await expect(redoCreate(world, snapshot('USD'))).rejects.toMatchObject(MISMATCH)
+    expect(world.payments).toHaveLength(0)
+  })
+
+  it.each(['USD', 'EUR'])('undoing an update restores a %s allocation only on an order in that currency', async (currencyCode) => {
+    const world = buildWorld({ order: 'USD' })
+    const undo = undoUpdate(world, snapshot('USD', [allocationOnEurOrder(currencyCode)]))
+    if (currencyCode === 'EUR') await expect(undo).resolves.toBeUndefined()
+    else await expect(undo).rejects.toMatchObject(MISMATCH)
+    expect(refId(world.allocations[0].order)).toBe(currencyCode === 'EUR' ? EUR_ORDER_ID : USD_ORDER_ID)
+  })
+
+  it.each(['USD', 'EUR'])('redoing a create restores a %s allocation only on an order in that currency', async (currencyCode) => {
+    const world = buildWorld()
+    const redo = redoCreate(world, snapshot('USD', [allocationOnEurOrder(currencyCode)]))
+    if (currencyCode === 'EUR') await expect(redo).resolves.toMatchObject({ paymentId: PAYMENT_ID })
+    else await expect(redo).rejects.toMatchObject(MISMATCH)
+    expect(world.allocations).toHaveLength(currencyCode === 'EUR' ? 1 : 0)
+  })
+
+  it('undoes an update of a payment that differed from its order before and after it', async () => {
+    const world = buildWorld({ order: 'USD', currencyCode: 'JPY' })
+    world.payments[0].refundedAmount = '25'
+    await undoUpdate(world, snapshot('JPY'))
+    expect(world.payments[0]).toMatchObject({ refundedAmount: '0', currencyCode: 'JPY' })
+  })
+
+  it('does not restore a deleted payment that differs from its order', async () => {
+    const world = buildWorld()
+    await expect(commandRegistry.get('sales.payments.delete')!.undo!({
       input: {},
       ctx: buildContext(world).ctx,
-      logEntry: { resourceId: PAYMENT_ID, snapshotAfter: snapshot('USD') },
+      logEntry: { commandPayload: { undo: { before: snapshot('JPY') } } },
     } as never)).rejects.toMatchObject(MISMATCH)
     expect(world.payments).toHaveLength(0)
+  })
+
+  it('answers 409 when the payment moved to an order that is not locked', async () => {
+    const world = buildWorld({ order: 'USD' })
+    world.onPaymentLock = (payment) => { payment.order = world.orders[1] }
+    await expect(undoUpdate(world, { ...snapshot('USD'), amount: 40 })).rejects.toMatchObject(CONFLICT)
+    expect(world.payments[0].amount).toBe('100')
   })
 })
 
@@ -243,6 +404,24 @@ describe('sales.orders.update keeps the order in the currency of its payments', 
     const world = buildWorld()
     world.allocations.push(makeAllocation(world.orders[0]))
     await expect(run('sales.orders.update', world, { id: USD_ORDER_ID, currencyCode: 'EUR' })).rejects.toMatchObject(LOCKED)
+  })
+
+  it.each([
+    ['has a payment', true],
+    ['has an allocation of another payment', false],
+  ])('does not undo a currency change while the order %s in the current currency', async (_name, ownPayment) => {
+    const world = buildWorld(ownPayment ? { order: 'USD' } : undefined)
+    if (!ownPayment) world.allocations.push(makeAllocation(world.orders[0]))
+    await expect(commandRegistry.get('sales.orders.update')!.undo!({
+      input: {},
+      ctx: buildContext(world).ctx,
+      logEntry: {
+        commandPayload: {
+          undo: { before: { order: { ...makeOrder(USD_ORDER_ID, 'EUR') }, lines: [], adjustments: [] } },
+        },
+      },
+    } as never)).rejects.toMatchObject(LOCKED)
+    expect(world.orders[0].currencyCode).toBe('USD')
   })
 
   it('accepts the unchanged currency with payments and a new currency without payments', async () => {

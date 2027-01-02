@@ -353,6 +353,7 @@ services:
       OM_MCP_MAX_MUTATION_MODE: ${OM_MCP_MAX_MUTATION_MODE:-}
       <<: [*tenant-encryption-environment, *audit-logs-environment]
       NODE_ENV: ${NODE_ENV:-production}
+      OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS: ${OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS:-false}
       NODE_OPTIONS: ${MCP_NODE_OPTIONS:---max-old-space-size=2048}
       DEPLOY_ENV: ${DEPLOY_ENV:-local}
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-open-mercato}

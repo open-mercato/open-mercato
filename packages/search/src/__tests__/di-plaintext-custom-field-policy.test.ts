@@ -58,7 +58,7 @@ function registerIndexer(container: SearchContainer): SearchIndexer {
 async function index(indexer: SearchIndexer) {
   await indexer.indexRecord({
     entityId: 'example:todo', recordId: 'record-1', tenantId: 'tenant-1',
-    record: { title: 'Public title', cf_secret: 'PRIVATE', cf_note: 'Public note' },
+    record: { title: 'Public title', cf_tax_ref: 'PRIVATE', cf_note: 'Public note' },
   })
 }
 
@@ -66,7 +66,7 @@ it('wires live definitions into the production indexer independently of the base
   const query = {
     select: () => query,
     where: () => query,
-    execute: async () => [{ key: 'secret', config_json: { encrypted: true } }],
+    execute: async () => [{ key: 'tax_ref', config_json: { encrypted: true } }],
   }
   const container = makeContainer({ getKysely: () => ({ selectFrom: () => query }) })
 

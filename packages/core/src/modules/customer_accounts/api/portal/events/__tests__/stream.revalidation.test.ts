@@ -32,6 +32,7 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
 
 jest.mock('@open-mercato/shared/modules/events', () => ({
   isPortalBroadcastEvent: (eventName: string) => [PORTAL_EVENT, ...WARRANTY_EVENTS].some((id) => id === eventName),
+  isBroadcastEvent: () => false,
   isOrganizationWidePortalEvent: () => false,
   isPrivateCrossProcessBroadcastEvent: () => false,
 }))

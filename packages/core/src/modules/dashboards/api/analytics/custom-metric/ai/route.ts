@@ -325,10 +325,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ config: buildHeuristicConfig(parsed.data.prompt, catalog), aiAvailable: false })
   }
 
-  const limited = await checkDashboardAiRateLimit(container, 'prompt', {
-    userId: String(auth.sub ?? ''),
-    tenantId: auth.tenantId ?? '',
-  })
+  const limited = await checkDashboardAiRateLimit(container, 'prompt', auth)
   if (limited) return limited
 
   try {

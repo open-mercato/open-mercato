@@ -216,6 +216,13 @@ describe('generic storage provider routes and objects that belong to attachments
     expectNoStorageAccess()
   })
 
+  it('refuses to sign an attachment object before it looks at what the provider supports', async () => {
+    useAttachments({})
+    resetStorageProviderManifestForTests()
+    await expectRefused([callSignDownload(`privateAttachments/${scopePath}/file.pdf`)], 403, 'STORAGE_ACCESS_DENIED')
+    expect((await callSignDownload(`exports/${scopePath}/file.pdf`)).status).toBe(404)
+  })
+
   it('refuses a key without a namespace when the partition that holds it is an attachment partition', async () => {
     useAttachments({ partitions: ['storage'] })
     const key = `${scopePath}/file.pdf`

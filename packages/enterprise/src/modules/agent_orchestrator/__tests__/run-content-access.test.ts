@@ -14,7 +14,7 @@ import {
   RunContentForbiddenError,
   type RunContentViewer,
 } from '../lib/access/runContentAccess'
-import { redactRunContent, redactRunSpan } from '../lib/access/runContentRedaction'
+import { redactRunContent, redactRunSpan, type RunContentKind } from '../lib/access/runContentRedaction'
 import { rejectRunContentFilters, redactProposalRows } from '../lib/access/runContentList'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 
@@ -240,6 +240,44 @@ describe('the serializer', () => {
     })
   })
 
+  it('hides the input and failure reason of an execution and keeps the subject that names the case', () => {
+    const execution = { input: { a: 1 }, failureReason: 'x', subjectTitle: 'Claim 7', subjectFacets: { owner: 'Anna' } }
+    expect(redactRunContent('execution', execution, false)).toEqual({
+      input: null,
+      failureReason: null,
+      subjectTitle: 'Claim 7',
+      subjectFacets: { owner: 'Anna' },
+      contentRedacted: true,
+    })
+  })
+
+  it.each<[RunContentKind, string]>([
+    ['run', 'agent_run'],
+    ['toolCall', 'agent_tool_call'],
+    ['evalResult', 'agent_eval_result'],
+    ['guardrailCheck', 'agent_guardrail_check'],
+    ['contextBundle', 'agent_context_bundle'],
+    ['proposal', 'agent_proposal'],
+    ['artifact', 'agent_run_artifact'],
+    ['review', 'agent_run_review'],
+    ['evalCase', 'agent_eval_case'],
+    ['evalCaseRun', 'agent_eval_case_run'],
+    ['execution', 'process_instance'],
+  ])('hides a column of a %s as soon as the encryption map names it', (kind, entity) => {
+    jest.isolateModules(() => {
+      jest.doMock('../encryption', () => ({
+        defaultEncryptionMaps: [
+          { entityId: `agent_orchestrator:${entity}`, fields: [{ field: 'newly_encrypted' }] },
+        ],
+      }))
+      const isolated = jest.requireActual<typeof import('../lib/access/runContentRedaction')>(
+        '../lib/access/runContentRedaction',
+      )
+      expect(isolated.runContentColumns(kind)).toContain('newly_encrypted')
+    })
+    jest.dontMock('../encryption')
+  })
+
   it('keeps only known metadata attributes of a span', () => {
     const span = {
       name: 'chat',
@@ -270,17 +308,40 @@ describe('list helpers', () => {
   })
 
   it('show a proposal to a reviewer who may decide on it, and hide it from a reader who may not', async () => {
-    const em = emWith({ AgentRun: [runOf({ invokerUserId: OTHER_USER })] })
+    const input = { dealId: 'DEAL-7', note: 'call Anna' }
+    const em = emWith({ AgentRun: [runOf({ invokerUserId: OTHER_USER, input })] })
     const ctxWith = (grants: string[]) =>
       ({ auth: SESSION, container: containerWith(grants, em), organizationIds: [ORG] }) as unknown as CrudCtx
     const proposal = () => ({ id: 'p', organization_id: ORG, run_id: RUN_ID, disposition: 'pending', payload: { a: 1 } })
 
     const forReviewer = [proposal()]
     await redactProposalRows(ctxWith([PROPOSAL_REVIEW_FEATURE]), forReviewer)
-    expect(forReviewer[0]).toMatchObject({ payload: { a: 1 }, contentRedacted: false })
+    expect(forReviewer[0]).toMatchObject({ payload: { a: 1 }, contentRedacted: false, subjectRef: 'DEAL-7' })
+    expect(JSON.stringify(forReviewer[0])).not.toContain('call Anna')
 
     const forReader = [proposal()]
     await redactProposalRows(ctxWith(['agent_orchestrator.proposals.view']), forReader)
-    expect(forReader[0]).toMatchObject({ disposition: 'pending', payload: null, contentRedacted: true })
+    expect(forReader[0]).toMatchObject({
+      disposition: 'pending',
+      payload: null,
+      contentRedacted: true,
+      subjectRef: null,
+    })
+  })
+
+  it.each([
+    ['the input names no case', { note: 'call Anna' }, null],
+    ['the run has no input', null, null],
+    ['the named value is long', { reference: 'x'.repeat(500) }, 'x'.repeat(120)],
+  ])('return one short case reference with a proposal when %s', async (_name, input, expected) => {
+    const em = emWith({ AgentRun: [runOf({ invokerUserId: OTHER_USER, input })] })
+    const ctx = {
+      auth: SESSION,
+      container: containerWith([PROPOSAL_REVIEW_FEATURE], em),
+      organizationIds: [ORG],
+    } as unknown as CrudCtx
+    const rows: Row[] = [{ id: 'p', organization_id: ORG, run_id: RUN_ID, disposition: 'pending', payload: null }]
+    await redactProposalRows(ctx, rows)
+    expect(rows[0].subjectRef).toBe(expected)
   })
 })

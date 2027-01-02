@@ -12,7 +12,7 @@ import { isStaffTenantActive } from './tenantEligibility'
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const API_KEY_ACTOR_PREFIX = 'api_key:'
 
-async function findActiveStaffUser(em: EntityManager, userId: string): Promise<User | null> {
+async function findLiveUser(em: EntityManager, userId: string): Promise<User | null> {
   const user = await findOneWithDecryption(
     em,
     User,
@@ -20,10 +20,12 @@ async function findActiveStaffUser(em: EntityManager, userId: string): Promise<U
     { disableIdentityMap: true },
     { tenantId: null, organizationId: null },
   )
-  if (!user) return null
-  if (user.isConfirmed !== true) return null
-  if (user.anonymizedAt != null) return null
-  return user
+  return user && user.anonymizedAt == null ? user : null
+}
+
+async function findActiveStaffUser(em: EntityManager, userId: string): Promise<User | null> {
+  const user = await findLiveUser(em, userId)
+  return user?.isConfirmed === true ? user : null
 }
 
 /**
@@ -35,13 +37,14 @@ async function findActiveStaffUser(em: EntityManager, userId: string): Promise<U
  * a user of another tenant must also be a super administrator. An `api_key:<id>`
  * actor must be a live key of the tenant whose owner or creator is still active.
  *
- * Execution principals are never confirmed, so they do not pass here; resolve
- * them with `resolveExecutionPrincipalUserId`.
+ * Execution principals are never confirmed, so they pass only for a caller that
+ * sets `allowExecutionPrincipal`, and only in their own tenant.
  */
 export async function resolveActiveStaffActorId(
   em: EntityManager,
   actorId: string | null | undefined,
   tenantId: string,
+  options?: { allowExecutionPrincipal?: boolean },
 ): Promise<string | null> {
   const candidate = typeof actorId === 'string' ? actorId.trim() : ''
   if (!candidate) return null
@@ -73,9 +76,14 @@ export async function resolveActiveStaffActorId(
   }
 
   if (!UUID_PATTERN.test(candidate)) return null
-  const user = await findActiveStaffUser(em, candidate)
+  const user = await findLiveUser(em, candidate)
   if (!user) return null
-  if (user.tenantId && String(user.tenantId) === tenantId) return candidate
+  const ownTenant = Boolean(user.tenantId) && String(user.tenantId) === tenantId
+  if (user.isConfirmed !== true) {
+    const isPrincipal = user.kind === 'service' || user.kind === 'agent'
+    return options?.allowExecutionPrincipal && isPrincipal && ownTenant ? candidate : null
+  }
+  if (ownTenant) return candidate
   if (user.tenantId && !(await isStaffTenantActive(em, String(user.tenantId)))) return null
   return await isUserEffectivelySuperAdmin(em, candidate) ? candidate : null
 }

@@ -78,12 +78,19 @@ jest.mock('../services/pdf-snapshot-service', () => {
 import { POST as uploadAttachment } from '../api/public/submissions/[id]/attachments/route'
 import { GET as downloadAttachment } from '../api/public/submissions/[id]/attachments/[attachmentId]/route'
 import { GET as downloadPdf } from '../api/public/submissions/[id]/pdf/route'
-import { FormAttachment, FormSubmission, FormVersion } from '../data/entities'
+import { FormAttachment, FormInvitation, FormSubmission, FormVersion } from '../data/entities'
 import { FormVersionCompiler } from '../services/form-version-compiler'
 import { RolePolicyService } from '../services/role-policy-service'
+import type { StoreUploadArgs, StoreUploadOptions } from '../services/attachment-service'
+import { DistributionService } from '../services/distribution-service'
 
 const compiler = new FormVersionCompiler()
 const rolePolicy = new RolePolicyService()
+const distributionService = new DistributionService({
+  emFactory: () => { throw new Error('[internal] the check must use the storing transaction') },
+  submissionService: {} as never,
+  emitEvent: jest.fn(),
+})
 const pinnedVersion = {
   id: 'version-pinned',
   updatedAt: new Date('2026-10-01T00:00:00Z'),
@@ -157,6 +164,7 @@ describe('Forms public attachment routes', () => {
         if (name === 'formsRolePolicyService') return rolePolicy
         if (name === 'formsAttachmentService') return { readUpload, storeUpload }
         if (name === 'formsPdfSnapshotService') return { ensureSnapshot, readSnapshotForViewer }
+        if (name === 'formsDistributionService') return distributionService
         throw new Error(`[internal] unexpected dependency ${name}`)
       },
     })
@@ -278,6 +286,58 @@ describe('Forms public attachment routes', () => {
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'NOT_FOUND' })
     expect(readUpload).not.toHaveBeenCalled()
+  })
+
+  describe('invitation check while the file is stored', () => {
+    const stored = { id: 'attachment-1', filename: 'scan.png', contentType: 'image/png', sizeBytes: 4 }
+
+    beforeEach(() => {
+      storeUpload.mockImplementation(async (_args: StoreUploadArgs, options?: StoreUploadOptions) => {
+        await options?.beforeStore?.({ findOne: emFindOne } as never)
+        return stored
+      })
+    })
+
+    function storeInvitation(changes: Record<string, unknown>) {
+      emFindOne.mockImplementation(async (entity: unknown) => {
+        if (entity === FormSubmission) return { id: 'sub-1', formVersionId: pinnedVersion.id }
+        if (entity === FormVersion) return pinnedVersion
+        if (entity === FormInvitation) {
+          return { id: principal.principal, submissionId: 'sub-1', status: 'started', expiresAt: null, ...changes }
+        }
+        return null
+      })
+    }
+
+    it.each([
+      ['revoked', { status: 'revoked' }, 410],
+      ['expired', { expiresAt: new Date('2026-01-01T00:00:00Z') }, 410],
+      ['linked to another submission', { submissionId: 'sub-2' }, 404],
+    ])('refuses the file when the invitation is %s by then', async (_state, changes, status) => {
+      storeInvitation(changes)
+
+      const response = await uploadAttachment(uploadRequest() as never, { params: { id: 'sub-1' } })
+
+      expect(response.status).toBe(status)
+      expect(storeUpload).toHaveBeenCalledTimes(1)
+    })
+
+    it('stores the file of a live invitation', async () => {
+      storeInvitation({})
+
+      const response = await uploadAttachment(uploadRequest() as never, { params: { id: 'sub-1' } })
+
+      expect(response.status).toBe(201)
+    })
+
+    it('needs no invitation for a signed-in customer', async () => {
+      resolveRuntimePrincipal.mockResolvedValue({ ...principal, source: 'customer' })
+
+      const response = await uploadAttachment(uploadRequest() as never, { params: { id: 'sub-1' } })
+
+      expect(response.status).toBe(201)
+      expect(emFindOne).not.toHaveBeenCalledWith(FormInvitation, expect.anything(), expect.anything())
+    })
   })
 
   it('authenticates an upload before parsing or buffering multipart bytes', async () => {

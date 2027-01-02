@@ -2,9 +2,15 @@ import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/tran
 import type { PortalIntakeInput } from '../data/validators'
 
 const CLAIM_NOTES_MAX_LENGTH = 8000
+const NOTES_SEPARATOR = '\n\n'
 const NOT_STATED = '-'
 
-export type PortalOrderLineFacts = {
+export type PortalOrderLineProduct = {
+  productName: string | null
+  sku: string | null
+}
+
+export type PortalOrderLineFacts = PortalOrderLineProduct & {
   productId: string | null
   placedAt: Date | string | null
 }
@@ -12,6 +18,22 @@ export type PortalOrderLineFacts = {
 export type PortalWarrantyBasis = {
   purchaseDate: Date | null
   warrantyMonths: number | null
+}
+
+function stringField(record: Record<string, unknown>, key: string): string | null {
+  const value = record[key]
+  return typeof value === 'string' ? value : null
+}
+
+/** Product name and SKU of an order line: its own values first, then the catalog snapshot taken with the order. */
+export function readOrderLineProduct(row: Record<string, unknown>): PortalOrderLineProduct {
+  const snapshot = row.catalog_snapshot && typeof row.catalog_snapshot === 'object' && !Array.isArray(row.catalog_snapshot)
+    ? row.catalog_snapshot as Record<string, unknown>
+    : {}
+  return {
+    productName: stringField(row, 'name') ?? stringField(snapshot, 'title') ?? stringField(snapshot, 'name'),
+    sku: stringField(row, 'sku') ?? stringField(snapshot, 'sku') ?? stringField(snapshot, 'variantSku') ?? stringField(snapshot, 'variant_sku'),
+  }
 }
 
 /**
@@ -31,7 +53,10 @@ function dateOnly(value: Date | null | undefined): string | null {
   return value ? value.toISOString().slice(0, 10) : null
 }
 
-/** Keeps what the customer stated about the warranty, where it differs from the stored basis, in the staff-only notes. */
+/**
+ * Keeps what the customer stated about the warranty, where it differs from the stored basis, in the staff-only notes.
+ * At the length limit the customer's own text is shortened, and a statement is kept only as a whole line.
+ */
 export function appendUnverifiedWarrantyStatements(
   notes: string | null,
   stated: PortalIntakeInput['lines'],
@@ -52,5 +77,10 @@ export function appendUnverifiedWarrantyStatements(
   })
   if (!statements.length) return notes
   const heading = translate('warranty_claims.portal.unverifiedWarranty.heading', 'Stated by the customer, not verified:')
-  return [...(notes ? [notes, ''] : []), heading, ...statements].join('\n').slice(0, CLAIM_NOTES_MAX_LENGTH)
+  const allStatements = [heading, ...statements].join('\n')
+  const unverified = allStatements.length > CLAIM_NOTES_MAX_LENGTH
+    ? allStatements.slice(0, allStatements.lastIndexOf('\n', CLAIM_NOTES_MAX_LENGTH))
+    : allStatements
+  const customerText = notes?.slice(0, Math.max(0, CLAIM_NOTES_MAX_LENGTH - unverified.length - NOTES_SEPARATOR.length))
+  return customerText ? `${customerText}${NOTES_SEPARATOR}${unverified}` : unverified
 }

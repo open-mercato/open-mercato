@@ -206,8 +206,8 @@ describe('POST /api/auth/login-tokens', () => {
     expect(issueMock).not.toHaveBeenCalled()
   })
 
-  test('refuses a target whose rights the API key could not grant, without naming them', async () => {
-    manageTargetMock.mockRejectedValueOnce(new CrudHttpError(403, { error: 'Cannot grant feature sales.orders.manage.' }))
+  test.each([400, 403, 404])('refuses a target the API key may not manage, without naming the reason (%s)', async (status) => {
+    manageTargetMock.mockRejectedValueOnce(new CrudHttpError(status, { error: 'Cannot grant feature sales.orders.manage.' }))
     const res = await issue(issueRequest({ userId: USER_ID }))
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ error: 'Login tokens cannot be issued for this user' })
@@ -272,6 +272,7 @@ describe('login token exchange', () => {
     embedded: false,
     redirectPath: '/backend/customers',
     sessionExpiresAt: null as Date | null,
+    issuedBy: 'api_key:key-1' as string | null,
   }
 
   beforeEach(() => {
@@ -358,10 +359,9 @@ describe('login token exchange', () => {
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
   })
 
-  test.each(['api_key:key-1', null])('signs the user in when the issuer may manage it (%s)', async (issuedBy) => {
-    consumeMock.mockResolvedValue({ ...sessionRecord, issuedBy } as never)
+  test('signs the user in when the issuer may manage it', async () => {
     await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
-    expect(manageTargetMock).toHaveBeenCalledTimes(issuedBy ? 1 : 0)
+    expect(manageTargetMock).toHaveBeenCalledTimes(1)
     expect(authServiceMock.createSession).toHaveBeenCalled()
   })
 
@@ -374,6 +374,21 @@ describe('login token exchange', () => {
     const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
     expect(res.headers.get('location')).toContain('/login')
     expect(manageTargetMock).toHaveBeenCalledWith(expect.objectContaining({ actorUserId, targetUser }))
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test.each([null, '', 'key-1', 'service:key-1'])('refuses the exchange when the issuer is not known (%s)', async (issuedBy) => {
+    consumeMock.mockResolvedValue({ ...sessionRecord, issuedBy } as never)
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.headers.get('location')).toContain('/login')
+    expect(manageTargetMock).not.toHaveBeenCalled()
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test.each([400, 404])('refuses the exchange when the target check answers %s', async (status) => {
+    manageTargetMock.mockRejectedValueOnce(new CrudHttpError(status, { error: 'Not available' }))
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.headers.get('location')).toContain('/login')
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
   })
 

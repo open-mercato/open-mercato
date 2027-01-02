@@ -767,6 +767,44 @@ describe('entities rotate-encryption-key CLI', () => {
     expect(update?.[1]).toContain('encrypted-value')
     expect(String(update?.[0])).not.toContain('resource_hash')
   })
+  it('rotates an audit field the module declares even when the stored map does not list it', async () => {
+    registerCliModules([{ id: 'audit_logs', defaultEncryptionMaps: [{ entityId: 'audit_logs:access_log', fields: [{ field: 'resourceId' }] }] }])
+    const ciphertext = shapeValidCiphertext('old-value')
+    find.mockImplementation(async (entity: unknown) => entity === EncryptionMap ? [{
+      id: 'stored-map', entityId: 'audit_logs:access_log', tenantId: scopeTenantId, organizationId: scopeOrganizationId,
+      fieldsJson: [{ field: 'contextJson' }], isActive: true, deletedAt: null,
+    }] : [])
+    const kms = { isHealthy: () => true, getTenantDek: defaultGetDek, createTenantDek: async () => null }
+    mockProtectionService = { protect: async (_context, operation) => operation({ kms, previousKms: kms }) }
+    getAllMetadata.mockReturnValue([{
+      ...accessLogMetadata,
+      properties: {
+        ...accessLogMetadata.properties,
+        tenantId: { name: 'tenantId', fieldNames: ['tenant_id'], columnTypes: ['uuid'], type: 'uuid' },
+        organizationId: { name: 'organizationId', fieldNames: ['organization_id'], columnTypes: ['uuid'], type: 'uuid' },
+      },
+    }])
+    const coverageQueries: string[] = []
+    execute.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM encryption_maps AS map')) {
+        coverageQueries.push(sql)
+        return []
+      }
+      if (sql.includes('RETURNING')) return [{ id: 'row-1' }]
+      if (sql.includes('count(')) return [{ verified: '1' }]
+      if (sql.includes('AS maintenance_rows')) return [{ id: 'row-1', resource_id: ciphertext, context_json: null }]
+      return []
+    })
+    jest.mocked(decryptWithAesGcm).mockReturnValueOnce('plain-value')
+
+    await cli.find((entry) => entry.command === 'rotate-encryption-key')!.run(['--tenant', scopeTenantId, '--org', scopeOrganizationId])
+
+    expect(coverageQueries).toHaveLength(1)
+    expect(coverageQueries[0]).not.toContain('fields_json')
+    expect(encryptEntityPayload).toHaveBeenCalledWith(
+      'audit_logs:access_log', { resourceId: 'plain-value' }, scopeTenantId, scopeOrganizationId, { createMissingDek: true },
+    )
+  })
   it.each(['{hello','[Street]foo','1.0',''])('protected mapped TEXT %s retains the existing plaintext heuristic',async plaintext=>{
     const ciphertext=plaintext === '' ? `${Buffer.alloc(12).toString('base64')}::${Buffer.alloc(16).toString('base64')}:v1` : shapeValidCiphertext('old-text')
     find.mockImplementation(async(entity:unknown)=>entity===EncryptionMap?[{id:'text-map',entityId:'audit_logs:access_log',tenantId:scopeTenantId,organizationId:scopeOrganizationId,fieldsJson:[{field:'resourceId'}],deletedAt:null}]:[])

@@ -5,6 +5,7 @@
  * Only events with `portalBroadcast: true` in their EventDefinition are sent.
  * Events are scoped to the authenticated customer's tenant and organization, and delivered only to the
  * recipients their payload names unless the definition declares `portalAudience: 'organization'`.
+ * The fields that name recipients only route the event and are not part of the delivered payload.
  *
  * Uses customer JWT auth (cookie or Bearer token) instead of staff auth.
  * The customer session is re-checked periodically and every connection has a
@@ -16,6 +17,7 @@
 import { NextResponse } from 'next/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
+  isBroadcastEvent,
   isOrganizationWidePortalEvent,
   isPortalBroadcastEvent,
   isPrivateCrossProcessBroadcastEvent,
@@ -33,6 +35,13 @@ const logger = createLogger('customer_accounts').child({ component: 'portal-even
 
 const HEARTBEAT_INTERVAL_MS = 30_000
 const MAX_PAYLOAD_BYTES = 4096
+const RECIPIENT_ROUTING_FIELDS: ReadonlySet<string> = new Set([
+  'recipientUserId',
+  'recipientUserIds',
+  'portalRecipientUserIds',
+  'recipientRoleId',
+  'recipientRoleIds',
+])
 const PORTAL_EVENT_REQUIRED_FEATURES = new Map([
   ['warranty_claims.claim.portal_status_changed', 'portal.warranty_claims.view'],
   ['warranty_claims.claim.comment_added', 'portal.warranty_claims.view'],
@@ -123,6 +132,10 @@ function normalizeAudience(data: Record<string, unknown>): PortalAudience {
   }
 }
 
+function withoutRecipientRouting(data: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(data).filter(([field]) => !RECIPIENT_ROUTING_FIELDS.has(field)))
+}
+
 function trustedOrganizationScopes(options?: TrustedEmitScope): string[] {
   const scopes = new Set<string>()
   if (typeof options?.organizationId === 'string' && options.organizationId.trim().length > 0) {
@@ -201,14 +214,14 @@ async function broadcastPortalEvent(
   if (!audience) return
   const requiredFeature = PORTAL_EVENT_REQUIRED_FEATURES.get(eventName)
   if (audience.recipientUserScopes.length === 0 && (requiredFeature || !isOrganizationWidePortalEvent(eventName))) {
-    warnUnaddressedEvent(eventName)
+    if (!isBroadcastEvent(eventName)) warnUnaddressedEvent(eventName)
     return
   }
   const organizationId = audience.organizationScopes[0] ?? ''
 
   let ssePayload = JSON.stringify({
     id: eventName,
-    payload: data,
+    payload: withoutRecipientRouting(data),
     timestamp: Date.now(),
     organizationId,
   })

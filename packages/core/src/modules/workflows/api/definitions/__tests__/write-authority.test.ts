@@ -3,7 +3,8 @@
  *
  * A workflow without an execution grant runs with the rights of whoever starts
  * it, so only its author may change what it runs. A shipped workflow has no
- * author, so changing what it runs needs the privileged grant feature.
+ * author, so changing what it runs needs the privileged grant feature. That
+ * feature is also enough to make an already stored or shipped workflow run.
  *
  * Every route that writes a workflow definition has to hold that rule. The table
  * below lists them all, and the first test fails when a write route is missing.
@@ -94,6 +95,9 @@ const emitEvent = jest.fn(async (_event: string, _payload: unknown, _options?: u
 const logAction = jest.fn(async (_entry: Row) => null)
 const flush = jest.fn(async () => undefined)
 
+const matches = (where: Row) => (row: Row) =>
+  Object.entries(where).every(([key, value]) => (row[key] ?? null) === value)
+
 const em = {
   fork: (): unknown => em,
   transactional: async (write: (transaction: unknown) => Promise<unknown>): Promise<unknown> => write(em),
@@ -101,10 +105,10 @@ const em = {
     if (entity !== WorkflowDefinition) return null
     if (options?.lockMode) onLockedRead?.()
     return rows
-      .filter((row) => Object.entries(where).every(([key, value]) => (row[key] ?? null) === value))
+      .filter(matches(where))
       .sort((left, right) => Number(right.version) - Number(left.version))[0] ?? null
   },
-  find: async () => [],
+  find: async (entity: unknown, where: Row) => entity === WorkflowDefinition ? rows.filter(matches(where)) : [],
   count: async () => 0,
   create: (_entity: unknown, data: Row) => ({ id: `created-${rows.length}`, deletedAt: null, ...data }),
   persist: (row: Row): { flush: typeof flush } => {
@@ -240,7 +244,7 @@ const WRITERS: Record<string, WriterCase> = {
 }
 
 const WRITES_NOTHING_THAT_RUNS: Record<string, string> = {
-  [REMOVE]: 'removes a workflow, which has its own permission and gives nobody new powers',
+  [REMOVE]: 'removes a workflow, which has its own permission; what it may uncover is tested below',
   'PUT [id]/draft/route.ts': 'stores the caller’s own editor autosave, which nothing runs',
   'DELETE [id]/draft/route.ts': 'removes the caller’s own editor autosave',
   'POST [id]/test-step/route.ts': 'simulates one step and stores nothing',
@@ -427,12 +431,92 @@ describe('overriding a shipped workflow', () => {
     expect(rows[0].deletedAt).toBeNull()
   })
 
-  it('does not hand a removed override over to an editor', async () => {
-    rows = [shippedOverride({ createdBy: ADMIN, definition: changedDefinition, deletedAt: new Date() })]
+  it('lets an editor customize a shipped workflow again after a reset, without the former author or grant', async () => {
+    const removed = { createdBy: ADMIN, definition: changedDefinition, grantedFeatures: [GRANTED_FEATURE], deletedAt: new Date() }
+    rows = [shippedOverride(removed)]
 
-    expect((await call(CUSTOMIZE, { caller: EDITOR, id: `code:${SHIPPED_ID}` })).status).toBe(403)
     expect((await put(EDITOR, { definition: changedDefinition })).status).toBe(403)
-    expect(rows[0]).toMatchObject({ createdBy: ADMIN, deletedAt: expect.any(Date) })
+    expect(rows[0]).toMatchObject(removed)
+
+    expect((await call(CUSTOMIZE, { caller: EDITOR, id: `code:${SHIPPED_ID}` })).status).toBe(200)
+    expect(rows[0]).toMatchObject({
+      createdBy: null, grantedFeatures: null, deletedAt: null, definition: shippedDefinition,
+    })
+    expect((await put(EDITOR, { definition: changedDefinition })).status).toBe(403)
+  })
+
+  it.each([
+    [CUSTOMIZE, `code:${SHIPPED_ID}`, 'workflows.definitions.update', 'workflows.definition.customized'],
+    [RESET, DEFINITION_ID, 'workflows.definitions.reset_to_code', 'workflows.definition.reset_to_code'],
+  ])('%s records one action and one event', async (route, id, commandId, event) => {
+    rows = [shippedOverride()]
+
+    expect((await call(route, { caller: AUTHOR, id })).status).toBe(200)
+    expect(logAction).toHaveBeenCalledTimes(1)
+    expect(logAction).toHaveBeenCalledWith(expect.objectContaining({
+      commandId,
+      resourceKind: 'workflows.definition',
+      resourceId: DEFINITION_ID,
+      tenantId: mockTenantId,
+      organizationId: mockOrganizationId,
+    }))
+    expect(emitEvent.mock.calls.map(([name]) => name)).toEqual([event])
+  })
+})
+
+describe('making a stored or shipped workflow run without changing it', () => {
+  it.each([
+    ['publishing a colleague’s workflow', PUBLISH, DEFINITION_ID, storedRow()],
+    ['resetting to the shipped workflow', RESET, DEFINITION_ID, shippedOverride({ definition: changedDefinition })],
+  ])('lets a holder of the grant feature do it by %s', async (_action, route, id, row) => {
+    rows = [{ ...row }]
+
+    expect((await call(route, { caller: ADMIN, id })).status).toBe(200)
+  })
+
+  it('still refuses a holder of the grant feature who would change a colleague’s steps without a grant', async () => {
+    rows = [storedRow()]
+
+    const response = await call(UPDATE, { caller: ADMIN, id: DEFINITION_ID, body: { definition: changedDefinition } })
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toMatchObject({ code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED' })
+  })
+
+  const disable = (caller: string) => call(UPDATE, { caller, id: DEFINITION_ID, body: { enabled: false } })
+  const remove = (caller: string) => call(REMOVE, { caller, id: DEFINITION_ID })
+  const latest = (overrides: Row = {}) => storedRow({ version: 2, ...overrides })
+  const older = (overrides: Row = {}) => storedRow({ id: 'older-version', version: 1, ...overrides })
+
+  it.each([
+    ['disabling the version in front of an older one', disable, () => [latest(), older()]],
+    ['deleting the version in front of an older one', remove, () => [latest(), older()]],
+    ['disabling an override of a shipped workflow', disable, () => [shippedOverride({ definition: changedDefinition })]],
+    ['deleting an override of a shipped workflow', remove, () => [shippedOverride({ definition: changedDefinition })]],
+  ])('needs the author or the grant feature for %s', async (_action, act, seed) => {
+    rows = seed()
+    const refused = await act(EDITOR)
+    expect(refused.status).toBe(403)
+    await expect(refused.json()).resolves.toMatchObject({ code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED' })
+    expect(rows).toEqual(seed())
+
+    for (const caller of [AUTHOR, ADMIN]) {
+      rows = seed()
+      expect((await act(caller)).status).toBe(200)
+    }
+  })
+
+  it.each([
+    ['nothing is stored behind it', () => [latest()]],
+    ['the older version is disabled', () => [latest(), older({ enabled: false })]],
+    ['the older version is a draft', () => [latest(), older({ lifecycle: 'draft' })]],
+    ['a newer version runs already', () => [older({ id: DEFINITION_ID }), latest({ id: 'newer-version' })]],
+    ['the shipped workflow behind it is the same', () => [shippedOverride({ definition: rearrangedDefinition })]],
+  ])('leaves disabling and deleting to the ordinary permission when %s', async (_state, seed) => {
+    for (const act of [disable, remove]) {
+      rows = seed()
+      expect((await act(EDITOR)).status).toBe(200)
+    }
   })
 })
 
@@ -444,10 +528,24 @@ describe('creating and deleting', () => {
     expect(rows[0]).toMatchObject({ workflowId: 'sales.own-approval', createdBy: EDITOR })
   })
 
-  it('lets somebody with the delete permission remove a colleague’s workflow', async () => {
-    rows = [storedRow()]
+  it('lets somebody with the delete permission remove a colleague’s workflow, but not replace it', async () => {
+    rows = [storedRow({ workflowId: 'sales.own-approval' })]
+    const create = (caller: string) => call(CREATE, { caller, body: createBody('sales.own-approval') })
 
     expect((await call(REMOVE, { caller: EDITOR, id: DEFINITION_ID })).status).toBe(200)
     expect(rows[0].deletedAt).toBeInstanceOf(Date)
+
+    const refused = await create(EDITOR)
+    expect(refused.status).toBe(403)
+    await expect(refused.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(rows).toHaveLength(1)
+
+    expect((await create(AUTHOR)).status).toBe(201)
+  })
+
+  it('lets a holder of the grant feature reuse the id of a colleague’s removed workflow', async () => {
+    rows = [storedRow({ workflowId: 'sales.own-approval', deletedAt: new Date() })]
+
+    expect((await call(CREATE, { caller: ADMIN, body: createBody('sales.own-approval') })).status).toBe(201)
   })
 })

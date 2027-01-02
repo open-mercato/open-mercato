@@ -1,7 +1,10 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CodeWorkflowDefinition } from '@open-mercato/shared/modules/workflows'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import type { WorkflowDefinition, WorkflowDefinitionData } from '../data/entities'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { WorkflowDefinition, type WorkflowDefinitionData } from '../data/entities'
 import { workflowDefinitionDataSchema } from '../data/validators'
+import { getCodeWorkflow } from './code-registry'
 import { changesWorkflowExecution, changesWorkflowExecutionMetadata } from './definition-edit-safety'
 import {
   authorizeWorkflowDefinitionEdit,
@@ -28,20 +31,38 @@ function changesShippedExecution(
   return !normalized.success || changesWorkflowExecution(next.definition, normalized.data)
 }
 
-/** Whether dropping `override` would leave exactly the same workflow running. */
+/** Whether dropping `override` would leave exactly the same workflow running under the same identity. */
 export function runsAsShipped(
   codeDefinition: CodeWorkflowDefinition,
   override: Pick<
     WorkflowDefinition,
-    'definition' | 'metadata' | 'enabled' | 'lifecycle' | 'effectiveFrom' | 'effectiveTo'
+    'definition' | 'metadata' | 'enabled' | 'lifecycle' | 'effectiveFrom' | 'effectiveTo' | 'grantedFeatures'
   >,
 ): boolean {
-  return override.enabled === codeDefinition.enabled
+  return normalizeGrantedFeatures(override.grantedFeatures).length === 0
+    && override.enabled === codeDefinition.enabled
     && override.lifecycle === 'published'
     && !override.effectiveFrom
     && !override.effectiveTo
     && !changesWorkflowExecutionMetadata(override.metadata, codeDefinition.metadata)
     && !changesShippedExecution(codeDefinition, override)
+}
+
+/** Whether unpinned starts would run another stored or shipped workflow if `record` stopped counting. */
+export async function hidesAnotherWorkflow(em: EntityManager, record: WorkflowDefinition): Promise<boolean> {
+  if (!record.enabled || record.lifecycle !== 'published') return false
+  const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
+  const published = await findWithDecryption(
+    em,
+    WorkflowDefinition,
+    { workflowId: record.workflowId, ...scope, enabled: true, lifecycle: 'published', deletedAt: null },
+    { fields: ['id', 'version'] },
+    scope,
+  )
+  const others = published.filter((row) => row.id !== record.id)
+  if (others.length > 0) return others.every((row) => row.version < record.version)
+  const codeDefinition = getCodeWorkflow(record.workflowId)
+  return !!codeDefinition?.enabled && !runsAsShipped(codeDefinition, record)
 }
 
 /**
@@ -51,7 +72,8 @@ export function runsAsShipped(
  * A shipped workflow has no human author, so replacing what it runs needs the
  * privileged grant feature. Anyone who may edit can still store an override that
  * runs the same, but it stays without an author: authorship would allow later
- * execution changes that this check refuses.
+ * execution changes that this check refuses. A removed override counts as none:
+ * the shipped workflow is what runs.
  */
 export async function authorizeCodeOverride(
   rbac: Parameters<typeof authorizeWorkflowDefinitionEdit>[0],
@@ -66,9 +88,7 @@ export async function authorizeCodeOverride(
 ): Promise<string | null> {
   const { userId, scope, codeDefinition, existing, definition, enabled } = params
 
-  const ownedRemnant = !!existing?.deletedAt
-    && (!!existing.createdBy || normalizeGrantedFeatures(existing.grantedFeatures).length > 0)
-  if (existing && (!existing.deletedAt || ownedRemnant)) {
+  if (existing && !existing.deletedAt) {
     const failure = await authorizeWorkflowDefinitionEdit(rbac, {
       userId,
       scope,
@@ -77,11 +97,10 @@ export async function authorizeCodeOverride(
       executionChanged: changesWorkflowExecution(existing.definition, definition)
         || changesWorkflowExecutionMetadata(existing.metadata, codeDefinition.metadata)
         || existing.version !== codeDefinition.version
-        || (!existing.enabled && enabled)
-        || !!existing.deletedAt,
+        || (!existing.enabled && enabled),
     })
     if (failure) throw new CrudHttpError(failure.status, failure.body)
-    if (!existing.deletedAt) return existing.createdBy ?? null
+    return existing.createdBy ?? null
   }
 
   if (await rbac.userHasAllFeatures(userId, [WORKFLOW_GRANT_FEATURE], scope)) return userId

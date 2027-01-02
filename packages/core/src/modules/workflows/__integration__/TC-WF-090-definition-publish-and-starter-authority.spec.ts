@@ -20,6 +20,8 @@ export const integrationMeta = { dependsOnModules: ['workflows', 'api_keys'] }
  *
  * - Publishing a version changes what new runs execute, so only the author may do it
  *   (403 `WORKFLOW_EXECUTION_AUTHOR_REQUIRED` otherwise) and it leaves an action log entry.
+ * - Deleting a version so that an older one runs, and reusing the id of somebody else's
+ *   deleted workflow, follow the same rule.
  * - A run stops acting for its starter once that account is deactivated.
  */
 test.describe('TC-WF-090: workflow publish and starter authority', () => {
@@ -38,9 +40,16 @@ test.describe('TC-WF-090: workflow publish and starter authority', () => {
       actors.push(author)
       const publisher = await createMinimalRoleUser(request, {
         label: 'wf-publish-other',
-        features: ['workflows.definitions.view', 'workflows.definitions.publish'],
+        features: [
+          'workflows.definitions.view',
+          'workflows.definitions.create',
+          'workflows.definitions.publish',
+          'workflows.definitions.delete',
+        ],
       })
       actors.push(publisher)
+      const remove = (token: string, id: string) =>
+        apiRequest(request, 'DELETE', `/api/workflows/definitions/${id}`, { token })
 
       const payload = buildMinimalDefinitionPayload(Date.now(), '-publish-authority')
       const sourceId = await createWorkflowDefinitionFixture(request, author.token, payload)
@@ -72,6 +81,22 @@ test.describe('TC-WF-090: workflow publish and starter authority', () => {
         const body = await readJsonSafe<{ items: Array<{ commandId: string }> }>(response)
         return body?.items.map((entry) => entry.commandId)
       }).toEqual(['workflows.definitions.publish'])
+
+      const uncovering = await remove(publisher.token, publishedBody!.data!.id!)
+      expect(uncovering.status()).toBe(403)
+      expect(await readJsonSafe(uncovering)).toMatchObject({ code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED' })
+
+      for (const id of [publishedBody!.data!.id!, sourceId]) {
+        expect((await remove(admin, id)).status()).toBe(200)
+      }
+      const reused = await apiRequest(request, 'POST', '/api/workflows/definitions', {
+        token: publisher.token,
+        data: payload,
+      })
+      const reusedBody = await readJsonSafe<{ code?: string; data?: { id?: string } }>(reused)
+      if (reusedBody?.data?.id) definitionIds.push(reusedBody.data.id)
+      expect(reused.status()).toBe(403)
+      expect(reusedBody).toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
     } finally {
       for (const id of definitionIds.reverse()) await deleteWorkflowDefinitionIfExists(request, admin, id)
       for (const actor of actors) await actor.cleanup()

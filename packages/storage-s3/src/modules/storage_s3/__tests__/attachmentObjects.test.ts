@@ -80,15 +80,17 @@ const denied = { error: 'attachments.storageProviders.errors.attachmentObjectDen
 
 type Row = Record<string, string | null>
 type Predicate = (row: Row) => boolean
+type SqlFragment = { toOperationNode(): { parameters: readonly unknown[] } }
+
+function readSqlParameters(values: SqlFragment[]): string[] {
+  return values.flatMap((value) => value.toOperationNode().parameters.map((node) => String((node as { value: unknown }).value)))
+}
 
 /** Evaluates the guard's Kysely conditions against in-memory rows. */
 function createEm(tables: { attachments?: Row[]; attachment_partitions?: Row[] }): EntityManager {
   const expression = Object.assign(
-    (column: unknown, operator: string, value: unknown): Predicate => (row) => {
-      const actual = typeof column === 'string' ? row[column] : row.storage_path?.toLowerCase() ?? null
-      if (operator === 'is') return actual === value
-      if (operator === '=') return actual === value
-      if (operator === 'in') return (value as unknown[]).includes(actual)
+    (column: string, operator: string, value: unknown): Predicate => (row) => {
+      if (operator === 'is' || operator === '=') return row[column] === value
       throw new Error(`Unsupported operator: ${operator}`)
     },
     { or: (predicates: Predicate[]): Predicate => (row) => predicates.some((predicate) => predicate(row)) },
@@ -99,8 +101,15 @@ function createEm(tables: { attachments?: Row[]; attachment_partitions?: Row[] }
         const predicates: Predicate[] = []
         const query = {
           select: () => query,
-          where: (build: (builder: typeof expression) => Predicate) => {
-            predicates.push(build(expression))
+          where: (
+            condition: SqlFragment | ((builder: typeof expression) => Predicate),
+            _operator?: 'in',
+            loweredPaths: SqlFragment[] = [],
+          ) => {
+            const paths = readSqlParameters(loweredPaths).map((path) => path.toLowerCase())
+            predicates.push(typeof condition === 'function'
+              ? condition(expression)
+              : (row) => paths.includes(String(row.storage_path).toLowerCase()))
             return query
           },
           execute: async () => (tables[table] ?? []).filter((row) => predicates.every((predicate) => predicate(row))),

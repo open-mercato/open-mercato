@@ -20,7 +20,7 @@ import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-s
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime, formatNumber, mapAgent, mapOverviewMetrics, type OverviewMetricsView } from '../../components/types'
 import { ContentHiddenLabel } from '../../components/ContentHiddenNotice'
-import { shortCaseId, subjectLabelOf } from '../../components/subjectRef'
+import { caseReferenceOf, shortCaseId } from '../../components/subjectRef'
 import { loadAuditDealLabels, loadAuditUserLabels, readDealSubject } from '../../components/auditLabels'
 
 type Disposition = 'pending' | 'approved' | 'edited' | 'rejected' | 'auto_approved'
@@ -31,7 +31,8 @@ type AuditRow = {
   when: string | null
   agentId: string
   agentLabel: string
-  subjectRef: string
+  /** Case reference; null when the run content is hidden from this viewer. */
+  subjectRef: string | null
   disposition: Disposition
   operator: string | null
   operatorLabel: string | null
@@ -53,9 +54,6 @@ const DISPOSITION_FILTERS: DispositionFilter[] = ['all', 'pending', 'approved', 
 
 function asString(value: unknown): string | null {
   return typeof value === 'string' ? value : null
-}
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 }
 function fieldOf(item: Record<string, unknown>, ...keys: string[]): string {
   for (const key of keys) {
@@ -172,11 +170,13 @@ export default function AgentAuditPage() {
       const built: AuditRow[] = proposals.map((proposal) => {
         const agentId = fieldOf(proposal, 'agent_id', 'agentId')
         const runId = fieldOf(proposal, 'run_id', 'runId')
-        const run = runById.get(runId)
-        const input = run ? asObject(run.input) : null
         const deal = dealSubjects.get(runId)
         const subjectRef = (deal?.id && (dealLabels.get(deal.id) ?? deal.label ?? shortCaseId(deal.id))) ||
-          subjectLabelOf(input, runId || fieldOf(proposal, 'id'))
+          caseReferenceOf({
+            subjectRef: asString(proposal.subjectRef),
+            runId: runId || fieldOf(proposal, 'id'),
+            contentRedacted: proposal.contentRedacted === true,
+          })
         const operator = fieldOf(proposal, 'disposition_by_user_id', 'dispositionByUserId') || null
         const operatorRule = fieldOf(proposal, 'disposition_rule', 'dispositionRule') || null
         return {
@@ -231,7 +231,9 @@ export default function AgentAuditPage() {
     {
       accessorKey: 'subjectRef',
       header: t('agent_orchestrator.audit.col.claim', 'Claim'),
-      cell: ({ row }) => <span className="text-sm text-foreground">{row.original.subjectRef}</span>,
+      cell: ({ row }) => row.original.subjectRef === null
+        ? <ContentHiddenLabel />
+        : <span className="text-sm text-foreground">{row.original.subjectRef}</span>,
     },
     {
       accessorKey: 'disposition',

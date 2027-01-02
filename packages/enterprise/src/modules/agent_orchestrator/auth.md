@@ -100,7 +100,8 @@ every assertion is rejected rather than trusting an unconfigured issuer.
 - The token's audience is `agent`, so it can never be replayed as a staff or
   customer session.
 - Revocation is immediate: revoking the `AgentDelegationGrant` denies every minted
-  token on its NEXT request (`POST /identity/grants/:id/revoke`).
+  token on its NEXT request (`POST /identity/grants/:id/revoke`). Deleting the
+  agent's user has the same effect.
 - The no-bypass invariant + structural propose-only hold: an ID-JAG-onboarded
   agent is still a propose-only `kind='agent'` principal whose writes must flow
   through the audited Command path (the flush-time write-interceptor fails closed

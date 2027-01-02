@@ -44,6 +44,7 @@ const SENDING_LEASE_GRACE_MS = 15_000
 const CLAIM_RECHECK_MARGIN_MS = 1_000
 const RETRY_DUE_TOLERANCE_MS = 1_000
 const MAX_INT4 = 2_147_483_647
+const INTERNAL_ROUTING_FIELDS: ReadonlySet<string> = new Set(['portalRecipientUserIds'])
 export const MAX_WEBHOOK_RETRY_DELAY_MS = 60 * 60 * 1000 // 1 hour
 
 type ProcessWebhookDeliveryOptions = {
@@ -70,11 +71,15 @@ export async function emitWebhookDeliveryEnqueued(
   })
 }
 
+function withoutInternalRouting(payload: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(payload).filter(([field]) => !INTERNAL_ROUTING_FIELDS.has(field)))
+}
+
 export async function createWebhookDelivery(input: CreateWebhookDeliveryInput): Promise<WebhookDeliveryEntity> {
   const bodyPayload: WebhookBody = {
     type: input.eventId,
     timestamp: new Date().toISOString(),
-    data: input.payload,
+    data: withoutInternalRouting(input.payload),
   }
   const now = new Date()
 

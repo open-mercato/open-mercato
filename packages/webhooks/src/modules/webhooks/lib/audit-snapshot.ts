@@ -36,7 +36,7 @@ export function buildWebhookAuditSnapshot(webhook: WebhookEntity): WebhookAuditS
     organizationId: webhook.organizationId,
     subscribedEvents: webhook.subscribedEvents,
     httpMethod: webhook.httpMethod,
-    customHeaderNames: Object.keys(webhook.customHeaders ?? {}).sort(),
+    customHeaderNames: Object.keys(webhook.customHeaders ?? {}).sort((left, right) => left.localeCompare(right)),
     deliveryStrategy: webhook.deliveryStrategy,
     isActive: webhook.isActive,
     maxRetries: webhook.maxRetries,

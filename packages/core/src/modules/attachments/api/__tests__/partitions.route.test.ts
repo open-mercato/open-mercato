@@ -748,6 +748,13 @@ describe('attachment partitions API — tenant scoping', () => {
     })
   })
 
+  it.each(['uploads', 'storage', 'Uploads'])('POST refuses %s, a name of the raw storage routes (409)', async (code) => {
+    const { POST } = await loadHandlers()
+    const res = await POST(buildRequest('POST', { code, title: 'Files', storageDriver: 'local' }))
+    expect(res.status).toBe(409)
+    expect(store.partitions.some((partition) => partition.code === code)).toBe(false)
+  })
+
   describe('reserved system partitions (data_exit)', () => {
     const dataExitId = '44444444-4444-4444-8444-444444444444'
 

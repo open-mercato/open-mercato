@@ -1,4 +1,5 @@
 import { aiTools } from '../ai-tools'
+import { searchConfig as salesSearchConfig } from '@open-mercato/core/modules/sales/search'
 import type { SearchBuildContext, SearchEntityConfig } from '@open-mercato/shared/modules/search'
 import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
@@ -246,6 +247,40 @@ describe('search_get tool', () => {
       expect(result.customFields).toBeUndefined()
       expect(JSON.stringify(result)).not.toMatch(/internal|digest/)
       expect(formatResult.mock.calls[0][0].queryEngine).toBeUndefined()
+    })
+
+    it('returns the document data of a sales order without its notes, addresses, contact data and metadata', async () => {
+      const orderConfig = salesSearchConfig.entities.find(({ entityId }) => entityId === 'sales:sales_order')
+      const documentData = {
+        order_number: 'SO-1',
+        status: 'confirmed',
+        payment_status: 'paid',
+        external_reference: 'EXT-1',
+        customer_reference: 'PO-7',
+        placed_at: '2026-01-02T00:00:00.000Z',
+        currency_code: 'EUR',
+        grand_total_gross_amount: '123.00',
+        outstanding_amount: '0.00',
+      }
+      const result = await readRecord(
+        {
+          id: 'rec-1',
+          ...documentData,
+          comments: 'PRIVATE',
+          internal_notes: 'PRIVATE',
+          metadata: { value: 'PRIVATE' },
+          billing_address_snapshot: { city: 'PRIVATE' },
+          address_custom_values: { door: 'PRIVATE' },
+          customer_snapshot: { contact: { primaryEmail: 'PRIVATE' } },
+          customer_contact_id: 'PRIVATE',
+        },
+        { ...orderConfig, aclFeatures: ['customers.people.view'], formatResult: undefined },
+        false,
+        'sales:sales_order',
+      )
+
+      expect(result.record).toEqual({ id: 'rec-1', ...documentData })
+      expect(JSON.stringify(result)).not.toContain('PRIVATE')
     })
 
     it('still returns the record when its display data cannot be built', async () => {

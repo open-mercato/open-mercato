@@ -6,7 +6,7 @@
 
 ## TLDR
 
-Apply the access and authority rules that each module already has to the remaining paths that did not ask for them: live events, files, workflow publishing, encryption settings, search answers, credentials and money. Every rule is enforced on the server, on the locked row where a decision can race with a write, and a guard test keeps new paths from skipping it. There is no database migration.
+Apply the access and authority rules that each module already has to the remaining paths that did not ask for them: live events, files, workflow publishing, encryption settings, search answers, credentials and money. Every rule is enforced on the server, on the locked row where a decision can race with a write, and a guard test keeps new paths from skipping it. The only database migration adds an index.
 
 ## Overview and problem
 
@@ -17,62 +17,58 @@ A rule is only as strong as the path that forgets it. Several features had a cor
 | Area | Server rule |
 | --- | --- |
 | Portal live events | An event reaches a customer only when it names that customer as a recipient. An event meant for everybody in an organization must declare `portalAudience: 'organization'`. |
-| Workflow definitions | Publishing, customizing and resetting a definition follow the same author and grant rule as editing it. Only holders of `workflows.definitions.grant_features` may change what a shipped or author-less workflow runs. |
-| Workflow and business rule actions | An action runs only while the account it acts for is active. |
-| Files on records | A file attached to a task, project, time entry, report or customer interaction follows the visibility of that record. |
+| Workflow definitions | An action that changes which workflow runs follows an author and grant rule. Publishing, resetting, deleting and disabling need the author or a holder of `workflows.definitions.grant_features`. Changing the content needs the author, or a holder who saves it with a declared grant. Changing a shipped or author-less workflow and reusing the ID of somebody else's removed workflow need the permission. |
+| Workflow and business rule actions | An action runs only while the account it acts for is active. A service or agent identity of the same tenant counts as active until it is deleted. |
+| Files on records | A file attached to a task, project, time entry, report, contact, deal or customer interaction follows the visibility of that record. |
 | Raw storage objects | Raw storage routes do not list, read, sign, publish, replace or delete objects that belong to attachments. The attachments API owns them. |
-| Encryption settings | The settings of audit tables follow the module's declaration only. A hash column must be one the module declares for exactly that field. Each change is logged. |
-| Custom entity access | Lowering `accessRestricted` needs the `manage` permission for the records of that entity. |
-| Search answers | `search_get` returns the fields a module declares as searchable, never credentials, digests or excluded fields. |
+| Encryption settings | The settings of audit tables follow the module's declaration only, also in decryption and key rotation. A hash column must be one the module declares for exactly that field. Each change is logged. |
+| Custom entity access | Lowering `accessRestricted`, and deactivating or deleting a restricted entity, needs the `manage` permission for its records. The decision is made on the locked row. |
+| Search answers | `search_get` returns the fields a module declares as `searchable` or `returnable`, never credentials, digests or excluded fields. Credentials and digests are not indexed either. |
 | Personal API keys | Creating one is a logged command. Changing the password of a user revokes the keys that act as that user. |
 | Login tokens | A caller can only issue a token for a user it may manage, and the exchange checks this again. |
 | Warranty claims from the portal | Warranty dates come from the customer's own order. A withdrawal is decided on the locked claim. |
-| Form invitations | One personal invitation starts one submission. Revocation and expiry are checked in the same transaction. |
-| Payments | The currency of a payment matches its order on create, update, undo and redo. An order keeps its currency while it has payments in another one. |
+| Form invitations | One personal invitation starts one submission. Revocation and expiry are checked in the transaction that starts, saves, uploads or submits. |
+| Payments | The currency of a payment and of each allocation matches the order it names, on create, update, undo and redo. An order keeps its currency while it has payments or allocations in another one. |
 | Collaboration server | A message may consist of at most 16,384 fragments. |
-| Dashboard AI | Prompts and digests are limited per user. |
+| Dashboard AI | Prompts and digests are limited per user, across the sessions and API keys of that user. |
 | Example payment providers | They are not registered in production unless an operator enables them. |
 | Imported AI chats | File previews are limited to inline raster images and the application's own attachment addresses. |
 
-### Agent runs (Enterprise)
-
-| Area | Server rule |
-| --- | --- |
-| Run content | The input, output, tool payloads, errors and files of a run are shown to the caller who started it and to holders of `agent_orchestrator.trace.view_content`. Others see metadata. |
-| Web access of a run | After a run read workspace data, it can no longer search the web, and it can fetch only links from its earlier searches or hosts on the allowed domains list. |
-| Agent tokens | They work only while the agent is enabled and not deleted. |
-
-One function in `lib/access/runContentAccess.ts` decides, and one in `lib/access/runContentRedaction.ts` blanks the fields. The columns come from the encryption map, so a newly encrypted column is hidden as well. Hidden fields are `null`, and the record carries `contentRedacted: true`.
+The rules for agent runs are in the Enterprise specification [Agent run content and web access](enterprise/agent-orchestrator/2027-01-02-agent-run-content-and-web-access.md).
 
 ## Architecture and data models
 
-- `EventDefinition.portalAudience?: 'recipients' | 'organization'` and the helper `isOrganizationWidePortalEvent` live in `@open-mercato/shared/modules/events`. Payloads may carry `portalRecipientUserIds`, which only the portal stream reads, so staff delivery does not change.
+- `EventDefinition.portalAudience?: 'recipients' | 'organization'` and the helper `isOrganizationWidePortalEvent` live in `@open-mercato/shared/modules/events`. Payloads may carry `portalRecipientUserIds`, which only the portal stream reads, so staff delivery does not change. The portal stream removes all recipient fields from what it sends to the browser.
 - Attachment owners resolve access through `data/attachment-access.ts`. Resolvers may implement an optional `prefetch` hook that loads the owners of a batch. It warms a cache and never grants access.
-- `attachmentRawObjectGuard` is a new DI service of the attachments module. Raw storage routes ask it which keys belong to attachments and answer `503` when the check itself fails.
-- `workflows.definitions.publish`, `entities.encryption_maps.upsert`, `api_keys.personal_keys.create` and `webhooks.webhooks.{create,update,delete}` are logged commands. The log holds names and identifiers, never secrets, hashes, header values or destinations.
+- `attachmentRawObjectGuard` is a new DI service of the attachments module. Raw storage routes ask it which keys belong to attachments and answer `503` when the check itself fails. It looks keys up by `lower(storage_path)`, which an expression index serves. The migration builds that index concurrently.
+- `workflows.definitions.publish`, `workflows.definitions.reset_to_code`, `entities.encryption_maps.upsert`, `api_keys.personal_keys.create` and `webhooks.webhooks.{create,update,delete}` are logged commands. Customizing a shipped workflow runs `workflows.definitions.update`. The log holds names and identifiers, never secrets, hashes, header values or destinations.
+- `CommandHandler.toRecoveryResult` is an optional hook. It decides which part of a result the command bus keeps for write recovery, so that secrets and decrypted records are not stored there.
 - `resolveActiveStaffActorId` in the auth module decides whether background work may still run under a recorded identity.
-- No table or column changes.
+- The upgrade action `audit_logs.restore-encryption` switches audit encryption on again in a tenant where it was switched off. An administrator starts it. It does not rewrite stored entries.
+- No table or column changes. One migration adds the index `attachments_storage_path_lower_idx`.
 
 ## API contracts
 
 | Route | Change |
 | --- | --- |
 | Portal event stream | Events without a recipient are not delivered unless they declare the organization audience. |
-| `POST /api/workflows/definitions`, `PUT .../[id]`, `POST .../[id]/publish`, `.../customize`, `.../reset-to-code` | `403` with `WORKFLOW_EXECUTION_AUTHOR_REQUIRED` or `WORKFLOW_GRANT_FEATURE_REQUIRED`. |
+| `POST /api/workflows/definitions`, `PUT` and `DELETE .../[id]`, `POST .../[id]/publish`, `.../customize`, `.../reset-to-code` | `403` with `WORKFLOW_EXECUTION_AUTHOR_REQUIRED` or `WORKFLOW_GRANT_FEATURE_REQUIRED`. `DELETE` and disabling are refused only when another workflow would run in its place. |
+| `POST /api/ai_assistant/session-key` | `401` when the session that asks for the key has ended. |
 | `POST /api/entities/encryption` | `400` with `encryption_settings_locked` or `encryption_hash_field_not_allowed`. `GET` returns the additional `hashFields`. |
 | `POST`/`DELETE /api/entities/entities`, `POST /api/entities/definitions.batch` | `403` with `entity_restriction_manage_required`. |
 | `/api/storage-providers/**` object routes | `403` for attachment objects, `503` when the check is unavailable. Listings omit such objects, so a page can hold fewer entries than requested. |
+| `POST /api/attachments/partitions` | `409` for the codes `uploads` and `storage`, which the raw storage routes use. |
 | `POST /api/auth/login-tokens` | `403` for a user the caller may not manage. |
 | `POST /api/warranty_claims/portal/claims` | `purchaseDate` and `warrantyMonths` are still accepted and kept as unverified notes for staff. They no longer set the entitlement. |
-| `POST /api/sales/payments`, `PUT /api/sales/payments`, `PUT /api/sales/orders` | `400` when the currencies of an order and its payments would differ. |
-| Agent run, proposal, evaluation, context bundle, guardrail check and execution routes | Content fields can be `null` with `contentRedacted: true`. Downloads, re-runs and exports return `403` with `run_content_forbidden`. |
-| Dashboard AI routes | `429` above 20 requests per minute and user, configurable with `RATE_LIMIT_DASHBOARDS_AI_PROMPT_*` and `RATE_LIMIT_DASHBOARDS_AI_DIGEST_*`. |
+| `POST /api/sales/payments`, `PUT /api/sales/payments`, `PUT /api/sales/orders` | `400` when the currencies of an order and its payments would differ. `409` when the payment moved to another order in the meantime. |
+| `PATCH /api/forms/public/submissions/[id]`, `POST .../attachments` | `410` when the invitation was revoked or has expired. |
+| Dashboard AI routes | Above 20 requests per minute and user, prompts get `429` and insights answer `200` without the digest. Configurable with `RATE_LIMIT_DASHBOARDS_AI_PROMPT_*` and `RATE_LIMIT_DASHBOARDS_AI_DIGEST_*`. |
 
 ## Migration & Backward Compatibility
 
 Every item below narrows who can do something, or what an answer contains. A bridge that kept the former behavior next to the new one would keep the access that the rule removes, so there is none. The [security exception record](../../upgrade-notes/security-exceptions/2027-01-02-record-access-and-authority-boundaries.md) lists the surfaces. Operators and module authors follow the [upgrade note](../../upgrade-notes/unreleased/2027-01-02-record-access-and-authority-boundaries.md).
 
-Additive and unchanged: event IDs, route URLs and methods, DI keys, ACL feature IDs, the database schema, and the request shapes of all routes above.
+Additive and unchanged: event IDs, route URLs and methods, DI keys, ACL feature IDs, tables and columns, and the request shapes of all routes above.
 
 Existing data is not corrected. Claims that already carry dates stated by a customer, payments that already differ from their order, and encryption maps saved earlier stay as they are. The upgrade note says what to review.
 
@@ -80,12 +76,19 @@ Existing data is not corrected. Claims that already carry dates stated by a cust
 
 | Risk | Mitigation |
 | --- | --- |
-| A third-party module broadcasts a portal event without a recipient and its customers stop receiving it | The server logs a warning once per event, and the upgrade note shows both ways to declare the audience |
-| A new route, event, file owner or search entity skips its rule | Guard tests enumerate portal broadcast events, workflow definition writers, staff attachment owners, raw storage routes, agent run routes, search configurations, direct key creation in routes and dashboard AI routes |
+| A third-party module broadcasts a portal event without a recipient and its customers stop receiving it | The server logs a warning once per event ID and process, and the upgrade note shows both ways to declare the audience |
+| A new route, event, file owner or search entity skips its rule | Guard tests enumerate portal broadcast events with their recipient field, workflow definition writers, staff attachment owners, raw storage routes, search configurations, direct key creation in routes and dashboard AI routes |
 | A decision races with a write | Invitations, claims, orders, definitions and sessions are locked and read again inside the writing transaction |
 | A check cannot run | File, storage and key checks refuse. Only the dashboard rate limit lets a request through when its store is down |
 
-Integration coverage: `TC-WF-090`, `TC-STAFF-060`, `TC-ENTITIES-017`, `TC-ENTITIES-018`, `TC-APIKEY-011`, `TC-AUTH-LOGIN-TOKEN-001`, `TC-WC-044`, `TC-FORMS-INV-016`, `TC-SALES-061` and `TC-AGENT-TRACE-012`.
+Integration coverage: `TC-WF-090`, `TC-STAFF-060`, `TC-CRM-12250` (files of private e-mails), `TC-ATT-042` (attachment objects on the raw storage routes), `TC-ATT-12644` (reserved partition codes), `TC-ENTITIES-017`, `TC-ENTITIES-018`, `TC-APIKEY-011`, `TC-AUTH-LOGIN-TOKEN-001`, `TC-WC-044`, `TC-FORMS-INV-016` and `TC-SALES-061`. `search_get` has no HTTP route of its own and is covered by `ai-tools.get.test.ts` against the real module configurations.
+
+## Final Compliance Report
+
+- Every new query is scoped by tenant, and by organization where the record belongs to one. The lookup of raw storage keys leaves the organization out on purpose, because a copied attachment keeps the path of its source.
+- No ACL feature, event ID, route, table or column is added or renamed. The narrowed surfaces are listed in the security exception record, which needs the acknowledgment of a named core-team member.
+- Refusals use the existing status codes, and their texts exist in all five locales.
+- Domain writes run through commands. The commands added here are logged, and none of them stores a secret.
 
 ## Changelog
 

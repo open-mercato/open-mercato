@@ -1,26 +1,5 @@
+import { extractSearchableFields } from '../lib/field-policy'
 import { isReturnableSearchField, pickReturnableSearchFields } from '../lib/returnable-fields'
-import { isSecretFieldName, withoutSecretFields } from '../lib/secret-fields'
-
-describe('isSecretFieldName', () => {
-  it.each([
-    'password', 'password_hash', 'passwordHash', 'userpassword', 'acceptance_token', 'accessTokens', 'refreshtoken',
-    'client_secret', 'email_hash', 'contentHash', 'api_key', 'apiKey', 'apikey', 'private_key', 'signingKey',
-    'encryption_key', 'credentials', 'password_salt', 'cf_portal_password', 'cf:api_token', 'otp', 'card-cvv',
-  ])('recognises %s', (name) => {
-    expect(isSecretFieldName(name)).toBe(true)
-  })
-
-  it.each([
-    'name', 'hashtag', 'hashtags', 'secretary', 'passport_number', 'compass', 'salt_level', 'key_account', 'keyword',
-    'idempotency_key', 'optional', 'tokenized_at', 'passed', 'cf_salary', 'description',
-  ])('leaves %s alone', (name) => {
-    expect(isSecretFieldName(name)).toBe(false)
-  })
-
-  it('drops only the secret fields of a record', () => {
-    expect(withoutSecretFields({ name: 'Ada', passwordHash: 'digest', note: null })).toEqual({ name: 'Ada', note: null })
-  })
-})
 
 describe('pickReturnableSearchFields', () => {
   const identity = { id: 'record-1', tenant_id: 'tenant-1', organizationId: 'organization-1', created_at: 'now' }
@@ -38,6 +17,29 @@ describe('pickReturnableSearchFields', () => {
     expect(pickReturnableSearchFields(record, { searchable: ['name', 'phone'] })).toEqual({
       ...identity, name: 'Ada', phone: null, cf_note: 'custom', 'cf:level': 0,
     })
+  })
+
+  it('returns declared returnable fields next to the searchable ones', () => {
+    const record = { ...identity, order_number: 'SO-1', placedAt: 'now', name: 'Ada', comments: 'note', cf_note: 'custom' }
+    expect(pickReturnableSearchFields(record, { returnable: ['order_number', 'placed_at'] })).toEqual({
+      ...identity, order_number: 'SO-1', placedAt: 'now', cf_note: 'custom',
+    })
+    expect(pickReturnableSearchFields(record, { searchable: ['name'], returnable: ['order_number'] })).toEqual({
+      ...identity, name: 'Ada', order_number: 'SO-1', cf_note: 'custom',
+    })
+  })
+
+  it('gives exclusions and secret names precedence over a returnable field', () => {
+    expect(isReturnableSearchField('comments', { returnable: ['comments'], excluded: ['comments'] })).toBe(false)
+    expect(isReturnableSearchField('email', { returnable: ['email'], hashOnly: ['email'] })).toBe(false)
+    expect(isReturnableSearchField('acceptance_token', { returnable: ['acceptance_token'] })).toBe(false)
+  })
+
+  it('does not change which fields are indexed', () => {
+    const record = { order_number: 'SO-1', status: 'open' }
+    expect(extractSearchableFields(record, { fieldPolicy: { returnable: ['order_number'] } })).toEqual(record)
+    expect(extractSearchableFields(record, { fieldPolicy: { searchable: ['status'], returnable: ['order_number'] } }))
+      .toEqual({ status: 'open' })
   })
 
   it.each([

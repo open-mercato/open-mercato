@@ -5,6 +5,13 @@ export const RESERVED_SYSTEM_PARTITION_CODES = new Set<string>([
   DATA_EXIT_PARTITION_CODE,
 ])
 
+/** Names the raw storage routes use for their own objects, which a partition of the same name would claim. */
+const RAW_STORAGE_NAMES: ReadonlySet<string> = new Set(['uploads', 'storage'])
+
+export function isRawStorageName(partitionCode: string): boolean {
+  return RAW_STORAGE_NAMES.has(partitionCode.toLowerCase())
+}
+
 export function isReservedSystemPartitionCode(value: string | null | undefined): boolean {
   if (typeof value !== 'string') return false
   const normalized = value.trim().toLowerCase()

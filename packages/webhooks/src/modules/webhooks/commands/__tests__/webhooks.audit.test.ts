@@ -2,6 +2,8 @@
 
 import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { __resetAlwaysConsistentCacheForTests } from '@open-mercato/shared/lib/data/consistency'
+import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { createCommandHarness } from '../../__tests__/helpers/commandHarness'
 
 const mockFindOneWithDecryption = jest.fn()
@@ -82,9 +84,16 @@ const eventPayload = { id: webhookId, webhookId, tenantId, organizationId }
 let webhook: ReturnType<typeof makeWebhook>
 
 function setup(request?: Request) {
-  const harness = createCommandHarness((token) => (
-    token === 'rbacService' ? { userHasAllFeatures: async () => true, loadAcl: async () => null } : undefined
-  ))
+  const cache = {
+    get: jest.fn(async () => null),
+    set: jest.fn(async (_key: string, _value: unknown, _options?: unknown) => undefined),
+    deleteByTags: jest.fn(async () => undefined),
+  }
+  const services: Record<string, unknown> = {
+    cache,
+    rbacService: { userHasAllFeatures: async () => true, loadAcl: async () => null },
+  }
+  const harness = createCommandHarness((token) => services[token])
   const ctx = {
     container: harness.container,
     auth: { sub: 'user-1', tenantId, orgId: organizationId },
@@ -93,11 +102,11 @@ function setup(request?: Request) {
     organizationIds: [organizationId],
     request,
   } as unknown as CommandRuntimeContext
-  return { ...harness, ctx, commandBus: new CommandBus() }
+  return { ...harness, cache, ctx, commandBus: new CommandBus() }
 }
 
-function expectNoProtectedValues(log: jest.Mock, extra: string[] = []) {
-  const recorded = JSON.stringify(log.mock.calls.map(([entry]) => entry))
+function expectNoProtectedValues(recorder: jest.Mock, extra: string[] = [], recordArgument = 0) {
+  const recorded = JSON.stringify(recorder.mock.calls.map((call) => call[recordArgument]))
   for (const value of [...protectedValues, ...extra]) expect(recorded).not.toContain(value)
 }
 
@@ -186,6 +195,67 @@ describe('webhook audit records', () => {
     expectNoProtectedValues(log)
     expect(emitEvent).toHaveBeenCalledTimes(1)
     expect(emitEvent).toHaveBeenCalledWith('webhooks.webhook.deleted', eventPayload, expect.objectContaining({ persistent: true }))
+  })
+
+  describe('operation store', () => {
+    const operations: Array<[string, Record<string, unknown>]> = [
+      ['create', {
+        name: 'Orders',
+        url: 'https://example.com/stored-destination-path',
+        subscribedEvents: ['sales.order.created'],
+        customHeaders: { Authorization: 'Bearer stored-header-value' },
+        strategyConfig: { target: 'stored-strategy-value' },
+      }],
+      ['update', {
+        id: webhookId,
+        url: 'https://example.com/next-destination-path',
+        customHeaders: { Authorization: 'Bearer next-header-value' },
+      }],
+      ['delete', { id: webhookId }],
+    ]
+
+    afterEach(() => {
+      delete process.env.OM_CACHE_SAFETY_ALWAYS_CONSISTENT
+      __resetAlwaysConsistentCacheForTests()
+    })
+
+    it.each(operations)('keeps the result of %s without secrets, destination or header values', async (action, input) => {
+      const { ctx, commandBus, em, cache } = setup()
+
+      await commandBus.execute(`webhooks.webhooks.${action}`, { input, ctx })
+
+      expect(cache.set).toHaveBeenCalledWith(
+        expect.stringContaining('om:cmd-op:'),
+        expect.objectContaining({ status: 'completed', result: expect.objectContaining({ id: webhookId }) }),
+        expect.anything(),
+      )
+      const generatedSecret = em.create.mock.calls[0]?.[1].secret
+      expectNoProtectedValues(cache.set, typeof generatedSecret === 'string' ? [generatedSecret] : [], 1)
+    })
+
+    it.each(operations)('keeps the pending event of %s without the decrypted webhook', async (action, input) => {
+      process.env.OM_CACHE_SAFETY_ALWAYS_CONSISTENT = 'true'
+      __resetAlwaysConsistentCacheForTests()
+      const { ctx, commandBus, container, em, cache } = setup()
+      const dataEngine = container.resolve('dataEngine') as DataEngine
+      jest.spyOn(dataEngine, 'flushOrmEntityChanges').mockRejectedValueOnce(new Error('[internal] event bus unavailable'))
+
+      await expect(commandBus.execute(`webhooks.webhooks.${action}`, { input, ctx })).rejects.toThrow('event bus unavailable')
+
+      expect(cache.set).toHaveBeenCalledWith(
+        expect.stringContaining('om:cmd-op:'),
+        expect.objectContaining({
+          status: 'logged',
+          pendingEffects: [expect.objectContaining({
+            entity: { id: webhookId },
+            identifiers: { id: webhookId, tenantId, organizationId },
+          })],
+        }),
+        expect.anything(),
+      )
+      const generatedSecret = em.create.mock.calls[0]?.[1].secret
+      expectNoProtectedValues(cache.set, typeof generatedSecret === 'string' ? [generatedSecret] : [], 1)
+    })
   })
 
   it.each([

@@ -7,6 +7,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveEffectiveWarrantyClaimSettings } from '../../../../lib/settings'
+import { readOrderLineProduct } from '../../../../lib/portalWarrantyBasis'
 import { computeWarrantyEntitlementPreview } from '../../../../lib/warrantyPreview'
 import type { WarrantyClaimWarrantyStatus } from '../../../../data/validators'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -175,15 +176,13 @@ function serializeOrderLine(
   if (stringField(row, 'kind') !== 'product') return null
   const id = stringField(row, 'id')
   if (!id) return null
-  const snapshot = row.catalog_snapshot && typeof row.catalog_snapshot === 'object' && !Array.isArray(row.catalog_snapshot)
-    ? row.catalog_snapshot as Record<string, unknown>
-    : {}
+  const product = readOrderLineProduct(row)
   return {
     orderLineId: id,
     productId: stringField(row, 'product_id'),
     variantId: stringField(row, 'product_variant_id'),
-    sku: stringField(row, 'sku') ?? stringField(snapshot, 'sku') ?? stringField(snapshot, 'variantSku') ?? stringField(snapshot, 'variant_sku'),
-    name: stringField(row, 'name') ?? stringField(snapshot, 'title') ?? stringField(snapshot, 'name'),
+    sku: product.sku,
+    name: product.productName,
     quantity: amountField(row, 'quantity'),
     estimatedWarrantyStatus,
     purchaseDate,

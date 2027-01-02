@@ -115,6 +115,12 @@ const proposalListItemSchema = z.object({
     .describe(
       'True when payload, guard_results and disposition_reason are null because the caller holds neither agent_orchestrator.proposals.dispose nor agent_orchestrator.trace.view_content and did not start the run.',
     ),
+  subjectRef: z
+    .string()
+    .nullable()
+    .describe(
+      'Short case reference read from the input of the run, for example a deal or claim id. Null when the input names none or when contentRedacted is true.',
+    ),
   selected_option_id: z.string().nullable().optional(),
   auto_disposition_block: z.string().nullable().optional(),
   organization_id: z.string().uuid().nullable().optional(),

@@ -2,7 +2,6 @@ import type { CalendarEventTypeRegistry } from './lib/calendarEventTypeContract'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import calendarVisitWidget from './widgets/injection/calendar-visit/widget'
 import { asFunction, asValue } from 'awilix'
-import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { defineProcessDiRegistrar, registerCallerSetup, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import {
@@ -22,6 +21,7 @@ import { createVisitBookingSerializingCommandBus } from './lib/visitBookingSeria
 import { syncQaCapacityProbeRegistration } from './lib/qaCapacityProbe'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createExampleExternalErp, EXAMPLE_TODO_ERP } from './lib/exampleExternalErp'
+import { areExamplePaymentProvidersEnabled } from './lib/examplePaymentProviders'
 import { createExamplePrivacyHandler } from './lib/privacy'
 
 const defaultExampleExternalErp = createExampleExternalErp()
@@ -70,17 +70,6 @@ function registerServices(container: AppContainer) {
     ).scoped().proxy(),
   })
 
-}
-
-/**
- * The mock gateways settle payments without moving money, so a production deployment gets them only
- * when it asks for them, for example for a demo.
- */
-export function areExamplePaymentProvidersEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return parseBooleanWithDefault(
-    env.OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS,
-    env.NODE_ENV !== 'production' || parseBooleanWithDefault(env.OM_INTEGRATION_TEST, false),
-  )
 }
 
 function registerPaymentProviders(): void {

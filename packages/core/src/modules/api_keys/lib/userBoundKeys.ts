@@ -6,7 +6,7 @@ import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ApiKey } from '../data/entities'
 import { loadApiKeyAuditSnapshots } from './auditSnapshot'
-import { isRolelessMcpTransportKey } from './mcpTransportKey'
+import { hasMcpTransportKeyShape } from './mcpTransportKey'
 
 export type ApiKeyRevocationLog = Pick<ActionLogService, 'log'>
 
@@ -44,8 +44,9 @@ export async function revokeUserBoundApiKeys(
   const ids = await findUserBoundApiKeyIds(em, input.userId)
   if (!ids.length) return
   const locked = await lockAuthorizationApiKeyRows(em, ids)
+  // An MCP transport key has no roles and therefore no rights of its own, so it stays connected.
   const revoked = locked.filter((key) => (
-    !key.deletedAt && key.sessionUserId === input.userId && !isRolelessMcpTransportKey(key)
+    !key.deletedAt && key.sessionUserId === input.userId && !hasMcpTransportKeyShape(key)
   ))
   if (!revoked.length) return
   const snapshots = await loadApiKeyAuditSnapshots(em, revoked)

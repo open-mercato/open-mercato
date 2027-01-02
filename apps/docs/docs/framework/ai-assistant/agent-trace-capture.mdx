@@ -148,6 +148,11 @@ An agent works with the rights of the caller who started it, so its content can 
 
 Everybody else keeps the metadata: agent, status, timing, tokens, cost and tool names. Hidden fields are `null`, and the record carries `contentRedacted: true`. Downloads, re-runs, evaluation cases drafted from a run and exports that contain such a case return `403` with `run_content_forbidden`. Holders of `agent_orchestrator.proposals.dispose` still see the proposal they decide on.
 
+Two rules follow from how runs are used:
+
+- A result that an agent returns to a workflow becomes data of that workflow run. Everybody with `workflows.instances.view` can read it there.
+- People with `agent_orchestrator.eval.manage` write checks that run on other people's runs, and they see the verdicts.
+
 ## Environment variables
 
 | Variable | Default | Purpose |

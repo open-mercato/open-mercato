@@ -434,7 +434,7 @@ Inject content into portal dashboard and pages:
 
 ### Portal Event Bridge
 
-Events with `portalBroadcast: true` stream to authenticated portal users via SSE at `/api/customer_accounts/portal/events/stream`.
+`portalBroadcast: true` streams an event to the portal users in its `recipientUserId(s)`, or `portalRecipientUserIds` if staff get it too. No recipient: dropped, unless `portalAudience: 'organization'`. The SSE endpoint is `/api/customer_accounts/portal/events/stream`.
 
 Declare portal-broadcast events:
 ```typescript
@@ -442,6 +442,15 @@ Declare portal-broadcast events:
 const events = [
   { id: 'my_mod.item.status_changed', label: 'Item Status Changed', portalBroadcast: true },
 ] as const
+```
+
+Name the customer users who may receive the event when you emit it. The recipient fields only route the event; they are not part of the payload the browser gets:
+```typescript
+await emitMyModEvent(
+  'my_mod.item.status_changed',
+  { itemId, recipientUserIds: [customerUserId], tenantId, organizationId },
+  { tenantId, organizationId },
+)
 ```
 
 Listen in portal components:

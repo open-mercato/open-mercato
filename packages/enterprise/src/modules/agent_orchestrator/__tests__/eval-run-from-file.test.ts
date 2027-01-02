@@ -394,7 +394,7 @@ describe('report of a file-sourced suite run', () => {
       ],
     ])
 
-    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { viewer: 'operator', env: {} })
 
     expect(report?.evalSet).toEqual(expect.objectContaining({ source: 'file', manifestHash: version, pinKind: 'hash' }))
     expect(report?.cases).toHaveLength(1)

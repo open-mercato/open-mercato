@@ -69,7 +69,8 @@ describe('toProgressPayload', () => {
       runId: null,
       recipientUserId: null,
     })
-    expect(payload).toMatchObject({ id: null, query: null, detail: null, adapterId: 'serp-html', event: 'blocked' })
+    expect(payload).toMatchObject({ runId: null, query: null, detail: null, adapterId: 'serp-html', event: 'blocked' })
+    expect(payload).not.toHaveProperty('id')
     expect(payload).not.toHaveProperty('recipientUserId')
     expect(JSON.stringify(payload)).not.toContain('open mercato pricing')
   })

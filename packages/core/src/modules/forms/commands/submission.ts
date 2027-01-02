@@ -77,7 +77,9 @@ const saveHandler: CommandHandler<SaveArgs, { revisionId: string; coalesced: boo
   isUndoable: false,
   async execute(input, ctx: SubmissionCommandContext) {
     const service = resolveSubmissionService(ctx, input)
-    const outcome = await service.save(input)
+    const outcome = ctx.beforeSubmissionSave
+      ? await service.save(input, { beforeWrite: ctx.beforeSubmissionSave })
+      : await service.save(input)
     if (ctx.submissionResults) ctx.submissionResults.save = outcome
     return { revisionId: outcome.revision.id, coalesced: outcome.coalesced }
   },

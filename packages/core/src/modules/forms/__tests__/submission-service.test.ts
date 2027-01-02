@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { getDeclaredEvent } from '@open-mercato/shared/modules/events'
+import '../events'
 import { defaultFieldTypeRegistry } from '../schema/field-type-registry'
 import { FormCompilationError, FormVersionCompiler } from '../services/form-version-compiler'
 import {
@@ -955,6 +957,11 @@ describe('SubmissionService', () => {
       const { submitted } = await saveAndSubmit([randomUUID()])
       expect(submitted?.payload).not.toHaveProperty('recipientUserIds')
       expect(submitted?.payload).not.toHaveProperty('recipientUserId')
+    })
+
+    it('keeps autosaves out of webhook and workflow triggers, while submitted stays available', () => {
+      expect(getDeclaredEvent('forms.submission.revision_appended')?.excludeFromTriggers).toBe(true)
+      expect(getDeclaredEvent('forms.submission.submitted')?.excludeFromTriggers).not.toBe(true)
     })
 
     it('omits the field when the submission has no customer user', async () => {

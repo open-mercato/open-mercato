@@ -159,7 +159,7 @@ export async function GET(req: Request) {
         analyticsRegistry,
         container,
         allowModelCall: async () => (
-          await checkDashboardAiRateLimit(container, 'digest', { userId: String(auth.sub), tenantId })
+          await checkDashboardAiRateLimit(container, 'digest', auth)
         ) === null,
         allowedEntityTypes: new Set(types.filter((type) => entities.get(type))),
         cache: reader.cache,

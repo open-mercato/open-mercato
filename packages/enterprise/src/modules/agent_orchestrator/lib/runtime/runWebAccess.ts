@@ -9,7 +9,7 @@ import { classifyToolDataFlow } from './toolDataFlow'
 export type RunWebAccess = {
   /** Set once workspace data reached the run; never cleared. */
   privateDataRead: boolean
-  /** True when a person entered the input, false when a system supplied it. */
+  /** True when a signed-in person posted the input, false when a system supplied it. */
   readonly inputEnteredByPerson: boolean
   /** Exact addresses this run's own searches returned before private data was read. */
   readonly searchResultUrls: Set<string>
@@ -25,8 +25,9 @@ export function createRunWebAccess(options: { inputEnteredByPerson: boolean }): 
 
 /**
  * Only an input a signed-in person posted to the run API counts as entered by
- * that person. Workflows, API callers, chat history, evals and re-runs may pass
- * records nobody looked at.
+ * that person. The page that posts it chooses the fields, so it sends only what
+ * may reach the web. Workflows, API callers, chat history, evals and re-runs may
+ * pass records nobody looked at.
  */
 export function isInputEnteredByPerson(ctx: Pick<AgentRunCtx, 'entryPoint' | 'invoker'>): boolean {
   return ctx.entryPoint === 'run_api' && ctx.invoker?.kind === 'user'

@@ -10,6 +10,7 @@ import type {
   CreatePersonalApiKeyCommandInput,
 } from '@open-mercato/core/modules/api_keys/commands/keys'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getUserRoleIds } from '../../lib/user-role-ids'
@@ -91,6 +92,10 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     if (isCrudHttpError(error)) {
       return NextResponse.json(error.body, { status: error.status })
+    }
+    const rejection = getCommandInterceptorHttpRejection(error)
+    if (rejection) {
+      return NextResponse.json(rejection.body, { status: rejection.status })
     }
     reportAiAssistantError(error, 'ai_assistant.mcp_key_post_failed')
     logger.error('MCP Key — Error', { err: error })

@@ -395,7 +395,7 @@ export const searchConfig: SearchModuleConfig = {
       },
       fieldPolicy: {
         searchable: ['name', 'sku', 'barcode'],
-        excluded: ['metadata', 'dimensions', 'option_values', 'tax_rate_id'],
+        excluded: ['metadata', 'dimensions', 'tax_rate_id'],
       },
     },
     {

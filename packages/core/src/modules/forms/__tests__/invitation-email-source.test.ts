@@ -27,11 +27,21 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 const invitationStore = new Map<string, Record<string, unknown>>()
+/** Changes committed by another request; the loaded row shows them only after a refreshing read. */
+const committedElsewhere = new Map<string, Record<string, unknown>>()
+let openTransactions = 0
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
+  findOneWithDecryption: jest.fn(async (
+    _em: unknown,
+    _entity: unknown,
+    where: Record<string, unknown>,
+    options?: { lockMode?: unknown; refresh?: boolean },
+  ) => {
+    if (options?.lockMode !== undefined && openTransactions === 0) throw new Error('[internal] lock outside a transaction')
     const row = invitationStore.get(String(where.id))
     if (!row) return null
+    if (options?.refresh) Object.assign(row, committedElsewhere.get(String(where.id)))
     return Object.entries(where).every(([key, value]) => (row[key] ?? null) === value) ? row : null
   }),
 }))
@@ -65,6 +75,14 @@ function buildEntityManager(distributionMode: 'personal' | 'open' = 'personal') 
     }),
     persist: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
+    transactional: async <Result,>(work: (trx: unknown) => Promise<Result>): Promise<Result> => {
+      openTransactions += 1
+      try {
+        return await work(em)
+      } finally {
+        openTransactions -= 1
+      }
+    },
   }
   return em
 }
@@ -130,7 +148,9 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
     process.env.APP_URL = 'https://forms.example.test'
     emitted.length = 0
     invitationStore.clear()
-    sendEmailMock.mockClear()
+    committedElsewhere.clear()
+    sendEmailMock.mockReset()
+    sendEmailMock.mockResolvedValue(undefined)
     reportErrorMock.mockClear()
     reserveBudgetMock.mockReset()
     reserveBudgetMock.mockResolvedValue(null)
@@ -211,6 +231,105 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
       expect(JSON.stringify(call[0].react.props)).not.toContain('/i/')
       expect(JSON.stringify(call[0].react.props)).toContain('Hi recipient@example.test,')
     }
+  })
+
+  describe('status changes committed while an invitation is being sent', () => {
+    const sentEvents = () => emitted.filter((entry) => entry.eventId === 'forms.invitation.sent')
+    const create = (emails: string[]) => createInvitationCommand.execute(
+      { tenantId, organizationId, distributionId, recipients: emails.map((email) => ({ email })) },
+      buildCommandContext(buildEntityManager()),
+    )
+    const storeInvitation = (status: string) => {
+      const invitation = {
+        id: '55555555-5555-4555-8555-555555555555', tenantId, organizationId, distributionId,
+        recipientEmail: 'resend@example.test', status, sendCount: 1, sentAt: null,
+      }
+      invitationStore.set(invitation.id, invitation)
+      return invitation
+    }
+    const resend = (invitationId: string) => sendInvitationCommand.execute(
+      { tenantId, organizationId, invitationId },
+      buildCommandContext(buildEntityManager()),
+    )
+
+    it.each([['revoked', 0], ['opened', 1]])('create keeps an invitation %s', async (status, events) => {
+      sendEmailMock.mockImplementationOnce(async () => {
+        committedElsewhere.set(Array.from(invitationStore.keys())[0], { status })
+      })
+
+      await create(['recipient@example.test'])
+
+      const [invitation] = Array.from(invitationStore.values())
+      expect(invitation).toMatchObject({ status, sendCount: 1, sentAt: expect.any(Date) })
+      expect(sentEvents()).toHaveLength(events)
+    })
+
+    it('create sends no e-mail for an invitation revoked before its turn', async () => {
+      sendEmailMock.mockImplementationOnce(async () => {
+        committedElsewhere.set(Array.from(invitationStore.keys())[1], { status: 'revoked' })
+      })
+
+      await create(['first@example.test', 'second@example.test', 'third@example.test'])
+
+      expect(sendEmailMock.mock.calls.map(([message]) => message.to)).toEqual(['first@example.test', 'third@example.test'])
+      expect(Array.from(invitationStore.values()).map((row) => row.status)).toEqual(['sent', 'revoked', 'sent'])
+      expect(sentEvents()).toHaveLength(2)
+    })
+
+    it.each(['revoked', 'submitted'])('resend answers 409 when the invitation is %s by then', async (status) => {
+      const invitation = storeInvitation('opened')
+      reserveBudgetMock.mockImplementationOnce(async () => {
+        committedElsewhere.set(invitation.id, { status })
+        return null
+      })
+
+      await expect(resend(invitation.id)).rejects.toMatchObject({
+        status: 409,
+        body: { error: `forms.errors.invitation_${status}` },
+      })
+      expect(invitation).toMatchObject({ status, sendCount: 1, sentAt: null })
+      expect(sentEvents()).toHaveLength(0)
+    })
+
+    it.each([['pending', 'sent'], ['opened', 'sent'], ['started', 'started']])(
+      'resend turns %s into %s',
+      async (stored, expected) => {
+        const invitation = storeInvitation('sent')
+        committedElsewhere.set(invitation.id, { status: stored })
+
+        await resend(invitation.id)
+
+        expect(invitation).toMatchObject({ status: expected, sendCount: 2, sentAt: expect.any(Date) })
+        expect(sentEvents()).toHaveLength(1)
+      },
+    )
+
+    it.each(['revoked', 'submitted'])('sends no reminder for an invitation that is %s by then', async (status) => {
+      const invitation = storeInvitation('opened')
+      await resend(invitation.id)
+      invitation.status = status
+
+      await deliverSentEvents(buildEntityManager())
+
+      expect(sendEmailMock).not.toHaveBeenCalled()
+    })
+
+    it.each([['sent', 'opened'], ['revoked', 'revoked'], ['submitted', 'submitted']])(
+      'undoing a send turns %s into %s',
+      async (stored, expected) => {
+        const invitation = storeInvitation('sent')
+        committedElsewhere.set(invitation.id, { status: stored })
+        const before = { id: invitation.id, tenantId, organizationId, status: 'opened', sentAt: null, sendCount: 1 }
+
+        await sendInvitationCommand.undo?.({
+          input: { tenantId, organizationId, invitationId: invitation.id },
+          logEntry: { commandPayload: { undo: { before } } },
+          ctx: buildCommandContext(buildEntityManager()),
+        } as unknown as Parameters<NonNullable<typeof sendInvitationCommand.undo>>[0])
+
+        expect(invitation.status).toBe(expected)
+      },
+    )
   })
 
   it('still sends the scoped reminder when the optional source is absent, charging budget in subscriber', async () => {

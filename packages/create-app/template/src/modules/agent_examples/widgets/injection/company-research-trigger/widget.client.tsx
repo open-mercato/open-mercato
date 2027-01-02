@@ -71,7 +71,6 @@ interface CompanyOverviewLike {
     domain?: string | null
     websiteUrl?: string | null
     industry?: string | null
-    annualRevenue?: string | null
   } | null
 }
 
@@ -117,7 +116,6 @@ interface ResearchInput {
   companyDomain: string | null
   websiteUrl: string | null
   industry: string | null
-  currentAnnualRevenue: string | null
 }
 
 function buildInput(
@@ -135,7 +133,6 @@ function buildInput(
     companyDomain: readString(profile?.domain),
     websiteUrl: readString(profile?.websiteUrl),
     industry: readString(profile?.industry),
-    currentAnnualRevenue: readString(profile?.annualRevenue),
   }
 }
 
@@ -260,7 +257,6 @@ export default function CompanyResearchTriggerWidget({ context, data }: CompanyR
                   companyDomain: input.companyDomain ?? undefined,
                   websiteUrl: input.websiteUrl ?? undefined,
                   industry: input.industry ?? undefined,
-                  currentAnnualRevenue: input.currentAnnualRevenue ?? undefined,
                 },
               }),
             },

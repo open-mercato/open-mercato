@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   isReservedStoragePath,
@@ -297,8 +298,9 @@ export async function POST(req: Request) {
     }
   } catch (error) {
     if (reservation) {
+      const belongsToAnotherUpload = isStorageDriverError(error) && error.code === 'object_already_exists'
       try {
-        await driver.deleteStrict('', key)
+        if (!belongsToAnotherUpload) await driver.deleteStrict('', key)
         await attachmentQuotaService!.release(reservation.id, reservation.leaseToken)
       } catch {
         // Retain the reservation when object absence cannot be proven.

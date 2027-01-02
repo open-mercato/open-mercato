@@ -422,6 +422,13 @@ export interface CommandHandler<TInput = unknown, TResult = unknown> {
   buildLog?(args: CommandLogBuilderArgs<TInput, TResult>): Promise<CommandLogMetadata | null | undefined> | CommandLogMetadata | null | undefined
   captureAfter?(input: TInput, result: TResult, ctx: CommandRuntimeContext): Promise<unknown> | unknown
   /**
+   * Reduces the result to what the operation store may keep for write recovery (in the cache and
+   * in process memory). Implement it when the result carries a secret or a decrypted record.
+   * During recovery the stored value stands in for the result: `captureAfter` and `buildLog`
+   * receive it, and a reconciled execution returns it. Omitted stores the result unchanged.
+   */
+  toRecoveryResult?(result: TResult): unknown
+  /**
    * Re-authorizes a stored command against the actor and resource state that
    * exist at replay time. Legacy handlers are checked before claiming an undo
    * log or beginning redo processing. Atomic handlers are checked inside their

@@ -93,15 +93,32 @@ describe('keys that act as a user', () => {
     expect(log).not.toHaveBeenCalled()
   })
 
-  it('keeps the role-less MCP transport key but not a role-carrying key with the same name', async () => {
-    const transport = buildKey('transport', { name: MCP_TRANSPORT_KEY_NAME, sessionUserId: userId, rolesJson: [] })
-    const withRoles = buildKey('with-roles', { name: MCP_TRANSPORT_KEY_NAME, sessionUserId: userId })
-    const { em, log } = buildHarness([transport, withRoles])
+  it.each([MCP_TRANSPORT_KEY_NAME, 'staging-mcp'])(
+    'keeps the role-less MCP transport key but not a role-carrying key with the same name (%s)',
+    async (name) => {
+      const transport = buildKey('transport', { name, sessionUserId: userId, rolesJson: [] })
+      const withRoles = buildKey('with-roles', { name, sessionUserId: userId })
+      const { em, log } = buildHarness([transport, withRoles])
 
-    await revokeUserBoundApiKeys(em, { userId, actorUserId: userId, actionLog: { log } })
+      await revokeUserBoundApiKeys(em, { userId, actorUserId: userId, actionLog: { log } })
 
-    expect(transport.deletedAt).toBeNull()
-    expect(withRoles.deletedAt).toBeInstanceOf(Date)
+      expect(transport.deletedAt).toBeNull()
+      expect(withRoles.deletedAt).toBeInstanceOf(Date)
+    },
+  )
+
+  it.each([
+    ['a session token hash', { sessionTokenHash: 'token-hash' }],
+    ['a session token', { sessionToken: 'legacy-token' }],
+    ['no organization', { organizationId: null }],
+    ['no tenant', { tenantId: null }],
+  ])('revokes a role-less key with %s', async (_label, overrides) => {
+    const key = buildKey('role-less', { sessionUserId: userId, rolesJson: [], ...overrides })
+    const { em } = buildHarness([key])
+
+    await revokeUserBoundApiKeys(em, { userId, actorUserId: userId })
+
+    expect(key.deletedAt).toBeInstanceOf(Date)
   })
 
   it('records who revoked which key, in the same transaction and without credentials', async () => {

@@ -7,6 +7,8 @@ const mockGetCustomerAuthFromRequest = jest.fn(async () => ({
 
 const mockIsPortalBroadcastEvent = jest.fn((eventName: string) => eventName === 'customer_accounts.user.updated')
 const mockIsOrganizationWidePortalEvent = jest.fn((eventName: string) => eventName === ORGANIZATION_EVENT)
+const mockIsBroadcastEvent = jest.fn((_eventName: string) => false)
+const mockLoggerWarn = jest.fn()
 const mockIsPrivateCrossProcessBroadcastEvent = jest.fn((eventName: string) => eventName === 'example.private.sync')
 const mockRegisterGlobalEventTap = jest.fn()
 const mockRegisterCrossProcessEventListener = jest.fn()
@@ -15,7 +17,19 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
   getCustomerAuthFromRequest: (...args: unknown[]) => mockGetCustomerAuthFromRequest(...args),
 }))
 
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const logger = {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    error: jest.fn(),
+    child: () => logger,
+  }
+  return { createLogger: () => logger }
+})
+
 jest.mock('@open-mercato/shared/modules/events', () => ({
+  isBroadcastEvent: (...args: [string]) => mockIsBroadcastEvent(...args),
   isOrganizationWidePortalEvent: (...args: [string]) => mockIsOrganizationWidePortalEvent(...args),
   isPortalBroadcastEvent: (...args: [string]) => mockIsPortalBroadcastEvent(...args),
   isPrivateCrossProcessBroadcastEvent: (...args: [string]) => mockIsPrivateCrossProcessBroadcastEvent(...args),
@@ -123,10 +137,7 @@ describe('Portal SSE event stream — audience filtering', () => {
       const firstPayload = await readSsePayload(firstReader)
       expect(firstPayload).toMatchObject({
         id: 'customer_accounts.user.updated',
-        payload: {
-          recipientUserId: 'c1',
-          email: 'customer-one@example.com',
-        },
+        payload: { email: 'customer-one@example.com' },
       })
       expect(await withTimeout(secondReadForFirstEvent)).toEqual({ status: 'timeout' })
 
@@ -141,10 +152,7 @@ describe('Portal SSE event stream — audience filtering', () => {
       const secondArrayPayload = parseSseReadResult(await secondReadForFirstEvent)
       expect(secondArrayPayload).toMatchObject({
         id: 'customer_accounts.user.updated',
-        payload: {
-          recipientUserIds: ['c2'],
-          email: 'customer-two@example.com',
-        },
+        payload: { email: 'customer-two@example.com' },
       })
       expect(await withTimeout(firstReadForSecondEvent)).toEqual({ status: 'timeout' })
 
@@ -175,6 +183,79 @@ describe('Portal SSE event stream — audience filtering', () => {
     } finally {
       await firstReader.cancel().catch(() => undefined)
       await secondReader.cancel().catch(() => undefined)
+    }
+  })
+})
+
+describe('Portal SSE event stream — recipient routing', () => {
+  beforeEach(() => {
+    mockLoggerWarn.mockClear()
+    mockGetCustomerAuthFromRequest.mockResolvedValue({ tenantId: 't1', orgId: 'o1', sub: 'c1' })
+    mockIsPortalBroadcastEvent.mockReturnValue(true)
+    mockIsOrganizationWidePortalEvent.mockReturnValue(false)
+    mockIsBroadcastEvent.mockImplementation((eventName: string) => eventName === 'forms.submission.submitted')
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('delivers the payload without the fields that name its recipients', async () => {
+    const response = await GET(makeTrackedRequest().req)
+    const reader = response.body!.getReader()
+    try {
+      await drainConnectedComment(reader)
+      const broadcast = await waitForPortalTap()
+      const payload = { tenantId: 't1', organizationId: 'o1', id: 'record-1', status: 'ready' }
+
+      await broadcast('customer_accounts.user.updated', {
+        ...payload,
+        recipientUserId: 'c1',
+        recipientUserIds: ['c1', 'c2'],
+        portalRecipientUserIds: ['c3'],
+        recipientRoleId: 'role-1',
+        recipientRoleIds: ['role-2'],
+      })
+
+      expect((await readSsePayload(reader)).payload).toEqual(payload)
+    } finally {
+      await reader.cancel().catch(() => undefined)
+    }
+  })
+
+  it('delivers the full payload however many recipients the event names', async () => {
+    const response = await GET(makeTrackedRequest().req)
+    const reader = response.body!.getReader()
+    try {
+      await drainConnectedComment(reader)
+      const broadcast = await waitForPortalTap()
+      const recipientUserIds = ['c1', ...Array.from({ length: 200 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`)]
+
+      await broadcast('customer_accounts.user.updated', { tenantId: 't1', organizationId: 'o1', status: 'ready', recipientUserIds })
+
+      expect((await readSsePayload(reader)).payload).toEqual({ tenantId: 't1', organizationId: 'o1', status: 'ready' })
+    } finally {
+      await reader.cancel().catch(() => undefined)
+    }
+  })
+
+  it('warns about a portal-only event without a recipient, but not about one that is also meant for staff', async () => {
+    const response = await GET(makeTrackedRequest().req)
+    const reader = response.body!.getReader()
+    try {
+      await drainConnectedComment(reader)
+      const broadcast = await waitForPortalTap()
+      const pendingRead = reader.read()
+
+      await broadcast('forms.submission.submitted', { tenantId: 't1', organizationId: 'o1', submissionId: 'submission-1' })
+      expect(mockLoggerWarn).not.toHaveBeenCalled()
+
+      await broadcast('customer_accounts.email.verified', { tenantId: 't1', organizationId: 'o1', id: 'user-1' })
+      expect(mockLoggerWarn).toHaveBeenCalledTimes(1)
+      expect(mockLoggerWarn).toHaveBeenCalledWith(expect.any(String), { eventName: 'customer_accounts.email.verified' })
+      expect(await withTimeout(pendingRead)).toEqual({ status: 'timeout' })
+    } finally {
+      await reader.cancel().catch(() => undefined)
     }
   })
 })
@@ -225,7 +306,7 @@ describe('Portal SSE event stream — cross-process delivery', () => {
 
       expect(await readSsePayload(reader)).toMatchObject({
         id: 'customer_accounts.user.updated',
-        payload: { id: 'user-1', recipientUserId: 'c1' },
+        payload: { id: 'user-1' },
         organizationId: 'o1',
       })
     } finally {

@@ -156,7 +156,7 @@ export async function POST(req: Request) {
 
   const model: AiModel | null = resolveDashboardAiModel(container)
   if (model) {
-    const limited = await checkDashboardAiRateLimit(container, 'prompt', { userId, tenantId })
+    const limited = await checkDashboardAiRateLimit(container, 'prompt', auth)
     if (limited) return limited
     try {
       let streamError: unknown = null

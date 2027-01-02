@@ -77,6 +77,7 @@ export class DefaultAttachmentRawObjectGuard implements AttachmentRawObjectGuard
     const protectedKeys = new Set<string>()
     if (keys.length === 0) return protectedKeys
     const partitionCodes = await this.loadPartitionCodes(scope)
+    const spellings = new Set<string>()
     const keysByPath = new Map<string, Set<string>>()
     for (const key of new Set(keys)) {
       const equivalentKeys = resolveEquivalentKeys(key)
@@ -84,15 +85,15 @@ export class DefaultAttachmentRawObjectGuard implements AttachmentRawObjectGuard
         protectedKeys.add(key)
         continue
       }
-      for (const path of equivalentKeys.flatMap((equivalent) => [equivalent, equivalent.toLowerCase()])) {
+      for (const equivalent of equivalentKeys) {
+        const path = equivalent.toLowerCase()
+        spellings.add(equivalent).add(path)
         const candidates = keysByPath.get(path) ?? new Set<string>()
         keysByPath.set(path, candidates.add(key))
       }
     }
-    for (const storagePath of await this.findAttachmentPaths([...keysByPath.keys()], scope)) {
-      for (const path of [storagePath, storagePath.toLowerCase()]) {
-        for (const key of keysByPath.get(path) ?? []) protectedKeys.add(key)
-      }
+    for (const storagePath of await this.findAttachmentPaths([...spellings], scope)) {
+      for (const key of keysByPath.get(storagePath.toLowerCase()) ?? []) protectedKeys.add(key)
     }
     return protectedKeys
   }
@@ -123,6 +124,7 @@ export class DefaultAttachmentRawObjectGuard implements AttachmentRawObjectGuard
   }
 
   // Organization is left out on purpose: a copied attachment keeps the source object's path.
+  // Both sides use the database's lower(), because it can differ from toLowerCase() outside ASCII.
   private async findAttachmentPaths(paths: string[], scope: StorageScope): Promise<string[]> {
     if (!this.em || paths.length === 0) return []
     const rows = await this.em.getKysely<AttachmentObjectDatabase>()
@@ -132,10 +134,7 @@ export class DefaultAttachmentRawObjectGuard implements AttachmentRawObjectGuard
         expression('tenant_id', 'is', null),
         expression('tenant_id', '=', scope.tenantId),
       ]))
-      .where((expression) => expression.or([
-        expression('storage_path', 'in', paths),
-        expression(sql<string>`lower(storage_path)`, 'in', paths),
-      ]))
+      .where(sql<string>`lower(storage_path)`, 'in', paths.map((path) => sql<string>`lower(${path})`))
       .execute()
     return rows.map((row) => String(row.storage_path))
   }

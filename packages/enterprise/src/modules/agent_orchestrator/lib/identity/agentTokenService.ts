@@ -13,7 +13,7 @@ import {
   type AgentTokenClaims,
 } from '../../data/validators'
 import { isGrantActive } from './agentDelegationGrantService'
-import { isAgentPrincipalActive } from './agentPrincipalService'
+import { hasLiveAgentUser, isAgentPrincipalActive } from './agentPrincipalService'
 
 /**
  * External agent OAuth client-credentials token server (agent identity &
@@ -165,8 +165,9 @@ function narrowScope(grantedScopes: string[], requested: string | undefined): st
  * scoped, revocable, audience-bound JWT (`signAudienceJwt('agent', …)`). Scope +
  * tenant + org are SERVER-DERIVED from the principal + grant — never widenable by
  * any caller. The TTL never outlives the grant's hard expiry. Returns null when
- * the principal is disabled or deleted, the grant belongs to another principal, or
- * the grant is inactive or already past expiry.
+ * the principal is disabled or deleted, its user is not a live agent user, the
+ * grant belongs to another principal, or the grant is inactive or already past
+ * expiry.
  *
  * Both credential paths funnel through this: the OAuth client-credentials
  * `/token` server (after a bcrypt client-secret check) and the ID-JAG `/agent/auth`
@@ -174,13 +175,15 @@ function narrowScope(grantedScopes: string[], requested: string | undefined): st
  * parallel token system — every agent token is minted here, so the no-bypass +
  * propose-only invariants and per-request revocation hold identically for both.
  */
-export function mintAgentTokenForGrant(
+export async function mintAgentTokenForGrant(
+  em: EntityManager,
   principal: AgentPrincipal,
   grant: AgentDelegationGrant,
   requestedScope?: string,
-): IssueAgentTokenResult | null {
+): Promise<IssueAgentTokenResult | null> {
   if (!isAgentPrincipalActive(principal) || grant.agentPrincipalId !== principal.id) return null
   if (!isGrantActive(grant)) return null
+  if (!(await hasLiveAgentUser(em, principal))) return null
 
   const scopeString = narrowScope(grant.scopes, requestedScope)
 
@@ -240,7 +243,7 @@ export async function issueAgentToken(
   )
   if (!grant) return null
 
-  return mintAgentTokenForGrant(principal, grant, args.requestedScope)
+  return mintAgentTokenForGrant(em, principal, grant, args.requestedScope)
 }
 
 export type VerifiedAgentToken = {
@@ -264,10 +267,10 @@ export function readVerifiedAgentTokenClaims(token: string): AgentTokenClaims | 
  *      rejects tampered, expired, or wrong-audience tokens (a staff JWT cannot
  *      verify here, and vice versa).
  *   2. STATEFUL per-request check — re-loads the `AgentDelegationGrant` by the
- *      signed `grantId` and the agent principal behind it, and denies when the
- *      grant is revoked or expired or the agent is disabled or deleted. This is
- *      what makes both immediate: a token minted before is denied on its NEXT
- *      request, regardless of its remaining TTL.
+ *      signed `grantId`, the agent principal behind it and the user the agent acts
+ *      as, and denies when the grant is revoked or expired, the agent is disabled or
+ *      deleted, or its user is deleted. This is what makes each immediate: a token
+ *      minted before is denied on its NEXT request, regardless of its remaining TTL.
  *
  * Returns null on ANY failure (bad signature, claim-shape mismatch, cross-org
  * grant, revoked/expired grant, inactive agent) so the caller emits a single
@@ -298,6 +301,7 @@ export async function verifyAgentToken(
     deletedAt: null,
   })
   if (!principal || !isAgentPrincipalActive(principal)) return null
+  if (!(await hasLiveAgentUser(em, principal))) return null
 
   return {
     claims,

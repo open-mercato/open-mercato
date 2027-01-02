@@ -1,9 +1,13 @@
 /** @jest-environment node */
 import { DELETE, GET, POST } from '../entities'
+import { LockMode } from '@mikro-orm/core'
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const mockEm = {
+  begin: jest.fn(async () => undefined),
+  commit: jest.fn(async () => undefined),
+  rollback: jest.fn(async () => undefined),
   find: jest.fn(),
   findOne: jest.fn(),
   create: jest.fn(),
@@ -200,6 +204,8 @@ describe('access restriction of a custom entity', () => {
     })
     expect(entity).toEqual(before)
     expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockEm.commit).not.toHaveBeenCalled()
+    expect(mockEm.rollback).toHaveBeenCalledTimes(1)
   })
 
   it.each(lowering)('allows a holder of that permission: %s', async (_label, handler, payload, stored) => {
@@ -207,6 +213,48 @@ describe('access restriction of a custom entity', () => {
 
     expect((await send(handler, payload)).status).toBe(200)
     expect(mockEm.flush).toHaveBeenCalled()
+  })
+
+  it.each(lowering)('decides on the locked row in the transaction that writes it: %s', async (_label, handler, payload, stored) => {
+    const entity = makeEntity(stored)
+    mockEm.findOne.mockResolvedValue(entity)
+    let restrictedAtCommit: unknown[] = []
+    mockEm.commit.mockImplementationOnce(async () => {
+      restrictedAtCommit = [entity.accessRestricted, entity.isActive]
+      return undefined
+    })
+
+    expect((await send(handler, payload)).status).toBe(200)
+
+    expect(mockEm.findOne).toHaveBeenCalledTimes(1)
+    expect(mockEm.findOne.mock.calls[0][2]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    const order = [mockEm.begin, mockEm.findOne, mockRbac.userHasAllFeatures, mockEm.flush, mockEm.commit]
+      .map((step) => step.mock.invocationCallOrder[0])
+    expect(order).toEqual([...order].sort((first, second) => first - second))
+    expect(restrictedAtCommit).not.toEqual([true, true])
+    expect(mockEm.rollback).not.toHaveBeenCalled()
+  })
+
+  it('uses the restriction that the locked row has, not one read before the lock', async () => {
+    let locked = false
+    mockEm.begin.mockImplementationOnce(async () => {
+      locked = true
+      return undefined
+    })
+    mockEm.findOne.mockImplementation(async () => makeEntity({ accessRestricted: locked }))
+    mockRbac.userHasAllFeatures.mockResolvedValueOnce(false)
+
+    expect((await send(POST, { accessRestricted: false })).status).toBe(403)
+    expect(mockEm.flush).not.toHaveBeenCalled()
+  })
+
+  it('rolls back when the save fails', async () => {
+    mockEm.findOne.mockResolvedValue(makeEntity())
+    mockEm.flush.mockRejectedValueOnce(new Error('write failed'))
+
+    await expect(send(POST, {})).rejects.toThrow('write failed')
+    expect(mockEm.rollback).toHaveBeenCalledTimes(1)
+    expect(mockEm.commit).not.toHaveBeenCalled()
   })
 
   it.each([

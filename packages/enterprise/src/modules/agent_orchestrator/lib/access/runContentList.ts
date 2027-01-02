@@ -8,7 +8,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { hasDisallowedAdvancedFilterField } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { subjectRefOf } from '../../components/subjectRef'
+import { AgentRun } from '../../data/entities'
 import {
   canViewExecutionContent,
   createRunContentViewer,
@@ -71,7 +74,7 @@ export async function rejectRunContentFilters(kind: RunContentKind, query: objec
 export async function resolveRunContentCacheScope(ctx: CrudCtx): Promise<string | null> {
   const viewer = createRunContentViewerForList(ctx)
   if (!viewer || !Array.isArray(ctx.organizationIds)) return null
-  const organizationIds = [...ctx.organizationIds].sort()
+  const organizationIds = [...ctx.organizationIds].sort((left, right) => left.localeCompare(right))
   const answers = await Promise.all(
     organizationIds.map(async (id) => [await viewer.holdsContentFeature(id), await viewer.mayReviewProposals(id)]),
   )
@@ -88,30 +91,63 @@ export async function redactRunRows(ctx: CrudCtx, rows: readonly Row[]): Promise
   for (const row of rows) redactRunContentInPlace('run', row, typeof row.id === 'string' && visible.has(row.id))
 }
 
+const SUBJECT_REF_MAX_LENGTH = 120
+
+const organizationIdOf = (row: Row) => (typeof row.organization_id === 'string' ? row.organization_id : null)
+const runIdOf = (row: Row) => (typeof row.run_id === 'string' ? row.run_id : null)
+const isText = (value: string | null): value is string => value !== null
+
+/** The case reference each run's input declares, by organization and run. */
+async function loadSubjectRefs(ctx: CrudCtx, tenantId: string, rows: readonly Row[]): Promise<Map<string, string>> {
+  const refs = new Map<string, string>()
+  const runIds = [...new Set(rows.map(runIdOf).filter(isText))]
+  const organizationIds = [...new Set(rows.map(organizationIdOf).filter(isText))]
+  if (runIds.length === 0 || organizationIds.length === 0) return refs
+  const runs = await findWithDecryption(
+    forkEntityManager(ctx),
+    AgentRun,
+    { id: { $in: runIds }, tenantId, organizationId: { $in: organizationIds } },
+    { fields: ['id', 'tenantId', 'organizationId', 'input'] },
+    { tenantId, organizationId: null },
+  )
+  for (const run of runs) {
+    const ref = subjectRefOf(run.input)
+    if (ref) refs.set(`${run.organizationId}:${run.id}`, ref.trim().slice(0, SUBJECT_REF_MAX_LENGTH))
+  }
+  return refs
+}
+
 /**
  * Blanks a page of proposals in place. A proposal is the work item a reviewer
  * decides on, so its payload follows the disposition permission in addition to the
- * run rule. The run's own input and tool data never travel on this row.
+ * run rule. Of the run's input, such a row carries the case reference only
+ * (`subjectRef`); the run's tool data never travels on it.
  */
 export async function redactProposalRows(ctx: CrudCtx, rows: readonly Row[]): Promise<void> {
   const viewer = createRunContentViewerForList(ctx)
   if (!viewer || rows.length === 0) {
-    for (const row of rows) redactRunContentInPlace('proposal', row, false)
+    for (const row of rows) {
+      redactRunContentInPlace('proposal', row, false)
+      row.subjectRef = null
+    }
     return
   }
-  const organizationIdOf = (row: Row) => (typeof row.organization_id === 'string' ? row.organization_id : null)
   const mayReview = await Promise.all(rows.map((row) => viewer.mayReviewProposals(organizationIdOf(row))))
   const hiddenRows = rows.filter((_row, index) => !mayReview[index])
   const answers = await resolveReferencedRunContentAccess(
     forkEntityManager(ctx),
     viewer,
-    hiddenRows.map((row) => ({
-      runId: typeof row.run_id === 'string' ? row.run_id : null,
-      organizationId: organizationIdOf(row),
-    })),
+    hiddenRows.map((row) => ({ runId: runIdOf(row), organizationId: organizationIdOf(row) })),
+  )
+  const visible = rows.map((row, index) => mayReview[index] || answers[hiddenRows.indexOf(row)] === true)
+  const subjectRefs = await loadSubjectRefs(
+    ctx,
+    viewer.tenantId,
+    rows.filter((_row, index) => visible[index]),
   )
   rows.forEach((row, index) => {
-    redactRunContentInPlace('proposal', row, mayReview[index] || answers[hiddenRows.indexOf(row)] === true)
+    redactRunContentInPlace('proposal', row, visible[index])
+    row.subjectRef = visible[index] ? (subjectRefs.get(`${organizationIdOf(row)}:${runIdOf(row)}`) ?? null) : null
   })
 }
 

@@ -107,6 +107,21 @@ export async function createExecutionPrivilegeFailure(): Promise<WorkflowGrantAu
   }
 }
 
+/** Refusal for a new workflow that takes over the id of somebody else's removed one. */
+export async function createWorkflowIdReuseFailure(): Promise<WorkflowGrantAuthorizationFailure> {
+  const { translate } = await resolveTranslations()
+  return {
+    status: 403,
+    body: {
+      error: translate(
+        'workflows.errors.workflowIdReuse',
+        'Somebody else created a workflow with this ID before. Choose another ID, or ask someone who may grant execution features to workflow definitions.',
+      ),
+      code: 'WORKFLOW_GRANT_FEATURE_REQUIRED',
+    },
+  }
+}
+
 /**
  * Authorizes a change to a workflow definition.
  *
@@ -150,6 +165,23 @@ export async function authorizeWorkflowDefinitionEdit(
     requested: params.requested,
     current: params.executionChanged && params.requested.length > 0 ? [] : previous,
   })
+}
+
+/**
+ * Authorizes a change that makes another stored workflow run: publishing a
+ * draft, or removing or switching off the version that is in front of it. The
+ * caller adds no steps, so the privileged grant feature is enough here, where
+ * {@link authorizeWorkflowDefinitionEdit} needs the author.
+ */
+export async function authorizeStoredWorkflowSwitch(
+  rbac: RbacServiceLike,
+  params: Omit<Parameters<typeof authorizeWorkflowDefinitionEdit>[1], 'executionChanged'>,
+): ReturnType<typeof authorizeWorkflowDefinitionEdit> {
+  if (params.requested.length === 0
+    && await rbac.userHasAllFeatures(params.userId, [WORKFLOW_GRANT_FEATURE], params.scope)) {
+    return null
+  }
+  return authorizeWorkflowDefinitionEdit(rbac, { ...params, executionChanged: true })
 }
 
 /**
@@ -278,9 +310,10 @@ export async function resolveWorkflowDefinitionExecutionUserId(
  * The identity an activity may act under right now, or null when it must refuse.
  *
  * A run can outlive the account it runs as, so every activity that acts as a
- * user resolves its identity here at execution time. The workflow's own
- * execution principal is a service identity that is never confirmed; only its
- * tenant has to be active.
+ * user resolves its identity here at execution time. An execution principal is a
+ * service identity that is never confirmed. It acts for its own workflow, and for
+ * a workflow without a grant that it started: a sub-workflow runs as the identity
+ * of its parent.
  */
 export async function resolveActiveWorkflowExecutionUserId(
   em: EntityManager,
@@ -288,7 +321,9 @@ export async function resolveActiveWorkflowExecutionUserId(
   fallbackUserId: string | null | undefined,
   tenantId: string,
 ): Promise<string | null> {
-  if (!definitionDeclaresGrant(definition)) return resolveActiveStaffActorId(em, fallbackUserId, tenantId)
+  if (!definitionDeclaresGrant(definition)) {
+    return resolveActiveStaffActorId(em, fallbackUserId, tenantId, { allowExecutionPrincipal: true })
+  }
   const principalUserId = await resolveWorkflowDefinitionExecutionUserId(em, definition, null)
   return await isStaffTenantActive(em, tenantId) ? principalUserId : null
 }

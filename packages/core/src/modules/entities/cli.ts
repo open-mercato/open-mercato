@@ -40,7 +40,7 @@ import {
   parseDecryptedFieldValue,
   resolveEncryptionKeyId,
 } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { clearDisallowedHashRules, getDeclaredHashRules, isEncryptionSettingsLocked } from '@open-mercato/shared/lib/encryption/mapSettings'
+import { clearDisallowedHashRules, getDeclaredHashRules, isEncryptionSettingsLocked, normalizeEncryptionName } from '@open-mercato/shared/lib/encryption/mapSettings'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { rotateCustomEntityDocuments } from './lib/rotate-custom-entity-documents'
@@ -478,6 +478,26 @@ interface EncryptionMapMeta {
   tenantId: string
 }
 
+/**
+ * Writes to an entity with locked settings follow its module's declaration. Maintenance therefore
+ * covers the declared fields next to the stored ones, and only the hash columns the module declares.
+ */
+function withDeclaredLockedFields(map: EncryptionMap, declaredMaps: readonly ModuleEncryptionMap[]): EncryptionMap {
+  if (!isEncryptionSettingsLocked(map.entityId)) return map
+  const stored = clearDisallowedHashRules(
+    Array.isArray(map.fieldsJson) ? map.fieldsJson : [],
+    getDeclaredHashRules(map.entityId, declaredMaps),
+  )
+  const declared = declaredMaps.filter(({ entityId }) => entityId === map.entityId).flatMap(({ fields }) => fields)
+  const rules = new Map<string, EncryptedFieldRule>()
+  for (const { field, hashField } of [...stored, ...declared]) {
+    const name = normalizeEncryptionName(field)
+    const existing = rules.get(name)
+    rules.set(name, { field: existing?.field ?? field, hashField: existing?.hashField ?? hashField ?? null })
+  }
+  return { ...map, fieldsJson: [...rules.values()] }
+}
+
 // A map is only safe to act on when every mapped field resolves to a real column. The
 // distinction that matters for the exit code is whether skipping it could leave ciphertext
 // behind: a map that declares no fields, or that this command does not own, cannot — while a map
@@ -808,7 +828,7 @@ const rotateEncryptionKey: ModuleCli = {
         `Skipping ${map.entityId}: system-scoped entity. System records use the declared system key.`,
       )
       return false
-    })
+    }).map((map) => withDeclaredLockedFields(map, declaredMaps))
     const rotationMaps = includeGlobalAccessLogPolicy
       ? maps.filter(map => map.tenantId !== null || map.entityId !== accessLogRotationEntityId)
       : maps
@@ -964,9 +984,6 @@ const rotateEncryptionKey: ModuleCli = {
       scope: MaintenanceScope,
       keyId: string,
     ): Promise<number> => {
-      if (isEncryptionSettingsLocked(entityId)) {
-        fields = clearDisallowedHashRules(fields, getDeclaredHashRules(entityId, declaredMaps))
-      }
       const primaryKeys: string[] = Array.isArray(meta?.primaryKeys) && meta.primaryKeys.length
         ? meta.primaryKeys.map((key: string) => resolveProperty(meta, key).columnName ?? key)
         : ['id']
@@ -1270,6 +1287,14 @@ async function findRotationMapGaps(
       const ruleHashClause = hasOrganizationColumn
         ? "AND (map.organization_id IS NULL OR candidate.organization_id IS NOT NULL OR coalesce(rule->>'hashField', '') = '')"
         : ''
+      const mapFollowsDeclaration = isEncryptionSettingsLocked(map.entityId)
+      const ruleClause = mapFollowsDeclaration
+        ? ''
+        : `AND EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(map.fields_json) rule
+                  WHERE rule->>'field' IN (SELECT jsonb_array_elements_text(?::jsonb))
+                    ${ruleHashClause}
+                )`
       const column = quoteMaintenanceIdentifier(columnName)
       const ciphertextPredicates = [`trim(both '"' from candidate.${column}::text) ~ ?`]
       const ciphertextParameters = [envelope]
@@ -1288,11 +1313,7 @@ async function findRotationMapGaps(
               WHERE map.entity_id = ? AND map.tenant_id = candidate.tenant_id
                 ${mapOrgClause}
                 AND map.deleted_at IS NULL AND map.is_active
-                AND EXISTS (
-                  SELECT 1 FROM jsonb_array_elements(map.fields_json) rule
-                  WHERE rule->>'field' IN (SELECT jsonb_array_elements_text(?::jsonb))
-                    ${ruleHashClause}
-                )
+                ${ruleClause}
             )
           LIMIT 1`,
         [
@@ -1302,7 +1323,7 @@ async function findRotationMapGaps(
           ...ciphertextParameters,
           map.entityId,
           ...(aggregateTenants.length ? [JSON.stringify(aggregateTenants)] : []),
-          JSON.stringify(names),
+          ...(mapFollowsDeclaration ? [] : [JSON.stringify(names)]),
         ],
       )
       if (!Array.isArray(candidates)) throw new Error('[internal] Invalid encryption map coverage result')
@@ -1530,13 +1551,14 @@ const decryptDatabase: ModuleCli = {
     if (entityIdArg) mapWhere.entityId = entityIdArg
     const allMaps = await em.find(EncryptionMap, mapWhere, { orderBy: { organizationId: 'asc', createdAt: 'asc', id: 'asc' } })
     const systemScopedEntityIds = await getSystemScopedEntityIds()
+    const declaredMaps = getDefaultEncryptionMaps(await resolveEncryptionMapModules())
     const maps = allMaps.filter((map: EncryptionMap) => {
       if (!systemScopedEntityIds.has(String(map.entityId))) return true
       console.warn(
         `Skipping ${map.entityId}: system-scoped entity. Its ciphertext is sealed under a system key that the tenant DEK cannot open, so this command leaves it untouched.`,
       )
       return false
-    })
+    }).map((map: EncryptionMap) => withDeclaredLockedFields(map, declaredMaps))
 
     if (!maps.length) {
       console.log('No active encryption maps found for the selected scope.')

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { shortCaseId, subjectLabelOf, subjectRefOf } from '../components/subjectRef'
+import { caseReferenceOf, shortCaseId, subjectRefOf } from '../components/subjectRef'
 import { mapProcessListRow } from '../components/processTypes'
 import { autoDispositionBlockMessageKey } from '../components/proposalCaseStatus'
 import { autoDispositionBlockValues } from '../data/validators'
@@ -100,9 +100,9 @@ describe('subjectRefOf (consistency pass Area 5)', () => {
     ]
     for (const page of pages) {
       const source = readFileSync(join(MODULE_ROOT, page), 'utf8')
-      // `subjectLabelOf` is the probe plus its fallback; either entry point is
-      // the shared implementation, a locally re-rolled one is not.
-      expect(source).toMatch(/subject(RefOf|LabelOf)\(/)
+      // `caseReferenceOf` reads the probe's answer from the proposal row; either
+      // entry point is the shared implementation, a locally re-rolled one is not.
+      expect(source).toMatch(/(subjectRefOf|caseReferenceOf)\(/)
       expect(source).not.toMatch(/fieldOf\([^)]*'claimId'/)
     }
   })
@@ -114,7 +114,7 @@ describe('subjectRefOf (consistency pass Area 5)', () => {
  * whose input declares no reference has no subject, and no later fetch invents
  * one — so the fallback is permanent and has to read as a case reference.
  */
-describe('shortCaseId / subjectLabelOf (issue #5979)', () => {
+describe('shortCaseId / caseReferenceOf (issue #5979)', () => {
   it('cuts on the UUID group boundary, so no dangling separator survives', () => {
     expect(shortCaseId('3b895091-dcd4-4a1f-9f0e-1c2d3e4f5a6b')).toBe('3B895091')
     expect(shortCaseId(null)).toBe('')
@@ -122,8 +122,14 @@ describe('shortCaseId / subjectLabelOf (issue #5979)', () => {
   })
 
   it('prefers the declared reference and falls back to the short case id', () => {
-    expect(subjectLabelOf({ claimId: 'CLM-1' }, '3b895091-dcd4-4a1f-9f0e-1c2d3e4f5a6b')).toBe('CLM-1')
-    expect(subjectLabelOf({}, '3b895091-dcd4-4a1f-9f0e-1c2d3e4f5a6b')).toBe('3B895091')
+    const runId = '3b895091-dcd4-4a1f-9f0e-1c2d3e4f5a6b'
+    expect(caseReferenceOf({ runId, subjectRef: 'CLM-1', contentRedacted: false })).toBe('CLM-1')
+    expect(caseReferenceOf({ runId, subjectRef: null, contentRedacted: false })).toBe('3B895091')
+  })
+
+  it('names no case when the content of the run is hidden', () => {
+    const runId = '3b895091-dcd4-4a1f-9f0e-1c2d3e4f5a6b'
+    expect(caseReferenceOf({ runId, subjectRef: null, contentRedacted: true })).toBeNull()
   })
 
   it('renders the same short id the processes list searches on', () => {

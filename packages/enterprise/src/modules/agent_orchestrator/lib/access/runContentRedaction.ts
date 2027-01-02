@@ -24,10 +24,14 @@ function encryptedColumns(entityId: string): string[] {
     .flatMap((map) => map.fields.map((entry) => entry.field))
 }
 
+/** Encrypted subject fields that stay visible: they name the case in every list of executions. */
+const VISIBLE_EXECUTION_COLUMNS: readonly string[] = ['subject_title', 'subject_facets']
+
 /**
- * Content columns per record kind (database names). The encrypted columns are
- * read from the encryption map, so encrypting another column hides it as well;
- * the extra names are storage keys, references and plain evidence columns.
+ * Content columns per record kind (database names). The encrypted columns of every
+ * kind are read from the encryption map, so encrypting another column hides it as
+ * well, unless it is named above; the extra names are storage keys, references and
+ * plain evidence columns.
  */
 const CONTENT_COLUMNS = {
   run: [...encryptedColumns('agent_orchestrator:agent_run'), 'output_artifact_key', 'raw_output_key'],
@@ -37,14 +41,22 @@ const CONTENT_COLUMNS = {
     'response_artifact_key',
   ],
   evalResult: [...encryptedColumns('agent_orchestrator:agent_eval_result')],
-  guardrailCheck: ['evidence'],
-  contextBundle: ['routed_sources', 'pruned_sources', 'sources', 'payload_ref'],
+  guardrailCheck: [...encryptedColumns('agent_orchestrator:agent_guardrail_check'), 'evidence'],
+  contextBundle: [
+    ...encryptedColumns('agent_orchestrator:agent_context_bundle'),
+    'routed_sources',
+    'pruned_sources',
+    'sources',
+    'payload_ref',
+  ],
   proposal: [...encryptedColumns('agent_orchestrator:agent_proposal'), 'guard_results'],
   artifact: [...encryptedColumns('agent_orchestrator:agent_run_artifact'), 'file_name', 'sha256', 'storage_key'],
   review: [...encryptedColumns('agent_orchestrator:agent_run_review')],
   evalCase: [...encryptedColumns('agent_orchestrator:agent_eval_case'), 'assertions'],
   evalCaseRun: [...encryptedColumns('agent_orchestrator:agent_eval_case_run')],
-  execution: ['input', 'failure_reason'],
+  execution: encryptedColumns('agent_orchestrator:process_instance').filter(
+    (column) => !VISIBLE_EXECUTION_COLUMNS.includes(column),
+  ),
 } as const satisfies Record<string, readonly string[]>
 
 export type RunContentKind = keyof typeof CONTENT_COLUMNS
@@ -69,7 +81,7 @@ export function redactRunContent<T extends object>(
   record: T,
   visible: boolean,
 ): WithContentRedacted<T> {
-  const copy: Record<string, unknown> = { ...record }
+  const copy: Record<string, unknown> = Object.fromEntries(Object.entries(record))
   if (!visible) {
     for (const column of CONTENT_COLUMNS[kind]) {
       for (const key of [column, toCamelCase(column)]) {

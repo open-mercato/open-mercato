@@ -58,14 +58,20 @@ function kyselyWith(rowsByTable: Record<string, unknown[]>) {
 
 async function submitPortalClaim(
   line: Record<string, unknown>,
-  options: { placedAt?: Date | null; defaultWarrantyMonths?: number | null; notes?: string; orderId?: string } = {},
+  options: {
+    placedAt?: Date | null
+    defaultWarrantyMonths?: number | null
+    notes?: string
+    orderId?: string
+    orderLine?: Record<string, unknown>
+  } = {},
 ): Promise<ClaimCreateInput> {
   const em = {
     fork: () => em,
     findOne: async () => null,
     getKysely: () => kyselyWith({
       sales_orders: [{ id: ORDER_ID, currency_code: 'USD', placed_at: options.placedAt ?? null }],
-      sales_order_lines: [{ id: ORDER_LINE_ID, order_id: ORDER_ID, product_id: ORDER_PRODUCT_ID }],
+      sales_order_lines: [{ id: ORDER_LINE_ID, order_id: ORDER_ID, product_id: ORDER_PRODUCT_ID, ...options.orderLine }],
     }),
   }
   jest.mocked(createRequestContainer).mockResolvedValue(createContainer().register({
@@ -156,6 +162,28 @@ describe('warranty basis of portal claim lines', () => {
     const unlinked = await submitPortalClaim({ productId: OTHER_PRODUCT_ID })
     expect(unlinked.lines![0].productId).toBe(OTHER_PRODUCT_ID)
   })
+
+  describe('product name and SKU', () => {
+    const typed = { productName: 'Typed name', sku: 'TYPED-1' }
+
+    it.each([
+      ['the order line', { name: 'Ordered pump', catalog_snapshot: { title: 'Catalog pump', sku: 'PUMP-1' } }, 'Ordered pump', 'PUMP-1'],
+      ['its catalog snapshot', { name: null, catalog_snapshot: { title: 'Catalog pump', variantSku: 'PUMP-1-XL' } }, 'Catalog pump', 'PUMP-1-XL'],
+      ['an order line without them', { name: null, catalog_snapshot: null }, null, null],
+      [
+        'an order line with values longer than a claim stores',
+        { name: 'n'.repeat(400), catalog_snapshot: { sku: 's'.repeat(400) } }, 'n'.repeat(300), 's'.repeat(191),
+      ],
+    ])('come from %s', async (_source, orderLine, productName, sku) => {
+      const input = await submitPortalClaim({ orderLineId: ORDER_LINE_ID, ...typed }, { placedAt: RECENT_ORDER_DATE, orderLine })
+      expect(input.lines![0]).toMatchObject({ productName, sku })
+    })
+
+    it('are the stated ones for a line without an order line', async () => {
+      const input = await submitPortalClaim(typed)
+      expect(input.lines![0]).toMatchObject(typed)
+    })
+  })
 })
 
 describe('unverified warranty statements', () => {
@@ -179,10 +207,17 @@ describe('unverified warranty statements', () => {
     )
   })
 
-  it('never exceeds the length limit of claim notes', () => {
-    const notes = 'a'.repeat(7990)
-    const result = appendUnverifiedWarrantyStatements(notes, [stated], [stored], translate)
-    expect(result).toHaveLength(8000)
-    expect(result!.startsWith(notes)).toBe(true)
+  it('shortens the text of the customer at the length limit and keeps the statement complete', () => {
+    const statement = '\n\nStated by the customer, not verified:\nLine 1: purchase date 2026-06-01, warranty months 600'
+    const result = appendUnverifiedWarrantyStatements('a'.repeat(8000), [stated], [stored], translate)
+    expect(result).toBe('a'.repeat(8000 - statement.length) + statement)
+  })
+
+  it('keeps whole statement lines when the statements alone exceed the length limit', () => {
+    const lines = Array.from({ length: 200 }, () => stated)
+    const result = appendUnverifiedWarrantyStatements(null, lines, lines.map(() => stored), translate)!
+    expect(result.length).toBeLessThanOrEqual(8000)
+    expect(result.startsWith('Stated by the customer, not verified:\nLine 1: ')).toBe(true)
+    expect(result.endsWith('warranty months 600')).toBe(true)
   })
 })

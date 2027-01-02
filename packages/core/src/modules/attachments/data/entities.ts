@@ -85,6 +85,11 @@ export class AttachmentPartition {
   name: 'attachments_storage_metadata_gin_idx',
   expression: 'create index "attachments_storage_metadata_gin_idx" on "attachments" using gin ("storage_metadata" jsonb_path_ops)',
 })
+// Serves the lookup of raw storage keys in `DefaultAttachmentRawObjectGuard`. Built concurrently by its migration.
+@Index({
+  name: 'attachments_storage_path_lower_idx',
+  expression: 'create index "attachments_storage_path_lower_idx" on "attachments" (lower("storage_path"))',
+})
 @Index({
   name: 'attachments_ai_chat_draft_created_at_idx',
   expression:

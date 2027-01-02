@@ -126,7 +126,7 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - `KanbanView`/`DEALS_VIEWS` (deals `ViewTabsRow`): **ADDITIVE-ONLY union**; append only.
 - `@open-mercato/queue/driver` v1 is additive.
 - `DataSyncAdapter.supportsStartControl?` is optional. Only an explicit `false` hides a start control; a throwing predicate counts as *applies*. It governs what the dashboard offers, never what the run API accepts; that separation MUST hold for any future change. Run's `fullSync: true` and retry's `fromBeginning: true` MUST behave identically; tightening either endpoint needs §7 deprecation. `ResumePoint` `noCommittedBatch` means only "this run committed nothing", never a retry position (only a future additive `retryStartCursor` field could supply one).
-- `CommandHandler.atomicReplay` is opt-in: handlers that omit it keep the prior replay flow. An opting-in handler MUST do all replay database work through `ctx.transactionalEm`.
+- `CommandHandler.atomicReplay` and `toRecoveryResult` are opt-in: handlers that omit them keep the prior flow. An `atomicReplay` handler MUST do all replay database work through `ctx.transactionalEm`.
 - Money: every public `number` amount stays, filled with a float copy of its optional `<field>Exact` decimal string, except the built-in provider settings schemas (`sales/lib/providers/defaultProviders.ts`), which output decimal strings. Number-only calculation hooks keep working: when a hook changes only a float, `<field>Exact` is re-derived and rounded to the amount precision.
 - `integration_logs` errors reported to telemetry never include `payload`.
 - `KmsService.resolveTenantWriteDek?` never returns the env-derived key; throws on failure; `null` = no key. `VaultKmsErrorCode`: additive-only.

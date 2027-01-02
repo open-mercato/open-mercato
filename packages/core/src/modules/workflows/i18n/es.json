@@ -684,6 +684,7 @@
   "workflows.errors.subWorkflowNesting": "Los subflujos están anidados a demasiados niveles o forman un ciclo.",
   "workflows.errors.subWorkflowSelfReference": "Un flujo de trabajo no puede llamarse a sí mismo como subflujo.",
   "workflows.errors.updateFailed": "No se pudo actualizar el flujo de trabajo",
+  "workflows.errors.workflowIdReuse": "Otra persona creó antes un flujo de trabajo con este ID. Elija otro ID o pida ayuda a alguien que pueda conceder permisos de ejecución a las definiciones de flujos de trabajo.",
   "workflows.events.backToList": "Volver a eventos",
   "workflows.events.detail.eventData": "Datos del evento",
   "workflows.events.detail.eventId": "ID del evento",

@@ -81,6 +81,10 @@ export async function POST(req: Request, ctx: RouteContext) {
   }
 
   const { operation, expiresIn, contentType, size, namespace, fileName, visibility } = parsed.data
+  if (operation === 'download' && parsed.data.key) {
+    const downloadDenial = await refuseAttachmentStorageTarget(resolved.ctx, { key: parsed.data.key, namespace }, t)
+    if (downloadDenial) return downloadDenial
+  }
 
   try {
     const storage = resolved.ctx.container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
@@ -104,8 +108,6 @@ export async function POST(req: Request, ctx: RouteContext) {
       if (!parsed.data.key) {
         return NextResponse.json({ error: t('attachments.storageProviders.errors.invalidRequest', 'Object key is required for download.') }, { status: 400 })
       }
-      const downloadDenial = await refuseAttachmentStorageTarget(resolved.ctx, { key: parsed.data.key, namespace }, t)
-      if (downloadDenial) return downloadDenial
       const safeDownloadContentType = contentType
         ? (canRenderInlineAttachment(contentType) ? contentType.trim().toLowerCase() : 'application/octet-stream')
         : undefined

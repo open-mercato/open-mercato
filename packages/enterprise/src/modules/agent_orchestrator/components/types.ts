@@ -17,6 +17,8 @@ export type ProposalView = {
   id: string
   agentId: string
   runId: string
+  /** The case reference of the run's input. Only the proposals list returns it. */
+  subjectRef: string | null
   workflowInstanceId: string | null
   stepId: string | null
   payload: unknown
@@ -632,6 +634,7 @@ export function mapProposal(item: Record<string, unknown>): ProposalView | null 
     id,
     agentId,
     runId,
+    subjectRef: asString(item.subjectRef),
     workflowInstanceId: asString(item.workflow_instance_id) ?? asString(item.workflowInstanceId),
     stepId: asString(item.step_id) ?? asString(item.stepId),
     payload: item.payload ?? null,

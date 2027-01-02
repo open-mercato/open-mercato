@@ -285,6 +285,19 @@ The bucket is keyed on the authenticated principal, not the client IP, and a suc
 | `RATE_LIMIT_AI_AGENT_TOOL_DURATION` | `60` | Window in seconds |
 | `RATE_LIMIT_AI_AGENT_TOOL_BLOCK_DURATION` | &mdash; | Optional block duration after exceeding limit |
 
+**Dashboard AI:**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RATE_LIMIT_DASHBOARDS_AI_PROMPT_POINTS` | `20` | Max AI requests a user types per window: view composition, the ask canvas and the custom metric assistant |
+| `RATE_LIMIT_DASHBOARDS_AI_PROMPT_DURATION` | `60` | Window in seconds |
+| `RATE_LIMIT_DASHBOARDS_AI_PROMPT_BLOCK_DURATION` | &mdash; | Optional block duration after exceeding limit |
+| `RATE_LIMIT_DASHBOARDS_AI_DIGEST_POINTS` | `20` | Max narratives generated for the insights widget per window |
+| `RATE_LIMIT_DASHBOARDS_AI_DIGEST_DURATION` | `60` | Window in seconds |
+| `RATE_LIMIT_DASHBOARDS_AI_DIGEST_BLOCK_DURATION` | &mdash; | Optional block duration after exceeding limit |
+
+Both buckets are keyed per tenant+user and shared by that user's sessions and API keys; an API key without a user has its own bucket. An exhausted prompt bucket returns HTTP 429 with `Retry-After`. An exhausted digest bucket only leaves the narrative out of the response.
+
 
 Warranty portal attachment uploads and replacements (`POST`/`PUT /api/warranty_claims/portal/attachments`) also use `RATE_LIMIT_ATTACHMENTS_UPLOAD_{POINTS,DURATION,BLOCK_DURATION}`. Their buckets are scoped to the authenticated tenant and customer-user principal, with a separate `portal:` namespace from staff uploads. The check runs before multipart parsing and OCR; exhausted buckets return HTTP 429 with `Retry-After`. The existing attachment limiter availability policy applies.
 
@@ -520,6 +533,7 @@ The repo-wide rule (decided in [#5083](https://github.com/open-mercato/open-merc
 | Communication channels inbound sources | `packages/core/src/modules/communication_channels/lib/inbound-sources-route.ts` | `fail-open` | Skip | Authenticated admin mailbox-folder listing. |
 | Privacy intake | `packages/enterprise/src/modules/privacy/lib/access.ts` | `fail-open` | Skip | Authenticated portal DSAR intake. |
 | AI chat dispatch | `packages/ai-assistant/src/modules/ai_assistant/lib/rate-limit.ts` | `fail-open` | Skip | Interactive authenticated chat turns. |
+| Dashboard AI (`POST /api/dashboards/compose`, `/generate`, `/analytics/custom-metric/ai`, insights narrative) | `packages/core/src/modules/dashboards/lib/dashboardAiRateLimit.ts` | `fail-open` | Skip | Interactive authenticated dashboard AI requests. |
 | AI agent tools (MCP / `POST /api/ai_assistant/tools/execute`) | `packages/ai-assistant/src/modules/ai_assistant/lib/agent-tool-rate-limit.ts` | `fail-closed` | Skip (absent / unregistered); `503` / `RATE_LIMIT_UNAVAILABLE` when registered & throws/degraded | Paid agent loop; can queue mutations in approval mode. |
 | `POST /api/agent_orchestrator/otel-export/test` | `packages/enterprise/src/modules/agent_orchestrator/api/otel-export/test/route.ts` | `fail-closed` (`broken` → `503`, `degraded` → `503`) | Skip (`absent`) | Sends outbound network test span. |
 | `POST /api/elevenlabs/conversations/[id]/link` | `packages/enterprise-elevenlabs/src/modules/elevenlabs/api/conversations/[id]/link/route.ts` | `fail-open` | Skip | Authenticated staff link reissuance (`60 / 60s`), keyed per tenant + user (`elevenlabs:conversation-link:user`) and isolated from anonymous invitee traffic. |

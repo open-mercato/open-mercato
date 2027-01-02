@@ -22,6 +22,7 @@ import type { DistributionService } from '../../../../services/distribution-serv
 import { submissionSaveInputSchema } from '../../../../data/validators'
 import { resolveRuntimePrincipal } from '../../../../lib/runtime-principal'
 import {
+  mapDistributionError,
   mapSubmissionError,
   readJsonBody,
   serializeActor,
@@ -109,6 +110,17 @@ export async function PATCH(
 
   try {
     const ctx = submissionContext(container, req, principal)
+    const distributionService = principal.source === 'token'
+      ? container.resolve('formsDistributionService') as DistributionService
+      : null
+    if (distributionService) {
+      ctx.beforeSubmissionSave = (trx) => distributionService.assertInvitationAcceptsSubmit({
+        invitationId: principal.principal,
+        submissionId,
+        organizationId: principal.organizationId,
+        tenantId: principal.tenantId,
+      }, trx)
+    }
     const outcome = await executeSubmissionCommand(ctx, 'save', {
       organizationId: principal.organizationId,
       tenantId: principal.tenantId,
@@ -123,8 +135,7 @@ export async function PATCH(
     const body: { revision: ReturnType<typeof serializeRevision>; access_token?: string } = {
       revision: serializeRevision(outcome.revision),
     }
-    if (principal.source === 'token') {
-      const distributionService = container.resolve('formsDistributionService') as DistributionService
+    if (distributionService) {
       body.access_token = distributionService.refreshAccessToken(
         submissionId,
         principal.principal,
@@ -134,7 +145,7 @@ export async function PATCH(
     }
     return NextResponse.json(body)
   } catch (error) {
-    return mapSubmissionError(error)
+    return mapDistributionError(error)
   }
 }
 
@@ -179,6 +190,7 @@ const patchMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Missing or invalid access token / session', schema: errorSchema },
     { status: 404, description: 'Submission not found', schema: errorSchema },
     { status: 409, description: 'Stale base_revision_id', schema: errorSchema },
+    { status: 410, description: 'Invitation revoked or expired', schema: errorSchema },
     { status: 422, description: 'Validation failed', schema: errorSchema },
     { status: 429, description: 'Rate limit exceeded', schema: errorSchema },
     { status: 503, description: 'Rate limiting unavailable', schema: errorSchema },

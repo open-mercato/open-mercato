@@ -59,7 +59,7 @@ export type WebhookDeleteCommandResult = {
   before: WebhookAuditSnapshot
 }
 
-const webhookCrudEvents: CrudEventsConfig<WebhookEntity> = {
+const webhookCrudEvents: CrudEventsConfig<{ id: string }> = {
   module: 'webhooks',
   entity: 'webhook',
   persistent: true,
@@ -118,7 +118,8 @@ async function emitWebhookSideEffects(
   await emitCrudSideEffects({
     dataEngine: ctx.container.resolve('dataEngine') as DataEngine,
     action,
-    entity: webhook,
+    // Pending side effects are kept for recovery, so they carry the id and no decrypted field.
+    entity: { id: webhook.id },
     identifiers: { id: webhook.id, tenantId: webhook.tenantId, organizationId: webhook.organizationId },
     syncOrigin: ctx.syncOrigin,
     events: webhookCrudEvents,
@@ -172,14 +173,15 @@ export const createWebhookCommand: CommandHandler<WebhookCreateInput, WebhookCre
     await emitWebhookSideEffects(ctx, 'created', webhook)
     return { id: webhook.id, webhook, secret, canRevealCredentials, after: { ...snapshot, id: webhook.id } }
   },
+  toRecoveryResult: ({ webhook: _webhook, secret: _secret, ...stored }) => stored,
   buildLog: async ({ result }) => {
     const { translate } = await resolveTranslations()
     return {
       actionLabel: translate('webhooks.audit.create', 'Create webhook'),
       resourceKind: WEBHOOK_AUDIT_RESOURCE_KIND,
       resourceId: result.id,
-      tenantId: result.webhook.tenantId,
-      organizationId: result.webhook.organizationId,
+      tenantId: result.after.tenantId,
+      organizationId: result.after.organizationId,
       snapshotAfter: result.after,
     }
   },
@@ -226,14 +228,15 @@ export const updateWebhookCommand: CommandHandler<WebhookUpdateCommandInput, Web
     await emitWebhookSideEffects(ctx, 'updated', webhook)
     return { id: webhook.id, webhook, canRevealCredentials, before, after, changedProtectedFields }
   },
+  toRecoveryResult: ({ webhook: _webhook, ...stored }) => stored,
   buildLog: async ({ result }) => {
     const { translate } = await resolveTranslations()
     return {
       actionLabel: translate('webhooks.audit.update', 'Update webhook'),
       resourceKind: WEBHOOK_AUDIT_RESOURCE_KIND,
       resourceId: result.id,
-      tenantId: result.webhook.tenantId,
-      organizationId: result.webhook.organizationId,
+      tenantId: result.after.tenantId,
+      organizationId: result.after.organizationId,
       snapshotBefore: result.before,
       snapshotAfter: result.after,
       ...(result.changedProtectedFields.length

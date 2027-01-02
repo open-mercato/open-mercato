@@ -15,7 +15,8 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import type { AttachmentService } from '../../../../../services/attachment-service'
+import type { AttachmentService, StoreUploadOptions } from '../../../../../services/attachment-service'
+import type { DistributionService } from '../../../../../services/distribution-service'
 import type { FormVersionCompiler } from '../../../../../services/form-version-compiler'
 import type { RolePolicyService } from '../../../../../services/role-policy-service'
 import { resolveRuntimePrincipal } from '../../../../../lib/runtime-principal'
@@ -75,6 +76,17 @@ export async function POST(
     return NextResponse.json({ error: 'INVALID_FIELD' }, { status: 422 })
   }
 
+  const options: StoreUploadOptions = {}
+  if (principal.source === 'token') {
+    const distributionService = container.resolve('formsDistributionService') as DistributionService
+    options.beforeStore = (trx) => distributionService.assertInvitationAcceptsSubmit({
+      invitationId: principal.principal,
+      submissionId,
+      organizationId: principal.organizationId,
+      tenantId: principal.tenantId,
+    }, trx)
+  }
+
   try {
     const stored = await service.storeUpload({
       organizationId: principal.organizationId,
@@ -87,7 +99,7 @@ export async function POST(
       uploadedBy: principal.source === 'customer' ? principal.principal : null,
       accept: config.accept,
       fieldMaxSizeBytes: config.maxSizeBytes,
-    })
+    }, options)
     return NextResponse.json(stored, { status: 201 })
   } catch (error) {
     return mapAttachmentError(error)
@@ -110,6 +122,7 @@ const postMethodDoc: OpenApiMethodDoc = {
   errors: [
     { status: 401, description: 'Missing or invalid access token / session', schema: errorSchema },
     { status: 404, description: 'Field not found or not editable by the participant role', schema: errorSchema },
+    { status: 410, description: 'Invitation revoked or expired', schema: errorSchema },
     { status: 413, description: 'File empty or oversize', schema: errorSchema },
     { status: 422, description: 'Disallowed type / invalid field / scan rejected', schema: errorSchema },
     { status: 429, description: 'Rate limit exceeded', schema: errorSchema },

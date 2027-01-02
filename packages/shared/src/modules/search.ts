@@ -402,6 +402,12 @@ export type SearchIndexSource = {
 export type SearchFieldPolicy = {
   /** Fields safe to send to external providers (fuzzy searchable) */
   searchable?: string[]
+  /**
+   * Further fields that `search_get` may return, next to `searchable`. No index reads this list, so an
+   * entity can declare it without making `searchable` an allow-list for fulltext. `excluded`, `hashOnly`
+   * and secret-looking names still win.
+   */
+  returnable?: string[]
   /** Omit these fields from plaintext fulltext and vector field selection for hash-based lookup. Token indexing applies its own policy. */
   hashOnly?: string[]
   /** Omit these fields from fulltext and vector field selection. Use `tokenExcluded` (or `OM_SEARCH_FIELD_BLOCKLIST`) to exclude fields from `search_tokens`. */

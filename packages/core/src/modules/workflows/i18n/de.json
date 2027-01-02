@@ -684,6 +684,7 @@
   "workflows.errors.subWorkflowNesting": "Unterworkflows sind zu tief verschachtelt oder bilden einen Zyklus.",
   "workflows.errors.subWorkflowSelfReference": "Ein Workflow kann sich nicht selbst als Unterworkflow aufrufen.",
   "workflows.errors.updateFailed": "Workflow konnte nicht aktualisiert werden",
+  "workflows.errors.workflowIdReuse": "Jemand anderes hat früher einen Workflow mit dieser ID erstellt. Wählen Sie eine andere ID oder fragen Sie eine Person, die Workflow-Definitionen Ausführungsrechte erteilen darf.",
   "workflows.events.backToList": "Zurück zu Ereignissen",
   "workflows.events.detail.eventData": "Ereignisdaten",
   "workflows.events.detail.eventId": "Ereignis-ID",

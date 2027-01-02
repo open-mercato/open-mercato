@@ -269,9 +269,21 @@ A strategy that fails or is unavailable is skipped, not fatal; if none are avail
 
 The `searchable`, `hashOnly`, and `excluded` settings control plaintext field selection for fulltext indexing and vector fallback text.
 
-- `searchable` allows selected fields through the plaintext field filter.
+- `searchable` allows selected fields through the plaintext field filter. The `search_get` AI tool also returns these fields.
+- `returnable` lists further fields that only `search_get` returns. It changes no index, so an entity can declare it without turning `searchable` into an allow-list for fulltext.
 - `hashOnly` omits fields from plaintext field selection for hash-based lookup. Use a configured hash column for exact equality where available.
-- `excluded` omits fields from fulltext and vector field selection. Keep sensitive values out of custom `buildSource` text and presenter output.
+- `excluded` omits fields from fulltext and vector field selection. Keep these fields and `hashOnly` fields out of custom `buildSource` text and presenter output.
+
+Without `searchable` or `returnable`, `search_get` answers with the identity, scope, timestamps, title and subtitle of a record. Once an entity declares either list, the tool returns the custom fields of the record too. `excluded`, `hashOnly` and secret-looking names take precedence over both lists:
+
+```ts
+fieldPolicy: {
+  returnable: ['order_number', 'status', 'placed_at', 'currency_code', 'grand_total_gross_amount'],
+  excluded: ['internal_notes'],
+}
+```
+
+A name is secret-looking when it says that the value is a credential or a digest, for example `cf_api_key`, `portal_password`, `access_token` or `request_digest`. Such a field never becomes search text or a token, and a custom field with such a name is not passed to `buildSource`.
 
 The query index applies a separate token policy to index documents. A field in `excluded` can still support hashed lookup, including on an encrypted field. Use [`OM_SEARCH_FIELD_BLOCKLIST`](#excluding-fields-from-the-token-index) to keep a field out of `search_tokens`. Add the field to both controls when it must stay out of both plaintext field selection and the token index.
 
@@ -360,7 +372,7 @@ The `OM_SEARCH_*` flags below are **token/Postgres-only** — they tune the `sea
 | `OM_SEARCH_ENABLE_PARTIAL` | `true` | Prefix/partial expansion — indexing "john" stores hashes for `joh`,`john`. Enables prefix matching at the cost of ~5–6× more `search_tokens` rows. |
 | `OM_SEARCH_HASH_ALGO` | `sha256` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy pre-cutover unkeyed hash algorithm (`sha1`/`md5` also accepted). |
 | `OM_SEARCH_STORE_RAW_TOKENS` | `false` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy raw-token debug column; `compact_v2` never stores raw tokens. |
-| `OM_SEARCH_FIELD_BLOCKLIST` | — | Comma-separated extra field names excluded from tokenization (merged with built-in `password,token,secret,hash,private_key,credential`). See below for entity-scoped entries. |
+| `OM_SEARCH_FIELD_BLOCKLIST` | — | Comma-separated extra field names excluded from tokenization (merged with built-in `password,token,secret,hash,private_key,credential` and secret-looking names). See below for entity-scoped entries. |
 | `OM_SEARCH_MAX_FIELD_CHARS` | `20000` | Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | `5000` | Maximum distinct token rows across all values of one field; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | `20000` | Maximum token rows across all fields in one indexed record; `0` disables the limit. Spent in the document's key order — see the note below. |
@@ -382,7 +394,7 @@ matches the write path being checked — `buildIndexDoc` for incrementally-writt
 
 ### Excluding fields from the token index
 
-`OM_SEARCH_FIELD_BLOCKLIST` extends the built-in token blocklist (`password,token,secret,hash,private_key,credential`). It gates per-field tokens and legacy `search_text` on pre-cutover tables.
+`OM_SEARCH_FIELD_BLOCKLIST` extends the built-in token blocklist (`password,token,secret,hash,private_key,credential`, and every [secret-looking name](#field-policy)). It gates per-field tokens and legacy `search_text` on pre-cutover tables.
 
 Each comma-separated entry matches field names by substring (case-insensitive), and may carry
 an optional `entityType@` prefix to scope it to a single entity type:

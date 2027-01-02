@@ -154,6 +154,7 @@ export async function fetchCatalog(): Promise<CatalogEntity[]> {
 export type CustomMetricAiResult = {
   config: Partial<CustomMetricSettings> | null
   aiAvailable: boolean
+  error?: string
 }
 
 export async function generateCustomMetricConfig(prompt: string): Promise<CustomMetricAiResult> {
@@ -162,6 +163,7 @@ export async function generateCustomMetricConfig(prompt: string): Promise<Custom
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ prompt }),
   })
+  if (call.status === 429 && call.result?.error) return { config: null, aiAvailable: true, error: call.result.error }
   if (!call.ok || !call.result) throw new Error('[internal] custom-metric AI request failed')
   return call.result
 }

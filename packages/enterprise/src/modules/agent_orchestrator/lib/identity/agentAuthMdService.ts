@@ -14,7 +14,7 @@ import {
   type IssueAgentTokenResult,
   mintAgentTokenForGrant,
 } from './agentTokenService'
-import { isAgentPrincipalActive, provisionAgentPrincipal } from './agentPrincipalService'
+import { hasLiveAgentUser, isAgentPrincipalActive, provisionAgentPrincipal } from './agentPrincipalService'
 import { isGrantActive } from './agentDelegationGrantService'
 
 /**
@@ -166,9 +166,10 @@ export type RegisterViaIdJagResult = {
 }
 
 /**
- * Whether an administrator has disabled or deleted this agent in the assertion's
- * organization. A live row decides on its own; without one, a deleted row means the
- * agent was removed, and only an administrator can provision it again.
+ * Whether this agent or the user it acts as was disabled or deleted in the
+ * assertion's organization. A live row decides together with its user; without one,
+ * a deleted row means the agent was removed, and only an administrator can provision
+ * it again.
  */
 async function isAgentShutOff(em: EntityManager, claims: IdJagAssertionClaims): Promise<boolean> {
   const scope = {
@@ -177,15 +178,16 @@ async function isAgentShutOff(em: EntityManager, claims: IdJagAssertionClaims): 
     agentDefinitionId: claims.agent_definition_id,
   }
   const live = await em.findOne(AgentPrincipal, { ...scope, deletedAt: null })
-  if (live) return !isAgentPrincipalActive(live)
+  if (live) return !isAgentPrincipalActive(live) || !(await hasLiveAgentUser(em, live))
   return (await em.findOne(AgentPrincipal, scope)) !== null
 }
 
 /**
  * Onboard (idempotently) an external agent from a VALIDATED ID-JAG assertion and
  * mint a scoped token. Steps:
- *   0. Refuse an agent that was disabled or deleted, before anything is written: an
- *      assertion must not widen its role, add a grant or bring it back.
+ *   0. Refuse an agent that was disabled or deleted, or whose user was deleted,
+ *      before anything is written: an assertion must not widen its role, add a grant
+ *      or bring it back.
  *   1. Provision the `AgentPrincipal` (`credentialMode='authmd'`) via the existing
  *      `provisionAgentPrincipal` service — idempotent on `(org, agentDefinitionId)`,
  *      so re-presenting the same issuer+subject resolves the SAME principal (no
@@ -260,7 +262,7 @@ export async function registerAgentViaIdJag(
     }
   }
 
-  const token = mintAgentTokenForGrant(principal, grant, requestedScope)
+  const token = await mintAgentTokenForGrant(em, principal, grant, requestedScope)
   if (!token) return null
 
   return { principal, grant, token }

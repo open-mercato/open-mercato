@@ -116,6 +116,7 @@ services:
       # process in the container: `mercato init`, migrations, the worker supervisor, the scheduler,
       # and the whole MCP sidecar.
       NODE_ENV: ${NODE_ENV:-production}
+      OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS: ${OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS:-false}
       NODE_OPTIONS: ${MCP_NODE_OPTIONS:---max-old-space-size=2048}
       DEPLOY_ENV: ${DEPLOY_ENV:-local}
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@mercato-postgres-${DEPLOY_ENV:-local}:5432/${POSTGRES_DB:-open-mercato}

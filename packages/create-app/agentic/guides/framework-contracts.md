@@ -54,7 +54,7 @@ Thus commands own the asynchronous configured CRUD event/index work, not the fac
 
 [`createModuleEvents`](../../node_modules/@open-mercato/shared/src/modules/events/factory.ts) adds `module` to definitions, registers IDs for runtime validation, and returns typed `eventsConfig.emit`. The emitted ID must be declared by that configuration.
 
-`eventsConfig.emit(eventId, payload, options)` delegates immediately to the bootstrapped event bus. It does not begin, join, or wait for a database transaction. Calling it before commit can publish an event for a write that later rolls back. Emit by call order only after the durable write succeeds, or use the post-write flow supplied by `runCrudCommandWrite`/the Data Engine. `clientBroadcast` and `portalBroadcast` are declaration flags, not transaction controls. A `portalBroadcast` event reaches only the customers named in its payload (`recipientUserId`, `recipientUserIds`, or `portalRecipientUserIds` when staff also receive it) and is dropped without one, unless its definition declares `portalAudience: 'organization'`.
+`eventsConfig.emit(eventId, payload, options)` delegates immediately to the bootstrapped event bus. It does not begin, join, or wait for a database transaction. Calling it before commit can publish an event for a write that later rolls back. Emit by call order only after the durable write succeeds, or use the post-write flow supplied by `runCrudCommandWrite`/the Data Engine. `clientBroadcast` and `portalBroadcast` are declaration flags, not transaction controls. Portal events need `recipientUserId(s)` or `portalAudience: 'organization'`.
 
 ## Optimistic locking
 

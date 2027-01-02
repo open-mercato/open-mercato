@@ -1342,7 +1342,7 @@ export class CommandBus {
             status: 'domain_committed',
             tenantId: fallbackMeta.tenantId ?? operationScope.tenantId,
             organizationId: fallbackMeta.organizationId ?? operationScope.organizationId,
-            result,
+            result: this.toRecoveryResult(handler, result),
             logEntryId: null,
             logEntry: null,
             logMetadata: {
@@ -1552,7 +1552,7 @@ export class CommandBus {
               tenantId: coreResult.mergedMeta?.tenantId ?? effectiveOptions.ctx.auth?.tenantId ?? effectiveOptions.ctx.tenantId ?? null,
               organizationId: coreResult.mergedMeta?.organizationId ?? effectiveOptions.ctx.selectedOrganizationId ?? effectiveOptions.ctx.auth?.orgId ?? null,
               sourceLogId: replayLogEntry.id,
-              result: coreResult.result,
+              result: this.toRecoveryResult(handler, coreResult.result),
               logEntryId: coreResult.logEntry?.id ?? null,
               logEntry: coreResult.logEntry,
               logMetadata: coreResult.mergedMeta,
@@ -1695,7 +1695,7 @@ export class CommandBus {
           status: 'logged',
           tenantId: mergedMeta?.tenantId ?? operationScope.tenantId,
           organizationId: mergedMeta?.organizationId ?? operationScope.organizationId,
-          result,
+          result: this.toRecoveryResult(handler, result),
           logEntryId: logEntry?.id ?? null,
           logEntry,
           logMetadata: mergedMeta,
@@ -1724,7 +1724,7 @@ export class CommandBus {
         status: 'completed',
         tenantId: mergedMeta?.tenantId ?? operationScope.tenantId,
         organizationId: mergedMeta?.organizationId ?? operationScope.organizationId,
-        result: executionResult.result,
+        result: this.toRecoveryResult(handler, executionResult.result),
         logEntryId: logEntry?.id ?? null,
         logEntry,
         logMetadata: mergedMeta,
@@ -2301,6 +2301,10 @@ export class CommandBus {
   ): Promise<unknown> {
     if (!handler.captureAfter) return undefined
     return handler.captureAfter(options.input, result, options.ctx)
+  }
+
+  private toRecoveryResult<TInput, TResult>(handler: CommandHandler<TInput, TResult>, result: TResult): unknown {
+    return handler.toRecoveryResult ? handler.toRecoveryResult(result) : result
   }
 
   private async buildLog<TInput, TResult>(

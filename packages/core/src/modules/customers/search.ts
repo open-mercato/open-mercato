@@ -1167,7 +1167,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['title', 'description', 'pipeline_stage', 'status', 'source'],
         hashOnly: [],
-        excluded: ['value_amount', 'value_currency'],
+        excluded: [],
         enumFields: ['status', 'pipeline_stage', 'source', 'value_currency'],
         longTextFields: ['description', 'loss_notes'],
       },

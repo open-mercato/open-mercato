@@ -30,6 +30,7 @@ jest.mock('../lib/user-role-ids', () => ({
   getUserRoleIds: async () => ['role-a'],
 }))
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { POST } from '../api/session-key/route'
 
 const auth = { sub: 'user-alice', tenantId: 'tenant-1', orgId: 'org-1' }
@@ -41,6 +42,7 @@ function request() {
 describe('POST /api/ai_assistant/session-key', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockCreateRequestContainer.mockResolvedValue({ resolve: () => ({}) })
     mockGetAuthFromRequest.mockResolvedValue(auth)
     mockCreateSessionApiKey.mockResolvedValue({ keyId: 'key-1' })
   })
@@ -60,5 +62,34 @@ describe('POST /api/ai_assistant/session-key', () => {
       expect.objectContaining({ sessionToken: 'sess_route_token', userId: 'user-alice', tenantId: 'tenant-1', userRoles: ['role-a'] }),
       { encryptionService: tenantEncryptionService },
     )
+  })
+
+  it.each([
+    ['the signed-in session', { sid: 'session-1' }, 'session-1'],
+    ['no session', {}, null],
+  ])('passes %s of the caller to the key service', async (_label, session, ownerSessionId) => {
+    mockGetAuthFromRequest.mockResolvedValue({ ...auth, ...session })
+
+    expect((await POST(request())).status).toBe(200)
+
+    expect(mockCreateSessionApiKey.mock.calls[0][1]).toMatchObject({ ownerSessionId })
+  })
+
+  it('returns the refusal of the key service with its status', async () => {
+    mockCreateSessionApiKey.mockRejectedValueOnce(new CrudHttpError(401, { error: 'Your session has ended.' }))
+
+    const response = await POST(request())
+
+    expect(response.status).toBe(401)
+    expect(await response.json()).toEqual({ error: 'Your session has ended.' })
+  })
+
+  it('answers 500 without details when the key cannot be created', async () => {
+    mockCreateSessionApiKey.mockRejectedValueOnce(new Error('db down'))
+
+    const response = await POST(request())
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Failed to create session key' })
   })
 })

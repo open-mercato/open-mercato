@@ -238,6 +238,20 @@ describe('isSearchFieldBlocklisted', () => {
     expect(isSearchFieldBlocklisted('body', '__proto__', config)).toBe(false)
   })
 
+  it.each(['cf_api_key', 'cf:api_key', 'apiKey', 'signing_key', 'request_digest', 'card_cvv', 'otp'])(
+    'keeps the secret name %s out whatever the configured list says',
+    (field) => {
+      const config = { ...baseConfig, blocklistedFields: [], entityBlocklistedFields: {} }
+      expect(isSearchFieldBlocklisted(field, 'customers:person', config)).toBe(true)
+      expect(isSearchFieldBlocklisted(field, null, config)).toBe(true)
+    },
+  )
+
+  it.each(['idempotency_key', 'digestive_notes', 'key_account', 'cf:region'])('leaves the ordinary name %s alone', (field) => {
+    const config = { ...baseConfig, blocklistedFields: [], entityBlocklistedFields: {} }
+    expect(isSearchFieldBlocklisted(field, 'customers:person', config)).toBe(false)
+  })
+
   it('tolerates a config without the per-entity map', () => {
     const config = { ...baseConfig, blocklistedFields: ['secret'] }
     expect(isSearchFieldBlocklisted('client_secret', 'customers:person', config)).toBe(true)

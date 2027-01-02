@@ -2,6 +2,7 @@ import type {
   IntegrationBundle,
   IntegrationDefinition,
 } from '@open-mercato/shared/modules/integrations/types'
+import { withEnabledPaymentProviders } from './lib/examplePaymentProviders'
 
 export const bundle: IntegrationBundle = {
   id: 'example_reference_bundle',
@@ -12,7 +13,7 @@ export const bundle: IntegrationBundle = {
   credentials: { fields: [] },
 }
 
-export const integrations: IntegrationDefinition[] = [
+export const integrations: IntegrationDefinition[] = withEnabledPaymentProviders([
   {
     id: 'example_mock_payment',
     title: 'Example mock payment',
@@ -59,7 +60,7 @@ export const integrations: IntegrationDefinition[] = [
     version: '1.0.0',
     credentials: { fields: [] },
   },
-]
+])
 
 export const bundles: IntegrationBundle[] = [bundle]
 

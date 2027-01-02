@@ -1,6 +1,5 @@
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { createApiKey, deleteApiKey } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
@@ -9,8 +8,8 @@ import { CrudHttpError, badRequest, forbidden } from '@open-mercato/shared/lib/c
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
-import { Role, Session, UserRole } from '@open-mercato/core/modules/auth/data/entities'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { assertActorCanGrantRoles } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { ApiKey } from '../data/entities'
 import {
@@ -20,6 +19,7 @@ import {
   type ApiKeyRoleRef,
 } from '../lib/auditSnapshot'
 import { MCP_TRANSPORT_KEY_NAME } from '../lib/mcpTransportKey'
+import { assertOwnerSessionActive } from '../lib/ownerSession'
 
 type DeleteApiKeyInput = {
   id: string
@@ -52,9 +52,12 @@ export type CreatePersonalApiKeyCommandInput = {
   expiresAt?: Date | null
 }
 
+const withoutSecret = ({ secret: _secret, ...stored }: CreateApiKeyCommandResult) => stored
+
 export const createApiKeyCommand: CommandHandler<CreateApiKeyCommandInput, CreateApiKeyCommandResult> = {
   id: 'api_keys.keys.create',
   isUndoable: false,
+  atomicWrite: true,
   async execute(input, ctx) {
     const { translate } = await resolveTranslations()
     const em = ctx.transactionalEm ?? ctx.container.resolve('em') as EntityManager
@@ -119,6 +122,7 @@ export const createApiKeyCommand: CommandHandler<CreateApiKeyCommandInput, Creat
       roles: lockedRoles.map((role) => ({ id: String(role.id), name: role.name ?? null })),
     }
   },
+  toRecoveryResult: withoutSecret,
   buildLog: async ({ input, result, ctx }) => {
     const { translate } = await resolveTranslations()
     return {
@@ -144,7 +148,6 @@ export const createPersonalApiKeyCommand: CommandHandler<CreatePersonalApiKeyCom
     const { translate } = await resolveTranslations()
     const ownerId = ctx.auth?.sub
     const tenantId = ctx.auth?.tenantId
-    const sessionId = ctx.auth?.sid
     if (!ownerId || !tenantId || ctx.auth?.isApiKey) {
       throw forbidden(translate('api_keys.errors.forbidden', 'Forbidden'))
     }
@@ -179,21 +182,7 @@ export const createPersonalApiKeyCommand: CommandHandler<CreatePersonalApiKeyCom
           throw forbidden(translate('api_keys.errors.forbidden', 'Forbidden'))
         }
         roles = roleIds.map((id) => ({ id, name: ownRoles.get(id) ?? null }))
-        if (!sessionId) return
-        // A password change deletes the session before it revokes the user's keys, so holding the
-        // session row keeps a key from being added in between.
-        const session = await findOneWithDecryption(
-          em,
-          Session,
-          { id: sessionId, user: ownerId, deletedAt: null },
-          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
-          { tenantId, organizationId: null },
-        )
-        if (!session) {
-          throw new CrudHttpError(401, {
-            error: translate('api_keys.errors.sessionEnded', 'Your session has ended. Sign in again.'),
-          })
-        }
+        await assertOwnerSessionActive(em, { sessionId: ctx.auth?.sid, userId: ownerId, tenantId })
       },
     })
     return {
@@ -206,6 +195,7 @@ export const createPersonalApiKeyCommand: CommandHandler<CreatePersonalApiKeyCom
       roles,
     }
   },
+  toRecoveryResult: withoutSecret,
   buildLog: async ({ input, result, ctx }) => {
     const { translate } = await resolveTranslations()
     return {
@@ -224,6 +214,7 @@ export const createPersonalApiKeyCommand: CommandHandler<CreatePersonalApiKeyCom
 export const deleteApiKeyCommand: CommandHandler<DeleteApiKeyInput, { id: string }> = {
   id: 'api_keys.keys.delete',
   isUndoable: false,
+  atomicWrite: true,
   async prepare(input, ctx) {
     const tenantId = ctx.auth?.tenantId ?? null
     if (!tenantId) return null

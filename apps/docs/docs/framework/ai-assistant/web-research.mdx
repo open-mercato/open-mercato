@@ -134,14 +134,20 @@ not to. One state covers the whole run, including parallel calls and sub-agents.
 
 | Situation | `web_search` | `web_fetch` |
 | --- | --- | --- |
-| A signed-in person typed the input, and no workspace data was read | Allowed | Allowed |
+| A signed-in person started the run through the run API (the Playground or a page), and no workspace data was read | Allowed | Allowed |
 | The input came from a workflow, an API key, another agent, a chat, an evaluation or a re-run | Allowed | Exact links from the run's own searches, or hosts on the allowed domains list |
 | Workspace data was read, or the run has attachments | Refused | Exact links from earlier searches, or hosts on the allowed domains list |
 | The tool is called outside an agent run | Refused | Hosts on the allowed domains list |
 
 A refusal has the code `private_data_web_access`. Write agents so that they search
 first and read records afterwards, or split the work: one agent researches the web,
-another one works with the records.
+another one works with the records. Links from earlier searches stay usable after
+workspace data was read.
+
+The input of a run can appear in search queries, and those go to the configured search
+provider. This also applies to input that a workflow or a schedule passes to an agent.
+A page can fill the input from a record. In both cases, put into the input only what may
+be sent to the search provider.
 
 To allow searches after workspace data was read, set `searchAfterPrivateData` in the
 guardrails of a tenant, or `OM_WEB_SEARCH_AFTER_PRIVATE_DATA=true` for the deployment.

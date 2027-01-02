@@ -1,7 +1,9 @@
 import type { VectorModuleConfig } from '@open-mercato/shared/modules/vector'
-import type { SearchFieldPolicy } from '@open-mercato/shared/modules/search'
+import type { SearchBuildContext, SearchFieldPolicy } from '@open-mercato/shared/modules/search'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { FullTextSearchDocument, FullTextSearchDriver } from '../fulltext/types'
+import { SearchIndexer } from '../indexer/search-indexer'
+import { SearchService } from '../service'
 import { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
 import { VectorSearchStrategy } from '../strategies/vector.strategy'
 import type { IndexableRecord } from '../types'
@@ -87,5 +89,59 @@ describe('index documents', () => {
 
     expect(texts.join('\n')).toContain('name: Visible name')
     expect(texts.join('\n')).not.toContain('PRIVATE-')
+  })
+})
+
+describe('build context of a module', () => {
+  const customFields = { api_key: 'PRIVATE-key', region: 'EU', portal_password__is_multi: 'PRIVATE-flag' }
+  const stored = { id: 'record-1', name: 'Visible name', 'cf:api_key': 'PRIVATE-key', cf_api_key: 'PRIVATE-key', 'cf:region': 'EU' }
+  const resolver = async () => new Set<string>()
+
+  function setup() {
+    const contexts: SearchBuildContext[] = []
+    const { texts, service } = createEmbeddings()
+    const driver = createVectorDriver()
+    const queryEngine = { query: async () => ({ items: [{ ...stored }], total: 1 }) } as unknown as QueryEngine
+    const moduleConfigs = [{
+      entities: [{
+        entityId,
+        buildSource: async (ctx: SearchBuildContext) => {
+          contexts.push(ctx)
+          const related = await (ctx.queryEngine as QueryEngine).query('demo:parent', { tenantId: scope.tenantId })
+          const text = JSON.stringify([ctx.record, ctx.customFields, related.items])
+          return { text, input: text, checksumSource: null }
+        },
+      }],
+    }]
+    const searchService = new SearchService({ strategies: [new VectorSearchStrategy(service, driver)] })
+    return {
+      contexts,
+      texts,
+      indexer: new SearchIndexer(searchService, moduleConfigs, { queryEngine, encryptedCustomFieldKeysResolver: resolver }),
+      vectorIndex: new VectorIndexService({
+        drivers: [driver],
+        embeddingService: service as unknown as EmbeddingService,
+        queryEngine,
+        moduleConfigs: moduleConfigs as VectorModuleConfig[],
+        encryptedCustomFieldKeysResolver: resolver,
+        containerResolver: () => ({ resolve: (name: string) => { throw new Error(`not registered: ${name}`) } }),
+      }),
+    }
+  }
+
+  it.each([
+    ['one record', ({ indexer }: ReturnType<typeof setup>) =>
+      indexer.indexRecord({ entityId, recordId: 'record-1', ...scope, record: { ...stored }, customFields })],
+    ['a reindex', ({ indexer }: ReturnType<typeof setup>) => indexer.reindexEntityToVector({ entityId, ...scope, useQueue: false })],
+    ['the vector service', ({ vectorIndex }: ReturnType<typeof setup>) =>
+      vectorIndex.indexRecord({ entityId, recordId: 'record-1', ...scope })],
+  ])('leaves custom fields with a secret name out for %s', async (_name, run) => {
+    const context = setup()
+    await run(context)
+
+    expect(context.contexts).toHaveLength(1)
+    expect(context.contexts[0].customFields).toEqual({ region: 'EU' })
+    expect(context.texts.join('\n')).toContain('Visible name')
+    expect(context.texts.join('\n')).not.toContain('PRIVATE-')
   })
 })

@@ -9,6 +9,7 @@ import {
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
+import { ownerPolicyRequest } from '@open-mercato/core/helpers/integration/attachmentAccessFixtures'
 import { deleteAttachmentIfExists, uploadAttachmentFixture } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
 import {
   createCompanyFixture,
@@ -17,6 +18,8 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createInteractionFixture } from '@open-mercato/core/helpers/integration/interactionFixtures'
+import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
 export const integrationMeta = { dependsOnModules: ['attachments', 'auth'] }
 
@@ -109,4 +112,62 @@ test.describe('TC-CRM-12250: Customer attachment owner read permissions', () => 
       }
     })
   }
+
+  test('files of a private e-mail are available to its author only', async ({ request }) => {
+    test.slow()
+    const admin = await getAuthToken(request, 'admin')
+    const name = `private-mail-${randomUUID()}`
+    const features = [
+      'attachments.view', 'attachments.manage', 'customers.people.view',
+      'customers.interactions.view', 'customers.interactions.manage',
+      'customers.activities.view', 'customers.activities.manage',
+    ]
+    const attachmentIds: string[] = []
+    let author: ScopedActor | null = null
+    let colleague: ScopedActor | null = null
+    let personId: string | null = null
+    let interactionId: string | null = null
+    try {
+      author = await createMinimalRoleUser(request, { label: 'crm-12250-author', features })
+      colleague = await createMinimalRoleUser(request, { label: 'crm-12250-colleague', features })
+      personId = await createPersonFixture(request, admin, { firstName: 'Private', lastName: 'Mail', displayName: name })
+      interactionId = await createInteractionFixture(request, author.token, {
+        entityId: personId, interactionType: 'email', status: 'done', occurredAt: '2026-03-03T10:00:00.000Z',
+        title: name, visibility: 'private',
+      })
+      const buffer = await sharp({
+        create: { width: 2, height: 2, channels: 3, background: '#537289' },
+      }).png().toBuffer()
+      for (const entityId of ['customers:customer_interaction', 'customers:customer_activity']) {
+        const attachment = await uploadAttachmentFixture(request, author.token, {
+          entityId, recordId: interactionId, partitionCode: 'privateAttachments',
+          fileName: `${name}.png`, mimeType: 'image/png', buffer,
+        })
+        attachmentIds.push(attachment.id)
+      }
+
+      for (const [token, status] of [[author.token, 200], [colleague.token, 404]] as const) {
+        for (const id of attachmentIds) {
+          for (const path of [
+            `/api/attachments/file/${id}?download=1`,
+            `/api/attachments/image/${id}?width=1`,
+            `/api/attachments/library/${id}`,
+          ]) {
+            expect((await ownerPolicyRequest('GET', path, token)).status, path).toBe(status)
+          }
+        }
+        const library = await ownerPolicyRequest<{ items?: Array<{ id: string }> }>(
+          'GET', `/api/attachments/library?search=${encodeURIComponent(name)}&pageSize=100`, token,
+        )
+        expect(library.status).toBe(200)
+        expect((library.body?.items ?? []).map((item) => item.id).sort()).toEqual(status === 200 ? [...attachmentIds].sort() : [])
+      }
+    } finally {
+      for (const id of attachmentIds) await deleteAttachmentIfExists(request, author?.token ?? null, id)
+      await deleteEntityIfExists(request, author?.token ?? null, '/api/customers/interactions', interactionId)
+      await deleteEntityIfExists(request, admin, '/api/customers/people', personId)
+      await colleague?.cleanup()
+      await author?.cleanup()
+    }
+  })
 })

@@ -63,6 +63,23 @@ describe('example specialized registries', () => {
     ])
   })
 
+  it.each([
+    ['true', ['example_mock_payment', 'example_mock_shipping', 'example_fixed_currency', 'example_todo_erp']],
+    ['false', ['example_mock_shipping', 'example_fixed_currency', 'example_todo_erp']],
+  ])('lists the mock payment integration only with its gateways registered (flag %s)', (flag, expected) => {
+    const original = process.env.OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS
+    process.env.OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS = flag
+    try {
+      jest.isolateModules(() => {
+        const isolated = jest.requireActual<typeof import('../integration')>('../integration')
+        expect(isolated.integrations.map((integration) => integration.id)).toEqual(expected)
+      })
+    } finally {
+      if (original === undefined) delete process.env.OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS
+      else process.env.OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS = original
+    }
+  })
+
   it('builds deterministic vector input without exposing the encrypted notes field', async () => {
     const entity = vectorConfig.entities.find((candidate) => candidate.entityId === 'example:todo')
     expect(entity?.buildSource).toBeDefined()

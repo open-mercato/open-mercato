@@ -1,4 +1,5 @@
 import type { NextResponse } from 'next/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -21,14 +22,15 @@ const LIMITS = {
 export type DashboardAiRateLimitKind = keyof typeof LIMITS
 
 /**
- * Ceiling on dashboard model calls for one user within one tenant. `prompt` covers requests the user types,
+ * Ceiling on dashboard model calls for one user within one tenant, counted across that user's sessions and API
+ * keys; a key without a user has a ceiling of its own. `prompt` covers requests the user types,
  * `digest` covers the narrative the insights widget asks for on its own. Fail-open: when the limiter is not
  * registered or errors, the call proceeds. Returns a 429 response when the bucket is exhausted, otherwise null.
  */
 export async function checkDashboardAiRateLimit(
   container: SoftResolver,
   kind: DashboardAiRateLimitKind,
-  identity: { userId: string; tenantId: string },
+  auth: Pick<NonNullable<AuthContext>, 'sub' | 'userId' | 'tenantId'>,
 ): Promise<NextResponse | null> {
   try {
     const rateLimiterService = tryResolve<RateLimiterService>(container, 'rateLimiterService')
@@ -38,12 +40,12 @@ export async function checkDashboardAiRateLimit(
     return await checkRateLimit(
       rateLimiterService,
       readEndpointRateLimitConfig(envName, defaults),
-      `${identity.userId}:${identity.tenantId}`,
+      `${auth.userId ?? auth.sub}:${auth.tenantId ?? ''}`,
       translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
     )
   } catch (error) {
     const errorName = error instanceof Error ? error.name : 'unknown'
-    logger.warn('Dashboard AI rate limit check failed open', { errorName, kind, tenantId: identity.tenantId })
+    logger.warn('Dashboard AI rate limit check failed open', { errorName, kind, tenantId: auth.tenantId })
     reportDashboardsError(new Error('[internal] dashboard_ai_rate_limit_unavailable'), 'ai_rate_limit_unavailable', { errorName, kind })
     return null
   }

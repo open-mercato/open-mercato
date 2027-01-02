@@ -535,7 +535,7 @@ registerGatewayAdapter(mockGatewayAdapter)
 
 The mock adapter simulates the full payment lifecycle in-memory without external API calls.
 
-The example module registers its mock gateways in development and integration tests. With `NODE_ENV=production` they stay off, because they settle payments without moving money. Set `OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS=true` for a demo deployment that must accept mock payments.
+The example module registers its mock gateways in development and integration tests. With `NODE_ENV=production` they stay off, because they settle payments without moving money. An unset `NODE_ENV` counts as non-production. Set `OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS=true` for a demo deployment that must accept mock payments.
 
 ## Publishing gateway providers
 

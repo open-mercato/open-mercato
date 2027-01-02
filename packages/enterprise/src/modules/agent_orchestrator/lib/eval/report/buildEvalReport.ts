@@ -58,8 +58,8 @@ export type BuildEvalReportOptions = {
   env?: Record<string, string | undefined>
   now?: () => Date
   agentRegistry?: AgentRegistryService
-  /** The person the report is for. Omitted only by the operator CLI, which reads everything. */
-  viewer?: RunContentViewer
+  /** The person the report is for, or `operator` for the command line, which reads everything. */
+  viewer: RunContentViewer | 'operator'
 }
 
 export class EvalRunNotFinishedError extends Error {
@@ -145,7 +145,7 @@ export async function buildEvalReport(
   em: EntityManager,
   scope: EvalScope,
   evalRunId: string,
-  options: BuildEvalReportOptions = {},
+  options: BuildEvalReportOptions,
 ): Promise<EvalReport | null> {
   const includePayloads = options.includePayloads === true
   const evidenceMaxChars = options.evidenceMaxChars ?? EVAL_REPORT_EVIDENCE_MAX_CHARS_DEFAULT
@@ -193,20 +193,21 @@ export async function buildEvalReport(
     (manifest?.cases ?? []).map((entry) => [entry.id, entry]),
   )
 
-  const visibleCaseIds = options.viewer
-    ? await resolveFrozenCaseContentAccess(
+  const { viewer } = options
+  const visibleCaseIds = viewer === 'operator'
+    ? new Set(caseIds)
+    : await resolveFrozenCaseContentAccess(
         em,
-        options.viewer,
+        viewer,
         scope.organizationId,
         caseIds.map((caseId) => ({
           caseId,
           fromFile: (manifest?.source ?? snapshot?.source) === 'file',
         })),
       )
-    : new Set(caseIds)
-  const visibleCaseRunIds = options.viewer
-    ? await resolveEvalCaseRunContentAccess(em, options.viewer, current.caseRuns, suiteRun.triggeredBy ?? null)
-    : new Set(current.caseRuns.map((entry) => entry.id))
+  const visibleCaseRunIds = viewer === 'operator'
+    ? new Set(current.caseRuns.map((entry) => entry.id))
+    : await resolveEvalCaseRunContentAccess(em, viewer, current.caseRuns, suiteRun.triggeredBy ?? null)
 
   const runIds = Array.from(
     new Set(current.caseRuns.map((entry) => entry.agentRunId).filter((id): id is string => typeof id === 'string')),

@@ -1987,7 +1987,7 @@
     {
       "capabilityId": "events.portal-broadcast",
       "title": "Portal Event Bridge broadcast with a live emit site",
-      "description": "The customer-facing twin of `clientBroadcast`: an event declared `portalBroadcast: true` plus the wildcard subscriber that produces it. The subscriber turns internal `example.todo.*` CRUD writes into one customer-addressable announcement, drops the payload to ids/scope/action so no staff-authored title or encrypted note reaches a customer transport, and returns without emitting when the write carries no tenant AND organization (the portal stream's `matchesAudience` would discard it anyway). The announcement uses its own `todo_announcement` entity segment, so the module's own `example.todo.*` subscribers cannot re-enter on it.",
+      "description": "The customer-facing twin of `clientBroadcast`: an event declared `portalBroadcast: true` plus the wildcard subscriber that produces it. The portal stream delivers an event only to the customers named in `recipientUserId(s)`; this payload names nobody, so the definition opts into every customer of the organization with `portalAudience: 'organization'`. The subscriber turns internal `example.todo.*` CRUD writes into one customer-addressable announcement, drops the payload to ids/scope/action so no staff-authored title or encrypted note reaches a customer transport, and returns without emitting when the write carries no tenant AND organization (the portal stream's `matchesAudience` would discard it anyway). The announcement uses its own `todo_announcement` entity segment, so the module's own `example.todo.*` subscribers cannot re-enter on it.",
       "coverageKind": "example",
       "referenceStatus": "canonical",
       "readStatus": "readable",

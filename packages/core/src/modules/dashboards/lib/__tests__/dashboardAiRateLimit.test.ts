@@ -16,7 +16,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { checkDashboardAiRateLimit } from '../dashboardAiRateLimit'
 
-const ada = { userId: 'user-ada', tenantId: 'tenant-1' }
+const ada = { sub: 'user-ada', tenantId: 'tenant-1' }
 
 function containerWith(service: unknown) {
   return createContainer({ injectionMode: InjectionMode.CLASSIC }).register({ rateLimiterService: asValue(service) })
@@ -45,9 +45,28 @@ describe('checkDashboardAiRateLimit', () => {
     expect(await checkDashboardAiRateLimit(container, 'prompt', ada)).toBeNull()
 
     expect((await checkDashboardAiRateLimit(container, 'prompt', ada))?.status).toBe(429)
-    expect(await checkDashboardAiRateLimit(container, 'prompt', { ...ada, userId: 'user-bob' })).toBeNull()
+    expect(await checkDashboardAiRateLimit(container, 'prompt', { ...ada, sub: 'user-bob' })).toBeNull()
     expect(await checkDashboardAiRateLimit(container, 'prompt', { ...ada, tenantId: 'tenant-2' })).toBeNull()
     expect(await checkDashboardAiRateLimit(container, 'digest', ada)).toBeNull()
+  })
+
+  it('counts the API keys of one user together with that user\'s own sessions', async () => {
+    const container = containerWith(createLimiter())
+    expect(await checkDashboardAiRateLimit(container, 'prompt', { ...ada, sub: 'api_key:first', userId: 'user-ada' })).toBeNull()
+    expect(await checkDashboardAiRateLimit(container, 'prompt', { ...ada, sub: 'api_key:second', userId: 'user-ada' })).toBeNull()
+
+    expect((await checkDashboardAiRateLimit(container, 'prompt', { ...ada, sub: 'api_key:third', userId: 'user-ada' }))?.status).toBe(429)
+    expect((await checkDashboardAiRateLimit(container, 'prompt', ada))?.status).toBe(429)
+  })
+
+  it('gives every API key without a user a bucket of its own', async () => {
+    const container = containerWith(createLimiter())
+    const firstKey = { ...ada, sub: 'api_key:first' }
+    await checkDashboardAiRateLimit(container, 'prompt', firstKey)
+    await checkDashboardAiRateLimit(container, 'prompt', firstKey)
+
+    expect((await checkDashboardAiRateLimit(container, 'prompt', firstKey))?.status).toBe(429)
+    expect(await checkDashboardAiRateLimit(container, 'prompt', { ...ada, sub: 'api_key:second' })).toBeNull()
   })
 
   it('lets the call through when no limiter is registered', async () => {

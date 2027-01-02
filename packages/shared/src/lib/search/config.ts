@@ -2,6 +2,7 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isSecretFieldName } from './secret-fields'
 
 const configLogger = createLogger('search').child({ component: 'config' })
 const DEPRECATED_CONFIG_WARNINGS_KEY = Symbol.for('@open-mercato/shared/search-deprecated-config-warnings')
@@ -332,13 +333,15 @@ export function resolveSearchConfig(): SearchConfig {
  *
  * How to apply: pass the document's field name and the entity type being indexed;
  * `entityType` may be omitted when unknown, in which case only global entries apply.
- * Matching keeps the historical substring semantics (`fieldName.includes(pattern)`).
+ * Matching keeps the historical substring semantics (`fieldName.includes(pattern)`);
+ * a name that says the value is a credential or a digest is always kept out.
  */
 export function isSearchFieldBlocklisted(
   field: string,
   entityType: string | null | undefined,
   config: SearchConfig,
 ): boolean {
+  if (isSecretFieldName(field)) return true
   const lower = field.toLowerCase()
   if (config.blocklistedFields.some((blocked) => lower.includes(blocked))) return true
   if (!entityType) return false

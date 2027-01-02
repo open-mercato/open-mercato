@@ -684,6 +684,7 @@
   "workflows.errors.subWorkflowNesting": "Podprocesy są zagnieżdżone zbyt głęboko lub tworzą cykl.",
   "workflows.errors.subWorkflowSelfReference": "Proces nie może wywołać sam siebie jako podprocesu.",
   "workflows.errors.updateFailed": "Nie udało się zaktualizować przepływu",
+  "workflows.errors.workflowIdReuse": "Ktoś inny utworzył wcześniej proces o tym identyfikatorze. Wybierz inny identyfikator albo poproś osobę, która może nadawać definicjom procesów uprawnienia wykonawcze.",
   "workflows.events.backToList": "Powrót do Zdarzeń",
   "workflows.events.detail.eventData": "Dane Zdarzenia",
   "workflows.events.detail.eventId": "ID Zdarzenia",

@@ -10,6 +10,7 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { apiFetch } from '@open-mercato/ui/backend/utils/api'
+import { readJsonSafe } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useDashboardCatalog } from '@open-mercato/ui/backend/dashboard/catalogContext'
 import { requestDashboardSaveGeneratedView } from '@open-mercato/ui/backend/dashboard/events'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -129,6 +130,11 @@ export function AskSession({ initialGoal, initialTitle, investigation, investiga
         body: JSON.stringify({ goal: trimmed, spec: base, investigation }),
         signal: controller.signal,
       })
+      const limited = response.status === 429 ? await readJsonSafe<{ error?: string }>(response) : null
+      if (limited?.error) {
+        setError(limited.error)
+        return
+      }
       if (!response.ok || !response.body) throw new Error(`[internal] generate failed (${response.status})`)
       const source: Source = response.headers.get(GENERATE_SOURCE_HEADER) === 'model' ? 'model' : 'heuristic'
       const reader = response.body.getReader()

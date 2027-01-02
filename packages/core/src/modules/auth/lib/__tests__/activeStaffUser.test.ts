@@ -68,6 +68,28 @@ describe('resolveActiveStaffActorId', () => {
     await expect(resolveActiveStaffActorId(em, USER_ID, TENANT_ID)).resolves.toBeNull()
   })
 
+  describe('execution principals', () => {
+    const resolvePrincipal = (allowExecutionPrincipal?: boolean) =>
+      resolveActiveStaffActorId(em, USER_ID, TENANT_ID, { allowExecutionPrincipal })
+
+    it.each(['service', 'agent'])('accepts a %s identity of the tenant only where the caller allows it', async (kind) => {
+      Object.assign(users[0], { kind, isConfirmed: false })
+      await expect(resolvePrincipal()).resolves.toBeNull()
+      await expect(resolvePrincipal(true)).resolves.toBe(USER_ID)
+    })
+
+    it.each([
+      ['an unconfirmed person', { kind: 'human' }],
+      ['deleted', { kind: 'service', deletedAt: new Date() }],
+      ['anonymized', { kind: 'service', anonymizedAt: new Date() }],
+      ['of another tenant', { kind: 'service', tenantId: OTHER_TENANT_ID }],
+    ])('still refuses an identity that is %s', async (_state, change) => {
+      Object.assign(users[0], { isConfirmed: false, ...change })
+      mockIsSuperAdmin.mockResolvedValue(true)
+      await expect(resolvePrincipal(true)).resolves.toBeNull()
+    })
+  })
+
   it.each([null, undefined, '', '   ', 'trigger:on-create', 'not-a-uuid', 'api_key:not-a-uuid'])(
     'refuses the identity %p without reading a user',
     async (actorId) => {

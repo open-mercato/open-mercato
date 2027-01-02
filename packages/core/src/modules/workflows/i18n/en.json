@@ -684,6 +684,7 @@
   "workflows.errors.subWorkflowNesting": "Sub-workflow nesting is too deep or contains a cycle.",
   "workflows.errors.subWorkflowSelfReference": "A workflow cannot call itself as a sub-workflow.",
   "workflows.errors.updateFailed": "Failed to update workflow",
+  "workflows.errors.workflowIdReuse": "Somebody else created a workflow with this ID before. Choose another ID, or ask someone who may grant execution features to workflow definitions.",
   "workflows.events.backToList": "Back to Events",
   "workflows.events.detail.eventData": "Event Data",
   "workflows.events.detail.eventId": "Event ID",

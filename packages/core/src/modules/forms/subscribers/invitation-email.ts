@@ -192,7 +192,7 @@ export default async function handleInvitationSent(
     undefined,
     { tenantId, organizationId },
   )
-  if (!invitation) return
+  if (!invitation || invitation.status === 'revoked' || invitation.status === 'submitted') return
 
   const recipientEmail = invitation.recipientEmail?.trim() ?? null
   if (recipientEmail && payload.budgetReserved !== true) {

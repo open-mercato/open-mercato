@@ -1,9 +1,9 @@
 import { asValue, createContainer } from 'awilix'
 import type { AttachmentAccessInput } from '@open-mercato/core/modules/attachments'
-import { ACCESS_SCOPE_QUERY_HOOK_DI_KEY } from '@open-mercato/shared/lib/access/types'
+import { ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type RowAccessDecision } from '@open-mercato/shared/lib/access/types'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { attachmentAccessResolvers } from '../attachment-access'
-import { CustomerDeal, CustomerEntity } from '../entities'
+import { CustomerDeal, CustomerEntity, CustomerInteraction } from '../entities'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
 
@@ -33,6 +33,15 @@ function makeInput(entityId: string, userFeatures: string[], id = recordId): Att
     cache: new Map(),
     signal: new AbortController().signal,
   }
+}
+
+/** A container whose record access rules give the same answer for every record of one entity. */
+function containerDeciding(entityId: string, kind: 'deny' | 'unrestricted') {
+  const decision: RowAccessDecision = kind === 'deny' ? { kind, reason: 'test' } : { kind }
+  const decide = jest.fn(async () => decision)
+  const hook = { governs: (candidate: string) => candidate === entityId, decide }
+  const container = createContainer().register({ [ACCESS_SCOPE_QUERY_HOOK_DI_KEY]: asValue(hook) }) as AttachmentAccessInput['container']
+  return { container, decide }
 }
 
 beforeEach(() => findOwner.mockReset())
@@ -89,6 +98,68 @@ it('loads assignment owners together and reuses the owner lookup in the same ope
   )
   await expect(contactResolver.resolve(input)).resolves.toEqual({ ok: true })
   expect(findOwner).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['person', contactResolver, 'customers.people'],
+  ['company', contactResolver, 'customers.companies'],
+  ['deal', dealResolver, 'customers.deals'],
+] as const)('applies the record access rule of the %s detail route', async (kind, resolver, feature) => {
+  findOwner.mockResolvedValue([{ id: recordId, kind }])
+  const features = [`${feature}.view`, `${feature}.manage`]
+  const open = containerDeciding(resolver.targetEntity, 'unrestricted')
+  const closed = containerDeciding(resolver.targetEntity, 'deny')
+
+  await expect(resolver.resolve({ ...makeInput(resolver.targetEntity, features), container: open.container }))
+    .resolves.toEqual({ ok: true })
+  expect(open.decide).toHaveBeenCalledWith(
+    resolver.targetEntity,
+    expect.objectContaining({ userId: 'staff-user', effectiveOrganizationId: organizationId, requiredFeatures: [`${feature}.view`] }),
+  )
+  await expect(resolver.resolve({ ...makeInput(resolver.targetEntity, features), container: closed.container }))
+    .resolves.toMatchObject({ ok: false, status: 404 })
+  await expect(resolver.resolve({ ...makeInput(resolver.targetEntity, features), container: closed.container, action: 'delete' }))
+    .resolves.toMatchObject({ ok: false, status: 403 })
+})
+
+describe('prefetch', () => {
+  const otherId = '44444444-4444-4444-8444-444444444444'
+  const targetsOf = (entityId: string, ids: string[]) => ids.map((id) => ({ entityId, recordId: id, origin: 'primary' as const }))
+
+  it('loads the owners of a batch in one query that later checks reuse', async () => {
+    findOwner.mockResolvedValue([{ id: recordId, kind: 'person' }])
+    const input = makeInput(contactResolver.targetEntity, ['customers.people.view'])
+    await contactResolver.prefetch?.({
+      ...input,
+      action: 'metadata',
+      targets: [
+        ...targetsOf(contactResolver.targetEntity, [recordId, otherId, 'invalid', recordId]),
+        ...targetsOf('customers:customer_deal', ['55555555-5555-4555-8555-555555555555']),
+      ],
+    })
+    expect(findOwner).toHaveBeenCalledTimes(1)
+    expect(findOwner.mock.calls[0][2]).toMatchObject({ id: { $in: [recordId, otherId] } })
+
+    await expect(contactResolver.resolve(input)).resolves.toEqual({ ok: true })
+    await expect(contactResolver.resolve({ ...input, targets: targetsOf(contactResolver.targetEntity, [otherId]) }))
+      .resolves.toMatchObject({ ok: false, status: 404 })
+    expect(findOwner).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads nothing for a caller without a matching permission or without valid ids', async () => {
+    await contactResolver.prefetch?.(makeInput(contactResolver.targetEntity, ['customers.deals.view']))
+    await contactResolver.prefetch?.(makeInput(contactResolver.targetEntity, ['customers.people.view'], 'invalid'))
+    expect(findOwner).not.toHaveBeenCalled()
+  })
+
+  it('leaves the check to read again after a failed prefetch', async () => {
+    const input = makeInput(contactResolver.targetEntity, ['customers.people.view'])
+    findOwner.mockRejectedValueOnce(new Error('database down'))
+    await expect(contactResolver.prefetch?.(input)).rejects.toThrow('database down')
+
+    findOwner.mockResolvedValue([{ id: recordId, kind: 'person' }])
+    await expect(contactResolver.resolve(input)).resolves.toEqual({ ok: true })
+  })
 })
 
 it.each(['delete', 'reassign'] as const)(
@@ -149,7 +220,7 @@ describe('interaction attachments', () => {
       find: jest.fn(async (entity: unknown, where: Row) => (
         (entity === 'CommunicationChannel' ? rows.channels : rows.shares) ?? []
       ).filter((row) => matches(row, where))),
-    } as unknown as NonNullable<AttachmentAccessInput['em']>
+    } as unknown as NonNullable<AttachmentAccessInput['em']> & { find: jest.Mock }
   }
 
   function input(em: NonNullable<AttachmentAccessInput['em']>, overrides: Partial<AttachmentAccessInput> = {}, features = [view]) {
@@ -222,12 +293,33 @@ describe('interaction attachments', () => {
 
   it('applies the record access rule of the list', async () => {
     const em = useRows({ interactions: [{ ...privateEmail, interactionType: 'call' }] })
-    const withDecision = (kind: 'deny' | 'unrestricted') => {
-      const hook = { governs: (entityId: string) => entityId === interactionResolver.targetEntity, decide: async () => ({ kind }) }
-      return createContainer().register({ [ACCESS_SCOPE_QUERY_HOOK_DI_KEY]: asValue(hook) }) as AttachmentAccessInput['container']
-    }
-    await expect(interactionResolver.resolve(input(em, { container: withDecision('unrestricted') }))).resolves.toEqual({ ok: true })
-    await expect(interactionResolver.resolve(input(em, { container: withDecision('deny') }))).resolves.toMatchObject({ ok: false, status: 404 })
+    const open = containerDeciding(interactionResolver.targetEntity, 'unrestricted')
+    const closed = containerDeciding(interactionResolver.targetEntity, 'deny')
+    await expect(interactionResolver.resolve(input(em, open))).resolves.toEqual({ ok: true })
+    await expect(interactionResolver.resolve(input(em, closed))).resolves.toMatchObject({ ok: false, status: 404 })
+  })
+
+  it('reads the shares of a caller once for a whole list and again right before a write', async () => {
+    const shares = [{ tenantId, organizationId, deletedAt: null, ownerUserId: authorId, personEntity: { id: personId } }]
+    const otherId = '44444444-4444-4444-8444-444444444444'
+    const em = useRows({ interactions: [privateEmail, { ...privateEmail, id: otherId }], shares })
+    const cache = new Map<string, unknown>()
+    const forRecord = (id: string, overrides: Partial<AttachmentAccessInput> = {}) => input(em, {
+      cache, targets: [{ entityId: interactionResolver.targetEntity, recordId: id, origin: 'primary' }], ...overrides,
+    }, [view, manage])
+
+    await expect(interactionResolver.resolve(forRecord(recordId))).resolves.toEqual({ ok: true })
+    const readsPerCaller = em.find.mock.calls.length
+    await expect(interactionResolver.resolve(forRecord(otherId))).resolves.toEqual({ ok: true })
+    expect(em.find).toHaveBeenCalledTimes(readsPerCaller)
+
+    await expect(interactionResolver.resolve(forRecord(recordId, asUser('another-user')))).resolves.toEqual({ ok: true })
+    expect(em.find).toHaveBeenCalledTimes(2 * readsPerCaller)
+
+    shares.length = 0
+    await expect(interactionResolver.resolve(forRecord(recordId, { action: 'delete', commitBoundary: true })))
+      .resolves.toMatchObject({ ok: false, status: 403 })
+    expect(em.find).toHaveBeenCalledTimes(3 * readsPerCaller)
   })
 
   it('never reuses the answer of another user', async () => {
@@ -251,5 +343,75 @@ describe('interaction attachments', () => {
     const em = useRows({})
     findOwner.mockRejectedValue(new Error('database down'))
     await expect(interactionResolver.resolve(input(em))).rejects.toThrow('database down')
+  })
+
+  describe('stored under the former activity entity', () => {
+    const activityResolver = attachmentAccessResolvers[3]
+    const viewActivities = 'customers.activities.view'
+    const manageActivities = 'customers.activities.manage'
+    const activityInput = (
+      em: NonNullable<AttachmentAccessInput['em']>,
+      overrides: Partial<AttachmentAccessInput> = {},
+      id = recordId,
+      sub = 'staff-user',
+    ): AttachmentAccessInput => {
+      const base = makeInput(activityResolver.targetEntity, [viewActivities, manageActivities], id)
+      return { ...base, em, subject: { ...base.subject, auth: { ...base.subject.auth, sub } }, ...overrides }
+    }
+
+    it('follow the visibility of the interaction', async () => {
+      const em = useRows({ interactions: [privateEmail] })
+      await expect(activityResolver.resolve(activityInput(em, {}, recordId, authorId))).resolves.toEqual({ ok: true })
+      await expect(activityResolver.resolve(activityInput(em))).resolves.toMatchObject({ ok: false, status: 404 })
+      await expect(activityResolver.resolve(activityInput(em, {}, recordId.toUpperCase()))).resolves.toMatchObject({ ok: false, status: 404 })
+      await expect(activityResolver.resolve(activityInput(em, { action: 'delete' }))).resolves.toMatchObject({ ok: false, status: 403 })
+
+      const shared = useRows({ interactions: [{ ...privateEmail, visibility: 'shared' }] })
+      await expect(activityResolver.resolve(activityInput(shared))).resolves.toEqual({ ok: true })
+    })
+
+    it('apply the record access rule of the interaction', async () => {
+      const em = useRows({ interactions: [{ ...privateEmail, interactionType: 'call' }] })
+      const { container } = containerDeciding(interactionResolver.targetEntity, 'deny')
+      await expect(activityResolver.resolve(activityInput(em, { container }))).resolves.toMatchObject({ ok: false, status: 404 })
+    })
+
+    it.each([
+      ['deleted', { deletedAt: new Date('2026-01-01T00:00:00Z') }],
+      ['in another organization', { organizationId: '55555555-5555-4555-8555-555555555555' }],
+    ])('stay hidden when the interaction is %s', async (_label, overrides) => {
+      const em = useRows({ interactions: [{ ...privateEmail, interactionType: 'call', ...overrides }] })
+      await expect(activityResolver.resolve(activityInput(em))).resolves.toMatchObject({ ok: false, status: 404 })
+    })
+
+    it.each([
+      ['a record that is not an interaction', recordId],
+      ['an id that is not a UUID', 'activity-7'],
+    ])('need only the activity permission for %s', async (_label, id) => {
+      const em = useRows({ interactions: [{ ...privateEmail, id: '44444444-4444-4444-8444-444444444444' }] })
+      await expect(activityResolver.resolve(activityInput(em, {}, id))).resolves.toEqual({ ok: true })
+      await expect(activityResolver.resolve(activityInput(em, { action: 'delete' }, id))).resolves.toEqual({ ok: true })
+      await expect(activityResolver.resolve({ ...makeInput(activityResolver.targetEntity, [view, manage], id), em }))
+        .resolves.toMatchObject({ ok: false, status: 404 })
+    })
+
+    it('recognize interactions of the whole tenant in one query per batch', async () => {
+      const otherId = '44444444-4444-4444-8444-444444444444'
+      const em = useRows({ interactions: [privateEmail] })
+      const base = activityInput(em)
+      await activityResolver.prefetch?.({
+        ...base,
+        action: 'metadata',
+        targets: [recordId, otherId, 'activity-7'].map((id) => ({
+          entityId: activityResolver.targetEntity, recordId: id, origin: 'primary' as const,
+        })),
+      })
+      expect(findOwner).toHaveBeenCalledTimes(2)
+      expect(findOwner).toHaveBeenLastCalledWith(
+        em, CustomerInteraction, { tenantId, id: { $in: [recordId, otherId] } }, { fields: ['id'] }, { tenantId, organizationId },
+      )
+      await expect(activityResolver.resolve(base)).resolves.toMatchObject({ ok: false, status: 404 })
+      expect(findOwner).toHaveBeenCalledTimes(2)
+    })
   })
 })

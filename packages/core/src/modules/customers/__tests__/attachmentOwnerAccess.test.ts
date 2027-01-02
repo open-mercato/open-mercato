@@ -13,11 +13,11 @@ const OWNERS_WITH_RESOLVER = [
   'customers:customer_entity',
   'customers:customer_deal',
   'customers:customer_interaction',
+  'customers:customer_activity',
 ]
 const OWNERS_SHARED_WITH_ALL_VIEWERS = [
   'customers:customer_person_profile',
   'customers:customer_company_profile',
-  'customers:customer_activity',
   'customers:customer_address',
 ]
 

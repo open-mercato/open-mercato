@@ -23,6 +23,9 @@ const scopePath = 'org_org-1/tenant_tenant-1'
 
 type Row = { tenant_id: string | null }
 
+// A database with the C locale lowers ASCII letters only.
+const lowerInDatabase = (value: string) => value.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+
 function createEm(data: {
   partitions?: Array<Row & { code: string }>
   attachments?: Array<Row & { storage_path: string }>
@@ -39,7 +42,7 @@ function createEm(data: {
       const rows = readsPartitions
         ? (data.partitions ?? []).filter(inTenant).map(({ code }) => ({ code }))
         : (data.attachments ?? [])
-          .filter((row) => inTenant(row) && (paths.includes(row.storage_path) || paths.includes(row.storage_path.toLowerCase())))
+          .filter((row) => inTenant(row) && paths.map(lowerInDatabase).includes(lowerInDatabase(row.storage_path)))
           .map(({ storage_path }) => ({ storage_path }))
       return { rows: rows as R[] }
     },
@@ -136,6 +139,41 @@ describe('attachment raw object guard', () => {
     ]) {
       await expect(guard.isProtectedKey(key, scope)).resolves.toBe(true)
     }
+  })
+
+  it('looks attachment paths up by their lowercase form only, which the expression index serves', async () => {
+    const { em, queries } = createEm({})
+    await new DefaultAttachmentRawObjectGuard(em).isProtectedKey(`uploads/${scopePath}/Contract.pdf`, scope)
+
+    expect(queries[1].sql).toContain('and lower(storage_path) in (lower($2), lower($3))')
+    expect(queries[1].sql).not.toContain('"storage_path" in')
+    expect(queries[1].parameters).toEqual([
+      'tenant-1',
+      `uploads/${scopePath}/Contract.pdf`,
+      `uploads/${scopePath}/contract.pdf`,
+    ])
+  })
+
+  it.each([
+    ['a path with uppercase letters outside ASCII', `uploads/${scopePath}/ŁÓDŹ.pdf`, `uploads/${scopePath}/ŁÓDŹ.pdf`],
+    ['a recorded path with backslashes', `uploads\\${scopePath}\\Contract.pdf`, `uploads\\${scopePath}\\contract.pdf`],
+    ['a key written with backslashes', `uploads/${scopePath}/Contract.pdf`, `uploads\\${scopePath}\\contract.pdf`],
+    ['a recorded path with an encoded character', `uploads/${scopePath}/%43ontract.pdf`, `uploads/${scopePath}/%43ONTRACT.pdf`],
+  ])('protects %s', async (_case, recorded, key) => {
+    const guard = new DefaultAttachmentRawObjectGuard(createEm({
+      attachments: [{ tenant_id: 'tenant-1', storage_path: recorded }],
+    }).em)
+    await expect(guard.isProtectedKey(key, scope)).resolves.toBe(true)
+  })
+
+  it('protects the object of an attachment that several records share', async () => {
+    const recorded = `uploads/org_other/tenant_tenant-1/Copied.pdf`
+    const spellings = [recorded, recorded.toLowerCase(), `/${recorded}`]
+    const guard = new DefaultAttachmentRawObjectGuard(createEm({
+      attachments: [{ tenant_id: 'tenant-1', storage_path: recorded }, { tenant_id: 'tenant-1', storage_path: recorded }],
+    }).em)
+    await expect(guard.findProtectedKeys([...spellings, `uploads/${scopePath}/export.csv`], scope))
+      .resolves.toEqual(new Set(spellings))
   })
 
   it('refuses keys whose target cannot be determined', async () => {

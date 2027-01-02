@@ -7,6 +7,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { ApiKey } from '../data/entities'
+import { assertOwnerSessionActive } from '../lib/ownerSession'
 import { isKmsUnavailableError } from './kmsUnavailable'
 import {
   createKmsService,
@@ -335,6 +336,8 @@ export type CreateSessionApiKeyInput = {
   tenantId?: string | null
   organizationId?: string | null
   ttlMinutes?: number
+  /** The signed-in session that asks for the key; it must still be active. Omit it for callers without one. */
+  ownerSessionId?: string | null
 }
 
 /**
@@ -399,6 +402,11 @@ export async function createSessionApiKey(
   let record!: ApiKey
   await withAtomicFlush(em, [async () => {
     await lockRoleWriterAuthorizationState(em, roleIds)
+    await assertOwnerSessionActive(em, {
+      sessionId: input.ownerSessionId,
+      userId: input.userId,
+      tenantId: input.tenantId ?? null,
+    })
     record = em.create(ApiKey, {
       name: `__session_${sessionTokenHash.slice(0, 12)}__`,
       description: 'Ephemeral session API key for AI chat',

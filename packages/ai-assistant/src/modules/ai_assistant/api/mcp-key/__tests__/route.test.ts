@@ -28,6 +28,7 @@ jest.mock('@open-mercato/core/modules/auth/data/entities', () => ({
   UserRole: class UserRole {},
 }))
 
+import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { POST } from '../route'
 
@@ -114,6 +115,25 @@ describe('POST /api/ai_assistant/mcp-key', () => {
 
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: 'This name is reserved.' })
+  })
+
+  it('returns the refusal of a command interceptor with its status', async () => {
+    executeCommandMock.mockRejectedValueOnce(
+      new CommandInterceptorError('Key creation is paused.', { status: 423, body: { error: 'Key creation is paused.', code: 'paused' } }),
+    )
+
+    const response = await POST(buildRequest({}) as any)
+
+    expect(response.status).toBe(423)
+    expect(await response.json()).toEqual({ error: 'Key creation is paused.', code: 'paused' })
+  })
+
+  it('answers 500 when a command interceptor gives no status', async () => {
+    executeCommandMock.mockRejectedValueOnce(new CommandInterceptorError('Key creation is paused.'))
+
+    const response = await POST(buildRequest({}) as any)
+
+    expect(response.status).toBe(500)
   })
 
   it('scopes the role lookup to the caller\'s tenant', async () => {

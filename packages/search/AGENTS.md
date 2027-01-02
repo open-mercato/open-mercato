@@ -6,7 +6,7 @@ When working on search functionality, use this guide. It covers indexing, queryi
 
 1. **MUST** resolve `SearchIndexer` from DI; direct `SearchIndexer` or `VectorIndexService` constructors pass `encryptedCustomFieldKeysResolver` and fail closed without it.
 2. **MUST** create a `search.ts` file for every module with searchable entities.
-3. **MUST** use `fieldPolicy.excluded` for sensitive fields in fulltext and vector field selection, and `fieldPolicy.searchable` for what `search_get` may return: without it the tool answers with identity, title and subtitle only. Secret-looking names are always dropped (`lib/secret-fields.ts`). To exclude a field from `search_tokens` (both plaintext and encrypted), declare `fieldPolicy.tokenExcluded` (or `OM_SEARCH_FIELD_BLOCKLIST` at runtime) and reindex; use `fieldPolicy.jsonTokenPaths` to allowlist sub-paths on JSON columns (raw JSON object keys are never tokenized).
+3. **MUST** use `fieldPolicy.excluded` for sensitive fields in fulltext and vector field selection, and `fieldPolicy.searchable` for what `search_get` may return; list further fields for that tool alone in `fieldPolicy.returnable`, which changes no index. With neither list it answers with identity, title and subtitle only; with either, custom fields follow. A field in `excluded` or `hashOnly` MUST NOT appear in `buildSource` text, presenter or `formatResult`. Secret-looking names are always dropped, from tokens too (`@open-mercato/shared/lib/search/secret-fields`). To exclude a field from `search_tokens` (both plaintext and encrypted), declare `fieldPolicy.tokenExcluded` (or `OM_SEARCH_FIELD_BLOCKLIST` at runtime) and reindex; use `fieldPolicy.jsonTokenPaths` to allowlist sub-paths on JSON columns (raw JSON object keys are never tokenized).
 4. **MUST** define `formatResult` for every entity that uses the tokens strategy -- without it, users see raw UUIDs instead of names.
 5. **MUST** include `checksumSource` in every `buildSource` return value so the indexer can detect changes and skip redundant re-embedding.
 6. **MUST** use the `entityId` format `module:entity_name` and ensure it matches the entity registry exactly.
@@ -133,6 +133,9 @@ Use `fieldPolicy` to control field selection for fulltext indexing and vector fa
   fieldPolicy: {
     // Indexed and searchable with typo tolerance
     searchable: ['name', 'description', 'title', 'notes'],
+
+    // Also returned by search_get; not an allow-list for any index
+    returnable: ['reference_number', 'status'],
 
     // Omit from plaintext search fields and use an approved hash for exact lookup
     hashOnly: ['email', 'phone', 'tax_id'],
@@ -559,7 +562,7 @@ curl "https://your-app.com/api/search?q=john%20doe&limit=20" \
 | `OM_SEARCH_ENABLE_PARTIAL` | When trading `search_tokens` size for prefix matching | Default: `true`. Prefix/partial expansion for tokens (Meilisearch unaffected); increases `search_tokens` size ~5–6×. **Token strategy only** |
 | `OM_SEARCH_HASH_ALGO` | Legacy pre-cutover only (**deprecated**, `earliest-removal=0.13.0`, ignored on `compact_v2`) | Default: `sha256` (accepts `sha1`, `md5`). **Token strategy only** |
 | `OM_SEARCH_STORE_RAW_TOKENS` | Legacy pre-cutover only (**deprecated**, `earliest-removal=0.13.0`, ignored on `compact_v2`) | Default: `false`. `compact_v2` never stores raw tokens. **Token strategy only** |
-| `OM_SEARCH_FIELD_BLOCKLIST` | To exclude fields from `search_tokens` | Comma-separated, case-insensitive field-name substrings plus built-in `password,token,secret,hash,private_key,credential`. Use `entityType@pattern` for one entity. After changes, run `yarn mercato query_index reindex --entity <entityType>` for each affected entity. |
+| `OM_SEARCH_FIELD_BLOCKLIST` | To exclude fields from `search_tokens` | Comma-separated, case-insensitive field-name substrings plus built-in `password,token,secret,hash,private_key,credential` and secret-looking names. Use `entityType@pattern` for one entity. After changes, run `yarn mercato query_index reindex --entity <entityType>` for each affected entity. |
 | `OM_SEARCH_MAX_FIELD_CHARS` | When bounding large searchable values | Default: `20000`. Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit. **Token strategy only** |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | When bounding token fan-out for one field | Default: `5000`. Maximum distinct token rows across all values of one field; `0` disables the limit. **Token strategy only** |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | When bounding token fan-out for one record | Default: `20000`. Maximum token rows across all fields in one indexed record; `0` disables the limit. **Token strategy only** |

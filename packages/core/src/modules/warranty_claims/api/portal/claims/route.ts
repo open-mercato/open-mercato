@@ -27,6 +27,7 @@ import { WARRANTY_CLAIM_RESOURCE_KIND } from '../../../commands/shared'
 import { portalClaimStatusesForStateGroup } from '../../../lib/listSegments'
 import {
   appendUnverifiedWarrantyStatements,
+  readOrderLineProduct,
   resolvePortalWarrantyBasis,
   type PortalOrderLineFacts,
 } from '../../../lib/portalWarrantyBasis'
@@ -39,6 +40,9 @@ export const metadata = {
 }
 
 const logger = createLogger('warranty_claims')
+
+const CLAIM_LINE_PRODUCT_NAME_MAX_LENGTH = 300
+const CLAIM_LINE_SKU_MAX_LENGTH = 191
 
 const emptyQueryValueToUndefined = (value: unknown): unknown => {
   if (typeof value !== 'string') return value
@@ -85,10 +89,9 @@ type PortalOrderLookup = {
   placedAt: Date | string | null
 }
 
-type PortalOrderLineLookup = {
+type PortalOrderLineLookup = Omit<PortalOrderLineFacts, 'placedAt'> & {
   id: string
   orderId: string
-  productId: string | null
 }
 
 function toRecord(value: unknown): Record<string, unknown> {
@@ -187,6 +190,8 @@ type PortalSalesDb = {
     id: string
     order_id: string
     product_id: string | null
+    catalog_snapshot: Record<string, unknown> | null
+    name: string | null
     tenant_id: string | null
     organization_id: string | null
     deleted_at: Date | null
@@ -237,13 +242,22 @@ async function loadOwnedOrderLines(
     const db = context.em.fork().getKysely<PortalSalesDb>()
     const rows = await db
       .selectFrom('sales_order_lines')
-      .select(['id', 'order_id', 'product_id'])
+      .select(['id', 'order_id', 'product_id', 'catalog_snapshot', 'name'])
       .where('id', 'in', orderLineIds)
       .where('tenant_id', '=', context.tenantId)
       .where('organization_id', '=', context.organizationId)
       .where('deleted_at', 'is', null)
       .execute()
-    return new Map(rows.map((row) => [row.id, { id: row.id, orderId: row.order_id, productId: row.product_id ?? null }]))
+    return new Map(rows.map((row) => {
+      const product = readOrderLineProduct(row)
+      return [row.id, {
+        id: row.id,
+        orderId: row.order_id,
+        productId: row.product_id ?? null,
+        productName: product.productName?.slice(0, CLAIM_LINE_PRODUCT_NAME_MAX_LENGTH) ?? null,
+        sku: product.sku?.slice(0, CLAIM_LINE_SKU_MAX_LENGTH) ?? null,
+      }]
+    }))
   } catch (err) {
     if (isMissingSalesTableError(err)) return new Map()
     throw err
@@ -283,7 +297,12 @@ async function validatePortalOrderOwnership(
       )
     }
     if (!resolvedOrder) resolvedOrder = lineOrder
-    orderLineFacts.set(line.orderLineId, { productId: resolvedLine.productId, placedAt: lineOrder.placedAt })
+    orderLineFacts.set(line.orderLineId, {
+      productId: resolvedLine.productId,
+      productName: resolvedLine.productName,
+      sku: resolvedLine.sku,
+      placedAt: lineOrder.placedAt,
+    })
   }
 
   return {
@@ -438,8 +457,8 @@ export async function POST(req: Request) {
         lineNo: index + 1,
         orderLineId: line.orderLineId ?? null,
         productId: orderLine ? orderLine.productId : (line.productId ?? null),
-        productName: line.productName ?? null,
-        sku: line.sku ?? null,
+        productName: orderLine ? orderLine.productName : (line.productName ?? null),
+        sku: orderLine ? orderLine.sku : (line.sku ?? null),
         serialNumber: line.serialNumber ?? null,
         faultCode: line.faultCode ?? null,
         faultDescription: line.faultDescription,
