@@ -3,7 +3,6 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { defaultExportFilename, serializeExport, type PreparedExport } from '@open-mercato/shared/lib/crud/exporters'
 import {
@@ -27,6 +26,10 @@ import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/li
 import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
 import { loadAuditLogDisplayMaps } from '../../display'
 import { canViewTenantAuditLogs, requireResolvedTenantScope, validateAuditLogOrganizationIdBeforeNormalization } from '../../readScope'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedAuditReadScope,
+} from '@open-mercato/core/modules/audit_logs/lib/authorizedOrgScope'
 import { listActionLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
@@ -140,19 +143,30 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: translate('audit_logs.export.invalid_delimiter') }, { status: 400 })
   }
   const queryOrgId = url.searchParams.get('organizationId')
-  const { scope: readScope, organizationId, featureContext } = await resolveReadScope({
+  const { scope: rawReadScope, organizationId, featureContext } = await resolveReadScope({
     container,
     auth,
     request: req,
     requestedOrganizationId: queryOrgId,
   })
+  let authorizedScope: ReturnType<typeof resolveAuthorizedAuditReadScope>
   try {
-    // The read predicate already intersects visibility. Do not select a home organization for a list.
-    resolveSingleOrganizationIdOrDeny(featureContext.scope, null)
+    authorizedScope = resolveAuthorizedAuditReadScope({
+      auth,
+      featureContext,
+      readScope: rawReadScope,
+      organizationId,
+      request: req,
+      emptyScopeBehavior: 'forbid',
+    })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      const { translate } = await resolveTranslations()
+      return buildCrudErrorResponse(err, { translate })
+    }
     throw err
   }
+  const { readScope, scopedAuth, tenantId: effectiveTenantId } = authorizedScope
   const rbac = container.resolve('rbacService') as RbacService
   const actionLogs = container.resolve('actionLogService') as ActionLogService
   const em = container.resolve('em') as EntityManager
@@ -170,7 +184,7 @@ export async function GET(req: Request) {
   const before = parseDate(url.searchParams.get('before'))
   const after = parseDate(url.searchParams.get('after'))
 
-  const canViewTenant = await canViewTenantAuditLogs({ rbac, auth, organizationId, requestedOrganizationId: queryOrgId })
+  const canViewTenant = await canViewTenantAuditLogs({ rbac, auth: scopedAuth, organizationId, requestedOrganizationId: queryOrgId })
 
   const actorSubject = canViewTenant ? undefined : canonicalAuthSubject.subject
   let actorUserId: string | undefined
@@ -219,12 +233,12 @@ export async function GET(req: Request) {
     entries = await redactActionLogEntries(
       container,
       em,
-      { tenantId: auth.tenantId ?? '', organizationId: organizationId ?? null },
-      auth.sub,
+      { tenantId: effectiveTenantId ?? '', organizationId: organizationId ?? null },
+      scopedAuth.sub,
       entriesResult.items,
     )
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     throw err
   }
 
@@ -301,8 +315,8 @@ export async function GET(req: Request) {
 
   await logDataExport({
     container,
-    auth,
-    tenantId: auth.tenantId ?? null,
+    auth: scopedAuth,
+    tenantId: effectiveTenantId,
     organizationId: organizationId ?? null,
     actorUserId: canonicalAuthSubject.subject,
     resourceKind: 'audit_logs:action_log',
@@ -337,6 +351,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid filter values', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
         { status: 403, description: 'Caller has no resolved tenant scope and is not a superadmin, or its organization scope is explicitly empty', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
         { status: 500, description: 'A registered action-log redactor failed; no entries are returned (code ACTION_LOG_REDACTION_FAILED)', schema: errorSchema },
       ],
     },

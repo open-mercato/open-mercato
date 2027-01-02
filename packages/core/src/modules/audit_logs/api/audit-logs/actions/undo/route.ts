@@ -1,7 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -15,6 +14,10 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedAuditReplayScope,
+} from '@open-mercato/core/modules/audit_logs/lib/authorizedOrgScope'
 import {
   authorizeAuditReplayWithEntityManager,
   isAuditReplayScopeAuthorized,
@@ -117,18 +120,37 @@ export async function POST(req: Request) {
     em = null
   }
 
-  const { organizationId, scope } = await resolveFeatureCheckContext({ container, auth, request: req })
-  let singleOrganizationId: string | null
+  const { organizationId: featureOrgId, scope: rawScope } = await resolveFeatureCheckContext({ container, auth, request: req })
+  let replayScope: ReturnType<typeof resolveAuthorizedAuditReplayScope>
   try {
-    singleOrganizationId = organizationId ?? resolveSingleOrganizationIdOrDeny(scope, auth)
+    replayScope = resolveAuthorizedAuditReplayScope({
+      auth,
+      scope: rawScope,
+      organizationId: featureOrgId,
+      request: req,
+    })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      const { translate } = await resolveTranslations()
+      return buildCrudErrorResponse(err, { translate })
+    }
     throw err
   }
 
+  const {
+    tenantId: actorTenantId,
+    featureOrganizationId: organizationId,
+    selectedOrganizationId,
+    allOrganizationsSelected,
+    singleOrganizationId,
+    organizationIds,
+    scopedAuth,
+    organizationScope: scope,
+  } = replayScope
+
   const canUndoTenant = rbac
-    ? await rbac.userHasAllFeatures(auth.sub, ['audit_logs.undo_tenant'], {
-        tenantId: auth.tenantId ?? null,
+    ? await rbac.userHasAllFeatures(scopedAuth.sub, ['audit_logs.undo_tenant'], {
+        tenantId: actorTenantId,
         organizationId,
       })
     : false
@@ -150,32 +172,25 @@ export async function POST(req: Request) {
   if (target.actorUserId && !targetActorSubject && !isLegacyApiKeyOwner) {
     return undoTokenUnavailableResponse()
   }
-  if (target.actorUserId && !actionLogBelongsToAuth(target, auth) && !canUndoTenant) {
+  if (target.actorUserId && !actionLogBelongsToAuth(target, scopedAuth) && !canUndoTenant) {
     return undoTokenUnavailableResponse()
   }
   // Fail closed on tenant scope: `audit_logs.undo_tenant` only widens scope WITHIN a
   // tenant, never across tenants, so a tenant-scoped target always requires a caller
   // bound to that same tenant. A caller whose tenantId is null (tenant-less global
   // account or unscoped API key) must never undo a tenant-scoped row (issue #2685).
-  const actorTenantId = typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0
-    ? auth.tenantId.trim()
-    : null
   if (target.tenantId && target.tenantId !== actorTenantId) {
     return undoTokenUnavailableResponse()
   }
-  const selectedOrganizationId = scope.selectedId !== undefined
-    ? scope.selectedId
-    : (organizationId ?? null)
-  const allOrganizationsSelected = selectedOrganizationId === null && Boolean(organizationId)
   const scopedOrgId = canUndoTenant
     ? selectedOrganizationId
     : (allOrganizationsSelected ? null : singleOrganizationId)
   const preflightCtx: CommandRuntimeContext = {
     container,
-    auth,
+    auth: scopedAuth,
     organizationScope: scope,
     selectedOrganizationId,
-    organizationIds: scope.filterIds ?? null,
+    organizationIds,
     request: req,
   }
   let scopeAllowed = false
@@ -195,7 +210,7 @@ export async function POST(req: Request) {
         ? await isAuditReplayScopeAuthorized({
             em,
             rbac,
-            auth,
+            auth: scopedAuth,
             log: target,
             scope,
             organizationId: scopedOrgId,
@@ -222,7 +237,7 @@ export async function POST(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) {
       logger.warn('Undo preflight rejected', { err, logId: target.id })
-      return NextResponse.json(await formatUndoCrudErrorBody(err.status, err.body), { status: err.status })
+      return buildCrudErrorResponse(err, { body: await formatUndoCrudErrorBody(err.status, err.body) })
     }
     logger.warn('Undo preflight scope resolution failed', {
       err,
@@ -292,7 +307,7 @@ export async function POST(req: Request) {
         em: transactionalEm,
       })
       await authorizeAuditReplayWithEntityManager(transactionalEm, replayRbac, logEntry, {
-        auth,
+        auth: scopedAuth,
         organizationId,
         selectedOrganizationId,
         selfFeature: 'audit_logs.undo_self',
@@ -312,7 +327,7 @@ export async function POST(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) {
       logger.warn('Undo rejected', { err, logId: target.id })
-      return NextResponse.json(await formatUndoCrudErrorBody(err.status, err.body), { status: err.status })
+      return buildCrudErrorResponse(err, { body: await formatUndoCrudErrorBody(err.status, err.body) })
     }
     // A beforeUndo interceptor that blocked with an explicit status is a deliberate business
     // rejection, not an undo failure — surface its status and message (issue #5045).

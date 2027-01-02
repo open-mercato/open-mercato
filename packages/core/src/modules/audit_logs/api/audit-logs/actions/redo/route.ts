@@ -1,13 +1,16 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedAuditReplayScope,
+} from '@open-mercato/core/modules/audit_logs/lib/authorizedOrgScope'
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import type { CommandRuntimeContext, CommandLogMetadata } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
@@ -106,26 +109,41 @@ export async function POST(req: Request) {
     em = null
   }
 
-  const { organizationId, scope } = await resolveFeatureCheckContext({ container, auth, request: req })
-  let singleOrganizationId: string | null
+  const { organizationId: featureOrgId, scope: rawScope } = await resolveFeatureCheckContext({ container, auth, request: req })
+  let replayScope: ReturnType<typeof resolveAuthorizedAuditReplayScope>
   try {
-    singleOrganizationId = organizationId ?? resolveSingleOrganizationIdOrDeny(scope, auth)
+    replayScope = resolveAuthorizedAuditReplayScope({
+      auth,
+      scope: rawScope,
+      organizationId: featureOrgId,
+      request: req,
+    })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      const { translate } = await resolveTranslations()
+      return buildCrudErrorResponse(err, { translate })
+    }
     throw err
   }
 
+  const {
+    tenantId: actorTenantId,
+    featureOrganizationId: organizationId,
+    selectedOrganizationId,
+    allOrganizationsSelected,
+    singleOrganizationId,
+    organizationIds,
+    scopedAuth,
+    organizationScope: scope,
+  } = replayScope
+
   const canRedoTenant = rbac
-    ? await rbac.userHasAllFeatures(auth.sub, ['audit_logs.redo_tenant'], {
-        tenantId: auth.tenantId ?? null,
+    ? await rbac.userHasAllFeatures(scopedAuth.sub, ['audit_logs.redo_tenant'], {
+        tenantId: actorTenantId,
         organizationId,
       })
     : false
 
-  const selectedOrganizationId = scope.selectedId !== undefined
-    ? scope.selectedId
-    : (organizationId ?? null)
-  const allOrganizationsSelected = selectedOrganizationId === null && Boolean(organizationId)
   const scopedOrgId = canRedoTenant
     ? selectedOrganizationId
     : (allOrganizationsSelected ? null : singleOrganizationId)
@@ -141,7 +159,7 @@ export async function POST(req: Request) {
   if (log.actorUserId && !logActorSubject && !isLegacyApiKeyOwner) {
     return NextResponse.json({ error: 'Redo target not available' }, { status: 400 })
   }
-  if (log.actorUserId && !actionLogBelongsToAuth(log, auth) && !canRedoTenant) {
+  if (log.actorUserId && !actionLogBelongsToAuth(log, scopedAuth) && !canRedoTenant) {
     return NextResponse.json({ error: 'Redo target not available' }, { status: 400 })
   }
   // Fail closed on tenant scope: `audit_logs.redo_tenant` only widens scope WITHIN a
@@ -149,18 +167,15 @@ export async function POST(req: Request) {
   // bound to that same tenant. A caller whose tenantId is null (tenant-less global
   // account or unscoped API key) must never redo a tenant-scoped row. Mirrors the
   // hardened undo route (issue #2685, ported in #2931).
-  const actorTenantId = typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0
-    ? auth.tenantId.trim()
-    : null
   if (log.tenantId && log.tenantId !== actorTenantId) {
     return NextResponse.json({ error: 'Redo target not available' }, { status: 400 })
   }
   const preflightCtx: CommandRuntimeContext = {
     container,
-    auth,
+    auth: scopedAuth,
     organizationScope: scope,
     selectedOrganizationId,
-    organizationIds: scope.filterIds ?? null,
+    organizationIds,
     request: req,
   }
   let scopeAllowed = false
@@ -180,7 +195,7 @@ export async function POST(req: Request) {
         ? await isAuditReplayScopeAuthorized({
             em,
             rbac,
-            auth,
+            auth: scopedAuth,
             log,
             scope,
             organizationId: scopedOrgId,
@@ -207,7 +222,7 @@ export async function POST(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) {
       logger.warn('Redo preflight rejected', { err, logId: log.id })
-      return NextResponse.json(await formatRedoCrudErrorBody(err.status, err.body), { status: err.status })
+      return buildCrudErrorResponse(err, { body: await formatRedoCrudErrorBody(err.status, err.body) })
     }
     logger.warn('Redo preflight scope resolution failed', {
       err,
@@ -266,7 +281,7 @@ export async function POST(req: Request) {
         em: transactionalEm,
       })
       await authorizeAuditReplayWithEntityManager(transactionalEm, replayRbac, logEntry, {
-        auth,
+        auth: scopedAuth,
         organizationId,
         selectedOrganizationId,
         selfFeature: 'audit_logs.redo_self',
@@ -339,7 +354,7 @@ export async function POST(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) {
       logger.warn('Redo rejected', { err })
-      return NextResponse.json(await formatRedoCrudErrorBody(err.status, err.body), { status: err.status })
+      return buildCrudErrorResponse(err, { body: await formatRedoCrudErrorBody(err.status, err.body) })
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -415,6 +430,7 @@ export const openApi: OpenApiRouteDoc = {
           schema: coded409ErrorSchema,
         },
         { status: 410, description: 'Undo/redo history was stripped', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },

@@ -474,10 +474,10 @@ export async function authorizeAuditReplayWithEntityManager(
         ? input.selectedOrganizationId ?? null
         : (allOrganizationsSelected
             ? null
-            : (input.selectedOrganizationId ?? input.organizationId ?? input.auth.orgId ?? null)))
+            : (input.selectedOrganizationId ?? input.organizationId ?? null)))
     : (canReplayTenant
         ? input.organizationId
-        : input.organizationId ?? input.auth.orgId ?? null)
+        : input.organizationId ?? null)
   const organizationScope = await resolveOrganizationScope({
     em,
     rbac: {
@@ -488,6 +488,9 @@ export async function authorizeAuditReplayWithEntityManager(
       ? ALL_ORGANIZATIONS_COOKIE_VALUE
       : (scopedOrganizationId ?? (canReplayTenant ? ALL_ORGANIZATIONS_COOKIE_VALUE : null)),
   })
+  if (organizationScope.selectionRejected === true) {
+    throw unavailable()
+  }
   const allowed = await isAuditReplayScopeAuthorized({
     em,
     rbac,
