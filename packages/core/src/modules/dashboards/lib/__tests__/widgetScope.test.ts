@@ -135,6 +135,7 @@ describe('resolveWidgetScope scope authorization', () => {
 
     expect(scope.tenantId).toBe(TENANT_A)
     expect(new Set(scope.organizationIds ?? [])).toEqual(new Set([ORG_A1, ORG_A2]))
+    expect(scope.auth).toMatchObject({ tenantId: TENANT_A, orgId: null })
   })
 
   it('lets a superadmin inspect another tenant explicitly', async () => {
@@ -150,6 +151,7 @@ describe('resolveWidgetScope scope authorization', () => {
 
     expect(scope.tenantId).toBe(TENANT_B)
     expect(scope.organizationIds).toEqual([ORG_B1])
+    expect(scope.auth).toMatchObject({ tenantId: TENANT_B, orgId: ORG_B1 })
   })
 
   it('fails closed when the caller has no tenant and forges one', async () => {
@@ -302,5 +304,6 @@ describe('resolveWidgetScope scope authorization', () => {
     const scope = await resolveWidgetScope(req, translate)
 
     expect(scope.organizationIds).toEqual([ORG_A2])
+    expect(scope.auth).toMatchObject({ tenantId: TENANT_A, orgId: ORG_A2 })
   })
 })

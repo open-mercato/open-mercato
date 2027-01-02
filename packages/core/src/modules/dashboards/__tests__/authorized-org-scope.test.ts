@@ -412,6 +412,53 @@ describe('dashboards authorizedOrgScope helpers', () => {
     })
     expect(ok.organizationId).toBe(orgB)
     expect(ok.scopedAuth.orgId).toBe(orgB)
+
+    // requestedOrganizationId === '__all__' -> 400
+    await expect(
+      resolveAuthorizedSingleOrgScope({
+        scope: { tenantId, selectedId: orgB, filterIds: [orgB], allowedIds: [orgB] },
+        auth: regularAuth,
+        request: new Request('http://localhost/api/dashboards/layout', { method: 'PUT' }),
+        requestedOrganizationId: '__all__',
+        translate,
+      }),
+    ).rejects.toMatchObject({ status: 400 })
+
+    // requestedOrganizationId + selectionRejected -> 403 (forbid) vs 422 (invalid_selection)
+    await expect(
+      resolveAuthorizedSingleOrgScope({
+        scope: { tenantId, selectedId: orgA, filterIds: [orgA], allowedIds: [orgA], selectionRejected: true },
+        auth: regularAuth,
+        request: new Request('http://localhost/api/dashboards/layout', { method: 'PUT' }),
+        requestedOrganizationId: orgC,
+        rejectedBodyOrganizationStatus: 'forbid',
+        translate,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      resolveAuthorizedSingleOrgScope({
+        scope: { tenantId, selectedId: orgA, filterIds: [orgA], allowedIds: [orgA], selectionRejected: true },
+        auth: regularAuth,
+        request: new Request('http://localhost/api/dashboards/layout', { method: 'PUT' }),
+        requestedOrganizationId: orgC,
+        rejectedBodyOrganizationStatus: 'invalid_selection',
+        translate,
+      }),
+    ).rejects.toMatchObject({ status: 422, body: expect.objectContaining({ code: 'organization_selection_invalid' }) })
+
+    // superadmin with unrestricted all-orgs scope and no om_selected_org cookie falls back to home org via container
+    const superHomeAuth = { sub: userId, tenantId, orgId: orgB, isSuperAdmin: true }
+    mockScope.mockResolvedValueOnce({ tenantId, selectedId: orgB, filterIds: [orgB], allowedIds: null })
+    const superDefault = await resolveAuthorizedSingleOrgScope({
+      container: container as never,
+      scope: { tenantId, selectedId: null, filterIds: null, allowedIds: null },
+      auth: superHomeAuth,
+      request: new Request('http://localhost/api/dashboards/layout', { method: 'PUT' }),
+      translate,
+    })
+    expect(superDefault.organizationId).toBe(orgB)
+    expect(superDefault.scopedAuth.orgId).toBe(orgB)
   })
 
   it('isUnrestrictedAllOrganizationsScope returns false when selectionRejected is true', () => {
@@ -625,6 +672,27 @@ describe('dashboards API routes fail-closed organization scope', () => {
       expect.anything(),
       expect.objectContaining({ organizationId: orgA }),
     )
+  })
+
+  it('POST /api/dashboards/generate resolves the org with dashboards.configure under multi-org [orgA, orgB] scope', async () => {
+    mockScope.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [orgA, orgB],
+      allowedIds: [orgA, orgB],
+    })
+
+    const res = await generatePost(new Request('http://localhost/api/dashboards/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ goal: 'Sales overview' }),
+    }))
+
+    expect(res.status).toBe(200)
+    expect(rbacService.getEffectiveFeatures).toHaveBeenCalledWith(userId, {
+      tenantId,
+      organizationId: orgB,
+    })
   })
 
   it('GET /api/dashboards/insights rejects selectionRejected with 422 and clears cookie', async () => {

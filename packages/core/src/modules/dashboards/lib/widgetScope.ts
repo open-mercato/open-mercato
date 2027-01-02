@@ -79,25 +79,6 @@ export async function resolveWidgetScope(
   }
   throwIfSelectionRejected(scope, req, translate)
 
-  const routeFeatures = getRouteFeatureContext(req)?.requireFeatures ?? []
-  if (requestedOrganizationId && routeFeatures.length > 0 && !isSuperAdmin && auth.sub) {
-    let rbac: Partial<RbacService> | null = null
-    try {
-      rbac = container.resolve<Partial<RbacService>>('rbacService')
-    } catch {
-      rbac = null
-    }
-    if (rbac && typeof rbac.userHasAllFeatures === 'function') {
-      const allowed = await rbac.userHasAllFeatures(auth.sub, routeFeatures, {
-        tenantId,
-        organizationId: requestedOrganizationId,
-      })
-      if (!allowed) {
-        throw forbiddenScope()
-      }
-    }
-  }
-
   const resolvedMulti = resolveAuthorizedMultiOrgScope({
     scope,
     auth,
@@ -109,6 +90,7 @@ export async function resolveWidgetScope(
     ? [resolvedMulti.selectedOrganizationId]
     : resolvedMulti.organizationIds
 
+  const routeFeatures = getRouteFeatureContext(req)?.requireFeatures ?? []
   if (routeFeatures.length > 0 && !isSuperAdmin && auth.sub && Array.isArray(organizationIds) && organizationIds.length > 0) {
     let rbac: Partial<RbacService> | null = null
     try {
@@ -136,13 +118,16 @@ export async function resolveWidgetScope(
   }
 
   const em = (container.resolve('em') as EntityManager)
+  const scopedAuth = organizationIds?.length === 1
+    ? { ...resolvedMulti.scopedAuth, orgId: organizationIds[0] }
+    : resolvedMulti.scopedAuth
 
   return {
     container,
     em,
     tenantId,
     organizationIds,
-    auth,
+    auth: scopedAuth,
     isUnrestrictedOrganizationScope: isUnrestrictedOrganizationScope({
       isSuperAdmin,
       allowedOrganizationIds: scope?.allowedIds,

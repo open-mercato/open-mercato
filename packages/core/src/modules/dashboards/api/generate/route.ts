@@ -133,11 +133,29 @@ export async function POST(req: Request) {
   }
   const resolvedTenantId = resolved.tenantId
   const organizationIds = resolved.organizationIds ?? undefined
-  const organizationId = resolved.selectedOrganizationId
-    ?? (resolved.organizationIds === null ? null : (resolved.organizationIds[0] ?? null))
+  const checkScopedFeatures = createScopedFeatureChecker({ rbacService: rbac, userId, resolved })
+
+  let organizationId: string | null = resolved.selectedOrganizationId
+  if (organizationId === null && resolved.organizationIds !== null) {
+    if (resolved.organizationIds.length === 1) {
+      organizationId = resolved.organizationIds[0]
+    } else if (resolved.organizationIds.length > 1) {
+      const configureChecks = await Promise.all(
+        resolved.organizationIds.map(async (orgId) => (
+          (await rbac.userHasAllFeatures(userId, ['dashboards.configure'], { tenantId: resolvedTenantId, organizationId: orgId }))
+            ? orgId
+            : null
+        )),
+      )
+      organizationId = configureChecks.find((orgId): orgId is string => orgId !== null) ?? null
+      if (!organizationId) {
+        return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
+      }
+    }
+  }
   const rbacScope = { tenantId: resolvedTenantId, organizationId }
 
-  if (!(await rbac.userHasAllFeatures(userId, ['dashboards.configure'], rbacScope))) {
+  if (!(await checkScopedFeatures(['dashboards.configure']))) {
     return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
   }
 
@@ -157,7 +175,7 @@ export async function POST(req: Request) {
 
   const analyticsCatalog = await buildAnalyticsCatalogResponse(
     container.resolve('analyticsRegistry'),
-    createScopedFeatureChecker({ rbacService: rbac, userId, resolved }),
+    checkScopedFeatures,
     translate,
   )
 
@@ -165,7 +183,7 @@ export async function POST(req: Request) {
   if (investigation) {
     const readable = new Set(analyticsCatalog.entities.map((entity) => entity.entityType))
     if (organizationIds?.length === 0 || !investigation.facts.every((fact) => readable.has(investigationEntity(fact.key)))
-      || !(await rbac.userHasAllFeatures(userId, ['dashboards.insights.view'], rbacScope))) {
+      || !(await checkScopedFeatures(['dashboards.insights.view']))) {
       return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
     }
   }
