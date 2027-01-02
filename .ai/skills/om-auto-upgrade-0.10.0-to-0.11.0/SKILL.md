@@ -5,7 +5,7 @@ description: Migrate downstream Open Mercato code from 0.10.0 to 0.11.0 — fix 
 
 # Auto upgrade 0.10.0 to 0.11.0
 
-Apply the mechanical parts of the Open Mercato `0.10.0 → 0.11.0` upgrade to a downstream app. Treat `upgrade-notes/versions/0.10.0-to-0.11.0.md` as the source of truth and leave every intent-sensitive change as an explicit manual finding.
+Apply the mechanical parts of the Open Mercato `0.10.0 → 0.11.0` upgrade to a downstream app. Treat [`upgrade-notes/versions/0.10.0-to-0.11.0.md`](https://github.com/open-mercato/open-mercato/blob/v0.11.0/upgrade-notes/versions/0.10.0-to-0.11.0.md) as the source of truth and leave every intent-sensitive change as an explicit manual finding. The file lives in the framework repository only: no `@open-mercato/*` package and no scaffolded app contains it, so open the link. The SQL an operator needs is repeated under [Operator SQL](#operator-sql).
 
 The window is large: `0.11.0` is the first minor after `0.10.0`, so it also carries every fix that 0.10.x patch releases backported. An app already on a 0.10.x patch still runs every check — each is idempotent and a check that matches nothing is reported as a no-match.
 
@@ -33,7 +33,7 @@ Rows follow the order of `upgrade-notes/versions/0.10.0-to-0.11.0.md`.
 | `encryption-preflight-timeout` | No code action | N/A — preflight runtime/config change | The encryption check now uses a single five-minute budget. Optional `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS` (1000-3600000; invalid blocks setup with exit 78). Standalone apps refresh `scripts/dev-encryption-preflight.mjs` and rebuild their image; copy the new line into custom Compose environment blocks to override |
 | `customer-group-terms-release5-fields` | Detect and report | `entry.overrides.di` overriding `customerGroupsService`; reads of `termsCurrencyCode`, `approvalPolicy`, `allowQuoteRequests`, `requiresPoNumber`; code treating `sources` values as group ids; `ResolvedTerms` / `ResolvedTermsSources` | Run `yarn db:migrate`. Overrides of `customerGroupsService` should return the four new fields and their `sources` entries and honour `organizationId` for the base-currency fallback. External code reading the four fields from a possibly overridden service should call `normalizeResolvedTerms` first. Code resolving `sources` as group ids must skip `'base_currency'`. `terms_currency_code` must be three uppercase letters (400 otherwise) |
 | `integration-credentials-unreadable-status` | Detect and report | Clients of `GET /api/integrations`, `/api/integrations/:id`, `/api/integrations/:id/credentials`, `POST /api/integrations/:id/health`, `PUT /storage-providers/s3/signed-upload/:token` matching on `error` text or status codes | Report new optional `credentialsStatus` (`unreadable`/`unavailable`) and `storedCredentialsUnreadableReason`. 503s now carry `code: ENCRYPTION_UNAVAILABLE` — match on `code`, not English `error`. S3 signed upload answers 409 (`CREDENTIALS_UNDECRYPTABLE` / `CREDENTIALS_SEALED_WHILE_DISABLED`) instead of 400; health answers 409 `CREDENTIALS_SEALED_WHILE_DISABLED` instead of 503. Replacing unreadable credentials ignores undeclared keys and needs a secret where the schema has one |
-| `per-channel-mailbox-credentials` | Detect and report | Channel providers reading user-owned channel credentials; calls to `integrationCredentialsService.resolve` / `getRaw` / `save`; DI replacements of `integrationCredentialsService`; `refreshCredentialsIfNeeded` callers; `buildCredentialsFilter` | Run `yarn db:migrate` with all previous-version processes stopped (no rolling upgrade). Providers must use `resolveChannelCredentials` (`communication_channels/lib/channel-credentials`) or `resolveById(channel.credentialsRef, 'channel_<provider>', { tenantId, organizationId, userId })`. DI replacements need `resolveById`, `saveById`, `saveInstance` and `hasInstance`. Pass `credentialsRef` to `refreshCredentialsIfNeeded`. Affected mailboxes become `requires_reauth` and must be reconnected. Rollback requires the documented SQL, not a code revert alone |
+| `per-channel-mailbox-credentials` | Detect and report | Channel providers reading user-owned channel credentials; calls to `integrationCredentialsService.resolve` / `getRaw` / `save`; DI replacements of `integrationCredentialsService`; `refreshCredentialsIfNeeded` callers; `buildCredentialsFilter` | Run `yarn db:migrate` with all previous-version processes stopped (no rolling upgrade). Providers must use `resolveChannelCredentials` (`communication_channels/lib/channel-credentials`) or `resolveById(channel.credentialsRef, 'channel_<provider>', { tenantId, organizationId, userId })`. DI replacements need `resolveById`, `saveById`, `saveInstance` and `hasInstance`. Pass `credentialsRef` to `refreshCredentialsIfNeeded`. Affected mailboxes become `requires_reauth` and must be reconnected. Rollback requires the [mailbox credentials SQL](#mailbox-credentials-rollback), not a code revert alone |
 | `optimistic-lock-not-yet-saved-version` | Detect and report | Imports of `TERMS_NOT_YET_CREATED_LOCK_TOKEN` (`customer_groups/components/CustomerGroupTermsSection`) and `GLOBAL_SEARCH_NOT_YET_SAVED_VERSION` (`search/lib/global-search-config`); callers of `enforceRecordGoneIsConflict`; `PUT /api/feature_toggles/overrides` clients | Report the deprecated constants (kept until at least 0.13.0): import `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION` from `@open-mercato/shared/lib/crud/optimistic-lock-headers` instead. New `isNotYetSavedVersion`, `optimisticLockConflictFromUniqueViolation`, `buildUpsertOptimisticLockHeader` are available for upsert pages. `enforceRecordGoneIsConflict` no longer 409s on the reserved version when the record is missing. Feature toggle override PUT returns `updatedAt` |
 | `mcp-encryption-unavailable-code` | Detect and report | MCP clients handling `SESSION_EXPIRED`; mocks/wrappers of `findSessionApiKeyWithSecret` affecting the MCP HTTP server | Report that an unverifiable `_sessionToken` due to unavailable encryption now returns `code: ENCRYPTION_UNAVAILABLE` (retryable) instead of `SESSION_EXPIRED`. Code mocking the old lookup for the MCP HTTP server must target `lookupSessionApiKeyWithSecret` |
 | `module-queue-external-route-reject` | Detect and report | `createModuleQueue(...).enqueue` on queues listed in `QUEUE_ROUTES` env routed to an external driver | Report that such `enqueue` now throws `QueueProducerRouteError` (code `invalid_route`). Publish with `createRoutedQueueProducer` or remove the queue from `QUEUE_ROUTES`; drain old Local/BullMQ jobs before routing. `createQueue` is unchanged |
@@ -84,7 +84,7 @@ Rows follow the order of `upgrade-notes/versions/0.10.0-to-0.11.0.md`.
 | `empty-org-scope-feature-guard` | Detect and report | Clients treating an empty list or 404 as "nothing visible"; callers of `rbacService.userHasAllFeatures` / `getGrantedFeatures` / `getEffectiveFeatures` | Principals with an explicitly empty organization scope now get 403 on all feature-gated routes; handle 403. Operators grant intended organizations |
 | `staff-authorization-credentials` | Detect and report | Exhaustive matches on `PasswordRequirementId`; env `OM_PASSWORD_MIN_LENGTH`, `NEXT_PUBLIC_OM_PASSWORD_MIN_LENGTH`; `PUT /api/auth/profile` clients | Handle `maxBytes` in `PasswordRequirementId`; new passwords default to min 12 chars, max 72 UTF-8 bytes (align both env vars if customized). Profile email/password changes require `currentPassword` and revoke sessions. Login forms must stay under 16 KiB (handle 413). Review scoped staff grants of automated clients |
 | `scoped-resource-admin-limits` | Detect and report | Staff invitation flows using admin roles; HTTP MCP callers without session token; grouped analytics consumers | Privileged invitations need `customer_accounts.roles.manage`; reissue outstanding ones. HTTP MCP calls need a per-user session token. Grouped analytics caps at 100 (366 calendar) groups with `metadata.truncated`. Vector dimension changes require a manual replacement index and reindex |
-| `attachment-partition-ownership` | Detect and report | Direct queries of `attachment_partitions` by code | Resolve partitions by code and owner with tenant/platform fallbacks. Before upgrading, pause attachment writes, back up, and run the documented SQL; fix every returned row before the migration |
+| `attachment-partition-ownership` | Detect and report | Direct queries of `attachment_partitions` by code | Resolve partitions by code and owner with tenant/platform fallbacks. Before upgrading, pause attachment writes, back up, and run the [attachment partition query](#attachment-partition-ownership-check); fix every returned row before the migration |
 | `call-settings-runtime-override` | Detect and report | Agents declaring `allowRuntimeOverride: false` / `allowRuntimeModelOverride: false`; callers sending `callSettings` | Such agents now reject `callSettings` (`AgentPolicyError` `runtime_override_disabled`, HTTP 400); drop them or allow runtime overrides |
 | `system-dictionary-preservation` | No code action | N/A — API restriction | Archiving or rekeying system dictionaries returns 400; limit retirement scripts to custom dictionaries |
 | `fullapp-localstack-loopback` | No code action | N/A — Compose binding | LocalStack binds to `127.0.0.1`; set `INFRA_BIND_HOST` for remote tooling and recreate LocalStack |
@@ -317,7 +317,47 @@ Report:
 - validation commands and outcomes;
 - the operational follow-ups below that apply to the app, as an explicit checklist.
 
-Report the actual number of selected checks run and record any exclusions, even when no code changes were required. Recommend reviewing `upgrade-notes/versions/0.10.0-to-0.11.0.md` before deployment.
+Report the actual number of selected checks run and record any exclusions, even when no code changes were required. Recommend reviewing [`upgrade-notes/versions/0.10.0-to-0.11.0.md`](https://github.com/open-mercato/open-mercato/blob/v0.11.0/upgrade-notes/versions/0.10.0-to-0.11.0.md) before deployment.
+
+## Operator SQL
+
+Copied verbatim from the upgrade notes. Show it to the operator; never run it on the user's behalf without explicit confirmation.
+
+### Attachment partition ownership check
+
+Read-only. Run it as a database operator before scheduling the upgrade, with attachment writes and workers paused and the database and attachment storage backed up. The migration stops before changing the index while any row is returned.
+
+```sql
+select attachment.id, attachment.partition_code, attachment.tenant_id, attachment.organization_id
+from attachments as attachment
+join attachment_partitions as partition on partition.code = attachment.partition_code
+where not (
+  (partition.tenant_id is null and partition.organization_id is null)
+  or (
+    partition.tenant_id is not null
+    and partition.tenant_id is not distinct from attachment.tenant_id
+    and (partition.organization_id is null or partition.organization_id is not distinct from attachment.organization_id)
+  )
+);
+```
+
+For each row, follow the relocation steps in "Organization and attachment partition ownership" in the upgrade notes, then repeat the query until it returns nothing.
+
+### Mailbox credentials rollback
+
+Only when rolling back to a version without the per-channel credentials migration. Stop every web, worker and scheduler process, run the statements, deploy the previous version, then reconnect the affected mailboxes.
+
+```sql
+update communication_channels set status = 'requires_reauth', is_active = false, credentials_ref = null
+  where credentials_ref in (select id from integration_credentials where credential_key is not null);
+drop index integration_credentials_key_uq;
+drop index integration_credentials_user_lookup_idx;
+update integration_credentials set deleted_at = coalesce(deleted_at, now()), credentials = '{}' where credential_key is not null;
+create unique index integration_credentials_user_lookup_idx on integration_credentials (integration_id, organization_id, tenant_id, user_id) where user_id is not null and deleted_at is null;
+alter table integration_credentials drop column credential_key;
+delete from mikro_orm_migrations_integrations where name = 'Migration20261205120000_integrations';
+delete from mikro_orm_migrations_communication_channels where name = 'Migration20261205120100_communication_channels';
+```
 
 ## Operational follow-ups
 
@@ -351,7 +391,7 @@ Report these as unresolved operator work; never run them on the user's behalf wi
 - CRM provenance: with `ENABLE_CRUD_API_CACHE=true` on a persistent store, purge the customers people/companies/deals list cache after old instances stop.
 - Password policy: align `OM_PASSWORD_MIN_LENGTH` and `NEXT_PUBLIC_OM_PASSWORD_MIN_LENGTH` if customized.
 - Staff invitations: reissue outstanding privileged invitations from a user holding `customer_accounts.roles.manage`.
-- Attachment partitions: pause attachment writes/workers, back up DB and storage, run the documented ownership SQL and fix all rows before `yarn db:migrate`.
+- Attachment partitions: pause attachment writes/workers, back up DB and storage, run the [attachment partition query](#attachment-partition-ownership-check) and fix all rows before `yarn db:migrate`.
 - LocalStack: set `INFRA_BIND_HOST` if remote access is needed and recreate LocalStack.
 - Trace ingest: pause delivery, provision per-tenant+org keys with `traceIngestSecret(tenantId, organizationId)`, replace adapter keys, retry queued deliveries.
 - Fulltext: run a tenant-wide fulltext rebuild (All organizations) via Settings > Search or `POST /api/search/reindex`.

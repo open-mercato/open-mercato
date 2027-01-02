@@ -39,6 +39,8 @@ If any artifact is missing, create or repair the complete set in the same releas
 
 The skill must validate that it is running in a downstream app, support `--path` and `--dry-run`, avoid framework-owned `packages/` and generated/vendor directories, show its edit plan before mutation, run the app's configured typecheck/tests after edits, and list unresolved manual work. A release section with no safe automatic edit still gets a companion skill: discoverability and a deterministic review checklist are part of the contract.
 
+Scaffolded apps receive the skill but not `upgrade-notes/`. The skill therefore links to `https://github.com/open-mercato/open-mercato/blob/v<version>/upgrade-notes/versions/<from>-to-<version>.md` and copies every SQL statement it tells an operator to run verbatim from that file.
+
 Update `.ai/skills/README.md` for the new migration skill (`om-help` discovers installed skills at run time, so there is no separate catalog to edit). Do not add version-specific skills to the default tier.
 
 ## 3. Broaden the delegated PR safely
