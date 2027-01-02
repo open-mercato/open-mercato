@@ -4,19 +4,22 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
-import {
-  isExplicitlyEmptyOrganizationScope,
-  resolveActiveOrganizationId,
-} from '@open-mercato/shared/lib/auth/organizationScope'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { calendarOrganizationId } from '../../lib/organization'
+import {
+  buildCrudErrorResponse,
+  createScopeTranslate,
+  isUnrestrictedAllOrganizationsScope,
+  normalizeScopeId,
+  resolveAuthorizedMultiOrgScope,
+  resolveSuperAdminHomeOrgForTenant,
+} from '../../lib/authorizedOrgScope'
 import { CalendarChannelSetup, CalendarConnection } from '../../data/entities'
 import { calendarSetupsQuerySchema } from '../../data/validators'
-import { readChannelRowsByIds } from '../../lib/channel-reader'
+import { buildAllowedChannelScopeCondition, readChannelRowsByIds } from '../../lib/channel-reader'
 import { deriveSetupState } from '../../lib/lifecycle'
 import { getCalendarProviderAdapter } from '../../lib/provider'
 import { isCalendarProviderAvailable } from '../../lib/provider-catalog'
@@ -46,79 +49,127 @@ function encodeCursor(createdAt: Date, channelId: string): string {
   return Buffer.from(JSON.stringify({ createdAt: createdAt.toISOString(), channelId }), 'utf8').toString('base64')
 }
 
+function isChannelOrganizationAllowed(
+  organizationId: string | null | undefined,
+  allowedOrganizationIds: readonly string[] | null,
+): boolean {
+  const normalized = normalizeScopeId(organizationId)
+  if (normalized === null) return true
+  if (allowedOrganizationIds === null) return true
+  return allowedOrganizationIds.includes(normalized)
+}
+
 export async function GET(req: Request, context?: { auth?: AuthContext }) {
+  const translate = createScopeTranslate(await resolveTranslations())
   try {
     const auth = context?.auth ?? await getAuthFromRequest(req)
-    if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
-    }
-    const url = new URL(req.url)
-    const query = calendarSetupsQuerySchema.parse(Object.fromEntries(url.searchParams))
-    const cursor = decodeCursor(query.cursor)
-    if (query.cursor && !cursor) {
-      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.invalidQuery') })
+    const userId = normalizeScopeId(auth?.sub)
+    if (!auth || !userId || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
+      throw new CrudHttpError(401, { error: translate('calendar_sync.errors.unauthorized', 'Unauthorized') })
     }
 
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    if (scope.selectionRejected || (scope.tenantId && scope.tenantId !== auth.tenantId)) {
-      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
+    const resolved = resolveAuthorizedMultiOrgScope({
+      scope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'empty',
+    })
+
+    const url = new URL(req.url)
+    const query = calendarSetupsQuerySchema.parse(Object.fromEntries(url.searchParams))
+    const cursor = decodeCursor(query.cursor)
+    if (query.cursor && !cursor) {
+      throw new CrudHttpError(400, { error: translate('calendar_sync.errors.invalidQuery', 'Invalid query parameters') })
     }
-    const orgFilter = resolveOrganizationScopeFilter(scope, auth)
-    if (isExplicitlyEmptyOrganizationScope(scope) || (orgFilter.organizationIds !== undefined && orgFilter.organizationIds.length === 0)) {
+
+    if (resolved.isEmpty) {
       return NextResponse.json({ setups: [], organizationRequiredConnections: [] })
     }
-    let resolvedOrgId = calendarOrganizationId(scope, auth)
-    if (!resolvedOrgId) {
-      const activeOrgId = resolveActiveOrganizationId(
-        auth as { orgId?: string | null; actorOrgId?: unknown; tenantId?: string | null; actorTenantId?: unknown },
-      )
-      if (
-        activeOrgId &&
-        (!scope.filterIds || scope.filterIds.includes(activeOrgId)) &&
-        (!scope.allowedIds || scope.allowedIds.includes(activeOrgId))
-      ) {
-        resolvedOrgId = activeOrgId
-      }
+
+    const { tenantId, organizationIds } = resolved
+    let resolvedOrgId = resolved.selectedOrganizationId
+      ?? (organizationIds && organizationIds.length === 1 ? organizationIds[0] : null)
+    if (!resolvedOrgId && isSuperAdminAuth(auth) && isUnrestrictedAllOrganizationsScope(scope)) {
+      resolvedOrgId = resolveSuperAdminHomeOrgForTenant(auth, tenantId)
     }
     const em = (container.resolve('em') as EntityManager).fork()
+    const channelScopeCondition = organizationIds !== null
+      ? buildAllowedChannelScopeCondition(organizationIds)
+      : null
 
-    // Deliberately cross-organization for the caller's own rows (tenant_id + user_id).
     const setupWhere: Record<string, unknown> = {
-      tenantId: auth.tenantId,
-      userId: auth.sub,
+      tenantId,
+      userId,
+    }
+    const setupAndConditions: Record<string, unknown>[] = []
+    if (organizationIds !== null) {
+      setupAndConditions.push({
+        $or: [
+          { organizationId: null },
+          { organizationId: { $in: organizationIds } },
+        ],
+      })
+    }
+    if (channelScopeCondition) {
+      setupAndConditions.push(channelScopeCondition)
     }
     if (cursor) {
-      setupWhere.$or = [
-        { createdAt: { $gt: cursor.createdAt } },
-        { createdAt: cursor.createdAt, channelId: { $gt: cursor.channelId } },
-      ]
+      setupAndConditions.push({
+        $or: [
+          { createdAt: { $gt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, channelId: { $gt: cursor.channelId } },
+        ],
+      })
+    }
+    if (setupAndConditions.length > 0) {
+      setupWhere.$and = setupAndConditions
+    }
+
+    const orgLessWhere: Record<string, unknown> = {
+      tenantId,
+      userId,
+      organizationId: null,
+      deletedAt: null,
+      ...(channelScopeCondition ? { $and: [channelScopeCondition] } : {}),
     }
 
     const [setupRows, orgLessConnections] = await Promise.all([
-      em.find(CalendarChannelSetup, setupWhere, {
-        orderBy: { createdAt: 'ASC', channelId: 'ASC' },
-        limit: query.limit + 1,
-      }),
-      em.find(
-        CalendarConnection,
+      findWithDecryption(
+        em,
+        CalendarChannelSetup,
+        setupWhere,
         {
-          tenantId: auth.tenantId,
-          userId: auth.sub,
-          organizationId: null,
-          deletedAt: null,
+          orderBy: { createdAt: 'ASC', channelId: 'ASC' },
+          limit: query.limit + 1,
         },
+        { tenantId, organizationId: resolvedOrgId },
+      ),
+      findWithDecryption(
+        em,
+        CalendarConnection,
+        orgLessWhere,
         { orderBy: { createdAt: 'ASC' } },
+        { tenantId, organizationId: resolvedOrgId },
       ),
     ])
 
     const hasMore = setupRows.length > query.limit
-    const pageSetups = setupRows.slice(0, query.limit)
+    const pageSetups = hasMore ? setupRows.slice(0, query.limit) : setupRows
     const channels = await readChannelRowsByIds(
       em,
       pageSetups.map((s) => s.channelId),
-      auth.tenantId,
+      tenantId,
     )
+
+    const visiblePage = pageSetups
+      .map((setup) => ({ setup, channel: channels.get(setup.channelId) ?? null }))
+      .filter(({ setup, channel }) =>
+        isChannelOrganizationAllowed(setup.organizationId, organizationIds)
+        && isChannelOrganizationAllowed(channel?.organizationId, organizationIds),
+      )
 
     const availability = new Map<string, Promise<boolean>>()
     function providerAvailableFor(providerKey: string, organizationId: string | null) {
@@ -126,14 +177,15 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       const cached = availability.get(key)
       if (cached) return cached
       const result = isCalendarProviderAvailable(container, providerKey, {
-        tenantId: auth!.tenantId!, organizationId, organizationIds: orgFilter.organizationIds,
+        tenantId,
+        organizationId,
+        organizationIds: organizationIds ?? undefined,
       })
       availability.set(key, result)
       return result
     }
 
-    const pendingSetups = await Promise.all(pageSetups.map(async (setup) => {
-      const channel = channels.get(setup.channelId) ?? null
+    const pendingSetups = await Promise.all(visiblePage.map(async ({ setup, channel }) => {
       const providerKey = channel?.providerKey ?? 'unknown'
       const adapter = getCalendarProviderAdapter(providerKey)
       const providerLabelKey = adapter?.labelKey ?? `calendar_sync.providers.${providerKey}`
@@ -158,14 +210,19 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
     const orgRequiredChannels = await readChannelRowsByIds(
       em,
       orgLessConnections.map((c) => c.channelId),
-      auth.tenantId,
+      tenantId,
     )
 
-    const organizationRequiredConnections = await Promise.all(orgLessConnections.map(async (conn) => {
+    const visibleOrgLessConnections = orgLessConnections.filter((conn) => {
+      const channel = orgRequiredChannels.get(conn.channelId) ?? null
+      return isChannelOrganizationAllowed(channel?.organizationId, organizationIds)
+    })
+
+    const organizationRequiredConnections = await Promise.all(visibleOrgLessConnections.map(async (conn) => {
       const adapter = getCalendarProviderAdapter(conn.providerKey)
       const channel = orgRequiredChannels.get(conn.channelId) ?? null
       const providerLabelKey = adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`
-      const providerAvailable = await providerAvailableFor(conn.providerKey, resolvedOrgId)
+      const providerAvailable = await providerAvailableFor(conn.providerKey, channel?.organizationId ?? resolvedOrgId)
       return {
         id: conn.id,
         channelId: conn.channelId,
@@ -183,8 +240,8 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       }
     }))
 
-    const last = pageSetups[pageSetups.length - 1]
-    const nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.channelId) : undefined
+    const last = visiblePage[visiblePage.length - 1]
+    const nextCursor = hasMore && last ? encodeCursor(last.setup.createdAt, last.setup.channelId) : undefined
 
     return NextResponse.json({
       setups: pendingSetups,
@@ -192,12 +249,12 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       ...(nextCursor ? { nextCursor } : {}),
     })
   } catch (err) {
-    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
+      return NextResponse.json({ error: translate('calendar_sync.errors.validation', 'Validation failed'), details: err.issues }, { status: 400 })
     }
     reportCalendarRouteError(err, 'calendar_sync.loadSetups')
-    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.loadSetups') }, { status: 500 })
+    return NextResponse.json({ error: translate('calendar_sync.errors.loadSetups', 'Failed to load calendar setups') }, { status: 500 })
   }
 }
 
