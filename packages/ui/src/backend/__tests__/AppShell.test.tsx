@@ -554,6 +554,76 @@ describe('AppShell', () => {
     }
   })
 
+  describe('active navigation item on routes sharing a text prefix', () => {
+    const ACTIVE_CLASS = 'bg-sidebar-accent text-sidebar-accent-foreground'
+    const prefixGroups = [
+      {
+        id: 'orders',
+        name: 'Orders',
+        items: [
+          {
+            href: '/backend/orders',
+            title: 'Orders desk',
+            children: [
+              { href: '/backend/orders/items', title: 'Order items' },
+              { href: '/backend/orders/items-returned', title: 'Returned items' },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'orders-archive',
+        name: 'Archive',
+        items: [
+          {
+            href: '/backend/orders-archive',
+            title: 'Archive desk',
+            children: [{ href: '/backend/orders-archive/batches', title: 'Archive batches' }],
+          },
+        ],
+      },
+    ]
+
+    const renderAt = (pathname: string, settingsPathPrefixes: string[] = []) => {
+      mockPathname = pathname
+      renderWithProviders(
+        <AppShell email="demo@example.com" groups={prefixGroups} settingsPathPrefixes={settingsPathPrefixes}>
+          <div>Content</div>
+        </AppShell>,
+        { dict },
+      )
+    }
+
+    it('does not mark or expand an item of another module', () => {
+      renderAt('/backend/orders-archive/batches')
+
+      expect(screen.getByRole('link', { name: 'Archive batches' }).className).toContain(ACTIVE_CLASS)
+      expect(screen.getByRole('link', { name: 'Orders desk' }).className).not.toContain(ACTIVE_CLASS)
+      expect(screen.queryByRole('link', { name: 'Order items' })).not.toBeInTheDocument()
+    })
+
+    it('marks a single child when a sibling shares its prefix', () => {
+      renderAt('/backend/orders/items-returned')
+
+      expect(screen.getByRole('link', { name: 'Returned items' }).className).toContain(ACTIVE_CLASS)
+      expect(screen.getByRole('link', { name: 'Order items' }).className).not.toContain(ACTIVE_CLASS)
+    })
+
+    it('keeps the list item marked on its versioned detail page', () => {
+      renderAt('/backend/orders-v2/42')
+
+      expect(screen.getByRole('link', { name: 'Orders desk' }).className).toContain(ACTIVE_CLASS)
+      expect(screen.getByRole('link', { name: 'Archive desk' }).className).not.toContain(ACTIVE_CLASS)
+    })
+
+    it('keeps a module in the main sidebar when a settings prefix only shares its text', () => {
+      renderAt('/backend/orders-archive/batches', ['/backend/orders'])
+
+      expect(screen.getByRole('link', { name: 'Archive desk' })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Archive batches' }).className).toContain(ACTIVE_CLASS)
+    })
+  })
+
   it('renders nested settings links when settings parent route is active', async () => {
     mockPathname = '/backend/entities/user'
 

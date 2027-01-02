@@ -11,6 +11,7 @@ import { usePortalInjectedMenuItems } from './hooks/usePortalInjectedMenuItems'
 import { usePortalEventBridge } from './hooks/usePortalEventBridge'
 import { mergeMenuItems } from '../backend/injection/mergeMenuItems'
 import type { MergedMenuItem } from '../backend/injection/mergeMenuItems'
+import { isNavPathActive } from '../backend/nav/navPath'
 import { PortalNotificationBell } from './components/PortalNotificationBell'
 import { usePortalContext } from './PortalContext'
 import { apiCall } from '../backend/utils/apiCall'
@@ -419,7 +420,7 @@ export function PortalShell({
                     <SidebarNavItem
                       key={item.id}
                       item={item}
-                      active={!!item.href && pathname.startsWith(item.href)}
+                      active={isNavPathActive(pathname, item.href)}
                       t={t}
                       onClick={closeMobile}
                     />
@@ -439,7 +440,7 @@ export function PortalShell({
                   <SidebarNavItem
                     key={item.id}
                     item={item}
-                    active={!!item.href && pathname.startsWith(item.href)}
+                    active={isNavPathActive(pathname, item.href)}
                     t={t}
                     onClick={closeMobile}
                   />

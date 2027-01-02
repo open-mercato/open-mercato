@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { ChevronDown } from 'lucide-react'
 import { Button } from '../primitives/button'
+import { isNavPathActive } from './nav/navPath'
 
 export type CollapsibleNavItem = {
   href: string
@@ -54,10 +55,10 @@ export function CollapsibleNavSection({
   const hasActiveChild = React.useMemo(() => {
     for (const group of groups) {
       for (const item of group.items) {
-        if (pathname?.startsWith(item.href)) return true
+        if (isNavPathActive(pathname, item.href)) return true
         if (item.children) {
           for (const child of item.children) {
-            if (pathname?.startsWith(child.href)) return true
+            if (isNavPathActive(pathname, child.href)) return true
           }
         }
       }
@@ -103,7 +104,7 @@ export function CollapsibleNavSection({
   const renderItem = (item: CollapsibleNavItem, depth = 0) => {
     if (item.hidden) return null
 
-    const isActive = pathname?.startsWith(item.href)
+    const isActive = isNavPathActive(pathname, item.href)
     const hasChildren = item.children && item.children.length > 0
     const showChildren = hasChildren && isActive
 

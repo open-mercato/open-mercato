@@ -77,6 +77,35 @@ beforeEach(() => {
 })
 
 describe('PortalShell', () => {
+  it('marks only the item whose path segment matches the current page', async () => {
+    apiCallMock.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        ok: true,
+        groups: [
+          {
+            id: 'main',
+            items: [
+              { id: 'order', label: 'Quick order', href: '/acme/portal/order' },
+              { id: 'orders', label: 'Orders', href: '/acme/portal/orders' },
+            ],
+          },
+        ],
+      },
+    })
+
+    render(
+      <PortalShell authenticated orgSlug="acme" organizationName="Acme" userName="Ada Lovelace" userEmail="ada@example.com" onLogout={jest.fn()}>
+        <div>Portal content</div>
+      </PortalShell>,
+    )
+
+    const active = await screen.findByRole('link', { name: 'Orders' })
+    const inactive = screen.getByRole('link', { name: 'Quick order' })
+    expect(active).toHaveClass('bg-foreground')
+    expect(inactive).not.toHaveClass('bg-foreground')
+  })
+
   it('shows a loading skeleton until the portal nav payload arrives', async () => {
     const deferred = createDeferred<{
       ok: boolean

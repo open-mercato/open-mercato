@@ -41,6 +41,7 @@ import { cloneSidebarGroups } from './sidebar/customization-helpers'
 import type { SectionNavGroup } from './section-page/types'
 import { InjectionSpot } from './injection/InjectionSpot'
 import { useNavBadge } from './nav/navBadges'
+import { isNavPathActive } from './nav/navPath'
 import {
   BackendRecordInjectionContextProvider,
   type RecordInjectionContext,
@@ -887,16 +888,14 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
   const isOnSettingsPath = React.useMemo(() => {
     if (!pathname) return false
     if (pathname === '/backend/settings') return true
-    if (resolvedSettingsPathPrefixes.some((prefix) => pathname.startsWith(prefix))) return true
-    return settingsSidebarInjectedMenuItems.some(
-      (item) => typeof item.href === 'string' && item.href.length > 0 && (pathname === item.href || pathname.startsWith(`${item.href}/`)),
-    )
+    if (resolvedSettingsPathPrefixes.some((prefix) => isNavPathActive(pathname, prefix))) return true
+    return settingsSidebarInjectedMenuItems.some((item) => isNavPathActive(pathname, item.href))
   }, [pathname, resolvedSettingsPathPrefixes, settingsSidebarInjectedMenuItems])
 
   const isOnProfilePath = React.useMemo(() => {
     if (!pathname) return false
     if (pathname === '/backend/profile') return true
-    return resolvedProfilePathPrefixes.some((prefix) => pathname.startsWith(prefix))
+    return resolvedProfilePathPrefixes.some((prefix) => isNavPathActive(pathname, prefix))
   }, [pathname, resolvedProfilePathPrefixes])
 
   const sidebarMode: 'main' | 'settings' | 'profile' =
@@ -986,7 +985,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
 
   // Ensure current route's group is expanded on load
   React.useEffect(() => {
-    const activeGroup = navGroups.find((g) => g.items.some((i) => pathname?.startsWith(i.href)))
+    const activeGroup = navGroups.find((g) => g.items.some((i) => isNavPathActive(pathname, i.href)))
     if (!activeGroup) return
     const key = resolveGroupKey(activeGroup)
     setOpenGroups((prev) => (prev[key] === false ? { ...prev, [key]: true } : prev))
@@ -1084,21 +1083,14 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
               const childItems = sortSectionItems(filterChildren(item.children))
               const hasMoreSpecificSibling =
                 depth === 0 &&
-                !!pathname &&
                 sortedItems.some(
                   (sibling) =>
                     sibling.id !== item.id &&
                     sibling.href.length > item.href.length &&
-                    (pathname === sibling.href || pathname.startsWith(`${sibling.href}/`)),
+                    isNavPathActive(pathname, sibling.href),
                 )
-              const isOnItemBranch =
-                !!pathname &&
-                !hasMoreSpecificSibling &&
-                (pathname === item.href || pathname.startsWith(`${item.href}/`))
-              const hasActiveChild = !!(pathname && childItems.some((child) => (
-                pathname === child.href ||
-                pathname.startsWith(`${child.href}/`)
-              )))
+              const isOnItemBranch = !hasMoreSpecificSibling && isNavPathActive(pathname, item.href)
+              const hasActiveChild = childItems.some((child) => isNavPathActive(pathname, child.href))
               const showChildren = childItems.length > 0 && (isOnItemBranch || sectionNavQueryActive)
               const isActive = isOnItemBranch || hasActiveChild
               const base = compact ? 'w-10 h-10 justify-center' : 'w-full py-2 gap-2'
@@ -1284,7 +1276,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
           {(() => {
               const isSettingsPath = (href: string) => {
                 if (href === '/backend/settings') return true
-                return resolvedSettingsPathPrefixes.some((prefix) => href.startsWith(prefix))
+                return resolvedSettingsPathPrefixes.some((prefix) => isNavPathActive(href, prefix))
               }
 
               const isMainItem = (item: SidebarItem) => {
@@ -1355,8 +1347,8 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
                                 const childItems = navQueryActive ? matchingChildItems : allChildItems
                                 const showChildren = navQueryActive
                                   ? matchingChildItems.length > 0
-                                  : (!!pathname && allChildItems.length > 0 && pathname.startsWith(i.href))
-                                const hasActiveChild = !!(pathname && allChildItems.some((c) => pathname.startsWith(c.href)))
+                                  : (allChildItems.length > 0 && isNavPathActive(pathname, i.href))
+                                const hasActiveChild = allChildItems.some((c) => isNavPathActive(pathname, c.href))
                                 const isParentActive = (pathname === i.href) || (!navQueryActive && showChildren && !hasActiveChild)
                                 const base = compact ? 'w-10 h-10 justify-center' : 'w-full px-3 py-2 gap-2'
                                 return (
@@ -1391,7 +1383,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
                                           <span aria-hidden className="pointer-events-none absolute left-1.5 top-1 bottom-1 w-px bg-border" />
                                         )}
                                         {childItems.map((c) => {
-                                          const childActive = pathname?.startsWith(c.href)
+                                          const childActive = isNavPathActive(pathname, c.href)
                                           const childBase = compact ? 'w-10 h-8 justify-center' : 'w-full pl-5 pr-3 py-2 gap-2'
                                           return (
                                             <Link
