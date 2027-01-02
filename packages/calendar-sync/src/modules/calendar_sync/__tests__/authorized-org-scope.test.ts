@@ -972,18 +972,27 @@ describe('calendar_sync authorized organization scope helpers and routes', () =>
     })
 
     it('builds a parameterized NOT EXISTS subquery in buildAllowedChannelScopeCondition with UUID sanitization', () => {
+      const { Raw } = jest.requireActual('@mikro-orm/core') as typeof import('@mikro-orm/core')
       const { buildAllowedChannelScopeCondition } = jest.requireActual('../lib/channel-reader') as typeof import('../lib/channel-reader')
       const condition = buildAllowedChannelScopeCondition([` ${ORG_B} `, ORG_B, 'not-a-uuid', ORG_C])
-      const keys = Object.getOwnPropertySymbols(condition)
-      const allKeys: Array<string | symbol> = [...Object.keys(condition), ...keys]
+      const allKeys: Array<string | symbol> = [...Object.keys(condition), ...Object.getOwnPropertySymbols(condition)]
       expect(allKeys).toHaveLength(1)
-      const serialized = String(allKeys[0])
-      expect(serialized).toContain('not exists')
-      expect(serialized).toContain('"communication_channels"')
+      const fragment = Raw.getKnownFragment(allKeys[0] as symbol)
+      expect(fragment).toBeDefined()
+      const sqlText = typeof fragment?.sql === 'function' ? fragment.sql('c0') : String(fragment?.sql ?? '')
+      expect(sqlText).toContain('not exists')
+      expect(sqlText).toContain('"communication_channels"')
+      expect(fragment?.params).toEqual([`{${ORG_B},${ORG_C}}`])
 
       // Empty or all-invalid list compiles to empty uuid[] literal (fail-closed)
       const emptyCondition = buildAllowedChannelScopeCondition(['invalid-org'])
-      expect([...Object.keys(emptyCondition), ...Object.getOwnPropertySymbols(emptyCondition)]).toHaveLength(1)
+      const emptyKeys: Array<string | symbol> = [
+        ...Object.keys(emptyCondition),
+        ...Object.getOwnPropertySymbols(emptyCondition),
+      ]
+      expect(emptyKeys).toHaveLength(1)
+      const emptyFragment = Raw.getKnownFragment(emptyKeys[0] as symbol)
+      expect(emptyFragment?.params).toEqual(['{}'])
     })
 
     it('rejects unresolved sentinel on superadmin, __all__ selectedId, and narrows multi-org body organizationId on POST /setups/retry', async () => {

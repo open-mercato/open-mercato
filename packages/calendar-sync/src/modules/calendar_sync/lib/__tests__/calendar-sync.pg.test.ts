@@ -209,15 +209,15 @@ describePostgres('calendar sync on PostgreSQL', () => {
         )
       }
 
-      for (const [connId, chId] of [
-        [connExcludedId, excludedNullSetupCh],
-        [connAllowedNullId, allowedNullOrgCh],
-        [connMissingChId, missingChannelSetupId],
+      for (const [connId, chId, createdAt] of [
+        [connExcludedId, excludedNullSetupCh, timestamps[0]],
+        [connAllowedNullId, allowedNullOrgCh, timestamps[1]],
+        [connMissingChId, missingChannelSetupId, timestamps[2]],
       ] as const) {
         await transaction.execute(
-          `insert into calendar_sync_connections (id, tenant_id, organization_id, user_id, channel_id, provider_key, external_calendar_id, status)
-           values (?, ?, null, ?, ?, 'fixture', ?, 'active')`,
-          [connId, tenantId, userId, chId, connId],
+          `insert into calendar_sync_connections (id, tenant_id, organization_id, user_id, channel_id, provider_key, external_calendar_id, status, created_at, updated_at)
+           values (?, ?, null, ?, ?, 'fixture', ?, 'active', ?::timestamptz, ?::timestamptz)`,
+          [connId, tenantId, userId, chId, connId, createdAt, createdAt],
         )
       }
 
