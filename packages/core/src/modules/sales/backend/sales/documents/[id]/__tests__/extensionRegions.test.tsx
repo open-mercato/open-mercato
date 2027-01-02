@@ -74,11 +74,11 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   PageBody: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
 }))
 jest.mock('@open-mercato/ui/backend/forms', () => ({
-  FormHeader: ({ title, menuActions }: { title: React.ReactNode; menuActions?: Array<{ id: string; label: string; onSelect: () => void }> }) => (
+  FormHeader: ({ title, menuActions }: { title: React.ReactNode; menuActions?: Array<{ id: string; label: string; onSelect: () => void; disabled?: boolean }> }) => (
     <header data-testid="document-header">
       {title}
       {menuActions?.filter((action) => action.id === 'send').map((action) => (
-        <button key={action.id} onClick={action.onSelect}>{action.label}</button>
+        <button key={action.id} onClick={action.onSelect} aria-disabled={action.disabled ? 'true' : 'false'}>{action.label}</button>
       ))}
     </header>
   ),
@@ -225,6 +225,21 @@ describe('quote send refresh', () => {
     const view = render(<SalesDocumentDetailPage params={{ id: mockDocument.id }} initialKind="quote" />)
     await view.findByTestId('document-header')
     expect(view.queryByRole('button', { name: 'Send to customer' })).toBeNull()
+  })
+
+  it.each(['canceled', 'cancelled'])('disables sending for a %s quote', async (status) => {
+    mockReadApiResult.mockImplementation(async (url: string) => (
+      /^\/api\/sales\/quotes\?/.test(url) ? { items: [{ ...mockDocument, status }] } : { items: [] }
+    ))
+    const view = render(<SalesDocumentDetailPage params={{ id: mockDocument.id }} initialKind="quote" />)
+    const send = await view.findByRole('button', { name: 'Send to customer' })
+    await waitFor(() => expect(send).toHaveAttribute('aria-disabled', 'true'))
+  })
+
+  it('keeps sending enabled for a draft quote', async () => {
+    const view = render(<SalesDocumentDetailPage params={{ id: mockDocument.id }} initialKind="quote" />)
+    const send = await view.findByRole('button', { name: 'Send to customer' })
+    await waitFor(() => expect(send).toHaveAttribute('aria-disabled', 'false'))
   })
 
   it.each([false, true])('refreshes the saved quote and uses its new version on resend (emailFailed=%s)', async (emailFailed) => {
