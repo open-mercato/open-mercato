@@ -61,6 +61,8 @@ import {
   InventoryLot,
   InventoryReservation,
   type InventoryLotStatus,
+  InventoryMovement,
+  InventoryReservation,
   ProductInventoryProfile,
   type InventoryStrategy,
   Warehouse,
@@ -834,6 +836,25 @@ async function assertLotHasNoStock(em: EntityManager, lot: InventoryLotIdentity)
     ),
     code: 'lot_has_stock',
   })
+}
+
+async function assertLotVariantNotInUse(
+  em: EntityManager,
+  lot: Pick<InventoryLot, 'id' | 'tenantId' | 'organizationId'>,
+): Promise<void> {
+  const scope = { tenantId: lot.tenantId, organizationId: lot.organizationId }
+  const where = { lot: lot.id, tenantId: lot.tenantId, organizationId: lot.organizationId, deletedAt: null }
+  const inUse =
+    (await findOneWithDecryption(em, InventoryBalance, where, { fields: ['id'] }, scope)) ||
+    (await findOneWithDecryption(em, InventoryReservation, where, { fields: ['id'] }, scope)) ||
+    (await findOneWithDecryption(em, InventoryMovement, where, { fields: ['id'] }, scope))
+  if (!inUse) return
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'wms.validation.lot.variantInUse',
+    'This lot already has stock, reservations or movements recorded for its variant, so its variant can no longer be changed.',
+  )
+  throw new CrudHttpError(409, { error: message, code: 'lot_variant_in_use', fieldErrors: { catalogVariantId: message } })
 }
 
 async function assertLocationHasNoStockOutsideWarehouse(
@@ -2605,7 +2626,7 @@ async function restoreInventoryLot(em: EntityManager, ctx: CommandRuntimeContext
       em.persist(record)
       return
     }
-    if (record.catalogVariantId.toLowerCase() !== before.catalogVariantId.toLowerCase()) await assertLotHasNoStock(em, record)
+    if (record.catalogVariantId.toLowerCase() !== before.catalogVariantId.toLowerCase()) await assertLotVariantNotInUse(em, record)
     restoreInventoryLotFromSnapshot(before, record)
   }], { transaction: true, label: 'wms.lots.restore' })
 }
@@ -2697,8 +2718,8 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
         })
       }
       const nextVariantId = parsed.catalogVariantId ?? lot.catalogVariantId
-      if (parsed.catalogVariantId && nextVariantId.toLowerCase() !== lot.catalogVariantId.toLowerCase()) {
-        await assertLotHasNoStock(em, lot)
+      if (parsed.catalogVariantId !== undefined && nextVariantId.toLowerCase() !== lot.catalogVariantId.toLowerCase()) {
+        await assertLotVariantNotInUse(em, lot)
       }
       const nextLotNumber = parsed.lotNumber ?? lot.lotNumber
       if (
