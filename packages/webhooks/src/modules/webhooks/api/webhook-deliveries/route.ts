@@ -6,8 +6,13 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WebhookDeliveryEntity, WebhookEntity } from '../../data/entities'
 import { webhookDeliveryQuerySchema } from '../../data/validators'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
-import { cacheWebhookSecretAccess, serializeDeliveryListItem } from '../helpers'
+import {
+  buildOrganizationSelectionInvalidResponse,
+  cacheWebhookSecretAccess,
+  resolveWebhookCrudListScope,
+  resolveWebhookCrudTenantId,
+  serializeDeliveryListItem,
+} from '../helpers'
 
 function json(payload: unknown, init: ResponseInit = { status: 200 }) {
   return new Response(JSON.stringify(payload), {
@@ -55,30 +60,35 @@ const crud = makeCrudRoute<never, never, z.infer<typeof webhookDeliveryQuerySche
     beforeList: async (query, ctx) => {
       const auth = ctx.auth
       const { translate } = await resolveTranslations()
-      if (!auth?.tenantId) throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      const resolvedTenant = resolveWebhookCrudTenantId(ctx)
+      if (resolvedTenant.kind === 'forbidden') {
+        throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (resolvedTenant.kind !== 'allow') {
+        throw json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })
+      }
+      const { tenantId } = resolvedTenant
 
       const page = query.page ?? 1
       const pageSize = Math.min(query.pageSize ?? 50, 100)
 
-      const organizationIds = Array.isArray(ctx.organizationIds)
-        ? ctx.organizationIds
-        : Array.isArray(ctx.organizationScope?.filterIds)
-          ? ctx.organizationScope.filterIds
-          : null
-      if (
-        (organizationIds && organizationIds.length === 0)
-        || (Array.isArray(ctx.organizationScope?.allowedIds) && ctx.organizationScope.allowedIds.length === 0)
-      ) {
+      const listScope = resolveWebhookCrudListScope(ctx)
+      if (listScope.kind === 'forbidden') {
+        throw json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (listScope.kind === 'selection_rejected') {
+        throw buildOrganizationSelectionInvalidResponse(translate, { clearCookie: true })
+      }
+      if (listScope.kind === 'empty') {
         throw json({ items: [], total: 0, page, pageSize, totalPages: 0 })
       }
 
-      const scopedOrganizationId = resolveSingleOrganizationIdOrDeny(ctx.organizationScope, ctx.organizationScope ? null : auth)
-      const scopedOrganizationIds = organizationIds
-        ?? (scopedOrganizationId ? [scopedOrganizationId] : ctx.organizationScope?.allowedIds ?? null)
+      const scopedOrganizationIds = listScope.organizationIds
+      const scopedOrganizationId = listScope.selectedOrganizationId
 
       const em = ctx.container.resolve('em') as EntityManager
       const qb = em.createQueryBuilder(WebhookDeliveryEntity, 'd')
-      qb.where({ tenantId: auth.tenantId })
+      qb.where({ tenantId })
 
       if (scopedOrganizationIds) {
         qb.andWhere({ organizationId: { $in: scopedOrganizationIds } })
@@ -111,12 +121,12 @@ const crud = makeCrudRoute<never, never, z.infer<typeof webhookDeliveryQuerySche
           WebhookEntity,
           {
             id: { $in: webhookIds },
-            tenantId: auth.tenantId,
+            tenantId,
             ...(scopedOrganizationIds ? { organizationId: { $in: scopedOrganizationIds } } : {}),
             deletedAt: null,
           },
           { fields: ['id', 'name'] },
-          { tenantId: auth.tenantId, organizationId: scopedOrganizationId ?? null },
+          { tenantId, organizationId: scopedOrganizationId },
         )
         : []
       const webhookNames = new Map(webhooks.map((webhook) => [webhook.id, webhook.name]))
@@ -153,6 +163,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Tenant context missing', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
       ],
     },
   },

@@ -188,7 +188,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 409, description: 'Webhook integration disabled, webhook inactive, or the delivery is currently being sent', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'Delivery or webhook not found', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
         { status: 503, description: 'Delivery queue unavailable', schema: errorSchema },
       ],
     },

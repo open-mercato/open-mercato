@@ -39,6 +39,12 @@ describe('DELETE /api/webhooks beforeDelete hardening (WHK-11, WHK-16)', () => {
       auth: { sub: 'u1', tenantId: 't1', orgId: 'org-a' },
       organizationIds: ['org-a'],
       selectedOrganizationId: 'org-a',
+      organizationScope: {
+        tenantId: 't1',
+        selectedId: 'org-a',
+        filterIds: ['org-a'],
+        allowedIds: ['org-a'],
+      },
       container: { resolve: () => em },
     }).catch((err: unknown) => err)
 
