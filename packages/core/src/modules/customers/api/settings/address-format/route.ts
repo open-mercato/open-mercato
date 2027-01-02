@@ -22,7 +22,7 @@ const logger = createLogger('customers')
 const SETTINGS_RESOURCE_KIND = 'customers.settings'
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['customers.settings.manage'] },
+  GET: { requireAuth: true },
   PUT: { requireAuth: true, requireFeatures: ['customers.settings.manage'] },
 }
 
