@@ -1656,6 +1656,7 @@
   "sales.shipments.not_found": "Shipment not found",
   "sales.shipments.payment_completed": "Cannot modify shipment: order payment is completed.",
   "sales.shipments.quantity_exceeded": "Cannot ship more than the remaining quantity.",
+  "sales.shipments.returned_quantity_not_covered": "Line {{line}} has returned units that this change would leave unshipped. Reverse the return first.",
   "sales.shipments.service_line_not_shippable": "Line {{line}} is a service and cannot be shipped.",
   "sales.shipments.undo_line_missing": "This shipment cannot be restored because one of its order lines no longer exists.",
   "sales.shipments.undo_order_cancelled": "This shipment cannot be restored because the order is cancelled.",

@@ -1656,6 +1656,7 @@
   "sales.shipments.not_found": "Sendung wurde nicht gefunden",
   "sales.shipments.payment_completed": "Die Sendung kann nicht geändert werden: Die Zahlung der Bestellung ist abgeschlossen.",
   "sales.shipments.quantity_exceeded": "Es kann nicht mehr als die verbleibende Menge versendet werden.",
+  "sales.shipments.returned_quantity_not_covered": "Position {{line}} enthält zurückgegebene Einheiten, die durch diese Änderung nicht mehr als versendet gelten würden. Machen Sie zuerst die Rückgabe rückgängig.",
   "sales.shipments.service_line_not_shippable": "Position {{line}} ist eine Dienstleistung und kann nicht versendet werden.",
   "sales.shipments.undo_line_missing": "Diese Sendung kann nicht wiederhergestellt werden, da eine ihrer Bestellpositionen nicht mehr existiert.",
   "sales.shipments.undo_order_cancelled": "Diese Sendung kann nicht wiederhergestellt werden, da die Bestellung storniert wurde.",
