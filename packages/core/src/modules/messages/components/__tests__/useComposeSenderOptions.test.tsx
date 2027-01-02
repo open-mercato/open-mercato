@@ -22,6 +22,22 @@ function renderOptions(enabled = true) {
 beforeEach(() => jest.clearAllMocks())
 afterEach(cleanup)
 
+it('loads sender options from the messages-owned endpoint', async () => {
+  const items = [
+    { id: 'channel-1', label: 'Primary mailbox', description: 'owner@example.com', isDefault: true, supportsAttachments: true },
+  ]
+  jest.mocked(apiCall).mockResolvedValue({
+    ok: true, status: 200, result: { items }, response: new Response(null, { status: 200 }), cacheStatus: null,
+  })
+  const { result } = renderOptions()
+
+  await waitFor(() => expect(result.current).toEqual(items))
+  expect(apiCall).toHaveBeenCalledWith('/api/messages/sender-options', {
+    method: 'GET',
+    headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' },
+  })
+})
+
 it('reports an unexpected lookup failure while preserving the empty sender fallback', async () => {
   const error = new Error('[internal] Mailbox lookup unavailable')
   jest.mocked(apiCall).mockRejectedValue(error)

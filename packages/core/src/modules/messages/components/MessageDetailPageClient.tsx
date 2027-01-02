@@ -5,7 +5,6 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome, useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { extensionPoints } from '@open-mercato/core/modules/messages/extension-points'
 import { MessageComposer } from '@open-mercato/ui/backend/messages'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
@@ -29,6 +28,8 @@ import {
 } from './message-detail/detail-panels'
 import type { MessageDetailDeletion } from './message-detail/types'
 import { useMessageDetails } from './message-detail/hooks/useMessageDetails'
+
+const EMPTY_USER_FEATURES: string[] = []
 
 function MessageConversationDetailItem({
   messageId,
@@ -124,9 +125,9 @@ function MessageConversationDetailItem({
 
           <MessageDetailMetaSection detail={state.detail} onResent={() => state.refreshDetailWithoutAutoMarkRead()} />
 
-          {/* UMES — channel sidebar widgets (channel info panel, contact preview, delivery status).
-              `userFeatures` lets feature-gated widgets (e.g. the channel reassignment editor,
-              gated on `communication_channels.assign`) render their controls for permitted users. */}
+          {/* UMES — detail sidebar widgets (e.g. channel info panel, contact preview, delivery status).
+              `userFeatures` forwards the viewer's granted features so feature-gated widgets can
+              render interactive controls for permitted users and stay read-only otherwise. */}
           <InjectionSpot
             spotId={extensionPoints.hosts.detailSidebar.spotId}
             context={{ messageId, userFeatures }}
@@ -184,29 +185,18 @@ function MessageConversationDetailItem({
 export function MessageDetailPageClient({ id }: { id: string }) {
   const state = useMessageDetails(id)
   const { payload: chrome } = useBackendChrome()
+  const chromePolicy = useBackendChromePolicy()
   const canCompose = hasFeature(chrome?.grantedFeatures, 'messages.compose')
   const canUseMessageActions = hasFeature(chrome?.grantedFeatures, 'messages.view')
-  // Resolve the viewer's feature grants once and forward them into the sidebar
-  // injection spot so feature-gated widgets (channel reassignment editor) can
-  // render their controls. Without this, hub widgets that gate on
-  // `context.userFeatures` (e.g. `communication_channels.assign`) stay read-only.
-  const [userFeatures, setUserFeatures] = React.useState<string[]>([])
-  React.useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      const res = await apiCall<{ ok: boolean; granted?: string[] }>('/api/auth/feature-check', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ features: ['communication_channels.assign'] }),
-      }).catch(() => null)
-      if (!cancelled && res?.ok && Array.isArray(res.result?.granted)) {
-        setUserFeatures(res.result.granted)
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [])
+  // Forward the viewer's organization-scoped granted features from backend chrome
+  // into sidebar injection widgets so feature-gated controls enable for permitted
+  // users and stay read-only while pending or ungranted without coupling `messages`
+  // to downstream module feature IDs.
+  const userFeatures = React.useMemo<string[]>(() => {
+    if (chromePolicy.state !== 'ready') return EMPTY_USER_FEATURES
+    if (chromePolicy.features) return [...chromePolicy.features]
+    return chrome?.grantedFeatures ?? EMPTY_USER_FEATURES
+  }, [chromePolicy.state, chromePolicy.features, chrome?.grantedFeatures])
   const [activeInlineComposer, setActiveInlineComposer] = React.useState<{
     variant: 'reply' | 'forward'
     messageId: string

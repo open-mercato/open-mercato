@@ -1,10 +1,22 @@
 import type { MessageSenderOption } from '@open-mercato/ui/backend/messages'
 
+export const MESSAGES_COMPOSE_SENDER_OPTIONS_PROVIDER = 'messagesComposeSenderOptionsProvider'
+
+export type ComposeSenderOptionsScope = {
+  tenantId: string
+  organizationId: string | null
+  userId: string
+}
+
+export type ComposeSenderOptionsProvider = (
+  scope: ComposeSenderOptionsScope,
+) => Promise<MessageSenderOption[]>
+
 /**
- * Raw shape of `GET /api/communication_channels/me/channels` items, narrowed to
- * the fields the composer's sender list reads. Declared here rather than
- * imported so the messages module keeps no compile-time dependency on the
- * optional `communication_channels` module.
+ * Raw shape of a connected-mailbox channel record, narrowed to the fields the
+ * composer's sender list reads. Declared here rather than imported so the
+ * messages module keeps no compile-time dependency on downstream channel
+ * modules.
  */
 export type ComposeSenderChannel = {
   id?: unknown

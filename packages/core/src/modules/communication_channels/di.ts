@@ -31,6 +31,8 @@ import {
   createCommunicationChannelsPrivacyHandler,
   type IntegrationCredentialsDeleter,
 } from './lib/privacy'
+import { MESSAGES_COMPOSE_SENDER_OPTIONS_PROVIDER } from '@open-mercato/core/modules/messages/lib/composeSenderOptions'
+import { createComposeSenderOptionsProvider } from './lib/compose-sender-options'
 
 function registerLegacy(container: AppContainer) {
   // Test-only: register the network-free stub channel adapter when
@@ -110,6 +112,9 @@ function registerServices(container: AppContainer) {
         scope.resolve<EntityManager>('em'),
         scope.resolve<IntegrationCredentialsDeleter>('integrationCredentialsService', { allowUnregistered: true }) ?? null,
       ),
+    ),
+    [MESSAGES_COMPOSE_SENDER_OPTIONS_PROVIDER]: asScopedService((scope) =>
+      createComposeSenderOptionsProvider(scope),
     ),
   })
 }

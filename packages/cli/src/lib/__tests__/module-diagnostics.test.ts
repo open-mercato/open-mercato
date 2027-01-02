@@ -295,3 +295,19 @@ it('keeps the app-module scan fallback when the modules config cannot be read', 
     releaseReporter()
   }
 })
+
+it('produces zero messages -> communication_channels coupling or R5 reverse findings when communication_channels requires messages (#13507)', () => {
+  const repoRoot = path.resolve(__dirname, '../../../../..')
+  const modules = buildModuleIndex(createResolver(repoRoot))
+  const simulated = modules.map((entry) =>
+    entry.id === 'communication_channels'
+      ? { ...entry, requires: [...new Set([...entry.requires, 'messages'])] }
+      : entry,
+  )
+  const report = analyzeModuleCoupling(simulated, new Set(['messages', 'communication_channels']))
+
+  const reverseFindings = report.findings.filter(
+    (finding) => finding.module === 'messages' && finding.target === 'communication_channels',
+  )
+  expect(reverseFindings).toEqual([])
+})
