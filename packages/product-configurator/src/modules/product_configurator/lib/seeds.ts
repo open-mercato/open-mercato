@@ -38,20 +38,25 @@ function buildSeedCommandContext(container: AwilixContainer, scope: ProductConfi
   }
 }
 
-type PriceKindRow = { id: string; organization_id: string | null }
+type PriceKindRow = { id: string; organization_id: string | null; currency_code?: string | null }
 
-/** Catalog price kinds are read through the query engine, not the catalog ORM entity; an empty organization id selects tenant-wide kinds. */
+/**
+ * Catalog price kinds are read through the query engine, not the catalog ORM entity; an empty organization id selects
+ * tenant-wide kinds. Only a kind without a currency or in the reference currency can price the reference model, because
+ * publication rejects a price kind in another currency.
+ */
 async function findRegularPriceKindId(container: AwilixContainer, scope: ProductConfiguratorSeedScope): Promise<string | null> {
   const queryEngine = container.resolve<QueryEngine>('queryEngine')
   const { items } = await queryEngine.query<PriceKindRow>(getEntityIds().catalog.catalog_price_kind, {
     tenantId: scope.tenantId,
     organizationIds: [scope.organizationId, ''],
     filters: { code: { $eq: 'regular' }, is_active: { $eq: true } },
-    fields: ['id', 'organization_id'],
+    fields: ['id', 'organization_id', 'currency_code'],
     page: { page: 1, pageSize: 10 },
   })
-  const own = items.find((row) => row.organization_id === scope.organizationId)
-  return (own ?? items[0])?.id ?? null
+  const usable = items.filter((row) => !row.currency_code || row.currency_code === REFERENCE_MODEL_CURRENCY)
+  const own = usable.find((row) => row.organization_id === scope.organizationId)
+  return (own ?? usable[0])?.id ?? null
 }
 
 async function findPartsWithoutPrice(
@@ -96,7 +101,10 @@ export async function seedReferenceModel(
 
   const priceKindId = await findRegularPriceKindId(container, scope)
   if (!priceKindId) {
-    logger.warn('Skipping the reference model: no active "regular" catalog price kind', { tenantId: scope.tenantId })
+    logger.warn('Skipping the reference model: no active "regular" catalog price kind without a currency or in the reference currency', {
+      tenantId: scope.tenantId,
+      currencyCode: REFERENCE_MODEL_CURRENCY,
+    })
     return false
   }
 

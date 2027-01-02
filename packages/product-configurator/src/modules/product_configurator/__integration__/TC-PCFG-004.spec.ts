@@ -184,6 +184,20 @@ test.describe('TC-PCFG-004: organization and tenant scoping of models', () => {
       expect(homeList.status(), 'list of the home tenant').toBe(200)
       const homeListBody = await readJsonSafe<{ items?: Array<{ id: string }> }>(homeList)
       expect(homeListBody?.items?.map((item) => item.id), 'list of the home tenant').not.toContain(foreignModelId)
+      const scopeOverride = new URLSearchParams({
+        'filter[conditions][0][field]': 'tenant_id',
+        'filter[conditions][0][op]': 'is_not',
+        'filter[conditions][0][value]': getTokenContext(homeManager.token).tenantId,
+        'filter[conditions][1][field]': 'organization_id',
+        'filter[conditions][1][op]': 'is_not_empty',
+      }).toString()
+      const overrideList = await apiRequest(request, 'GET', `${MODELS_PATH}?pageSize=100&${scopeOverride}`, asHome)
+      expect(overrideList.status()).toBe(200)
+      const overrideListBody = await readJsonSafe<{ items?: Array<{ id: string }> }>(overrideList)
+      expect(overrideListBody?.items?.some((item) => item.id === foreignModelId), 'advanced filters on the scope columns').toBe(false)
+      const overrideRead = await apiRequest(request, 'GET', `${MODELS_PATH}?id=${foreignModelId}&${scopeOverride}`, asHome)
+      expect(overrideRead.status(), 'detail of a foreign-tenant model through advanced filters').toBe(404)
+
       for (const [method, path, data] of [
         ['GET', `${VERSIONS_PATH}?modelId=${foreignModelId}`, undefined],
         ['POST', VALIDATE_PATH, { id: foreignModelId }],
