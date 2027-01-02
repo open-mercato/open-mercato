@@ -2,13 +2,14 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { AnalyticsRegistry } from '../services/analyticsRegistry'
 import { buildWidgetDataCachePartitionKey, createWidgetDataService, type WidgetDataRequest } from '../services/widgetDataService'
+import { isUnresolvedScopeSentinel, resolveAuthorizedMultiOrgScope } from './authorizedOrgScope'
 import { resolveOptionalBaseCurrencyResolver } from './optionalBaseCurrency'
 import { resolveWeekStartsOnScope } from './weekStartsOnScope'
 import { resolveEntityApprovedOrganizationScope } from './widgetDataBatch'
@@ -25,8 +26,29 @@ export async function createDashboardDataReader(
 ) {
   const registry = container.resolve<AnalyticsRegistry>('analyticsRegistry')
   const rbacService = container.resolve<RbacService>('rbacService')
-  const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
-  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+  let organizationIds: string[] | undefined = []
+  let rbacOrganizationId: string | null = null
+  let effectiveScope: OrganizationScope | null = scope
+  let scopedAuth: NonNullable<AuthContext> = auth
+  if (scope && !scope.selectionRejected && !isUnresolvedScopeSentinel(scope)) {
+    try {
+      const resolved = resolveAuthorizedMultiOrgScope({
+        scope,
+        auth,
+        request,
+        emptyScopeBehavior: 'empty',
+      })
+      organizationIds = resolved.organizationIds ?? undefined
+      rbacOrganizationId = resolved.selectedOrganizationId
+      effectiveScope = resolved.organizationScope
+      scopedAuth = resolved.scopedAuth
+    } catch (err) {
+      if (!isCrudHttpError(err)) throw err
+      organizationIds = []
+      rbacOrganizationId = null
+    }
+  }
+  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth: scopedAuth })
   const cache = recordAccess.isActive ? undefined : container.resolve<CacheStrategy>('cache')
   const calendar = await resolveWeekStartsOnScope(container, tenantId)
   const currency = resolveOptionalBaseCurrencyResolver(container)
@@ -34,7 +56,7 @@ export async function createDashboardDataReader(
 
   async function resolveReader(entityType: string, extraFeatures: readonly string[]) {
     const required = registry.getRequiredFeatures(entityType)
-    if (required === null || organizationIds?.length === 0 || scope?.selectionRejected) return null
+    if (required === null || organizationIds?.length === 0 || effectiveScope?.selectionRejected) return null
     const approved = await resolveEntityApprovedOrganizationScope({
       em, rbacService, subject: auth.sub, tenantId, organizationIds, rbacOrganizationId,
       requiredFeatures: [...required, ...extraFeatures],
@@ -65,13 +87,13 @@ export async function createDashboardDataReader(
       service,
       authorize(input: WidgetDataRequest) {
         const context: InterceptorContext = {
-          em, container, userId: auth.sub, tenantId, auth, userFeatures,
+          em, container, userId: auth.sub, tenantId, auth: scopedAuth, userFeatures,
           organizationId: organizationId ?? '',
           organizationIds: ids ?? null,
           metadata: {
             authenticatedScope: {
-              auth,
-              organizationScope: { ...scope, filterIds: ids ?? null },
+              auth: scopedAuth,
+              organizationScope: { ...effectiveScope, filterIds: ids ?? null },
               selectedOrganizationId: selected,
               organizationIds: ids,
             },

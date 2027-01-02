@@ -2,9 +2,9 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { generateObject } from 'ai'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveDashboardAiModel } from '../../../../lib/dashboardAiModel'
@@ -14,6 +14,11 @@ import { buildAnalyticsCatalogResponse, type AnalyticsCatalogResponse } from '..
 import { aggregateFunctionSchema, dateGranularitySchema, dateRangePresetSchema } from '../../../widgets/data/schema'
 import type { AnalyticsRegistry } from '../../../../services/analyticsRegistry'
 import { dashboardsErrorResponse, reportDashboardsError } from '../../../../lib/apiErrors'
+import {
+  buildCrudErrorResponse,
+  createScopedFeatureChecker,
+  resolveAuthorizedMultiOrgScope,
+} from '../../../../lib/authorizedOrgScope'
 
 const logger = createLogger('dashboards').child({ component: 'custom-metric-ai' })
 
@@ -298,20 +303,33 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+  const { translate } = await resolveTranslations()
+  let resolved
+  try {
+    resolved = resolveAuthorizedMultiOrgScope({
+      scope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'empty',
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
+    throw err
+  }
+  if (resolved.isEmpty) {
+    return NextResponse.json({ config: null, aiAvailable: true })
+  }
   const analyticsRegistry = container.resolve<AnalyticsRegistry>('analyticsRegistry')
   const rbacService = container.resolve<RbacFeatureService>('rbacService')
-  const { translate } = await resolveTranslations()
 
   const catalog = await buildAnalyticsCatalogResponse(
     analyticsRegistry,
-    (features) => {
-      if (features.length === 0) return Promise.resolve(true)
-      return rbacService.userHasAllFeatures(String(auth.sub ?? ''), features, {
-        tenantId: auth.tenantId ?? '',
-        organizationId: rbacOrganizationId,
-      })
-    },
+    createScopedFeatureChecker({
+      rbacService,
+      userId: String(auth.sub ?? ''),
+      resolved,
+    }),
     translate,
   )
 
@@ -366,6 +384,7 @@ const customMetricAiPostDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid payload', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Missing dashboards.catalog.view feature', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
   ],
 }
 

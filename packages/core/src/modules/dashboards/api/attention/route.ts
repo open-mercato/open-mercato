@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -10,10 +11,10 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAllAnalyticsAttentionRules } from '@open-mercato/shared/modules/analytics'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { DashboardAttentionState } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
 import { evaluateAttention } from '../../lib/attention'
+import { buildCrudErrorResponse, isUnresolvedScopeSentinel, resolveAuthorizedMultiOrgScope } from '../../lib/authorizedOrgScope'
 import { createDashboardDataReader } from '../../lib/dashboardDataReader'
 import { dashboardsErrorResponse, reportDashboardsError } from '../../lib/apiErrors'
 
@@ -48,7 +49,24 @@ export async function GET(req: Request) {
   // Isolate concurrent widget reads from the request identity map.
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { rbacOrganizationId: organizationId } = resolveOrganizationScopeFilter(orgScope, auth)
+  let resolved
+  try {
+    const translate = (!orgScope || orgScope.selectionRejected || isUnresolvedScopeSentinel(orgScope))
+      ? (await resolveTranslations()).translate
+      : undefined
+    resolved = resolveAuthorizedMultiOrgScope({
+      scope: orgScope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'empty',
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
+    throw err
+  }
+  const organizationId = resolved.selectedOrganizationId
+  const resolvedTenantId = resolved.tenantId
   const userId = await resolveUserDataSubject(em, auth)
   if (!userId) {
     const { translate } = await resolveTranslations()
@@ -56,13 +74,13 @@ export async function GET(req: Request) {
   }
 
   try {
-    const reader = await createDashboardDataReader(req, container, em, auth, tenantId, orgScope)
+    const reader = await createDashboardDataReader(req, container, em, resolved.scopedAuth, resolvedTenantId, resolved.organizationScope)
     const states = await findWithDecryption(
       em,
       DashboardAttentionState,
-      { userId, tenantId, organizationId },
+      { userId, tenantId: resolvedTenantId, organizationId },
       {},
-      { tenantId, organizationId },
+      { tenantId: resolvedTenantId, organizationId },
     )
     const result = await evaluateAttention({
       rules: getAllAnalyticsAttentionRules(),
@@ -87,6 +105,7 @@ export async function GET(req: Request) {
     })
     return NextResponse.json(result)
   } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('Dashboard attention request failed', { err })
     reportDashboardsError(err, 'attention.failed')
     return await dashboardsErrorResponse('api.errors.internalMessage', 'An error occurred while processing your request', 500)
@@ -103,6 +122,7 @@ const attentionGetDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Tenant context is required', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Missing dashboards.view feature', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
     { status: 500, description: 'Internal server error', schema: dashboardsErrorSchema },
   ],
 }

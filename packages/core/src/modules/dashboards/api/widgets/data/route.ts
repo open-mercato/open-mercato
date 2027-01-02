@@ -4,9 +4,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { buildCrudErrorResponse, isUnresolvedScopeSentinel, resolveAuthorizedMultiOrgScope } from '../../../lib/authorizedOrgScope'
 import { resolveEntityApprovedOrganizationScope } from '../../../lib/widgetDataBatch'
 import {
   buildWidgetDataCachePartitionKey,
@@ -63,7 +65,26 @@ export async function POST(req: Request) {
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+  let resolved
+  try {
+    const translate = (!scope || scope.selectionRejected || isUnresolvedScopeSentinel(scope))
+      ? (await resolveTranslations()).translate
+      : undefined
+    resolved = resolveAuthorizedMultiOrgScope({
+      scope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'empty',
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
+    throw err
+  }
+  const resolvedTenantId = resolved.tenantId
+  const scopedAuth = resolved.scopedAuth
+  const organizationIds = resolved.organizationIds ?? undefined
+  const rbacOrganizationId = resolved.selectedOrganizationId
 
   const em = (container.resolve('em') as EntityManager).fork({
     clear: true,
@@ -76,7 +97,7 @@ export async function POST(req: Request) {
     em,
     rbacService,
     subject: auth.sub,
-    tenantId,
+    tenantId: resolvedTenantId,
     organizationIds,
     rbacOrganizationId,
     requiredFeatures: analyticsRegistry.getRequiredFeatures(parsed.data.entityType),
@@ -91,7 +112,7 @@ export async function POST(req: Request) {
     scopedOrganizationIds?.length === 1 ? scopedOrganizationIds[0] : rbacOrganizationId
 
   const userFeatures = await rbacService.getGrantedFeatures(auth.sub, {
-    tenantId,
+    tenantId: resolvedTenantId,
     organizationId: effectiveRbacOrganizationId,
   })
 
@@ -99,15 +120,15 @@ export async function POST(req: Request) {
     em,
     container,
     userId: auth.sub,
-    tenantId,
+    tenantId: resolvedTenantId,
     organizationId: effectiveRbacOrganizationId ?? '',
     organizationIds: scopedOrganizationIds ?? null,
-    auth,
+    auth: scopedAuth,
     userFeatures,
     metadata: {
       authenticatedScope: {
-        auth,
-        organizationScope: { ...scope, filterIds: scopedOrganizationIds ?? null },
+        auth: scopedAuth,
+        organizationScope: { ...resolved.organizationScope, filterIds: scopedOrganizationIds ?? null },
         selectedOrganizationId: scopedOrganizationIds?.length === 1 ? scopedOrganizationIds[0] : null,
         organizationIds: scopedOrganizationIds,
       },
@@ -129,11 +150,11 @@ export async function POST(req: Request) {
     })
     const service = createWidgetDataService(
       em,
-      { tenantId, organizationIds: scopedOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...(await resolveWeekStartsOnScope(container, tenantId)) },
+      { tenantId: resolvedTenantId, organizationIds: scopedOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...(await resolveWeekStartsOnScope(container, resolvedTenantId)) },
       analyticsRegistry,
       cache,
       resolveOptionalBaseCurrencyResolver(container),
-      resolveRouteRecordReadGuard(container, { request: req, auth }),
+      resolveRouteRecordReadGuard(container, { request: req, auth: scopedAuth }),
       {
         rbacService,
         subject: auth.sub,
@@ -188,7 +209,7 @@ const widgetDataPostDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     {
       status: 422,
-      description: 'Too many rows to group an encrypted field in application code',
+      description: 'Selected organization is no longer available or too many rows to group an encrypted field in application code',
       schema: dashboardsErrorSchema,
     },
     { status: 403, description: 'Missing analytics.view feature', schema: dashboardsErrorSchema },

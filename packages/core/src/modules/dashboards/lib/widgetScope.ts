@@ -6,7 +6,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveAuthorizedMultiOrgScope, throwIfSelectionRejected } from './authorizedOrgScope'
 
 export type WidgetScopeContext = {
   container: AppContainer
@@ -77,9 +77,19 @@ export async function resolveWidgetScope(
   if (requestedOrganizationId && (scope?.selectionRejected || scope?.selectedId !== requestedOrganizationId)) {
     throw forbiddenScope()
   }
+  throwIfSelectionRejected(scope, req, translate)
+
+  const resolvedMulti = resolveAuthorizedMultiOrgScope({
+    scope,
+    auth,
+    request: req,
+    translate,
+    emptyScopeBehavior: 'empty',
+  })
+  let organizationIds: string[] | null = resolvedMulti.organizationIds
 
   const routeFeatures = getRouteFeatureContext(req)?.requireFeatures ?? []
-  if (requestedOrganizationId && routeFeatures.length > 0 && !isSuperAdmin && auth.sub) {
+  if (routeFeatures.length > 0 && !isSuperAdmin && auth.sub && Array.isArray(organizationIds) && organizationIds.length > 0) {
     let rbac: Partial<RbacService> | null = null
     try {
       rbac = container.resolve<Partial<RbacService>>('rbacService')
@@ -87,30 +97,35 @@ export async function resolveWidgetScope(
       rbac = null
     }
     if (rbac && typeof rbac.userHasAllFeatures === 'function') {
-      const allowed = await rbac.userHasAllFeatures(auth.sub, routeFeatures, {
-        tenantId,
-        organizationId: requestedOrganizationId,
-      })
-      if (!allowed) {
+      const checks = await Promise.all(
+        organizationIds.map(async (orgId) => (
+          (await rbac!.userHasAllFeatures!(auth.sub, routeFeatures, { tenantId, organizationId: orgId }))
+            ? orgId
+            : null
+        )),
+      )
+      organizationIds = checks.filter((orgId): orgId is string => orgId !== null)
+      if (organizationIds.length === 0) {
         throw forbiddenScope()
       }
     }
   }
-
-  const organizationIds = resolveOrganizationScopeFilter(scope, auth).organizationIds ?? null
 
   if (organizationIds !== null && organizationIds.length === 0) {
     throw new CrudHttpError(400, { error: translate('dashboards.errors.organization_required', 'Organization context is required') })
   }
 
   const em = (container.resolve('em') as EntityManager)
+  const scopedAuth = organizationIds?.length === 1
+    ? { ...resolvedMulti.scopedAuth, orgId: organizationIds[0] }
+    : resolvedMulti.scopedAuth
 
   return {
     container,
     em,
     tenantId,
     organizationIds,
-    auth,
+    auth: scopedAuth,
     isUnrestrictedOrganizationScope: isUnrestrictedOrganizationScope({
       isSuperAdmin,
       allowedOrganizationIds: scope?.allowedIds,

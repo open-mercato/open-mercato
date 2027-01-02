@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { DashboardUserWidgets } from '@open-mercato/core/modules/dashboards/data/entities'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -15,6 +17,11 @@ import {
   resolveWidgetAssignmentTargetAccess,
 } from '@open-mercato/core/modules/dashboards/lib/widgetAssignmentScope'
 import { resolveDashboardOrganization } from '@open-mercato/core/modules/dashboards/lib/layoutScope'
+import {
+  buildCrudErrorResponse,
+  isUnresolvedScopeSentinel,
+  throwIfSelectionRejected,
+} from '@open-mercato/core/modules/dashboards/lib/authorizedOrgScope'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -34,7 +41,7 @@ async function resolveAllowedOrganizationIds(
   auth: NonNullable<AuthContext>,
   req: Request,
   isSuperAdmin: boolean,
-): Promise<string[] | null> {
+): Promise<string[] | null | Response> {
   if (isSuperAdmin) return null
   const organizationScope = await resolveOrganizationScopeForRequest({
     container,
@@ -42,6 +49,21 @@ async function resolveAllowedOrganizationIds(
     request: req,
     tenantId: auth.tenantId ?? null,
   })
+  if (isUnresolvedScopeSentinel(organizationScope)) {
+    return []
+  }
+  if (organizationScope.selectionRejected === true) {
+    try {
+      const { translate } = await resolveTranslations()
+      throwIfSelectionRejected(organizationScope, req, translate)
+    } catch (err) {
+      if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
+      throw err
+    }
+  }
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    return []
+  }
   return organizationScope.allowedIds
 }
 
@@ -80,19 +102,22 @@ export async function GET(req: Request) {
   }
 
   const readScope = resolveWidgetAssignmentReadScope({
-    auth: { tenantId: auth.tenantId ?? null, orgId: auth.orgId ?? null },
+    auth: { tenantId: auth.tenantId ?? null, orgId: authorizedOrganizationId },
     isSuperAdmin: !!acl.isSuperAdmin,
     queryTenantId: url.searchParams.get('tenantId'),
     queryOrganizationId: url.searchParams.get('organizationId'),
     authorizedOrganizationId,
   })
 
+  const allowedOrganizationIds = await resolveAllowedOrganizationIds(container, auth, req, !!acl.isSuperAdmin)
+  if (allowedOrganizationIds instanceof Response) return allowedOrganizationIds
+
   const targetUserForRead = await em.findOne(User, { id: userId, deletedAt: null })
   const readAccess = resolveWidgetAssignmentTargetAccess({
     isSuperAdmin: !!acl.isSuperAdmin,
     scopeTenantId: readScope.tenantId,
     target: targetUserForRead,
-    allowedOrganizationIds: await resolveAllowedOrganizationIds(container, auth, req, !!acl.isSuperAdmin),
+    allowedOrganizationIds,
   })
   if (readAccess === 'forbidden') {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -190,12 +215,15 @@ export async function PUT(req: Request) {
 
   const tenantId = auth.tenantId ?? null
 
+  const allowedOrganizationIds = await resolveAllowedOrganizationIds(container, auth, req, !!acl.isSuperAdmin)
+  if (allowedOrganizationIds instanceof Response) return allowedOrganizationIds
+
   const targetUser = await em.findOne(User, { id: parsed.data.userId, deletedAt: null })
   const writeAccess = resolveWidgetAssignmentTargetAccess({
     isSuperAdmin: !!acl.isSuperAdmin,
     scopeTenantId: tenantId,
     target: targetUser,
-    allowedOrganizationIds: await resolveAllowedOrganizationIds(container, auth, req, !!acl.isSuperAdmin),
+    allowedOrganizationIds,
   })
   if (writeAccess === 'forbidden') {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

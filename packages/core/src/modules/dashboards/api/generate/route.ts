@@ -19,11 +19,16 @@ import { buildHeuristicSpec, specToPatchLines } from '../../lib/generative/heuri
 import { buildGenerativeSystemPrompt, buildGenerativeUserPrompt, toGenerativeWidgetSummary } from '../../lib/generative/prompt'
 import { sanitizeGenerativeSpec } from '../../lib/generative/validate'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { buildStarterSpec, matchStarter } from '../../lib/generative/starters'
 import { investigationSchema, investigationEntity, investigationOrder, classifyRevenue, buildInvestigationSpec } from '../../lib/briefInvestigation'
 import type { GenerativeSpec } from '../../lib/generative/catalog'
 import { dashboardsErrorResponse, reportDashboardsError } from '../../lib/apiErrors'
+import {
+  buildCrudErrorResponse,
+  createScopedFeatureChecker,
+  resolveAuthorizedMultiOrgScope,
+} from '../../lib/authorizedOrgScope'
 
 const logger = createLogger('dashboards').child({ component: 'generate-api' })
 
@@ -112,10 +117,47 @@ export async function POST(req: Request) {
   const rbac = container.resolve('rbacService') as RbacService
   const userId = String(auth.sub)
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { rbacOrganizationId: organizationId, organizationIds } = resolveOrganizationScopeFilter(scope, auth)
-  const rbacScope = { tenantId, organizationId }
+  const { locale, translate } = await resolveTranslations()
+  let resolved
+  try {
+    resolved = resolveAuthorizedMultiOrgScope({
+      scope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'forbid',
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
+    throw err
+  }
+  const resolvedTenantId = resolved.tenantId
+  const organizationIds = resolved.organizationIds ?? undefined
+  const checkScopedFeatures = createScopedFeatureChecker({ rbacService: rbac, userId, resolved })
 
-  if (!(await rbac.userHasAllFeatures(userId, ['dashboards.configure'], rbacScope))) {
+  let organizationId: string | null = resolved.selectedOrganizationId
+  let configureVerified = false
+  if (organizationId === null && resolved.organizationIds !== null) {
+    if (resolved.organizationIds.length === 1) {
+      organizationId = resolved.organizationIds[0]
+    } else if (resolved.organizationIds.length > 1) {
+      const configureChecks = await Promise.all(
+        resolved.organizationIds.map(async (orgId) => (
+          (await rbac.userHasAllFeatures(userId, ['dashboards.configure'], { tenantId: resolvedTenantId, organizationId: orgId }))
+            ? orgId
+            : null
+        )),
+      )
+      organizationId = configureChecks.find((orgId): orgId is string => orgId !== null) ?? null
+      if (!organizationId) {
+        return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
+      }
+      configureVerified = true
+    }
+  }
+  const rbacScope = { tenantId: resolvedTenantId, organizationId }
+
+  if (!configureVerified && !(await checkScopedFeatures(['dashboards.configure']))) {
     return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
   }
 
@@ -126,17 +168,16 @@ export async function POST(req: Request) {
   }
   const allowedIds = new Set(await resolveAllowedWidgetIds(
     em,
-    { userId, tenantId, organizationId, features: effectiveFeatures, isSuperAdmin: false },
+    { userId, tenantId: resolvedTenantId, organizationId, features: effectiveFeatures, isSuperAdmin: false },
     widgets,
   ))
-  const { locale, translate } = await resolveTranslations()
   const composerWidgets = widgets
     .filter((widget) => allowedIds.has(widget.metadata.id) && !EMBED_EXCLUDED.has(widget.metadata.id) && isComposableWidgetId(widget.metadata.id))
     .map((widget) => toComposerWidget(widget.metadata, translate))
 
   const analyticsCatalog = await buildAnalyticsCatalogResponse(
     container.resolve('analyticsRegistry'),
-    (features) => (features.length === 0 ? Promise.resolve(true) : rbac.userHasAllFeatures(userId, features, rbacScope)),
+    checkScopedFeatures,
     translate,
   )
 
@@ -144,7 +185,7 @@ export async function POST(req: Request) {
   if (investigation) {
     const readable = new Set(analyticsCatalog.entities.map((entity) => entity.entityType))
     if (organizationIds?.length === 0 || !investigation.facts.every((fact) => readable.has(investigationEntity(fact.key)))
-      || !(await rbac.userHasAllFeatures(userId, ['dashboards.insights.view'], rbacScope))) {
+      || !(await checkScopedFeatures(['dashboards.insights.view']))) {
       return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
     }
   }
@@ -205,6 +246,7 @@ const generatePostDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid payload', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Missing dashboards.configure feature', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
     { status: 503, description: 'Widget registry unavailable', schema: dashboardsErrorSchema },
   ],
 }

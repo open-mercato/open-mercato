@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -18,6 +20,7 @@ import {
 import { collectFilterValues } from '../../../lib/filterValues'
 import { createDashboardDataReader } from '../../../lib/dashboardDataReader'
 import { dashboardsErrorResponse, reportDashboardsError } from '../../../lib/apiErrors'
+import { buildCrudErrorResponse, isUnresolvedScopeSentinel, resolveAuthorizedMultiOrgScope } from '../../../lib/authorizedOrgScope'
 
 const logger = createLogger('dashboards').child({ component: 'analytics-filter-values' })
 
@@ -75,6 +78,25 @@ export async function POST(req: Request) {
   const container = await createRequestContainer()
   const analyticsRegistry = container.resolve<AnalyticsRegistry>('analyticsRegistry')
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  let resolved
+  try {
+    const translate = (!scope || scope.selectionRejected || isUnresolvedScopeSentinel(scope))
+      ? (await resolveTranslations()).translate
+      : undefined
+    resolved = resolveAuthorizedMultiOrgScope({
+      scope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'empty',
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
+    throw err
+  }
+  if (resolved.isEmpty) {
+    return NextResponse.json({ items: [], truncated: false })
+  }
 
   // Isolate concurrent widget reads from the request identity map.
   const em = (container.resolve('em') as EntityManager).fork({
@@ -84,7 +106,7 @@ export async function POST(req: Request) {
   })
 
   try {
-    const reader = await createDashboardDataReader(req, container, em, auth, tenantId, scope)
+    const reader = await createDashboardDataReader(req, container, em, resolved.scopedAuth, resolved.tenantId, resolved.organizationScope)
     const known = [...new Set(parsed.data.entityTypes)].filter((type) => analyticsRegistry.isValidEntityType(type))
     const readable = await Promise.all(known.map(async (type) => (await reader.forEntity(type)) ? type : null))
     const readableEntityTypes = readable.filter((type): type is string => type !== null)
@@ -106,6 +128,7 @@ export async function POST(req: Request) {
     })
     return NextResponse.json(result)
   } catch (err) {
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     logger.error('Filter values request failed', { err })
     if (err instanceof WidgetDataValidationError) {
       return NextResponse.json({ error: err.message }, { status: 400 })
@@ -136,7 +159,7 @@ const filterValuesPostDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid request payload', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Missing analytics.view feature', schema: dashboardsErrorSchema },
-    { status: 422, description: 'Too many rows to group an encrypted field', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available or too many rows to group an encrypted field', schema: dashboardsErrorSchema },
     { status: 503, description: 'Encryption is configured but unavailable', schema: dashboardsErrorSchema },
   ],
 }

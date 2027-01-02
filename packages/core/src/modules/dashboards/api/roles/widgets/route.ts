@@ -128,7 +128,7 @@ export async function GET(req: Request) {
 
   const role = await findOneWithDecryption(em, Role, { id: roleId, deletedAt: null })
   const scope = await resolveRoleWidgetScope(
-    em, role, auth, !!acl.isSuperAdmin,
+    em, role, { tenantId: auth.tenantId ?? null, orgId: authorizedOrganizationId }, !!acl.isSuperAdmin,
     url.searchParams.get('tenantId'), url.searchParams.get('organizationId'),
     authorizedOrganizationId,
   )
@@ -195,7 +195,7 @@ export async function PUT(req: Request) {
 
   const role = await findOneWithDecryption(em, Role, { id: parsed.data.roleId, deletedAt: null })
   const scope = await resolveRoleWidgetScope(
-    em, role, auth, !!acl.isSuperAdmin,
+    em, role, { tenantId: auth.tenantId ?? null, orgId: authorizedOrganizationId }, !!acl.isSuperAdmin,
     undefined, undefined,
     authorizedOrganizationId,
   )
