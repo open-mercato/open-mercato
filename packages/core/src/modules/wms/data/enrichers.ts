@@ -8,10 +8,11 @@ import {
   loadInventoryBalances,
   type WarehouseInventoryBalance,
 } from '../lib/inventoryRead'
-import { isBalanceLocationReservable } from '../lib/inventoryPolicy'
+import { isBalanceLocationReservable, isBalanceReservable } from '../lib/inventoryPolicy'
 import {
   WMS_ENRICHER_CACHE_TTL_MS,
   WMS_INVENTORY_CACHE_TAG,
+  WMS_WAREHOUSE_CACHE_TAG,
 } from '../lib/enricherCacheTags'
 
 type CatalogProductRecord = Record<string, unknown> & { id?: string }
@@ -144,6 +145,7 @@ function resolveReorderStatus(
 function buildBalanceSummaryByVariant(
   balances: WarehouseInventoryBalance[],
 ): Map<string, BalanceAggregate> {
+  const now = new Date()
   const byVariant = new Map<string, BalanceAggregate>()
 
   for (const balance of balances) {
@@ -161,8 +163,11 @@ function buildBalanceSummaryByVariant(
     current.onHand += Number(balance.quantityOnHand)
     current.reserved += Number(balance.quantityReserved)
     current.allocated += Number(balance.quantityAllocated)
-    current.available +=
-      Number(balance.quantityOnHand) - Number(balance.quantityReserved) - Number(balance.quantityAllocated)
+    // Stock in ineligible lots or inactive warehouses is still on hand but cannot be reserved.
+    if (isBalanceReservable(balance, now)) {
+      current.available +=
+        Number(balance.quantityOnHand) - Number(balance.quantityReserved) - Number(balance.quantityAllocated)
+    }
 
     byVariant.set(balance.catalogVariantId, current)
   }
@@ -255,12 +260,13 @@ const catalogProductInventoryEnricher: ResponseEnricher<CatalogProductRecord, Ca
     emptyValue: EMPTY_CATALOG_ENRICHMENT,
     ttlMs: WMS_ENRICHER_CACHE_TTL_MS,
   },
-  // Reads inventory profiles and balances; also reads catalog variants, so the
-  // catalog variant events invalidate the inventory tag too.
+  // Reads inventory profiles, balances and whether their warehouse is active;
+  // also reads catalog variants, so the catalog variant events invalidate the
+  // inventory tag too.
   cache: {
     strategy: 'read-through',
     ttl: WMS_ENRICHER_CACHE_TTL_MS,
-    tags: [WMS_INVENTORY_CACHE_TAG],
+    tags: [WMS_INVENTORY_CACHE_TAG, WMS_WAREHOUSE_CACHE_TAG],
   },
 
   async enrichOne(record, context: EnricherScope) {
@@ -343,11 +349,12 @@ const catalogVariantInventoryEnricher: ResponseEnricher<CatalogVariantRecord, Ca
     emptyValue: EMPTY_CATALOG_ENRICHMENT,
     ttlMs: WMS_ENRICHER_CACHE_TTL_MS,
   },
-  // Reads inventory profiles and balances for the variant only.
+  // Reads inventory profiles and balances for the variant only, and whether
+  // their warehouse is active.
   cache: {
     strategy: 'read-through',
     ttl: WMS_ENRICHER_CACHE_TTL_MS,
-    tags: [WMS_INVENTORY_CACHE_TAG],
+    tags: [WMS_INVENTORY_CACHE_TAG, WMS_WAREHOUSE_CACHE_TAG],
   },
 
   async enrichOne(record, context: EnricherScope) {
