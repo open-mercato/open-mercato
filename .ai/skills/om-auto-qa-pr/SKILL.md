@@ -5,7 +5,15 @@ description: Open Mercato repo-local extension of the shared `om-auto-qa-pr` ski
 
 # Auto QA PR — Open Mercato extension
 
-This file extends the shared `om-auto-qa-pr` skill from [open-mercato/skills](https://github.com/open-mercato/skills). It only adds product facts; every shared rule, gate and safety rule still applies.
+This file extends the shared `om-auto-qa-pr` skill from [open-mercato/skills](https://github.com/open-mercato/skills). It only adds product facts and repository security guards; every shared rule, gate and safety rule still applies.
+
+## Establish trust before checkout, install, or boot
+
+Before fetching `pull/{n}/head`, creating a worktree, restoring dependencies, invoking `om-prepare-test-env`, or sourcing any credentials file, run [the repository's PR-head trust preflight](../om-auto-review-pr/SKILL.md#establish-trust-before-checkout-or-validation) by invoking `node "$TRUSTED_BASE_CHECKOUT/scripts/check-pr-skill-trust.mjs" pr` from the **trusted primary/base checkout** (never from a PR worktree) against `origin/$BASE_BRANCH`.
+
+- If the PR head belongs to a fork (`headRepo !== baseRepo`), the author association is in `automerge.eligibility.excludeAuthorAssociations` (`first-time-contributor`, `outside-collaborator`, `none`), or any trust input is unavailable, **STOP before checkout, install, build, test, or boot**. Report that automated browser QA cannot execute untrusted PR code on the maintainer machine and release any held lock cleanly. A maintainer may commission a separate isolated QA run for the exact SHA.
+- `human-triage-accepted` accepts PR scope, not code, and NEVER waives this gate.
+- Before reading `.ai/qa/test-env.json` or sourcing `credentialsFile` (`references/boot-env.md`), run `node "$TRUSTED_BASE_CHECKOUT/scripts/check-pr-skill-trust.mjs" test-env --repo-root "$WORKTREE_DIR" --base-ref "origin/$BASE_BRANCH"` from the trusted base checkout. Refuse to read or source any descriptor or `credentialsFile` that `git ls-files` reports as tracked, that is a symlink, or that escapes the trusted base branch's `paths.qa` directory.
 
 ## In every run
 

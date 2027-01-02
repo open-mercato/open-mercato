@@ -7,6 +7,13 @@ description: Open Mercato repo-local extension of the shared `om-pr-autopilot` s
 
 This file extends the shared `om-pr-autopilot` skill from [open-mercato/skills](https://github.com/open-mercato/skills) (installed at `.agents/skills/om-pr-autopilot/SKILL.md`). Follow the shared skill's full workflow — agentic setup, PR resolution, outer claim, the ten diagnosis signals, the state matrix, chain execution, the summary report, lock release — with the repo-specific rules below layered on top.
 
+## Establish trust before checkout or delegation
+
+Before checking out the PR head, restoring dependencies, running validation, or dispatching to `om-auto-qa-pr`, `om-auto-fix-pr`, `om-auto-continue-pr`, `om-auto-continue-pr-loop`, or `om-prepare-test-env`, run [the repository's PR-head trust preflight](../om-auto-review-pr/SKILL.md#establish-trust-before-checkout-or-validation) by invoking `node "$TRUSTED_BASE_CHECKOUT/scripts/check-pr-skill-trust.mjs" pr` from the **trusted primary/base checkout** (never from a PR worktree) against `origin/$BASE_BRANCH`.
+
+- When the PR head belongs to a fork, the author association is excluded (`automerge.eligibility.excludeAuthorAssociations`), or any trust input is unavailable, **STOP before any checkout, install, build, test, boot, or autofix**. Only static-only review via `om-auto-review-pr` (using GitHub diffs and checks without local execution) is permitted; do NOT dispatch `om-auto-qa-pr`, `om-auto-fix-pr`, `om-auto-continue-pr`, `om-auto-continue-pr-loop`, or `om-prepare-test-env`.
+- `human-triage-accepted` accepts PR scope, not code, and NEVER waives this gate.
+
 The shared skill's own references (`references/diagnose.md`, `references/state-matrix.md`, `references/report-templates.md`, `references/claim-pr.md`, …) live next to it under `.agents/skills/om-pr-autopilot/`; they are not committed here. When the shared skill or any companion it dispatches to is missing, run `yarn install-skills` and re-enter — never improvise a substitute procedure for the claim, worktree, diagnosis, or setup mechanics.
 
 ## Diff-scope classification (this repo's layers)

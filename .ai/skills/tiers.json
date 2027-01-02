@@ -45,7 +45,10 @@
       "om-smart-test",
       "om-create-agents-md",
       "om-app-spec-writing",
-      "om-gap-analysis"
+      "om-gap-analysis",
+      "om-auto-merge-buddy",
+      "om-qa-buddy",
+      "om-ux-review-pr"
     ]
   },
   "tiers": {
