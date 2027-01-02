@@ -28,7 +28,10 @@ export function resolveAuthActorId(
   return 'system'
 }
 
-export async function resolveCustomersRequestContext(request: Request): Promise<CustomersRequestContext> {
+export async function resolveCustomersRequestContext(
+  request: Request,
+  options?: { preserveScopeSelection?: boolean },
+): Promise<CustomersRequestContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(request)
   if (!auth || !auth.tenantId) {
@@ -36,8 +39,12 @@ export async function resolveCustomersRequestContext(request: Request): Promise<
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
-  const selectedOrganizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  const organizationIds = scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null)
+  const selectedOrganizationId = options?.preserveScopeSelection
+    ? (scope?.selectedId ?? null)
+    : (resolveSingleOrganizationIdOrDeny(scope, auth) ?? null)
+  const organizationIds = options?.preserveScopeSelection
+    ? (scope?.filterIds ?? null)
+    : (scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null))
 
   return {
     container,
