@@ -13,6 +13,7 @@ const vulnerableRanges = {
   '@opentelemetry/core': ['<2.8.0'],
   'brace-expansion': ['>=5.0.0 <5.0.6'],
   dompurify: ['<=3.4.10'],
+  glob: ['>=9.2.0 <15.0.14'],
   'ip-address': ['<=10.1.0'],
   'js-yaml': ['<3.15.3', '>=4.0.0 <4.3.3'],
   mermaid: ['>=11.0.0-alpha.1 <11.16.1'],
