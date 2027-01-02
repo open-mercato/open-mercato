@@ -6,6 +6,7 @@ import {
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CheckoutLink } from '../../../../data/entities'
 import { CHECKOUT_PASSWORD_COOKIE } from '../../../../lib/constants'
 import { checkoutPublicSlugSchema, publicPasswordVerifySchema } from '../../../../data/validators'
@@ -16,7 +17,11 @@ import {
   verifyCheckoutPassword,
 } from '../../../../lib/utils'
 import { checkoutPasswordRateLimitConfig, enforceCheckoutRateLimit } from '../../../../lib/rateLimiter'
-import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import {
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+  rateLimitErrorSchema,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
 import { checkoutTag } from '../../../openapi'
 
 export const metadata = {
@@ -36,6 +41,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
         deletedAt: null,
       })
       : Promise.resolve(null)
+    const { translate } = await resolveTranslations()
     // Fail-closed: an unenforced limit allows password brute force.
     const rateLimitResponse = await enforceCheckoutRateLimit({
       req,
@@ -43,7 +49,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       config: checkoutPasswordRateLimitConfig,
       namespace: 'checkout-password',
       checkoutSlug: resolvedParams.slug,
-      errorMessage: 'Too many password attempts. Please try again later.',
+      errorMessage: translate(
+        'checkout.payPage.errors.tooManyPasswordAttempts',
+        'Too many password attempts. Please try again later.',
+      ),
+      unavailableMessage: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
       posture: 'fail-closed',
       resolveResource: async () => {
         const link = await loadLink()

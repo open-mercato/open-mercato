@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { CheckoutLink, CheckoutTransaction } from '../../../../../data/entities'
 import { checkoutPublicSlugSchema } from '../../../../../data/validators'
@@ -28,13 +29,17 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
         deletedAt: null,
       })
       : Promise.resolve(null)
+    const { translate } = await resolveTranslations()
     // Fail-open: this endpoint is read-only.
     const rateLimitResponse = await enforceCheckoutRateLimit({
       req,
       container,
       config: checkoutStatusRateLimitConfig,
       namespace: 'checkout-status',
-      errorMessage: 'Too many checkout status requests. Please try again later.',
+      errorMessage: translate(
+        'checkout.payPage.errors.tooManyStatusRequests',
+        'Too many checkout status requests. Please try again later.',
+      ),
       posture: 'fail-open',
       resolveResource: loadLink,
     })

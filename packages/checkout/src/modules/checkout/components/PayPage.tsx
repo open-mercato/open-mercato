@@ -356,7 +356,11 @@ function readTranslatedErrorMessage(
   if (isPayloadTooLargeError(error)) {
     return translate(PAY_PAGE_PAYLOAD_TOO_LARGE_KEY, PAY_PAGE_PAYLOAD_TOO_LARGE_FALLBACK)
   }
-  return translate(readErrorMessage(error, fallback), fallback)
+  const message = readErrorMessage(error, '')
+  if (!message) return fallback
+  const translated = translate(message, message)
+  if (translated !== message) return translated
+  return message.startsWith('checkout.') ? fallback : message
 }
 
 function setSubmitDataFieldValue(
@@ -1733,9 +1737,9 @@ function PayPageContent({
 
   React.useEffect(() => {
     if (!slug) return
-    if (initialPayload) return
+    if (initialPayload || initialLoadError) return
     void loadPayload()
-  }, [initialPayload, loadPayload, slug])
+  }, [initialLoadError, initialPayload, loadPayload, slug])
 
   React.useEffect(() => {
     if (!payload) return

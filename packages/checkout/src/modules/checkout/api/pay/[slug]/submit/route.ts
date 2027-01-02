@@ -10,6 +10,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { PaymentGatewayClientSession } from '@open-mercato/shared/modules/payment_gateways/types'
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { GatewayTransaction } from '@open-mercato/core/modules/payment_gateways/data/entities'
@@ -28,7 +29,11 @@ import {
 import { validateCheckoutCustomerData } from '../../../../lib/customerDataValidation'
 import { findCheckoutChargePrecisionError } from '../../../../lib/amountPrecision'
 import { checkoutSubmitRateLimitConfig, enforceCheckoutRateLimit } from '../../../../lib/rateLimiter'
-import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import {
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+  rateLimitErrorSchema,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
 import { checkoutTag } from '../../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
@@ -308,13 +313,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
         deletedAt: null,
       })
       : Promise.resolve(null)
+    const { translate } = await resolveTranslations()
     // Fail-closed: this endpoint creates payment sessions that can charge cards.
     const rateLimitResponse = await enforceCheckoutRateLimit({
       req,
       container,
       config: checkoutSubmitRateLimitConfig,
       namespace: 'checkout-submit',
-      errorMessage: 'Too many payment attempts. Please try again later.',
+      errorMessage: translate(
+        'checkout.payPage.errors.tooManyPaymentAttempts',
+        'Too many payment attempts. Please try again later.',
+      ),
+      unavailableMessage: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
       posture: 'fail-closed',
       resolveResource: async () => {
         const link = await loadLink()
