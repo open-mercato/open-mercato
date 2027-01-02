@@ -150,6 +150,23 @@ describe('EditEudrEvidenceSubmissionPage optimistic-lock snapshot', () => {
     }
   })
 
+  it.each([
+    ['a draft without statement view', { ok: false, status: 403 }, true, false],
+    ['a non-draft without statement view', { ok: false, status: 403 }, false, true],
+    ['a filed status from the statement lookup', { ok: true, result: { items: [{ id: 'stmt-1', status: 'submitted', commodity: 'cocoa' }] } }, true, true],
+  ])('uses the server statementIsDraft flag for %s', async (_case, statementLookup, statementIsDraft, readOnly) => {
+    mockGrantedFeatures = ['eudr.submissions.view', 'eudr.submissions.manage']
+    apiCallMock
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ ...submissionRecord(STALE_UPDATED_AT), statementId: 'stmt-1', statementIsDraft }] } })
+      .mockResolvedValueOnce(statementLookup)
+
+    renderWithProviders(<EditEudrEvidenceSubmissionPage params={{ id: 'sub-1' }} />)
+
+    expect(await screen.findByTestId('mock-upload')).toHaveProperty('disabled', readOnly)
+    expect(crudFormPropsCapture.current?.readOnly).toBe(readOnly)
+    expect(crudFormPropsCapture.current?.deleteVisible).toBe(!readOnly)
+  })
+
   it('reports a failed statement lookup and keeps the submission read-only', async () => {
     const failure = new TypeError('Failed to fetch')
     apiCallMock
