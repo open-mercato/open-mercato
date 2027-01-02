@@ -1,19 +1,21 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
-import {
-  isExplicitlyEmptyOrganizationScope,
-  resolveActiveOrganizationId,
-} from '@open-mercato/shared/lib/auth/organizationScope'
+import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { calendarOrganizationId } from '../../lib/organization'
+import {
+  buildCrudErrorResponse,
+  createScopeTranslate,
+  isUnrestrictedAllOrganizationsScope,
+  normalizeScopeId,
+  resolveAuthorizedMultiOrgScope,
+} from '../../lib/authorizedOrgScope'
 import { listCalendarProviderCatalog } from '../../lib/provider-catalog'
 
 const logger = createLogger('calendar_sync').child({ component: 'api:providers' })
@@ -32,43 +34,46 @@ const providerCatalogItemSchema = z.object({
 })
 
 export async function GET(req: Request, context?: { auth?: AuthContext }) {
+  const translate = createScopeTranslate(await resolveTranslations())
   try {
     const auth = context?.auth ?? await getAuthFromRequest(req)
-    if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
+    const userId = normalizeScopeId(auth?.sub)
+    if (!auth || !userId || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
+      throw new CrudHttpError(401, { error: translate('calendar_sync.errors.unauthorized', 'Unauthorized') })
     }
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    if (scope.selectionRejected || (scope.tenantId && scope.tenantId !== auth.tenantId)) {
-      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
-    }
-    const orgFilter = resolveOrganizationScopeFilter(scope, auth)
-    if (isExplicitlyEmptyOrganizationScope(scope) || (orgFilter.organizationIds !== undefined && orgFilter.organizationIds.length === 0)) {
+    const resolved = resolveAuthorizedMultiOrgScope({
+      scope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'empty',
+    })
+    if (resolved.isEmpty) {
       return NextResponse.json(
         { items: [] },
         { headers: { 'Cache-Control': 'no-store' } },
       )
     }
-    let organizationId = calendarOrganizationId(scope, auth)
-    if (!organizationId) {
+
+    let organizationId = resolved.selectedOrganizationId
+      ?? (resolved.organizationIds && resolved.organizationIds.length === 1 ? resolved.organizationIds[0] : null)
+    if (!organizationId && isSuperAdminAuth(auth) && isUnrestrictedAllOrganizationsScope(scope)) {
       const activeOrgId = resolveActiveOrganizationId(
         auth as { orgId?: string | null; actorOrgId?: unknown; tenantId?: string | null; actorTenantId?: unknown },
       )
-      if (
-        activeOrgId &&
-        (!scope.filterIds || scope.filterIds.includes(activeOrgId)) &&
-        (!scope.allowedIds || scope.allowedIds.includes(activeOrgId))
-      ) {
+      if (activeOrgId) {
         organizationId = activeOrgId
       }
     }
 
     const items = await listCalendarProviderCatalog({
       container,
-      tenantId: auth.tenantId,
+      tenantId: resolved.tenantId,
       organizationId,
-      organizationIds: orgFilter.organizationIds,
-      userId: auth.sub,
+      organizationIds: resolved.organizationIds ?? undefined,
+      userId,
       checkUserConnectPermission: true,
     })
 
@@ -77,14 +82,14 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       { headers: { 'Cache-Control': 'no-store' } },
     )
   } catch (err) {
-    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, { 'Cache-Control': 'no-store' })
     logger.error('Failed to list calendar provider catalog', { err })
     getTelemetryRuntime()?.reportError(err, {
       module: 'calendar_sync',
       code: 'calendar_sync.providers.load_failed',
     })
     return NextResponse.json(
-      { error: (await resolveTranslations()).t('calendar_sync.errors.loadProvidersFailed') },
+      { error: translate('calendar_sync.errors.loadProvidersFailed', 'Failed to load available calendar providers.') },
       { status: 500 },
     )
   }

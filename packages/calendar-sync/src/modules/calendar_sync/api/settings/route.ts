@@ -1,17 +1,24 @@
 import { reportCalendarRouteError } from '../../lib/route-errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { calendarOrganizationId } from '../../lib/organization'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  buildScopedCommandContext,
+  createScopeTranslate,
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+} from '../../lib/authorizedOrgScope'
 import { CalendarSyncSettings } from '../../data/entities'
 import { calendarSyncSettingsUpdateSchema } from '../../data/validators'
 import { DEFAULT_CALENDAR_SYNC_SETTINGS } from '../../commands/settings'
@@ -24,27 +31,32 @@ export const metadata = {
 }
 
 export async function GET(req: Request, context?: { auth?: AuthContext }) {
+  const translate = createScopeTranslate(await resolveTranslations())
   try {
     const auth = context?.auth ?? await getAuthFromRequest(req)
-    if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
+    const userId = normalizeScopeId(auth?.sub)
+    if (!auth || !userId || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
+      throw new CrudHttpError(401, { error: translate('calendar_sync.errors.unauthorized', 'Unauthorized') })
     }
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = calendarOrganizationId(scope, auth)
-    if (!organizationId) {
-      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
-    }
+    const { tenantId, organizationId } = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      translate,
+    })
     const em = (container.resolve('em') as EntityManager).fork()
     const row = await em.findOne(CalendarSyncSettings, {
-      tenantId: auth.tenantId,
+      tenantId,
       organizationId,
       deletedAt: null,
     })
 
     const catalog = await listCalendarProviderCatalog({
       container,
-      tenantId: auth.tenantId,
+      tenantId,
       organizationId,
       checkUserConnectPermission: false,
     })
@@ -72,34 +84,48 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       providerStatuses,
     })
   } catch (err) {
-    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     reportCalendarRouteError(err, 'calendar_sync.loadSettingsFailed')
-    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.loadSettingsFailed') }, { status: 500 })
+    return NextResponse.json({ error: translate('calendar_sync.errors.loadSettingsFailed', 'Failed to load calendar sync organization settings.') }, { status: 500 })
   }
 }
 
 export async function PUT(req: Request, context?: { auth?: AuthContext }) {
+  const translate = createScopeTranslate(await resolveTranslations())
   try {
     const auth = context?.auth ?? await getAuthFromRequest(req)
-    if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
+    const userId = normalizeScopeId(auth?.sub)
+    if (!auth || !userId || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
+      throw new CrudHttpError(401, { error: translate('calendar_sync.errors.unauthorized', 'Unauthorized') })
     }
-    const parsed = calendarSyncSettingsUpdateSchema.parse(await req.json())
+    let rawBody: unknown
+    try {
+      rawBody = await req.json()
+    } catch {
+      throw new CrudHttpError(400, { error: translate('calendar_sync.errors.invalidBody', 'Invalid JSON body') })
+    }
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = calendarOrganizationId(scope, auth)
-    if (!organizationId) {
-      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
-    }
+    const resolved = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope,
+      auth,
+      request: req,
+      translate,
+    })
+    const { tenantId, organizationId } = resolved
+    assertExplicitBodyScopeMatches(rawBody, { organizationId, tenantId }, translate)
+    const parsed = calendarSyncSettingsUpdateSchema.parse(rawBody)
 
+    const scopedCtx = buildScopedCommandContext({ container, resolved, request: req })
     const guardResult = await runRouteMutationGuards({
       container,
       req,
       auth: {
-        userId: auth.sub,
-        tenantId: auth.tenantId,
+        userId,
+        tenantId,
         organizationId,
-        organizationScope: scope,
+        organizationScope: scopedCtx.organizationScope,
       },
       input: {
         resourceKind: 'calendar_sync.settings',
@@ -126,14 +152,7 @@ export async function PUT(req: Request, context?: { auth?: AuthContext }) {
       }
     >('calendar_sync.settings.update', {
       input,
-      ctx: {
-        container,
-        auth,
-        organizationScope: scope,
-        selectedOrganizationId: organizationId,
-        organizationIds: scope.filterIds ?? null,
-        request: req,
-      },
+      ctx: scopedCtx,
     })
 
     await guardResult.runAfterSuccess()
@@ -149,12 +168,12 @@ export async function PUT(req: Request, context?: { auth?: AuthContext }) {
   } catch (err) {
     const rejection = getCommandInterceptorHttpRejection(err)
     if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
-    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
+      return NextResponse.json({ error: translate('calendar_sync.errors.validation', 'Validation failed'), details: err.issues }, { status: 400 })
     }
     reportCalendarRouteError(err, 'calendar_sync.saveSettingsFailed')
-    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.saveSettingsFailed') }, { status: 500 })
+    return NextResponse.json({ error: translate('calendar_sync.errors.saveSettingsFailed', 'Failed to save calendar sync settings') }, { status: 500 })
   }
 }
 

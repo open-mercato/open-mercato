@@ -87,12 +87,19 @@ test('TC-CALSYNC-005 denies empty and rejected scopes, isolates connections and 
       expect(body?.items.map(({ id }) => id).sort()).toEqual(
         (allowed === null ? [connectionId, foreignId] : [connectionId]).sort(),
       )
-      const scoped = await apiRequest(request, 'GET', `${path}?scope=organization`, { token, headers })
+      const scopedAll = await apiRequest(request, 'GET', `${path}?scope=organization`, { token, headers })
+      expect(scopedAll.status()).toBe(400)
+      const updateAll = await apiRequest(request, 'PUT', '/api/calendar_sync/connections', {
+        token, headers, data: { id: foreignId, shareEventDetails: false },
+      })
+      expect(updateAll.status()).toBe(400)
+      const homeHeaders = { Cookie: `om_selected_org=${home}` }
+      const scoped = await apiRequest(request, 'GET', `${path}?scope=organization`, { token, headers: homeHeaders })
       expect(scoped.status()).toBe(200)
       const scopedBody = await readJsonSafe<{ items: unknown[] }>(scoped)
       expect(scopedBody?.items).toEqual([expect.objectContaining({ id: connectionId, inboundFailuresSinceFullSync: 1 })])
       const update = await apiRequest(request, 'PUT', '/api/calendar_sync/connections', {
-        token, headers, data: { id: foreignId, shareEventDetails: false },
+        token, headers: homeHeaders, data: { id: foreignId, shareEventDetails: false },
       })
       expect(update.status()).toBe(404)
     }

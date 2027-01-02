@@ -11,12 +11,18 @@ import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/aut
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
-  isSelectionRejectedByFeatureScope,
   resolveOrganizationScopeForRequest,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  assertExplicitBodyScopeAllowed,
+  buildCrudErrorResponse,
+  createScopeTranslate,
+  normalizeScopeId,
+  throwIfSelectionRejected,
+  type ScopeTranslateFn,
+} from '../../../lib/authorizedOrgScope'
 import { CalendarChannelSetup, CalendarConnection } from '../../../data/entities'
 import { calendarSetupRetrySchema } from '../../../data/validators'
 import { readChannelRow } from '../../../lib/channel-reader'
@@ -32,18 +38,12 @@ const retryRateLimit = readEndpointRateLimitConfig('CALENDAR_SYNC_SETUP_RETRY', 
   points: 1, duration: 60, keyPrefix: 'calendar_sync_setup_retry',
 })
 
-function normalizeNonEmptyId(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : null
-}
-
 function normalizeIdList(ids: readonly string[] | null | undefined): string[] | null {
   if (!Array.isArray(ids)) return null
   return Array.from(
     new Set(
       ids
-        .map((id) => normalizeNonEmptyId(id))
+        .map((id) => normalizeScopeId(id))
         .filter((id): id is string => id !== null),
     ),
   )
@@ -53,51 +53,38 @@ function isOrganizationAllowed(
   organizationId: string | null | undefined,
   scopedOrganizationIds: readonly string[] | null,
 ): boolean {
-  const normalized = normalizeNonEmptyId(organizationId)
+  const normalized = normalizeScopeId(organizationId)
   if (normalized === null) return true
   if (scopedOrganizationIds === null) return true
   return scopedOrganizationIds.includes(normalized)
 }
 
-async function resolveRetryOrganizationScope(params: {
+function resolveRetryOrganizationScope(params: {
   scope: OrganizationScope
   tenantId: string
-}): Promise<{
+  request: Request
+  translate: ScopeTranslateFn
+}): {
   effectiveOrganizationId: string | null
   scopedOrganizationIds: string[] | null
-}> {
-  const { scope, tenantId } = params
+} {
+  const { scope, tenantId, request, translate } = params
   const allowedIds = normalizeIdList(scope.allowedIds)
   if (
-    normalizeNonEmptyId(scope.tenantId) !== tenantId
+    normalizeScopeId(scope.tenantId) !== tenantId
     || (allowedIds !== null && allowedIds.length === 0)
   ) {
     throw forbidden()
   }
 
-  if (scope.selectionRejected === true) {
-    if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
-      throw forbidden()
-    }
-    const translations = await resolveTranslations()
-    const error = typeof translations.translate === 'function'
-      ? translations.translate(
-          'directory.errors.organizationSelectionInvalid',
-          'Your selected organization is no longer available. Please re-select an organization and try again.',
-        )
-      : translations.t('directory.errors.organizationSelectionInvalid')
-    throw new CrudHttpError(422, {
-      error,
-      code: 'organization_selection_invalid',
-    })
-  }
+  throwIfSelectionRejected(scope, request, translate)
 
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
 
   const filterIds = normalizeIdList(scope.filterIds)
-  const selectedOrganizationId = normalizeNonEmptyId(scope.selectedId)
+  const selectedOrganizationId = normalizeScopeId(scope.selectedId)
   if (
     selectedOrganizationId !== null
     && (
@@ -130,24 +117,36 @@ async function resolveRetryOrganizationScope(params: {
 }
 
 export async function POST(req: Request, context?: { auth?: AuthContext }) {
+  const translate = createScopeTranslate(await resolveTranslations())
   try {
     const auth = context?.auth ?? await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
+      throw new CrudHttpError(401, { error: translate('calendar_sync.errors.unauthorized', 'Unauthorized') })
     }
     let rawBody: unknown
     try {
       rawBody = await req.json()
     } catch {
-      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.validation') })
+      throw new CrudHttpError(400, { error: translate('calendar_sync.errors.validation', 'Validation failed') })
     }
-    const parsed = calendarSetupRetrySchema.parse(rawBody)
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const { effectiveOrganizationId, scopedOrganizationIds } = await resolveRetryOrganizationScope({
+    const { effectiveOrganizationId, scopedOrganizationIds } = resolveRetryOrganizationScope({
       scope,
       tenantId: auth.tenantId,
+      request: req,
+      translate,
     })
+    assertExplicitBodyScopeAllowed(
+      rawBody,
+      {
+        tenantId: auth.tenantId,
+        organizationId: effectiveOrganizationId,
+        allowedOrganizationIds: scopedOrganizationIds,
+      },
+      translate,
+    )
+    const parsed = calendarSetupRetrySchema.parse(rawBody)
 
     const em = (container.resolve('em') as EntityManager).fork()
     const ownedChannel = await readChannelRow(em, parsed.channelId, auth.tenantId)
@@ -156,7 +155,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       || ownedChannel.userId !== auth.sub
       || !isOrganizationAllowed(ownedChannel.organizationId, scopedOrganizationIds)
     ) {
-      throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+      throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
     }
 
     const existingConnPreview = await em.findOne(
@@ -171,7 +170,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
         || !isOrganizationAllowed(existingConnPreview.organizationId, scopedOrganizationIds)
       )
     ) {
-      throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+      throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
     }
 
     const existingSetupPreview = existingConnPreview
@@ -188,13 +187,13 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
         || !isOrganizationAllowed(existingSetupPreview.organizationId, scopedOrganizationIds)
       )
     ) {
-      throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+      throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
     }
 
     const guardOrganizationId =
-      normalizeNonEmptyId(ownedChannel.organizationId)
-      ?? normalizeNonEmptyId(existingConnPreview?.organizationId)
-      ?? normalizeNonEmptyId(existingSetupPreview?.organizationId)
+      normalizeScopeId(ownedChannel.organizationId)
+      ?? normalizeScopeId(existingConnPreview?.organizationId)
+      ?? normalizeScopeId(existingSetupPreview?.organizationId)
       ?? effectiveOrganizationId
 
     const guardResult = await runRouteMutationGuards({
@@ -227,7 +226,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
     const limiter = container.resolve<RateLimiterService>('rateLimiterService', { allowUnregistered: true })
     if (limiter && !(await limiter.consume(`${auth.tenantId}:${auth.sub}:${channelId}`, retryRateLimit)).allowed) {
       throw new CrudHttpError(429, {
-        error: (await resolveTranslations()).t('calendar_sync.errors.retryLimit'),
+        error: translate('calendar_sync.errors.retryLimit', 'Retry setup can be called at most once per minute per channel'),
         code: 'rate_limited',
       })
     }
@@ -239,7 +238,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
         || channel.userId !== auth.sub
         || !isOrganizationAllowed(channel.organizationId, scopedOrganizationIds)
       ) {
-        throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+        throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
       }
 
       const existingConn = await trx.findOne(CalendarConnection, {
@@ -253,7 +252,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
           (existingConn.userId && existingConn.userId !== auth.sub)
           || !isOrganizationAllowed(existingConn.organizationId, scopedOrganizationIds)
         ) {
-          throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+          throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
         }
         if (!existingConn.organizationId || existingConn.lastError === 'organization_required') {
           return { queued: true as const, retryAfterAt: null as string | null }
@@ -264,13 +263,13 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       // Pending setup or no-setup-row branches require a connected calendar channel
       if (channel.deletedAt || channel.status !== 'connected') {
         throw new CrudHttpError(409, {
-          error: (await resolveTranslations()).t('calendar_sync.errors.channelDisconnected'),
+          error: translate('calendar_sync.errors.channelDisconnected', 'Channel is not connected'),
           code: 'channel_not_connected',
         })
       }
       if (!hasCalendarProviderAdapter(channel.providerKey)) {
         throw new CrudHttpError(400, {
-          error: (await resolveTranslations()).t('calendar_sync.errors.provider'),
+          error: translate('calendar_sync.errors.provider', 'Invalid provider'),
           code: 'unsupported_provider',
         })
       }
@@ -286,7 +285,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
           (setup.userId && setup.userId !== auth.sub)
           || !isOrganizationAllowed(setup.organizationId, scopedOrganizationIds)
         ) {
-          throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+          throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
         }
         setup.attempts = 0
         setup.lastAttemptAt = null
@@ -310,7 +309,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
           (connRecheck.userId && connRecheck.userId !== auth.sub)
           || !isOrganizationAllowed(connRecheck.organizationId, scopedOrganizationIds)
         ) {
-          throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+          throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
         }
         if (!connRecheck.organizationId || connRecheck.lastError === 'organization_required') {
           return { queued: true as const, retryAfterAt: null as string | null }
@@ -351,12 +350,12 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       { status: 202 },
     )
   } catch (err) {
-    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
+      return NextResponse.json({ error: translate('calendar_sync.errors.validation', 'Validation failed'), details: err.issues }, { status: 400 })
     }
     reportCalendarRouteError(err, 'calendar_sync.retrySetupFailed')
-    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.retrySetupFailed') }, { status: 500 })
+    return NextResponse.json({ error: translate('calendar_sync.errors.retrySetupFailed', 'Could not retry calendar setup') }, { status: 500 })
   }
 }
 
