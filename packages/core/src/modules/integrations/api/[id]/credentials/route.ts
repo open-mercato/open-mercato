@@ -367,24 +367,6 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
   const scope = { organizationId: organizationId, tenantId: auth.tenantId }
   const schema = credentialsService.getSchema(integration.id)
 
-  try {
-    const currentUpdatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
-    enforceCommandOptimisticLock({
-      resourceKind: 'integrations.integration',
-      resourceId: integration.id,
-      current: currentUpdatedAt,
-      request: req,
-    })
-  } catch (error) {
-    if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
-      return credentialsUnavailableResponse()
-    }
-    if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status })
-    }
-    throw error
-  }
-
   const credentialFieldErrors = collectCredentialUrlValidationErrors(
     schema,
     payloadData.credentials,
@@ -403,11 +385,18 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     )
   }
 
-  try {
+  const editCredentials = async (locked: Pick<CredentialsService, 'resolve' | 'resolveUpdatedAt' | 'save'>) => {
+    const currentUpdatedAt = await locked.resolveUpdatedAt(integration.id, scope)
+    enforceCommandOptimisticLock({
+      resourceKind: 'integrations.integration',
+      resourceId: integration.id,
+      current: currentUpdatedAt,
+      request: req,
+    })
     let existing: Record<string, unknown> | null = null
     let replacedUndecryptable = false
     try {
-      existing = await credentialsService.resolve(integration.id, scope)
+      existing = await locked.resolve(integration.id, scope)
     } catch (error) {
       if (isCredentialsUndecryptableError(error)) {
         if (!isFullCredentialsReplacement(schema, payloadData.credentials, payloadData.unchangedSecretFields)) {
@@ -421,7 +410,7 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
         reportUndecryptableCredentials(error, integration.id, scope, { oncePerProcess: true })
         replacedUndecryptable = true
       } else if (isCredentialsSealedWhileDisabledError(error)) {
-        reportSealedCredentials(integration.id, auth.tenantId)
+        reportSealedCredentials(integration.id, scope.tenantId)
       } else {
         throw error
       }
@@ -466,10 +455,22 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
       : undefined
     if (validated && 'errorKey' in validated) {
       const { t } = await resolveTranslations()
-      return NextResponse.json({ error: t(validated.errorKey) }, { status: 422 })
+      const message = t(validated.errorKey)
+      return NextResponse.json({
+        error: message,
+        ...(validated.field ? { details: { fieldErrors: { [validated.field]: message } } } : {}),
+      }, { status: 422 })
     }
-    await credentialsService.save(integration.id, validated?.credentials ?? credentialsToSave, scope)
+    await locked.save(integration.id, validated?.credentials ?? credentialsToSave, scope)
     if (replacedUndecryptable) reportedUndecryptableReads.delete(undecryptableReportKey(integration.id, scope))
+    return null
+  }
+
+  try {
+    const rejection = credentialsService.withLockedEdit
+      ? await credentialsService.withLockedEdit(integration.id, scope, editCredentials)
+      : await editCredentials(credentialsService)
+    if (rejection) return rejection
   } catch (error) {
     if (error instanceof MaskedSecretDestinationChangedError) {
       getTelemetryRuntime()?.reportError(error, { module: 'integrations', code: 'integrations.masked_secret_destination_changed' })
@@ -482,6 +483,9 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     }
     if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
       return credentialsUnavailableResponse()
+    }
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, { status: error.status })
     }
     throw error
   }

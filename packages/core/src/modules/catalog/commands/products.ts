@@ -735,51 +735,157 @@ function ensureSchemaName(
   return "Product option schema";
 }
 
+const OPTION_SCHEMA_CODE_MAX_LENGTH = 150;
+
+type AssignedOptionSchemaResult = {
+  template: CatalogOptionSchemaTemplate;
+  action: "created" | "updated";
+};
+
+function withUniqueOptionSchemaCodeSuffix(
+  baseCode: string,
+  suffix: string,
+): string {
+  const cleanSuffix = suffix.toLowerCase().replace(/[^a-z0-9]/g, "") || "copy";
+  const maxPrefixLength = Math.max(
+    1,
+    OPTION_SCHEMA_CODE_MAX_LENGTH - cleanSuffix.length - 1,
+  );
+  const prefix =
+    baseCode.slice(0, maxPrefixLength).replace(/-+$/, "") || "schema";
+  return `${prefix}-${cleanSuffix}`;
+}
+
+async function resolveUniqueOptionSchemaCode(
+  lookupEm: EntityManager,
+  params: {
+    organizationId: string;
+    tenantId: string;
+    baseCode: string;
+    excludeId?: string | null;
+  },
+): Promise<string> {
+  const isCodeTaken = async (candidate: string): Promise<boolean> => {
+    const existing = await lookupEm.findOne(CatalogOptionSchemaTemplate, {
+      organizationId: params.organizationId,
+      tenantId: params.tenantId,
+      code: candidate,
+      ...(params.excludeId ? { id: { $ne: params.excludeId } } : {}),
+    });
+    return Boolean(existing);
+  };
+  if (!(await isCodeTaken(params.baseCode))) {
+    return params.baseCode;
+  }
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const candidate = withUniqueOptionSchemaCodeSuffix(
+      params.baseCode,
+      randomSuffix(8),
+    );
+    if (!(await isCodeTaken(candidate))) {
+      return candidate;
+    }
+  }
+  return withUniqueOptionSchemaCodeSuffix(
+    params.baseCode,
+    randomUUID().slice(0, 8),
+  );
+}
+
+async function canEditOptionSchemaTemplateInPlace(
+  lookupEm: EntityManager,
+  product: CatalogProduct,
+  template: CatalogOptionSchemaTemplate | string | null | undefined,
+): Promise<boolean> {
+  if (!isProductOwnedOptionSchemaTemplate(template)) {
+    return false;
+  }
+  if (template.deletedAt) {
+    return false;
+  }
+  if (
+    template.organizationId !== product.organizationId ||
+    template.tenantId !== product.tenantId
+  ) {
+    return false;
+  }
+  const otherUsage = await lookupEm.count(CatalogProduct, {
+    organizationId: product.organizationId,
+    tenantId: product.tenantId,
+    optionSchemaTemplate: template.id,
+    id: { $ne: product.id },
+    deletedAt: null,
+  });
+  return otherUsage === 0;
+}
+
 async function assignOptionSchemaTemplate(
   em: EntityManager,
   lookupEm: EntityManager,
   product: CatalogProduct,
   schema: CatalogProductOptionSchema,
   preferredName?: string | null,
-): Promise<CatalogOptionSchemaTemplate> {
+  options?: { allowInPlaceUpdate?: boolean },
+): Promise<AssignedOptionSchemaResult> {
   const resolvedName = ensureSchemaName(
     schema.name,
     preferredName ?? product.title,
   );
-  const templateCode = resolveOptionSchemaCode({
+  const rawBaseCode = resolveOptionSchemaCode({
     name: schema.name ?? resolvedName,
     fallback: `${resolvedName}-${product.id}`,
-    uniqueHint: product.id?.slice(0, 8),
   });
-  let template = product.optionSchemaTemplate ?? null;
-  if (!template) {
-    template = await lookupEm.findOne(CatalogOptionSchemaTemplate, {
-      organizationId: product.organizationId,
-      tenantId: product.tenantId,
-      code: templateCode,
-      deletedAt: null,
-    });
+  const productHint = product.id?.slice(0, 8);
+  const baseCode = productHint
+    ? withUniqueOptionSchemaCodeSuffix(rawBaseCode, productHint)
+    : rawBaseCode;
+  const currentTemplate = product.optionSchemaTemplate ?? null;
+  const allowInPlaceUpdate = options?.allowInPlaceUpdate !== false;
+  if (
+    allowInPlaceUpdate &&
+    currentTemplate &&
+    (await canEditOptionSchemaTemplateInPlace(
+      lookupEm,
+      product,
+      currentTemplate,
+    ))
+  ) {
+    const templateCode =
+      currentTemplate.code === baseCode
+        ? baseCode
+        : await resolveUniqueOptionSchemaCode(lookupEm, {
+            organizationId: product.organizationId,
+            tenantId: product.tenantId,
+            baseCode,
+            excludeId: currentTemplate.id,
+          });
+    currentTemplate.code = templateCode;
+    currentTemplate.name = resolvedName;
+    currentTemplate.description =
+      schema.description ?? currentTemplate.description ?? null;
+    currentTemplate.schema = cloneJson(schema);
+    product.optionSchemaTemplate = currentTemplate;
+    return { template: currentTemplate, action: "updated" };
   }
-  if (!template) {
-    template = em.create(CatalogOptionSchemaTemplate, {
-      organizationId: product.organizationId,
-      tenantId: product.tenantId,
-      name: resolvedName,
-      code: templateCode,
-      description: schema.description ?? null,
-      schema: cloneJson(schema),
-      metadata: { source: "product" },
-      isActive: true,
-    });
-    em.persist(template);
-  } else {
-    template.code = templateCode;
-    template.name = resolvedName;
-    template.description = schema.description ?? template.description ?? null;
-    template.schema = cloneJson(schema);
-  }
+  const templateCode = await resolveUniqueOptionSchemaCode(lookupEm, {
+    organizationId: product.organizationId,
+    tenantId: product.tenantId,
+    baseCode,
+  });
+  const template = em.create(CatalogOptionSchemaTemplate, {
+    id: randomUUID(),
+    organizationId: product.organizationId,
+    tenantId: product.tenantId,
+    name: resolvedName,
+    code: templateCode,
+    description: schema.description ?? null,
+    schema: cloneJson(schema),
+    metadata: { source: "product" },
+    isActive: true,
+  });
+  em.persist(template);
   product.optionSchemaTemplate = template;
-  return template;
+  return { template, action: "created" };
 }
 
 function serializeOffer(record: CatalogOffer): OfferSnapshot {
@@ -2215,6 +2321,7 @@ const createProductCommand: CommandHandler<
   { productId: string }
 > = {
   id: "catalog.products.create",
+  replayAuthorization: { features: ["catalog.products.manage"] },
   outputSchema: productIdOutputSchema,
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(
@@ -2330,6 +2437,7 @@ const createProductCommand: CommandHandler<
       updatedAt: now,
     });
     let optionSchemaTemplate: CatalogOptionSchemaTemplate | null = null;
+    let assignedOptionSchema: AssignedOptionSchemaResult | null = null;
     if (parsed.optionSchemaId) {
       optionSchemaTemplate = await requireOptionSchemaTemplate(
         em,
@@ -2344,13 +2452,15 @@ const createProductCommand: CommandHandler<
       );
       record.optionSchemaTemplate = optionSchemaTemplate;
     } else if (optionSchemaDefinition) {
-      optionSchemaTemplate = await assignOptionSchemaTemplate(
+      assignedOptionSchema = await assignOptionSchemaTemplate(
         em,
         em,
         record,
         optionSchemaDefinition,
         optionSchemaDefinition.name ?? parsed.title,
+        { allowInPlaceUpdate: false },
       );
+      optionSchemaTemplate = assignedOptionSchema.template;
     }
     em.persist(record);
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
@@ -2381,6 +2491,26 @@ const createProductCommand: CommandHandler<
       );
     } catch (error) {
       await rethrowProductUniqueConstraint(error);
+    }
+    if (assignedOptionSchema) {
+      await invalidateCrudCache(
+        ctx.container,
+        "catalog.optionschema",
+        {
+          id: assignedOptionSchema.template.id,
+          organizationId: record.organizationId,
+          tenantId: record.tenantId,
+        },
+        record.tenantId,
+        "command:catalog.products.create",
+      );
+      await emitCatalogQueryIndexEvent(ctx, {
+        entityType: E.catalog.catalog_option_schema_template,
+        recordId: assignedOptionSchema.template.id,
+        organizationId: record.organizationId,
+        tenantId: record.tenantId,
+        action: assignedOptionSchema.action,
+      });
     }
     await emitProductCrudChange({
       dataEngine,
@@ -2603,8 +2733,10 @@ const replayedProductOffers = new WeakMap<ProductUpdateResult, OfferReplaySnapsh
 
 const updateProductCommand = {
   id: "catalog.products.update",
+  replayAuthorization: { features: ["catalog.products.manage"] },
   outputSchema: productUpdateOutputSchema,
   prepareSnapshotInsideTransaction: true,
+  // Redo-offer state preparation only (mutates the WeakMap stash); authorization is enforced via `replayAuthorization`.
   authorizeReplay({ operation, input, logEntry }) {
     if (operation === "redo") {
       const sourceInput = readStoredRedoInput(logEntry) ?? input;
@@ -2668,6 +2800,7 @@ const updateProductCommand = {
     let replayedOffers: OfferReplaySnapshots | undefined;
     let offerSnapshots: OfferChangesSnapshot[] | undefined;
     let offerTranslationsHandled = false;
+    let assignedOptionSchema: AssignedOptionSchemaResult | undefined;
     const offerEffects: OfferChangeEffect[] = [];
     await withAtomicFlush(em, [
       async () => {
@@ -2777,6 +2910,20 @@ const updateProductCommand = {
             ],
           });
         }
+        const { schema: optionSchemaDefinition, metadata: sanitizedMetadata } =
+          extractOptionSchemaInput(parsed);
+        const originalOptionSchemaId =
+          typeof record.optionSchemaTemplate === "string"
+            ? record.optionSchemaTemplate
+            : (record.optionSchemaTemplate?.id ?? null);
+        if (
+          !redoKeep.skipOptionSchema &&
+          optionSchemaDefinition &&
+          record.optionSchemaTemplate &&
+          typeof em.populate === "function"
+        ) {
+          await em.populate(record, ["optionSchemaTemplate"]);
+        }
         const lookupEm = em.fork();
         const taxRateProvided =
           parsed.taxRateId !== undefined || parsed.taxRate !== undefined;
@@ -2873,8 +3020,6 @@ const updateProductCommand = {
         if (parsed.defaultMediaUrl !== undefined) {
           record.defaultMediaUrl = parsed.defaultMediaUrl ?? null;
         }
-        const { schema: optionSchemaDefinition, metadata: sanitizedMetadata } =
-          extractOptionSchemaInput(parsed);
         const measurements = extractMeasurementsFromMetadata(sanitizedMetadata);
         const normalizedDimensions =
           parsed.dimensions !== undefined
@@ -2911,9 +3056,11 @@ const updateProductCommand = {
             ? cloneJson(measurements.metadata)
             : null;
         }
+        let switchedOptionSchemaTemplate = false;
         if (parsed.optionSchemaId !== undefined) {
           if (!parsed.optionSchemaId) {
             record.optionSchemaTemplate = null;
+            switchedOptionSchemaTemplate = originalOptionSchemaId !== null;
           } else {
             const optionTemplate = await requireOptionSchemaTemplate(
               lookupEm,
@@ -2922,16 +3069,20 @@ const updateProductCommand = {
               translate("catalog.errors.optionSchemaNotFound", "Option schema not found"),
             );
             ensureSameScope(optionTemplate, organizationId, tenantId);
-            record.optionSchemaTemplate = optionTemplate;
+            if (optionTemplate.id !== originalOptionSchemaId) {
+              record.optionSchemaTemplate = optionTemplate;
+              switchedOptionSchemaTemplate = true;
+            }
           }
         }
         if (!redoKeep.skipOptionSchema && optionSchemaDefinition) {
-          await assignOptionSchemaTemplate(
+          assignedOptionSchema = await assignOptionSchemaTemplate(
             em,
             lookupEm,
             record,
             optionSchemaDefinition,
             optionSchemaDefinition.name ?? parsed.title ?? record.title,
+            { allowInPlaceUpdate: !switchedOptionSchemaTemplate },
           );
         }
         if (parsed.customFieldsetCode !== undefined) {
@@ -3047,6 +3198,26 @@ const updateProductCommand = {
       }
     }
     await commitOfferEffects(ctx, dataEngine, { tenantId: record.tenantId, organizationId: record.organizationId }, offerEffects);
+    if (assignedOptionSchema) {
+      await invalidateCrudCache(
+        ctx.container,
+        "catalog.optionschema",
+        {
+          id: assignedOptionSchema.template.id,
+          organizationId: record.organizationId,
+          tenantId: record.tenantId,
+        },
+        record.tenantId,
+        "command:catalog.products.update",
+      );
+      await emitCatalogQueryIndexEvent(ctx, {
+        entityType: E.catalog.catalog_option_schema_template,
+        recordId: assignedOptionSchema.template.id,
+        organizationId: record.organizationId,
+        tenantId: record.tenantId,
+        action: assignedOptionSchema.action,
+      });
+    }
     await emitProductCrudChange({
       dataEngine,
       action: "updated",
@@ -3257,6 +3428,7 @@ const deleteProductCommand: CommandHandler<
   { productId: string }
 > = {
   id: "catalog.products.delete",
+  replayAuthorization: { features: ["catalog.products.manage"] },
   outputSchema: productIdOutputSchema,
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {

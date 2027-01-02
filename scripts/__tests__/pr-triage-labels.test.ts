@@ -980,10 +980,11 @@ test('workflow security properties: pull_request_target, exact permissions allow
   // 2. No concurrency block
   assert.equal(lines.some((line) => /^\s*concurrency:/.test(line)), false)
 
-  // 3. Exact permissions allowlist at workflow level, and no job-level permissions override
+  // 3. Read-only workflow permissions, and an exact allowlist on the single job
   const permissionsLines = lines.filter((line) => /^\s*permissions:/.test(line))
-  assert.equal(permissionsLines.length, 1, 'permissions must be declared once at top level')
-  const permBlock = extractIndentedBlock(lines, /^permissions:\s*$/)
+  assert.equal(permissionsLines.length, 2, 'permissions must be declared once at top level and once on the job')
+  assert.deepEqual(extractIndentedBlock(lines, /^permissions:\s*$/).map((line) => line.trim()), ['contents: read'])
+  const permBlock = extractIndentedBlock(lines, /^ {4}permissions:\s*$/)
   const permissions: Record<string, string> = {}
   for (const line of permBlock) {
     const match = line.trim().match(/^([a-z-]+):\s*([a-z-]+)$/)

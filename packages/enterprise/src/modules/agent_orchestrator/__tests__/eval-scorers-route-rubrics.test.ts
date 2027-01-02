@@ -1,7 +1,9 @@
 /** @jest-environment node */
 import { GET, metadata } from '../api/eval-scorers/route'
 import { registerAgentRubrics, type RubricDescriptor } from '../lib/eval/rubrics'
+import { registerEvalScorer, unregisterEvalScorer } from '../lib/eval/registry'
 import { judgeRubricSchema } from '../lib/eval/judgeRubric'
+import { z } from 'zod'
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveFeatureCheckContext: jest.fn(),
@@ -62,6 +64,30 @@ describe('GET /eval-scorers rubric library', () => {
   })
 
   afterEach(() => registerAgentRubrics(AGENT, undefined))
+
+  it('loads agent modules before describing scorers even when agentDefinitionId is omitted', async () => {
+    const { ensureAgentsLoaded } = jest.requireMock('../lib/sdk/defineAgent') as { ensureAgentsLoaded: jest.Mock }
+    ensureAgentsLoaded.mockImplementationOnce(async () => {
+      registerEvalScorer({
+        scorerKey: 'cold_start.custom_check',
+        labelKey: 'cold_start.eval.custom_check',
+        group: 'structured',
+        kind: 'deterministic',
+        configSchema: z.object({}),
+        fields: [],
+        needsExpected: () => false,
+        score: () => ({ passed: true, score: 1 }),
+      })
+    })
+    try {
+      const response = await GET(new Request('http://localhost/api/agent_orchestrator/eval-scorers'), { auth: AUTH })
+      const body = (await response.json()) as { scorers: Array<{ scorerKey: string }> }
+      expect(ensureAgentsLoaded).toHaveBeenCalledTimes(1)
+      expect(body.scorers.some((entry) => entry.scorerKey === 'cold_start.custom_check')).toBe(true)
+    } finally {
+      unregisterEvalScorer('cold_start.custom_check')
+    }
+  })
 
   it('stays gated by eval.manage', () => {
     expect(metadata.GET.requireFeatures).toEqual(['agent_orchestrator.eval.manage'])

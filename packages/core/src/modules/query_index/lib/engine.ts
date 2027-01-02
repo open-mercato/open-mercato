@@ -66,8 +66,10 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { buildArrayBoundListPredicate, normalizeMembership } from '@open-mercato/shared/lib/query/array-bound-list'
 import {
+  buildMultiFieldSearchTokensSubquery,
   buildSearchTokensSubquery,
   prepareCompactSearchTokenReadContext,
+  supportsMultiFieldSearchTokenSubquery,
   type CompactSearchTokenReadContext,
 } from '@open-mercato/shared/lib/search/tokenLookup'
 import {
@@ -112,8 +114,13 @@ import { queryExportContinuation, registerExportContinuation, type ExportPage } 
 import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
 import {
+  buildCustomFieldDefinitionIndexFromRows,
+  isCustomFieldDefinitionInOrganizationScope,
   resolveCfDefIndexOrgCandidates,
+  resolveCustomFieldQueryOrganizationScope,
   resolveCustomFieldSearchMetaFromDefinitions,
+  stripInvisibleCustomFieldKeysFromRecords,
+  type CustomFieldDefinitionRow,
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { decryptSortCandidatesLean, mapWithConcurrency, mapWithConcurrencyYielding } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from '@open-mercato/shared/lib/query/row-access'
@@ -423,6 +430,8 @@ function resolveDebugVerbosity(): boolean {
 }
 
 type AnyDb = Kysely<any>
+const DEFERRED_PAGE_ALIAS = '__om_page'
+const DEFERRED_PAGE_ORDER_ALIAS = '__om_page_ord'
 type CoverageReadObservation = { sequence: number; executor?: AnyDb }
 type AnyBuilder = any
 type IndexDocSource = {
@@ -824,7 +833,11 @@ export class HybridQueryEngine implements QueryEngine {
       let entityHasActiveCustomFields = true
 
       if (wantsCf) {
-        entityHasActiveCustomFields = await this.entityHasActiveCustomFields(entity, opts.tenantId ?? null)
+        entityHasActiveCustomFields = await this.entityHasActiveCustomFields(
+          entity,
+          opts.tenantId ?? null,
+          resolveCustomFieldQueryOrganizationScope(opts.organizationIds, opts.organizationId ?? null),
+        )
         const hasIndexRows = await profiler.measure(
           'index_any_rows',
           () => this.indexAnyRows(entity),
@@ -1269,7 +1282,11 @@ export class HybridQueryEngine implements QueryEngine {
           const targetEntity = source?.entityId ? String(source.entityId) : null
           if (!targetEntity || seen.has(targetEntity)) continue
           seen.add(targetEntity)
-          const sourceHasCustomFields = await this.entityHasActiveCustomFields(targetEntity, opts.tenantId ?? null)
+          const sourceHasCustomFields = await this.entityHasActiveCustomFields(
+            targetEntity,
+            opts.tenantId ?? null,
+            resolveCustomFieldQueryOrganizationScope(opts.organizationIds, opts.organizationId ?? null),
+          )
           if (!sourceHasCustomFields) {
             if (debugEnabled) this.debug('query:coverage:skip-no-custom-fields', { entity: targetEntity })
             continue
@@ -1394,6 +1411,11 @@ export class HybridQueryEngine implements QueryEngine {
         && !requestedFields.includes('tenant_id')
         && !requestedFields.includes('tenantId')
         && (encryptedFieldNames === null || encryptedFieldNames.length > 0)
+      const injectsOrganizationIdForCfStrip =
+        opts.includeCustomFields === true
+        && hasOrganizationColumn
+        && requestedFields != null
+        && !requestedFields.includes('organization_id')
 
       const cfSortKeys = Array.from(new Set(
         resolvedSorts.filter((sort) => sort.field.startsWith('cf:')).map((sort) => sort.field.slice(3))
@@ -1569,6 +1591,10 @@ export class HybridQueryEngine implements QueryEngine {
           }))
           .filter((group) => group.base.length > 0 || group.cf.length > 0 || group.predicate)
         if (applicableGroups.length === 0) return q
+        const hoisted = this.tryApplyHoistedOrSearchTokens(
+          q, applicableGroups, resolveBaseColumn, qualify, entity, searchRuntime,
+        )
+        if (hoisted) return hoisted
         // Combine all groups in a single WHERE: disjuncts are OR'd together; within
         // each disjunct, fields are AND'd. Building this as separate `.where()` calls
         // would AND the disjuncts (wrong semantics).
@@ -1816,15 +1842,21 @@ export class HybridQueryEngine implements QueryEngine {
         for (const field of encryptedSortFields) selectFieldSet.add(field)
       }
       if (injectsTenantIdForDecrypt) selectFieldSet.add('tenant_id')
+      const cfDefOrgCandidates = resolveCustomFieldQueryOrganizationScope(opts.organizationIds, fallbackOrgId)
       if (opts.includeCustomFields === true) {
         const entityIds = Array.from(new Set(indexSources.map((src) => String(src.entityId))))
         try {
-          const resolvedKeys = await this.resolveAvailableCustomFieldKeys(entityIds, opts.tenantId ?? null)
+          const resolvedKeys = await this.resolveAvailableCustomFieldKeys(
+            entityIds,
+            opts.tenantId ?? null,
+            cfDefOrgCandidates,
+          )
           resolvedKeys.forEach((key) => selectFieldSet.add(`cf:${key}`))
           if (this.isDebugVerbosity()) this.debug('query:cf:resolved-keys', { entity, keys: resolvedKeys })
         } catch (err) {
           logger.warn('Failed to resolve custom field keys', { entity, err })
         }
+        if (injectsOrganizationIdForCfStrip) selectFieldSet.add('organization_id')
       } else if (Array.isArray(opts.includeCustomFields)) {
         opts.includeCustomFields.map((key) => String(key)).forEach((key) => selectFieldSet.add(`cf:${key}`))
       }
@@ -2099,15 +2131,70 @@ export class HybridQueryEngine implements QueryEngine {
         }
       } else {
         const dataRoot = db.selectFrom(`${baseTable} as b` as any)
-        let dataBuilder = await applyQueryShape(dataRoot)
-        dataBuilder = applySelection(dataBuilder)
-        if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
-        dataBuilder = applySort(dataBuilder)
-        dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        const hasCfSelect = selectFields.some((field) => field.startsWith('cf:'))
+        const canDeferEntityIndexes =
+          cfSortKeys.length === 0
+          && !needsIndexRowset
+          && preparedCfSources.length === 0
+        const canUseDeferredJoin =
+          canDeferEntityIndexes
+          && hasCfSelect
+          && hasOrganizationColumn
+          && columns.has('id')
+          && !columns.has(DEFERRED_PAGE_ORDER_ALIAS)
+
+        let dataShape: 'pruned' | 'deferred' | 'legacy'
+        let dataBuilder: AnyBuilder
+
+        if (canDeferEntityIndexes && !hasCfSelect) {
+          // Path A — projection pruning: no cf:* fields requested and no index-dependent
+          // filters/sorts, so omit LEFT JOIN entity_indexes completely.
+          dataShape = 'pruned'
+          dataBuilder = await applyCountShape(dataRoot)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = applySort(dataBuilder)
+          dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        } else if (canUseDeferredJoin) {
+          // Path B1 — deferred join (late materialization): compute the ordered, bounded
+          // page on the base table first, number the page with row_number() OVER () to
+          // preserve exact sort order across the outer LEFT JOIN entity_indexes, then
+          // hydrate cf:* fields and evaluate inlineCount in the outer SELECT.
+          dataShape = 'deferred'
+          const innerFieldSet = new Set<string>(
+            selectFields.filter((field) => !field.startsWith('cf:') && columns.has(field)),
+          )
+          innerFieldSet.add('id')
+          if (hasOrganizationColumn) innerFieldSet.add('organization_id')
+          if (hasTenantColumn) innerFieldSet.add('tenant_id')
+
+          let innerPage = await applyCountShape(dataRoot)
+          innerPage = applySelection(innerPage, Array.from(innerFieldSet))
+          innerPage = applySort(innerPage)
+          innerPage = innerPage.limit(pageSize).offset((page - 1) * pageSize)
+
+          const numberedPage = db
+            .selectFrom(innerPage.as(DEFERRED_PAGE_ALIAS) as any)
+            .selectAll(DEFERRED_PAGE_ALIAS as any)
+            .select(sql<number>`row_number() over ()`.as(DEFERRED_PAGE_ORDER_ALIAS))
+
+          dataBuilder = db.selectFrom(numberedPage.as('b') as any)
+          dataBuilder = applyEntityIndexesJoin(dataBuilder)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = dataBuilder.orderBy(qualify(DEFERRED_PAGE_ORDER_ALIAS), SortDir.Asc)
+        } else {
+          dataShape = 'legacy'
+          dataBuilder = await applyQueryShape(dataRoot)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = applySort(dataBuilder)
+          dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        }
 
         if (debugEnabled && sqlDebugEnabled) {
           const compiled = dataBuilder.compile()
-          this.debug('query:sql:data', { entity, sql: compiled.sql, bindings: compiled.parameters, page, pageSize })
+          this.debug('query:sql:data', { entity, sql: compiled.sql, bindings: compiled.parameters, page, pageSize, dataShape })
         }
         const itemsRaw = await this.captureSqlTiming(
           'query:sql:data', entity,
@@ -2120,7 +2207,7 @@ export class HybridQueryEngine implements QueryEngine {
             }
             return dataBuilder.execute()
           },
-          { page, pageSize }, profiler,
+          { page, pageSize, dataShape }, profiler,
         ) as Record<string, unknown>[]
         if (inlineCount) counted = inlineCount.result(takeListCount(itemsRaw) ?? await inlineCount.run())
         items = await mapWithConcurrency(itemsRaw, DECRYPT_CONCURRENCY, decryptRow)
@@ -2128,6 +2215,17 @@ export class HybridQueryEngine implements QueryEngine {
       reportDecryptRefusals()
       if (injectsTenantIdForDecrypt) {
         for (const row of items) delete row.tenant_id
+      }
+      if (opts.includeCustomFields === true) {
+        await this.stripInvisibleCustomFieldKeys(
+          items,
+          Array.from(new Set(indexSources.map((src) => String(src.entityId)))),
+          opts,
+          fallbackOrgId,
+        )
+        if (injectsOrganizationIdForCfStrip) {
+          for (const row of items) delete row.organization_id
+        }
       }
       if (debugEnabled) this.debug('query:complete', { entity, total: counted?.total, items: items.length })
 
@@ -2668,6 +2766,42 @@ export class HybridQueryEngine implements QueryEngine {
       : sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${sub}`
   }
 
+  /** Build a hoisted multi-field search-token `IN (SELECT entity_id ...)` predicate when supported by the active provider. */
+  private buildMultiFieldSearchTokensPredicate(
+    eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>,
+    opts: {
+      entity: string
+      fields: readonly string[]
+      hashes: string[]
+      tokens?: readonly string[]
+      recordIdColumn: string
+      recordIdIsUuid?: boolean
+      tenantId?: string | null
+      organizationScope?: { ids: string[]; includeNull: boolean } | null
+      mintAlias: () => string
+      compactContext?: CompactSearchTokenReadContext | null
+    },
+  ): RawBuilder<boolean> | null {
+    const built = buildMultiFieldSearchTokensSubquery({
+      eb,
+      alias: opts.mintAlias(),
+      entity: opts.entity,
+      fields: opts.fields,
+      legacyHashes: opts.hashes,
+      tokens: opts.tokens,
+      recordIdIsUuid: opts.recordIdIsUuid,
+      tenantId: opts.tenantId,
+      organizationScope: opts.organizationScope,
+      compactContext: opts.compactContext,
+      applyOrganizationScope: (sub, column, scope) => this.applyOrganizationScope(sub, column, scope),
+    })
+    if (built === null) return null
+    if (built.kind === 'never') return sql<boolean>`false`
+    return built.recordIdIsUuid
+      ? sql<boolean>`${sql.ref(opts.recordIdColumn)} in ${built.subquery}`
+      : sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${built.subquery}`
+  }
+
   /** Construct an uncorrelated search-token `SELECT entity_id` subquery using the given ExpressionBuilder. */
   private buildSearchTokensSub(
     eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>,
@@ -2885,6 +3019,122 @@ export class HybridQueryEngine implements QueryEngine {
       default:
         return q
     }
+  }
+
+  private static sameStringList(a: readonly string[], b: readonly string[]): boolean {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false
+    }
+    return true
+  }
+
+  /**
+   * When every disjunct in an `$or` group is a homogeneous single-base-column search-token
+   * filter with identical normalized tokens and narrowing shape, hoist a single top-level
+   * multi-field `b.id IN (...)` semi-join prefilter so PostgreSQL narrows via the primary key
+   * before evaluating `NORMALIZE(NFKD)+...` containment predicates. Returns `null` to fall back
+   * cleanly to per-branch compilation whenever any guard rail fails.
+   */
+  private tryApplyHoistedOrSearchTokens(
+    q: AnyBuilder,
+    applicableGroups: ReadonlyArray<{ predicate?: RawBuilder<boolean>; base: BaseFilter[]; cf: BaseFilter[] }>,
+    resolveBaseColumn: (field: string) => string | null,
+    qualify: (col: string) => string,
+    entity: EntityId,
+    searchRuntime: SearchRuntime,
+  ): AnyBuilder | null {
+    if (applicableGroups.length < 2) return null
+    if (!searchRuntime?.enabled) return null
+    if (!supportsMultiFieldSearchTokenSubquery()) return null
+
+    const sources: SearchTokenSource[] = (searchRuntime.searchSources && searchRuntime.searchSources.length
+      ? searchRuntime.searchSources
+      : [{ entity: String(entity), recordIdColumn: 'b.id' }]
+    ).filter((src) => src.recordIdColumn && src.entity)
+    if (!sources.length) return null
+
+    const branches: Array<{ fieldName: string; baseField: string; narrowing: string[] }> = []
+    let sharedTokens: { tokens: string[]; hashes: string[] } | null = null
+    let sharedNarrowing: string[] | null = null
+
+    for (const group of applicableGroups) {
+      if (group.predicate || group.cf.length > 0 || group.base.length !== 1) return null
+      const filter = group.base[0]
+      if (!filter) return null
+      if (filter.op !== 'like' && filter.op !== 'ilike') return null
+      if (typeof filter.value !== 'string') return null
+
+      const fieldName = String(filter.field)
+      if (fieldName === 'search_text') return null
+      const baseField = resolveBaseColumn(fieldName)
+      if (!baseField) return null
+      if (isPlaintextBasePolicyBypass(searchRuntime, baseField)) return null
+      if (searchRuntime.encryptedFields != null && !isEncryptedLikeField(searchRuntime.encryptedFields, fieldName)) {
+        return null
+      }
+
+      const tokens = tokenizeQueryForField(String(filter.value), searchRuntime.config, {
+        isLongText: isLongTextRuntimeField(searchRuntime, baseField),
+      })
+      if (!tokens.hashes.length) return null
+
+      const narrowing = this.resolvePlaintextNarrowingPatterns(filter.value, searchRuntime, fieldName)
+      if (!sharedTokens) {
+        sharedTokens = tokens
+        sharedNarrowing = narrowing
+      } else if (
+        !HybridQueryEngine.sameStringList(tokens.tokens, sharedTokens.tokens) ||
+        !HybridQueryEngine.sameStringList(tokens.hashes, sharedTokens.hashes) ||
+        !HybridQueryEngine.sameStringList(narrowing, sharedNarrowing!)
+      ) {
+        return null
+      }
+
+      branches.push({ fieldName, baseField, narrowing })
+    }
+
+    if (!sharedTokens || !branches.length) return null
+    const allFieldNames = Array.from(new Set(branches.map((branch) => branch.fieldName)))
+    if (!allFieldNames.length) return null
+
+    let providerUnsupported = false
+    let next = q.where((eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => {
+      const predicates: RawBuilder<boolean>[] = []
+      for (const src of sources) {
+        const predicate = this.buildMultiFieldSearchTokensPredicate(eb, {
+          entity: src.entity,
+          fields: allFieldNames,
+          hashes: sharedTokens.hashes,
+          tokens: sharedTokens.tokens,
+          recordIdColumn: src.recordIdColumn,
+          recordIdIsUuid: this.resolveRecordIdIsUuid(src.recordIdColumn, searchRuntime),
+          tenantId: searchRuntime.tenantId ?? null,
+          organizationScope: searchRuntime.organizationScope ?? null,
+          mintAlias: searchRuntime.mintAlias,
+          compactContext: searchRuntime.compactContext,
+        })
+        if (predicate === null) {
+          providerUnsupported = true
+          return sql<boolean>`true`
+        }
+        predicates.push(predicate)
+      }
+      return predicates.length === 1 ? predicates[0] : eb.or(predicates)
+    })
+    if (providerUnsupported) return null
+
+    if (sharedNarrowing && sharedNarrowing.length > 0) {
+      const uniqueBaseFields = Array.from(new Set(branches.map((branch) => branch.baseField)))
+      next = next.where((eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => {
+        const predicates = uniqueBaseFields.map((baseField) =>
+          buildTokenContainmentPredicate(qualify(baseField), sharedNarrowing!),
+        )
+        return predicates.length === 1 ? predicates[0] : eb.or(predicates)
+      })
+    }
+
+    return next
   }
 
   /**
@@ -3275,16 +3525,33 @@ export class HybridQueryEngine implements QueryEngine {
       if (typeof filter.field === 'string' && filter.field.startsWith('cf:')) cfKeys.add(filter.field.slice(3))
       else if (typeof filter.field === 'string' && filter.field.startsWith('l10n:')) cfKeys.add(filter.field)
     }
+    const customEntityFallbackOrgId =
+      opts.organizationId
+      ?? (Array.isArray(opts.organizationIds) && opts.organizationIds.length === 1 ? opts.organizationIds[0] : null)
+    const customEntityOrgCandidates = resolveCustomFieldQueryOrganizationScope(opts.organizationIds, customEntityFallbackOrgId)
     if (opts.includeCustomFields === true) {
       try {
         const rows = await db
           .selectFrom('custom_field_defs')
-          .select('key')
+          .select(['key', 'organization_id'])
           .where('entity_id', '=', entity)
           .where('is_active', '=', true)
-          .where('tenant_id', '=', opts.tenantId)
-          .execute() as Array<{ key: unknown }>
+          .where((eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => eb.or([
+            eb('tenant_id', '=', opts.tenantId),
+            eb('tenant_id', 'is', null),
+          ]))
+          .where((eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => customEntityOrgCandidates == null
+            ? eb.val(true)
+            : customEntityOrgCandidates.length
+              ? eb.or([
+                  eb('organization_id', 'is', null),
+                  eb('organization_id', 'in', customEntityOrgCandidates),
+                ])
+              : eb('organization_id', 'is', null))
+          .execute() as Array<{ key: unknown; organization_id: unknown }>
         for (const row of rows) {
+          const organizationId = typeof row.organization_id === 'string' ? row.organization_id : null
+          if (!isCustomFieldDefinitionInOrganizationScope(organizationId, customEntityOrgCandidates)) continue
           const key = row.key
           if (typeof key === 'string') cfKeys.add(key)
           else if (key != null) cfKeys.add(String(key))
@@ -3307,6 +3574,8 @@ export class HybridQueryEngine implements QueryEngine {
       if (!projectedFields.has(outputKey)) hiddenFields.add(outputKey)
     }
 
+    const injectsCustomEntityOrganizationId =
+      opts.includeCustomFields === true && !(opts.fields ?? []).includes('organization_id')
     const selectCustomField = (field: string) => authorizedCustomFields && !authorizedCustomFields.includes(field.slice(3))
       ? sql`NULL::jsonb`
       : this.jsonbSqlAlias(alias, field, authorizedCustomFields !== undefined)
@@ -3334,6 +3603,9 @@ export class HybridQueryEngine implements QueryEngine {
       }
       for (const [field, comparisonAlias] of jsonComparisonAliases) {
         next = next.select(sql<unknown>`(${sql.ref(alias + '.doc')} -> ${field})`.as(comparisonAlias))
+      }
+      if (injectsCustomEntityOrganizationId) {
+        next = next.select(`${alias}.organization_id as organization_id`)
       }
       if (encryptionService) {
         next = next.select([`${alias}.tenant_id as __om_ce_tenant_id`, `${alias}.organization_id as __om_ce_organization_id`])
@@ -3525,6 +3797,12 @@ export class HybridQueryEngine implements QueryEngine {
         for (const comparisonAlias of jsonComparisonAliases.values()) delete projected[comparisonAlias]
         return projected
       })
+      if (opts.includeCustomFields === true) {
+        await this.stripInvisibleCustomFieldKeys(items, [entity], opts, customEntityFallbackOrgId)
+        if (injectsCustomEntityOrganizationId) {
+          for (const row of items) delete row.organization_id
+        }
+      }
       return { items: items as T[], page, pageSize, total }
     }
 
@@ -3554,6 +3832,12 @@ export class HybridQueryEngine implements QueryEngine {
     dataQuery = dataQuery.limit(pageSize).offset((page - 1) * pageSize)
     const rows: Record<string, unknown>[] = await dataQuery.execute()
     const items = encryptionService ? await mapWithConcurrency(rows, DECRYPT_CONCURRENCY, decryptRow) : rows
+    if (opts.includeCustomFields === true) {
+      await this.stripInvisibleCustomFieldKeys(items, [entity], opts, customEntityFallbackOrgId)
+      if (injectsCustomEntityOrganizationId) {
+        for (const row of items) delete row.organization_id
+      }
+    }
     if (!counted) return { items: items as T[] }
 
     const { total, warning: listCountCapWarning } = counted
@@ -3753,9 +4037,71 @@ export class HybridQueryEngine implements QueryEngine {
     }
   }
 
-  private async resolveAvailableCustomFieldKeys(entityIds: string[], tenantId: string | null): Promise<string[]> {
+  private async resolveAvailableCustomFieldKeys(
+    entityIds: string[],
+    tenantId: string | null,
+    organizationIds: string[] | null = [],
+  ): Promise<string[]> {
     const defs = await this.resolveCustomFieldDefs(entityIds, tenantId)
-    return Array.from(new Set(defs.map((def) => def.key)))
+    return Array.from(new Set(
+      defs
+        .filter((def) => isCustomFieldDefinitionInOrganizationScope(def.organizationId, organizationIds))
+        .map((def) => def.key),
+    ))
+  }
+
+  private async stripInvisibleCustomFieldKeys(
+    items: Array<Record<string, unknown>>,
+    entityIds: string[],
+    opts: QueryOptions,
+    fallbackOrganizationId: string | null,
+  ): Promise<void> {
+    if (!items.length) return
+    try {
+      const organizationIds = resolveCustomFieldQueryOrganizationScope(opts.organizationIds, fallbackOrganizationId)
+      const defs = await this.resolveCustomFieldDefs(entityIds, opts.tenantId ?? null)
+      const scopedDefs = defs.filter((def) =>
+        isCustomFieldDefinitionInOrganizationScope(def.organizationId, organizationIds))
+      const definitionRows: CustomFieldDefinitionRow[] = scopedDefs.map((def) => ({
+        key: def.key,
+        entityId: def.entityId,
+        kind: typeof def.kind === 'string' ? def.kind : null,
+        configJson: def.configJson,
+        organizationId: def.organizationId,
+        tenantId: def.tenantId,
+        deletedAt: null,
+        updatedAt: def.updatedAt,
+      }))
+      const indexOrgIds = organizationIds ?? Array.from(new Set(
+        scopedDefs
+          .map((def) => def.organizationId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ))
+      const index = buildCustomFieldDefinitionIndexFromRows(definitionRows, { organizationIds: indexOrgIds })
+      const retainedKeys = new Set(
+        (opts.fields || [])
+          .filter((field) => typeof field === 'string' && field.startsWith('cf:'))
+          .map((field) => String(field).slice(3)),
+      )
+      stripInvisibleCustomFieldKeysFromRecords(
+        items,
+        index,
+        fallbackOrganizationId,
+        opts.tenantId ?? null,
+        { dropUnknownKeys: true, retainedKeys },
+      )
+    } catch (err) {
+      logger.warn('Failed to strip organization-invisible custom field keys', { entityIds, err })
+      try {
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'query_index',
+          code: 'query_index.custom_field_strip_failed',
+          attributes: { entityIds: entityIds.join(',') },
+        })
+      } catch (telemetryError) {
+        logger.warn('Failed to report custom field stripping error', { entityIds, err: telemetryError })
+      }
+    }
   }
 
   /**
@@ -3795,9 +4141,13 @@ export class HybridQueryEngine implements QueryEngine {
     }
   }
 
-  private async entityHasActiveCustomFields(entityId: string, tenantId: string | null): Promise<boolean> {
+  private async entityHasActiveCustomFields(
+    entityId: string,
+    tenantId: string | null,
+    organizationIds: string[] | null = [],
+  ): Promise<boolean> {
     try {
-      const keys = await this.resolveAvailableCustomFieldKeys([entityId], tenantId)
+      const keys = await this.resolveAvailableCustomFieldKeys([entityId], tenantId, organizationIds)
       return keys.length > 0
     } catch (err) {
       if (this.isDebugVerbosity()) {

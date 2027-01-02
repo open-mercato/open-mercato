@@ -11,16 +11,24 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z, type ZodType } from 'zod'
 import { getToolRegistry } from './tool-registry'
 import { buildPendingApprovalMcpResponse, executeTool } from './tool-executor'
+import { mcpEffectCapabilities, readMcpEffect } from './mcp-effect'
 import { loadAllModuleTools, indexToolsForSearch } from './tool-loader'
 import { authenticateMcpRequest, extractApiKeyFromHeaders } from './auth'
 import {
   assertValidMcpExposureConfig,
   buildDirectMutationModeWarning,
+  buildMcpPerToolOverrideStartupNotice,
   describeMcpExposureConfig,
   filterToolsForCaller,
+  isToolExposed,
   resolveMcpExposureConfig,
+  type McpEffectivePolicyContext,
   type McpExposureConfig,
 } from './mcp-exposure'
+import {
+  loadEffectiveMcpPolicyContext,
+  resolveLiveToolMutationMode,
+} from './mcp-tool-policies'
 import { jsonSchemaToZod } from './schema-utils'
 import { buildMcpToolAnnotations } from './mcp-tool-annotations'
 import {
@@ -143,17 +151,24 @@ export function createDevMcpServer(
   debug: boolean,
   exposureConfig: McpExposureConfig = resolveMcpExposureConfig(process.env),
   auditIdentity: McpAuditIdentity = EMPTY_MCP_AUDIT_IDENTITY,
-  candidateTools?: McpToolDefinition[]
+  candidateTools?: McpToolDefinition[],
+  listPolicy?: McpEffectivePolicyContext,
 ): McpServer {
   const server = new McpServer(
     { name: 'open-mercato-mcp-dev', version: '0.1.0' },
-    { capabilities: { tools: {} } }
+    { capabilities: { tools: {}, ...mcpEffectCapabilities(exposureConfig.mutationMode) } }
   )
 
   const registry = getToolRegistry()
   const tools = candidateTools ?? Array.from(registry.getTools().values())
 
-  const accessibleTools = filterToolsForCaller(tools, exposureConfig, { features: authFeatures, isSuperAdmin })
+  const effectiveListConfig = listPolicy ? listPolicy.envConfig : exposureConfig
+  const accessibleTools = filterToolsForCaller(
+    tools,
+    effectiveListConfig,
+    { features: authFeatures, isSuperAdmin },
+    listPolicy,
+  )
 
   if (debug) {
     log(`Registering ${accessibleTools.length}/${tools.length} tools (filtered by exposure config and API key permissions)`)
@@ -251,12 +266,34 @@ export function createDevMcpServer(
               args: toolArgs,
             })
 
+          const livePolicy = await resolveLiveToolMutationMode(toolContext.container, tool, {
+            tenantId: toolContext.tenantId,
+            organizationId: toolContext.organizationId,
+            envConfig: exposureConfig,
+          })
+          if (!isToolExposed(tool, livePolicy.policy.envConfig, livePolicy.policy)) {
+            await audit('denied', 'NOT_FOUND')
+            return attachCorrelationMeta(
+              {
+                content: [
+                  {
+                    type: 'text' as const,
+                    text: JSON.stringify({ error: `Tool "${tool.name}" not found`, code: 'NOT_FOUND' }),
+                  },
+                ],
+                isError: true,
+              },
+              correlationId
+            )
+          }
+
           let result: Awaited<ReturnType<typeof executeTool>>
           try {
             result = await executeTool(tool.name, toolArgs, toolContext, {
+              ...readMcpEffect(extra),
               channel: 'mcp',
-              mutationMode: exposureConfig.mutationMode,
-              explicitDirectMode: exposureConfig.explicitDirectMode,
+              mutationMode: livePolicy.effectiveModeForExecutor,
+              ...(livePolicy.explicitDirectMode ? { explicitDirectMode: true } : {}),
               requester: {
                 userId: resolveAuditActorUserId(auditIdentity),
                 apiKeyId: auditIdentity.apiKeyId,
@@ -397,6 +434,10 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
   )
   if (directMutationWarning) {
     logger.warn(directMutationWarning)
+  }
+  const perToolNotice = buildMcpPerToolOverrideStartupNotice(exposureConfig)
+  if (perToolNotice) {
+    logger.info(perToolNotice)
   }
 
   // Generate and cache entity graph
@@ -607,6 +648,13 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
         return
       }
 
+      const listPolicy = await loadEffectiveMcpPolicyContext(requestContainer, {
+        tenantId: toolContext.tenantId,
+        organizationId: toolContext.organizationId,
+        envConfig: exposureConfig,
+        bypassCache: false,
+      })
+
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: req.method === 'POST',
@@ -623,7 +671,8 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
           apiKeyCreatedBy: requestAuth.keyCreatedBy ?? null,
           sessionUserId: null,
         },
-        runnableTools
+        runnableTools,
+        listPolicy.policy,
       )
 
       let closing: Promise<void> | undefined

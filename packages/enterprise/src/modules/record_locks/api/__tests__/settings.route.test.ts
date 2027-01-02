@@ -62,7 +62,7 @@ function mockService(currentUpdatedAt: string | null) {
         throw new Error(`[internal] unexpected DI token ${name}`)
       },
     },
-    recordLockService: { saveSettingsRecord },
+    recordLockService: { saveSettingsRecord, getSettingsRecord: async () => ({ settings: VALID_SETTINGS, updatedAt: currentUpdatedAt }) },
   } as unknown as Awaited<ReturnType<typeof resolveRecordLocksApiContext>>)
   return { saveSettingsRecord, persist }
 }
@@ -104,6 +104,19 @@ describe('record_locks settings route', () => {
 
     const response = await POST(makeRequest({ enabled: 'yes' }))
     expect(response.status).toBe(400)
+  })
+
+  test.each(['', '{"strategy":', 'null'])('rejects unreadable settings %p without resetting a versioned policy', async (body) => {
+    const { saveSettingsRecord } = mockService(STORED_AT)
+    const request = new Request('http://localhost/api/record_locks/settings', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [LOCK_HEADER]: STORED_AT },
+      body,
+    })
+    expect((await POST(request)).status).toBe(400)
+    expect(saveSettingsRecord).not.toHaveBeenCalled()
+    const current = await GET(new Request(request.url))
+    expect(await current.json()).toEqual({ settings: VALID_SETTINGS, updatedAt: STORED_AT })
   })
 
   test('POST saves and returns settings with the new version', async () => {

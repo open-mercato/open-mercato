@@ -7,8 +7,10 @@ import { getSupportedLocales } from '@open-mercato/shared/lib/i18n/locale-set'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { getSecurityEmailBaseUrl } from '@open-mercato/shared/lib/url'
+import type { OnboardingRequest } from '../data/entities'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
 import WorkspaceReadyEmail from '@open-mercato/onboarding/modules/onboarding/emails/WorkspaceReadyEmail'
+import { sanitizeOnboardingEmailText } from './email-safe-text'
 
 function resolveLocale(rawLocale: string | null | undefined): Locale {
   if (rawLocale && locales.includes(rawLocale as Locale) && getSupportedLocales().includes(rawLocale as Locale)) {
@@ -35,28 +37,36 @@ export async function sendWorkspaceReadyEmail(args: {
         if (!current || current.tokenHash !== request.tokenHash || current.tenantId !== args.tenantId
           || current.organizationId !== request.organizationId || current.status !== 'completed'
           || !current.preparationCompletedAt || current.readyEmailSentAt) return false
-        return deliver(current, service)
+        return service.deliverReadyEmailOnce(current, deliver)
       })
     } finally {
       await container.dispose()
     }
-    async function deliver(request: NonNullable<Awaited<ReturnType<OnboardingService['findById']>>>, service: OnboardingService) {
+    async function deliver(request: OnboardingRequest) {
       const locale = resolveLocale(request.locale)
       const dict = await loadDictionary(locale)
       const translate = createFallbackTranslator(dict)
       const baseUrl = getSecurityEmailBaseUrl()
       const loginUrl = `${baseUrl}/login?tenant=${encodeURIComponent(args.tenantId)}`
-      const firstName = request.firstName?.trim() || request.organizationName?.trim() || request.email
+      const safeFirstName = sanitizeOnboardingEmailText(request.firstName)
+      const safeOrganizationName = sanitizeOnboardingEmailText(request.organizationName)
       const subject = translate('onboarding.readyEmail.subject', 'Your Open Mercato workspace is ready')
       const emailCopy = {
         preview: translate('onboarding.readyEmail.preview', 'Your workspace is ready. Use your secure login link to sign in.'),
         heading: translate('onboarding.readyEmail.heading', 'Your workspace is ready'),
-        greeting: translate('onboarding.readyEmail.greeting', 'Hi {firstName},', { firstName }),
-        body: translate(
-          'onboarding.readyEmail.body',
-          'Your Open Mercato workspace for {organizationName} has finished preparing. Use the secure link below to sign in.',
-          { organizationName: request.organizationName },
-        ),
+        greeting: safeFirstName
+          ? translate('onboarding.readyEmail.greeting', 'Hi {firstName},', { firstName: safeFirstName })
+          : translate('onboarding.readyEmail.greetingFallback', 'Hello,'),
+        body: safeOrganizationName
+          ? translate(
+              'onboarding.readyEmail.body',
+              'Your Open Mercato workspace for {organizationName} has finished preparing. Use the secure link below to sign in.',
+              { organizationName: safeOrganizationName },
+            )
+          : translate(
+              'onboarding.readyEmail.bodyFallback',
+              'Your Open Mercato workspace has finished preparing. Use the secure link below to sign in.',
+            ),
         cta: translate('onboarding.readyEmail.cta', 'Open login'),
         footer: translate('onboarding.readyEmail.footer', 'Open Mercato · Onboarding service'),
       }
@@ -68,8 +78,6 @@ export async function sendWorkspaceReadyEmail(args: {
         tenantId: args.tenantId,
         organizationId: request.organizationId ?? null,
       })
-      await service.markReadyEmailSent(request, new Date())
-      return true
     }
   })
 }

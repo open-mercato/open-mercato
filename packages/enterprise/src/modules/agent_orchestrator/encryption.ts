@@ -9,6 +9,7 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     entityId: 'agent_orchestrator:agent_run',
     fields: [
       { field: 'input' },
+      { field: 'input_attachments' },
       { field: 'output' },
       { field: 'error_message' },
     ],
@@ -34,20 +35,13 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     ],
   },
   {
-    // Cross-process run session holds the validated outcome submitted by the
-    // model before the runner collects it — same PII boundary as agent_run.output.
-    entityId: 'agent_orchestrator:agent_run_session',
-    fields: [
-      { field: 'outcome' },
-    ],
-  },
-  {
     // Eval-case input/expected are promoted from corrections and golden runs,
     // so they inherit the same PII as the run/proposal they were drafted from.
     entityId: 'agent_orchestrator:agent_eval_case',
     fields: [
       { field: 'input' },
       { field: 'expected' },
+      { field: 'mocks' },
     ],
   },
   {
@@ -133,6 +127,15 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     entityId: 'agent_orchestrator:agent_run_review',
     fields: [
       { field: 'note' },
+    ],
+  },
+  {
+    // UI-defined agent definitions store authored system prompts and sample
+    // Playground payloads, both sensitive organization/authoring content.
+    entityId: 'agent_orchestrator:agent_definition',
+    fields: [
+      { field: 'instructions' },
+      { field: 'sample_input' },
     ],
   },
 ]

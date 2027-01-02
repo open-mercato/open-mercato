@@ -80,6 +80,8 @@ import { isTerminalPipelineOutcomeLabel } from '../components/detail/pipelineSta
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveStageDefaultProbability } from '../lib/stageDefaultProbability'
+import { dealStageApprovalDigest, staleDealStageApproval } from '../lib/dealStageApproval'
+import { isApprovedAiMutation } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { requireInteractionUsersInScope } from '../lib/interactionUsers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -762,8 +764,24 @@ async function syncDealCompanies(
   if (stampLockToken) touchDealLockToken(deal)
 }
 
+async function assertApprovedDealStage(
+  ctx: CommandRuntimeContext,
+  vocabulary: DealStatusVocabulary,
+  stage: PipelineStageSnapshot | null,
+  defaultProbability: number | null,
+  probability: number | null | undefined,
+) {
+  if (!ctx.request || !isApprovedAiMutation(ctx.request)) return
+  const expected = new URL(ctx.request.url).searchParams.get('expectedDealStageVersion')
+  if (expected === null && !stage) return
+  if (expected !== dealStageApprovalDigest(vocabulary, stage, defaultProbability, probability)) {
+    throw await staleDealStageApproval()
+  }
+}
+
 const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
   id: 'customers.deals.create',
+  replayAuthorization: { features: ['customers.deals.manage'] },
   outputSchema: dealCommandOutputSchema,
   async execute(rawInput, ctx) {
     const { parsed: parsedInput, custom } = parseWithCustomFields(dealCreateSchema, rawInput)
@@ -831,6 +849,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
             organizationId: parsed.organizationId,
           })
           : null
+        await assertApprovedDealStage(ctx, vocabulary, stageSnapshot, stageDefaultProbability, parsed.probability)
       },
       async () => {
         deal = em.create(CustomerDeal, {
@@ -1045,6 +1064,7 @@ async function ensureReopenAccess(
 
 const updateDealCommand = {
   id: 'customers.deals.update',
+  replayAuthorization: { features: ['customers.deals.manage'] },
   outputSchema: dealCommandOutputSchema,
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(dealUpdateSchema, rawInput)
@@ -1228,6 +1248,9 @@ const updateDealCommand = {
               organizationId: record.organizationId,
             })
             : null
+          await assertApprovedDealStage(
+            ctx, vocabulary, pipelineStageAssignmentChanged ? nextStageSnapshot : null, stageDefaultProbability, parsed.probability,
+          )
         },
         () => {
           if (parsed.title !== undefined) record.title = parsed.title
@@ -1508,6 +1531,7 @@ const updateDealCommand = {
 const reopenDealCommand: CommandHandler<DealReopenInput, { dealId: string }> = {
   ...updateDealCommand,
   id: 'customers.deals.reopen',
+  replayAuthorization: { features: ['customers.deals.manage', 'sales.reopen'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
@@ -1523,6 +1547,7 @@ const reopenDealCommand: CommandHandler<DealReopenInput, { dealId: string }> = {
 const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { dealId: string }> =
   {
     id: 'customers.deals.delete',
+    replayAuthorization: { features: ['customers.deals.manage'] },
     prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Deal id required')

@@ -1,4 +1,6 @@
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
+import { finalizeFailedRun } from '../lib/failed-run'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveProgressService } from '../lib/resolve-progress-service'
 import type { SyncEngine } from '../lib/sync-engine'
 import type { SyncRunService } from '../lib/sync-run-service'
@@ -48,22 +50,9 @@ export default async function handle(job: QueuedJob<SyncJobPayload>, ctx: Handle
     try {
       const syncRunService = ctx.resolve<SyncRunService>('dataSyncRunService')
       const progressService = resolveProgressService(ctx)
-      const run = await syncRunService.getRun(job.payload.runId, job.payload.scope)
-
-      if (run && run.status !== 'completed' && run.status !== 'failed' && run.status !== 'cancelled') {
-        await syncRunService.markStatus(run.id, 'failed', job.payload.scope, message)
-        if (run.progressJobId) {
-          await progressService?.failJob(
-            run.progressJobId,
-            {
-              errorMessage: message,
-              errorStack,
-            },
-            job.payload.scope,
-          )
-        }
-      }
+      await finalizeFailedRun(syncRunService, progressService, job.payload.runId, job.payload.scope, message, errorStack)
     } catch (finalizeError) {
+      reportTelemetryError(finalizeError, { module: 'data_sync', code: 'data_sync.worker_finalization_failed' })
       logger.error('Failed to finalize crashed import worker job', { err: finalizeError })
     }
 

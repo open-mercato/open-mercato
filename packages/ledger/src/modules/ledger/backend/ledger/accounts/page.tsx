@@ -75,6 +75,30 @@ function pluralCategory(count: number, locale: string): Intl.LDMLPluralRule {
   }
 }
 
+function isSafeUserFacingServerMessage(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (!trimmed) return false
+  if (/^\[internal\]/i.test(trimmed)) return false
+  if (/^[a-z][a-z0-9_]*_[a-z0-9_]*$/.test(trimmed)) return false
+  if (/\n\s*at\s+/.test(trimmed)) return false
+  return true
+}
+
+function extractDeleteErrorMessage(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null
+  const failure = error as { status?: unknown; error?: unknown; message?: unknown }
+  const status = typeof failure.status === 'number' ? failure.status : null
+  if (status === null || status < 400 || status >= 500) return null
+  const rawError = failure.error
+  const nestedErrorMessage =
+    rawError && typeof rawError === 'object' ? (rawError as { message?: unknown }).message : undefined
+  for (const candidate of [rawError, nestedErrorMessage, failure.message]) {
+    if (isSafeUserFacingServerMessage(candidate)) return candidate.trim()
+  }
+  return null
+}
+
 export default function LedgerAccountsPage() {
   const t = useT()
   const locale = useLocale()
@@ -298,9 +322,13 @@ export default function LedgerAccountsPage() {
             }),
           )
           if (!call.ok) {
+            const body =
+              call.result && typeof call.result === 'object' && !Array.isArray(call.result)
+                ? (call.result as Record<string, unknown>)
+                : null
             throw Object.assign(new Error('[internal] ledger.accounts.delete failed'), {
+              ...(body ?? {}),
               status: call.status,
-              ...((call.result as Record<string, unknown> | null) ?? {}),
             })
           }
           return call
@@ -330,7 +358,8 @@ export default function LedgerAccountsPage() {
         setReloadToken((token) => token + 1)
       } catch (error) {
         if (surfaceRecordConflict(error, t, { onRefresh: () => setReloadToken((token) => token + 1) })) return
-        flash(t('ledger.accounts.flash.deleteError', 'Could not delete this account'), 'error')
+        const serverMessage = extractDeleteErrorMessage(error)
+        flash(serverMessage ?? t('ledger.accounts.flash.deleteError', 'Could not delete this account'), 'error')
       }
     },
     [t, confirmDialog, deleteAccount],

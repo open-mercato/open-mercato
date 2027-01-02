@@ -576,6 +576,14 @@ export const CODE_MODE_MAX_CONCURRENT_GLOBAL = 8
 export const CODE_MODE_MAX_CONCURRENT_PER_TENANT = 4
 /** Maximum concurrent Code Mode sandbox executions per user within a tenant. */
 export const CODE_MODE_MAX_CONCURRENT_PER_USER = 2
+/** Global slots kept available for tenants currently holding zero active slots. */
+export const CODE_MODE_RESERVED_IDLE_TENANT_SLOTS = 2
+/** Default max time (ms) an idle tenant waits in the fair queue when global slots are full. */
+export const CODE_MODE_SLOT_WAIT_TIMEOUT_MS = 3_000
+/** Maximum total queued idle-tenant requests waiting for a global Code Mode slot. */
+export const CODE_MODE_MAX_WAIT_QUEUE = 32
+/** Maximum queued requests per tenant waiting for a global Code Mode slot. */
+export const CODE_MODE_MAX_WAITERS_PER_TENANT = 2
 
 export type CodeModeSlotIdentityContext = Pick<
   McpToolContext,
@@ -586,18 +594,51 @@ export interface CodeModeConcurrencyLimits {
   global?: number
   perTenant?: number
   perUser?: number
+  reservedForIdleTenants?: number
+  waitTimeoutMs?: number
+  maxWaitQueue?: number
+  maxWaitersPerTenant?: number
 }
+
+export type CodeModeSlotRejectionReason = 'global' | 'tenant' | 'user' | 'reserved'
 
 export interface CodeModeSlotAcquisition {
   acquired: boolean
-  reason?: 'global' | 'tenant' | 'user'
+  reason?: CodeModeSlotRejectionReason
   release: () => void
+}
+
+export interface CodeModeSlotWaitOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
 }
 
 export interface CodeModeConcurrencySnapshot {
   global: number
   tenants: Record<string, number>
   users: Record<string, number>
+}
+
+interface CodeModeSlotWaiter {
+  tenantKey: string
+  userKey: string
+  signal?: AbortSignal
+  settled: boolean
+  resolve: (acquisition: CodeModeSlotAcquisition) => void
+  cleanup: () => void
+}
+
+const MAX_SLOT_WAIT_TIMEOUT_MS = 2_147_483_647
+
+function normalizeLimit(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max?: number,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  const clamped = Math.max(min, Math.floor(value))
+  return max !== undefined ? Math.min(clamped, max) : clamped
 }
 
 function normalizeSlotKey(value: string | null | undefined): string | null {
@@ -633,55 +674,247 @@ export function resolveCodeModeSlotKeys(
 
 /**
  * Create a fair concurrency slot limiter shared by Code Mode tools (`search` and `execute`).
- * Enforces per-user, per-tenant, and global process caps so one user or tenant
- * cannot exhaust all sandbox execution slots for other users or tenants.
+ * Enforces per-user, per-tenant, idle-tenant headroom, and global process caps so a few
+ * busy users or tenants cannot exhaust all sandbox execution slots for other tenants.
  */
 export function createCodeModeConcurrencyLimiter(limits: CodeModeConcurrencyLimits = {}) {
-  const maxGlobal = limits.global ?? CODE_MODE_MAX_CONCURRENT_GLOBAL
-  const maxPerTenant = limits.perTenant ?? CODE_MODE_MAX_CONCURRENT_PER_TENANT
-  const maxPerUser = limits.perUser ?? CODE_MODE_MAX_CONCURRENT_PER_USER
+  const maxGlobal = normalizeLimit(limits.global, CODE_MODE_MAX_CONCURRENT_GLOBAL, 1)
+  const maxPerTenant = normalizeLimit(limits.perTenant, CODE_MODE_MAX_CONCURRENT_PER_TENANT, 1)
+  const maxPerUser = normalizeLimit(limits.perUser, CODE_MODE_MAX_CONCURRENT_PER_USER, 1)
+  const requestedReserved = normalizeLimit(
+    limits.reservedForIdleTenants,
+    CODE_MODE_RESERVED_IDLE_TENANT_SLOTS,
+    0,
+  )
+  const reservedForIdleTenants = Math.min(requestedReserved, Math.max(0, maxGlobal - 1))
+  const burstCeiling = maxGlobal - reservedForIdleTenants
+  const defaultWaitTimeoutMs = normalizeLimit(
+    limits.waitTimeoutMs,
+    CODE_MODE_SLOT_WAIT_TIMEOUT_MS,
+    0,
+    MAX_SLOT_WAIT_TIMEOUT_MS,
+  )
+  const maxWaitQueue = normalizeLimit(limits.maxWaitQueue, CODE_MODE_MAX_WAIT_QUEUE, 0)
+  const maxWaitersPerTenant = normalizeLimit(
+    limits.maxWaitersPerTenant,
+    CODE_MODE_MAX_WAITERS_PER_TENANT,
+    0,
+  )
 
   let activeGlobal = 0
+  let generation = 0
   const activeByTenant = new Map<string, number>()
   const activeByUser = new Map<string, number>()
+  const waitQueuesByTenant = new Map<string, CodeModeSlotWaiter[]>()
+  const waitOrder: string[] = []
+  let totalQueued = 0
 
-  return {
-    acquire(ctx: CodeModeSlotIdentityContext): CodeModeSlotAcquisition {
-      const { tenantKey, userKey } = resolveCodeModeSlotKeys(ctx)
-      const userActive = activeByUser.get(userKey) ?? 0
-      if (userActive >= maxPerUser) {
-        return { acquired: false, reason: 'user', release: () => {} }
+  function getRejectionReason(
+    tenantKey: string,
+    userKey: string,
+  ): CodeModeSlotRejectionReason | null {
+    const userActive = activeByUser.get(userKey) ?? 0
+    if (userActive >= maxPerUser) return 'user'
+    const tenantActive = activeByTenant.get(tenantKey) ?? 0
+    if (tenantActive >= maxPerTenant) return 'tenant'
+    if (activeGlobal >= maxGlobal) return 'global'
+    if (reservedForIdleTenants > 0 && tenantActive > 0 && activeGlobal >= burstCeiling) {
+      return 'reserved'
+    }
+    return null
+  }
+
+  function allocateSlot(tenantKey: string, userKey: string): () => void {
+    const slotGeneration = generation
+    const tenantActive = activeByTenant.get(tenantKey) ?? 0
+    const userActive = activeByUser.get(userKey) ?? 0
+    activeGlobal += 1
+    activeByTenant.set(tenantKey, tenantActive + 1)
+    activeByUser.set(userKey, userActive + 1)
+
+    let released = false
+    return () => {
+      if (released || slotGeneration !== generation) return
+      released = true
+      activeGlobal = Math.max(0, activeGlobal - 1)
+
+      const nextTenant = (activeByTenant.get(tenantKey) ?? 1) - 1
+      if (nextTenant <= 0) activeByTenant.delete(tenantKey)
+      else activeByTenant.set(tenantKey, nextTenant)
+
+      const nextUser = (activeByUser.get(userKey) ?? 1) - 1
+      if (nextUser <= 0) activeByUser.delete(userKey)
+      else activeByUser.set(userKey, nextUser)
+
+      drainWaitQueue()
+    }
+  }
+
+  function drainWaitQueue(): void {
+    if (waitOrder.length === 0 || activeGlobal >= maxGlobal) return
+    let scanned = 0
+    while (waitOrder.length > 0 && activeGlobal < maxGlobal && scanned < waitOrder.length) {
+      const tenantKey = waitOrder.shift()!
+      const bucket = waitQueuesByTenant.get(tenantKey)
+      if (!bucket || bucket.length === 0) {
+        waitQueuesByTenant.delete(tenantKey)
+        continue
       }
-      const tenantActive = activeByTenant.get(tenantKey) ?? 0
-      if (tenantActive >= maxPerTenant) {
-        return { acquired: false, reason: 'tenant', release: () => {} }
+
+      while (bucket.length > 0 && (bucket[0].settled || bucket[0].signal?.aborted)) {
+        const stale = bucket.shift()!
+        totalQueued = Math.max(0, totalQueued - 1)
+        if (!stale.settled) {
+          stale.settled = true
+          stale.cleanup()
+          stale.resolve({ acquired: false, reason: 'global', release: () => {} })
+        }
       }
-      if (activeGlobal >= maxGlobal) {
-        return { acquired: false, reason: 'global', release: () => {} }
+
+      if (bucket.length === 0) {
+        waitQueuesByTenant.delete(tenantKey)
+        continue
       }
 
-      activeGlobal += 1
-      activeByTenant.set(tenantKey, tenantActive + 1)
-      activeByUser.set(userKey, userActive + 1)
+      const eligibleIndex = bucket.findIndex((entry) => {
+        if (entry.settled || entry.signal?.aborted) return false
+        return getRejectionReason(entry.tenantKey, entry.userKey) === null
+      })
 
-      let released = false
-      return {
-        acquired: true,
-        release: () => {
-          if (released) return
-          released = true
-          activeGlobal = Math.max(0, activeGlobal - 1)
+      if (eligibleIndex === -1) {
+        waitOrder.push(tenantKey)
+        scanned += 1
+        continue
+      }
 
-          const nextTenant = (activeByTenant.get(tenantKey) ?? 1) - 1
-          if (nextTenant <= 0) activeByTenant.delete(tenantKey)
-          else activeByTenant.set(tenantKey, nextTenant)
+      const [winner] = bucket.splice(eligibleIndex, 1)
+      totalQueued = Math.max(0, totalQueued - 1)
+      if (bucket.length === 0) {
+        waitQueuesByTenant.delete(tenantKey)
+      } else {
+        waitOrder.push(tenantKey)
+      }
 
-          const nextUser = (activeByUser.get(userKey) ?? 1) - 1
-          if (nextUser <= 0) activeByUser.delete(userKey)
-          else activeByUser.set(userKey, nextUser)
+      winner.settled = true
+      winner.cleanup()
+      const release = allocateSlot(winner.tenantKey, winner.userKey)
+      winner.resolve({ acquired: true, release })
+      scanned = 0
+    }
+  }
+
+  function acquire(ctx: CodeModeSlotIdentityContext): CodeModeSlotAcquisition {
+    const { tenantKey, userKey } = resolveCodeModeSlotKeys(ctx)
+    const rejectionReason = getRejectionReason(tenantKey, userKey)
+    if (rejectionReason !== null) {
+      return { acquired: false, reason: rejectionReason, release: () => {} }
+    }
+    return {
+      acquired: true,
+      release: allocateSlot(tenantKey, userKey),
+    }
+  }
+
+  function acquireOrWait(
+    ctx: CodeModeSlotIdentityContext,
+    options: CodeModeSlotWaitOptions = {},
+  ): Promise<CodeModeSlotAcquisition> {
+    const immediate = acquire(ctx)
+    if (immediate.acquired) {
+      return Promise.resolve(immediate)
+    }
+
+    const signal = options.signal
+    const timeoutMs = normalizeLimit(
+      options.timeoutMs,
+      defaultWaitTimeoutMs,
+      0,
+      MAX_SLOT_WAIT_TIMEOUT_MS,
+    )
+    if (
+      immediate.reason !== 'global' ||
+      timeoutMs <= 0 ||
+      maxWaitQueue <= 0 ||
+      maxWaitersPerTenant <= 0
+    ) {
+      return Promise.resolve(immediate)
+    }
+    if (signal?.aborted) {
+      return Promise.resolve({ acquired: false, reason: 'global', release: () => {} })
+    }
+
+    const { tenantKey, userKey } = resolveCodeModeSlotKeys(ctx)
+    if ((activeByTenant.get(tenantKey) ?? 0) > 0) {
+      return Promise.resolve(immediate)
+    }
+
+    const existingBucket = waitQueuesByTenant.get(tenantKey)
+    if (totalQueued >= maxWaitQueue || (existingBucket?.length ?? 0) >= maxWaitersPerTenant) {
+      return Promise.resolve(immediate)
+    }
+
+    return new Promise<CodeModeSlotAcquisition>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const onAbort = () => cancelWaiter()
+
+      const entry: CodeModeSlotWaiter = {
+        tenantKey,
+        userKey,
+        signal,
+        settled: false,
+        resolve,
+        cleanup: () => {
+          if (timer !== null) {
+            clearTimeout(timer)
+            timer = null
+          }
+          if (signal) {
+            signal.removeEventListener('abort', onAbort)
+          }
         },
       }
-    },
+
+      const cancelWaiter = () => {
+        if (entry.settled) return
+        entry.settled = true
+        entry.cleanup()
+        const bucket = waitQueuesByTenant.get(tenantKey)
+        if (bucket) {
+          const index = bucket.indexOf(entry)
+          if (index !== -1) {
+            bucket.splice(index, 1)
+            totalQueued = Math.max(0, totalQueued - 1)
+          }
+          if (bucket.length === 0) {
+            waitQueuesByTenant.delete(tenantKey)
+            const orderIndex = waitOrder.indexOf(tenantKey)
+            if (orderIndex !== -1) {
+              waitOrder.splice(orderIndex, 1)
+            }
+          }
+        }
+        entry.resolve({ acquired: false, reason: 'global', release: () => {} })
+      }
+
+      const bucket = existingBucket ?? []
+      if (!existingBucket) {
+        waitQueuesByTenant.set(tenantKey, bucket)
+        waitOrder.push(tenantKey)
+      }
+      bucket.push(entry)
+      totalQueued += 1
+
+      timer = setTimeout(cancelWaiter, timeoutMs)
+      timer.unref?.()
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+    })
+  }
+
+  return {
+    acquire,
+    acquireOrWait,
 
     getSnapshot(): CodeModeConcurrencySnapshot {
       return {
@@ -692,9 +925,22 @@ export function createCodeModeConcurrencyLimiter(limits: CodeModeConcurrencyLimi
     },
 
     reset(): void {
+      generation += 1
       activeGlobal = 0
       activeByTenant.clear()
       activeByUser.clear()
+      const pendingTenants = Array.from(waitQueuesByTenant.values())
+      waitQueuesByTenant.clear()
+      waitOrder.length = 0
+      totalQueued = 0
+      for (const bucket of pendingTenants) {
+        for (const entry of bucket) {
+          if (entry.settled) continue
+          entry.settled = true
+          entry.cleanup()
+          entry.resolve({ acquired: false, reason: 'global', release: () => {} })
+        }
+      }
     },
   }
 }
@@ -783,9 +1029,14 @@ Use BEFORE execute to learn endpoint schemas for CREATE/UPDATE. Use the request 
           }
         }
 
-        const slot = codeModeConcurrencyLimiter.acquire(ctx)
+        const slot = await codeModeConcurrencyLimiter.acquireOrWait(ctx, { signal: ctx.abortSignal })
         if (!slot.acquired) {
           logger.warn('search tool rejected due to concurrency limit', { reason: slot.reason })
+          return { success: false, error: 'Search is busy. Retry shortly.' }
+        }
+        if (ctx.abortSignal?.aborted) {
+          slot.release()
+          logger.warn('search tool aborted before sandbox execution')
           return { success: false, error: 'Search is busy. Retry shortly.' }
         }
         const result = await (async () => {
@@ -873,9 +1124,14 @@ RULES: For FIND/LIST → GET only (1 call). For UPDATE → PUT to collection pat
           }
         }
 
-        const slot = codeModeConcurrencyLimiter.acquire(ctx)
+        const slot = await codeModeConcurrencyLimiter.acquireOrWait(ctx, { signal: ctx.abortSignal })
         if (!slot.acquired) {
           logger.warn('execute tool rejected due to concurrency limit', { reason: slot.reason })
+          return { success: false, error: 'Execute is busy. Retry shortly.' }
+        }
+        if (ctx.abortSignal?.aborted) {
+          slot.release()
+          logger.warn('execute tool aborted before sandbox execution')
           return { success: false, error: 'Execute is busy. Retry shortly.' }
         }
 
@@ -1073,7 +1329,16 @@ export function createApiRequestFn(
     // Build request body with context-enforced scope
     let requestBody: Record<string, unknown> | undefined
     if (['POST', 'PUT', 'PATCH'].includes(normalizedMethod)) {
-      requestBody = applyContextScopeToBody(body, ctx)
+      // Some routes accept a strict command payload and derive scope from
+      // authentication. Keep the trusted headers and query, strip any scope
+      // supplied in the body and never change their validation contract.
+      const endpointPath = normalizeApiRequestPath(authorization.endpoint.path)
+      const scopeFromRequest = normalizedMethod === 'POST' && (
+        endpointPath === '/api/customers/company-identifiers/duplicates' ||
+        endpointPath === '/api/customers/deals/reopen' ||
+        matchApiEndpointPath('/api/customers/people/{id}/emails', endpointPath)
+      )
+      requestBody = applyContextScopeToBody(body, scopeFromRequest ? { tenantId: null, organizationId: null } : ctx)
     }
 
     // Build headers

@@ -722,12 +722,26 @@ export const complianceFormValuesFromApiRecord = (
   };
 };
 
-export const createInitialProductFormValues = (): ProductFormValues => ({
-  ...BASE_INITIAL_VALUES,
-  firstListedAt: new Date().toISOString().slice(0, 10),
-  mediaDraftId: createLocalId(),
-  variants: [createVariantDraft(null, { isDefault: true })],
-});
+export type InitialProductFormValuesOptions = {
+  defaultVariantTitle?: string;
+};
+
+export const createInitialProductFormValues = (
+  options: InitialProductFormValuesOptions = {},
+): ProductFormValues => {
+  const defaultVariantTitle = options.defaultVariantTitle?.trim();
+  return {
+    ...BASE_INITIAL_VALUES,
+    firstListedAt: new Date().toISOString().slice(0, 10),
+    mediaDraftId: createLocalId(),
+    variants: [
+      createVariantDraft(null, {
+        isDefault: true,
+        ...(defaultVariantTitle ? { title: defaultVariantTitle } : {}),
+      }),
+    ],
+  };
+};
 
 export const createVariantDraft = (
   productTaxRateId: string | null,
@@ -909,6 +923,27 @@ export const formatTaxRateLabel = (rate: TaxRateSummary): string => {
 
 export function createLocalId(): string {
   return Math.random().toString(36).slice(2, 10);
+}
+
+export function serializeProductOptionsForComparison(
+  options: ProductOptionInput[] | undefined,
+): string {
+  const list = Array.isArray(options) ? options : [];
+  const normalized = list
+    .map((option) => {
+      const title = option.title?.trim() ?? "";
+      const values = Array.isArray(option.values)
+        ? option.values
+            .map((value) => value.label?.trim() ?? "")
+            .filter((label) => label.length > 0)
+        : [];
+      if (!title && !values.length) return null;
+      return { title, values };
+    })
+    .filter(
+      (entry): entry is { title: string; values: string[] } => entry !== null,
+    );
+  return JSON.stringify(normalized);
 }
 
 export function buildOptionSchemaDefinition(

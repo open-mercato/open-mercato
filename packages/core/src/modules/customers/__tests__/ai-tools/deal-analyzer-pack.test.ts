@@ -1,39 +1,11 @@
-/**
- * Unit tests for `customers.analyze_deals` and the pure scoring helpers.
- *
- * The handler is exercised end-to-end with a mocked `em` and a mocked
- * `findWithDecryption` to prove:
- *   - tenant + organization scoping is applied to every read
- *   - the encrypted CustomerActivity / CustomerEntity reads go through
- *     `findWithDecryption` (regression guard for the encryption-helper
- *     downgrade caught in PR #1871 review)
- *   - the health-score ranking + stalled-count math is correct
- */
-const findWithDecryptionMock = jest.fn()
-const findOneWithDecryptionMock = jest.fn()
-const loadCustomFieldValuesMock = jest.fn()
-
-jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
-  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
-  loadCustomFieldValues: (...args: unknown[]) => loadCustomFieldValuesMock(...args),
-}))
+const mockRun = jest.fn()
+jest.mock('../../ai-tools/api-operation', () => ({ runCustomerApi: (...args: unknown[]) => mockRun(...args) }))
 
 import './scope-fixture'
-import dealAnalyzerAiTools, {
-  computeHealthScore,
-  msTodays,
-} from '../../ai-tools/deal-analyzer-pack'
-import {
-  CustomerDeal,
-  CustomerActivity,
-  CustomerDealPersonLink,
-  CustomerEntity,
-} from '../../data/entities'
+import { parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
+import dealAnalyzerAiTools, { computeHealthScore, msTodays } from '../../ai-tools/deal-analyzer-pack'
 import { knownFeatureIds, makeCtx } from './shared'
+import type { CustomersToolContext } from '../../ai-tools/types'
 
 function findTool(name: string) {
   const tool = dealAnalyzerAiTools.find((entry) => entry.name === name)
@@ -103,291 +75,175 @@ describe('customers.analyze_deals tool definition', () => {
 
 describe('customers.analyze_deals handler', () => {
   const tool = findTool('customers.analyze_deals')
-  const NOW = new Date('2026-05-08T12:00:00Z').getTime()
-
-  function makeDeal(overrides: Partial<{ id: string; title: string; status: string; pipelineStage: string | null; valueAmount: string; valueCurrency: string }> = {}) {
-    return {
-      id: overrides.id ?? '00000000-0000-0000-0000-000000000001',
-      title: overrides.title ?? 'Untitled deal',
-      status: overrides.status ?? 'open',
-      pipelineStage: overrides.pipelineStage ?? 'Qualification',
-      valueAmount: overrides.valueAmount ?? '10000',
-      valueCurrency: overrides.valueCurrency ?? 'USD',
-      tenantId: 'tenant-1',
-      organizationId: 'org-1',
-    }
-  }
+  const now = Date.parse('2026-05-08T12:00:00Z')
+  const dealId = (index: number) => '45ad0000-0000-4000-8000-' + String(index).padStart(12, '0')
+  const daysAgo = (days: number) => new Date(now - days * 86_400_000).toISOString()
+  const makeDeal = (index: number, days: number | null = null) => ({
+    id: dealId(index), status: 'open', title: 'Deal ' + index, tenant_id: 'tenant-1', organization_id: 'org-1',
+    value_amount: String(index * 10), value_currency: 'USD', pipeline_stage: 'Qualification',
+    last_contacted_at: days === null ? null : daysAgo(days),
+  })
+  const analyze = (input: Record<string, unknown> = {}, ctx = makeCtx()) =>
+    tool.handler(input, ctx as unknown as CustomersToolContext)
 
   beforeEach(() => {
-    findWithDecryptionMock.mockReset()
-    jest.spyOn(Date, 'now').mockReturnValue(NOW)
+    mockRun.mockReset()
+    jest.spyOn(Date, 'now').mockReturnValue(now)
   })
+  afterEach(() => jest.restoreAllMocks())
 
-  afterEach(() => {
-    jest.restoreAllMocks()
-  })
-
-  it('returns empty result when no deals match', async () => {
-    findWithDecryptionMock.mockResolvedValueOnce([]) // deals
-    const ctx = makeCtx()
-    const result = (await tool.handler({ daysOfActivityWindow: 30 }, ctx as any)) as {
-      deals: unknown[]
-      totalAnalyzed: number
-      stalledCount: number
-      windowDays: number
-    }
-    expect(result.deals).toEqual([])
-    expect(result.totalAnalyzed).toBe(0)
-    expect(result.stalledCount).toBe(0)
-    expect(result.windowDays).toBe(30)
-    expect(findWithDecryptionMock).toHaveBeenCalledTimes(1)
-    expect(findWithDecryptionMock.mock.calls[0][1]).toBe(CustomerDeal)
-  })
-
-  it('routes activity reads through findWithDecryption (encryption regression guard)', async () => {
-    const deal = makeDeal({ id: 'deal-1', title: 'Deal A' })
-    findWithDecryptionMock
-      .mockResolvedValueOnce([deal]) // deals
-      .mockResolvedValueOnce([
-        {
-          deal: { id: 'deal-1' },
-          tenantId: 'tenant-1',
-          organizationId: 'org-1',
-          occurredAt: new Date(NOW - 5 * 86_400_000),
-          createdAt: new Date(NOW - 5 * 86_400_000),
-        },
-      ]) // activities
-
-    // No person links → skips the CustomerEntity decryption call entirely.
-    const ctx = makeCtx()
-    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
-      if (name === 'em') {
-        return {
-          find: jest.fn().mockResolvedValue([]),
-          count: jest.fn().mockResolvedValue(0),
-        }
-      }
-      throw new Error(`unexpected resolve: ${name}`)
+  it('uses the CRM completed-contact timestamp, with no inference from deal updates or future tasks', async () => {
+    mockRun.mockResolvedValue({ items: [
+      { ...makeDeal(1, 0), updated_at: daysAgo(90) },
+      { ...makeDeal(2, 15), updated_at: daysAgo(1), next_interaction_at: daysAgo(-1) },
+      makeDeal(3),
+    ] })
+    await expect(analyze()).resolves.toMatchObject({
+      totalAnalyzed: 3, stalledCount: 1, windowDays: 30,
+      deals: [
+        { id: dealId(3), daysSinceLastActivity: 30, lastContactedAt: null, stalled: true },
+        { id: dealId(2), daysSinceLastActivity: 15, healthScore: 50, stalled: false },
+        { id: dealId(1), daysSinceLastActivity: 0, healthScore: 100, stalled: false },
+      ],
     })
-
-    await tool.handler({}, ctx as any)
-
-    expect(findWithDecryptionMock).toHaveBeenCalledTimes(2)
-    expect(findWithDecryptionMock.mock.calls[0][1]).toBe(CustomerDeal)
-    expect(findWithDecryptionMock.mock.calls[1][1]).toBe(CustomerActivity)
-    // Tenant + organization scope must be carried into both decryption calls.
-    const activityScope = findWithDecryptionMock.mock.calls[1][4]
-    expect(activityScope).toMatchObject({ tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(mockRun).toHaveBeenCalledWith(expect.anything(), {
+      method: 'GET', path: '/customers/deals',
+      query: expect.objectContaining({ page: 1, pageSize: 100, status: 'open,in_progress' }),
+    }, tool)
   })
 
-  it('decrypts person names via CustomerEntity, never via populated relation', async () => {
-    const deal = makeDeal({ id: 'deal-1', title: 'Deal A' })
-    const personLink = {
-      id: 'link-1',
-      deal: { id: 'deal-1' },
-      person: { id: 'person-1' },
-    }
-    const person = {
-      id: 'person-1',
-      displayName: 'Alice Plaintext',
-      tenantId: 'tenant-1',
-      organizationId: 'org-1',
-    }
-    findWithDecryptionMock
-      .mockResolvedValueOnce([deal]) // deals
-      .mockResolvedValueOnce([]) // activities
-      .mockResolvedValueOnce([person]) // CustomerEntity decrypted
-
-    const findMock = jest.fn().mockResolvedValue([personLink])
-    const ctx = makeCtx()
-    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
-      if (name === 'em') return { find: findMock, count: jest.fn().mockResolvedValue(0) }
-      throw new Error(`unexpected resolve: ${name}`)
+  it('ranks stalled deals beyond the former sample, including when total is only a floor', async () => {
+    const rows = Array.from({ length: 100 }, (_, index) => makeDeal(index, 1))
+    mockRun.mockResolvedValueOnce({ items: rows, total: 100, totalIsCapped: true })
+      .mockResolvedValueOnce({ items: [makeDeal(101, 80), makeDeal(102, 14)] })
+    await expect(analyze({ limit: 1, daysOfActivityWindow: 14 })).resolves.toMatchObject({
+      deals: [{ id: dealId(102), healthScore: 0 }], totalAnalyzed: 102, stalledCount: 2,
+      pageStalledCount: 1, returnedCount: 1, hasMore: true,
     })
-
-    const result = (await tool.handler({}, ctx as any)) as { deals: Array<{ primaryContact: string | null }> }
-
-    expect(findMock).toHaveBeenCalledTimes(1)
-    expect(findMock.mock.calls[0][0]).toBe(CustomerDealPersonLink)
-    expect(findMock.mock.calls[0][1]).toEqual({ deal: { $in: ['deal-1'] } })
-    const findOptions = findMock.mock.calls[0][2] ?? {}
-    expect((findOptions as { populate?: unknown }).populate).toBeUndefined()
-    // Third decryption call resolves person names.
-    expect(findWithDecryptionMock.mock.calls[2][1]).toBe(CustomerEntity)
-    expect(result.deals[0].primaryContact).toBe('Alice Plaintext')
+    expect(mockRun.mock.calls[1][1].query.page).toBe(2)
   })
 
-  it('ranks most-at-risk first and counts stalled deals against the window', async () => {
-    const dealHealthy = makeDeal({ id: 'deal-h', title: 'Fresh', valueAmount: '1000' })
-    const dealStalled = makeDeal({ id: 'deal-s', title: 'Stalled', valueAmount: '50000' })
-    const dealMid = makeDeal({ id: 'deal-m', title: 'Mid', valueAmount: '20000' })
-
-    findWithDecryptionMock
-      .mockResolvedValueOnce([dealHealthy, dealStalled, dealMid]) // deals
-      .mockResolvedValueOnce([
-        {
-          deal: { id: 'deal-h' },
-          tenantId: 'tenant-1',
-          organizationId: 'org-1',
-          occurredAt: new Date(NOW - 1 * 86_400_000),
-          createdAt: new Date(NOW - 1 * 86_400_000),
-        },
-        {
-          deal: { id: 'deal-m' },
-          tenantId: 'tenant-1',
-          organizationId: 'org-1',
-          occurredAt: new Date(NOW - 15 * 86_400_000),
-          createdAt: new Date(NOW - 15 * 86_400_000),
-        },
-        // deal-s has no activity → counted as fully stalled
-      ])
-
-    const ctx = makeCtx()
-    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
-      if (name === 'em') return { find: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) }
-      throw new Error(`unexpected resolve: ${name}`)
+  it('ranks tied opportunities in the same currency by exact decimal amounts', async () => {
+    mockRun.mockResolvedValue({ items: [
+      { ...makeDeal(1), value_amount: '9007199254740992.01' },
+      { ...makeDeal(2), value_amount: '9007199254740992.02' },
+    ] })
+    await expect(analyze({ limit: 1 })).resolves.toMatchObject({
+      deals: [{ id: dealId(2), money: { amount: '9007199254740992.02', currencyCode: 'USD' }, valueCurrency: 'USD' }],
     })
-
-    const result = (await tool.handler({ daysOfActivityWindow: 30 }, ctx as any)) as {
-      deals: Array<{ id: string; healthScore: number; daysSinceLastActivity: number; value: number | null }>
-      stalledCount: number
-      totalAnalyzed: number
-      windowDays: number
-    }
-
-    expect(result.deals.map((d) => d.id)).toEqual(['deal-s', 'deal-m', 'deal-h'])
-    expect(result.deals[0].healthScore).toBe(0)
-    expect(result.deals[0].daysSinceLastActivity).toBe(30)
-    expect(result.stalledCount).toBe(1)
-    expect(result.totalAnalyzed).toBe(3)
-    expect(result.windowDays).toBe(30)
   })
 
-  it('breaks health-score ties by value desc', async () => {
-    const lowValue = makeDeal({ id: 'low', title: 'Low value', valueAmount: '1000' })
-    const highValue = makeDeal({ id: 'high', title: 'High value', valueAmount: '99000' })
-
-    findWithDecryptionMock
-      .mockResolvedValueOnce([lowValue, highValue])
-      .mockResolvedValueOnce([]) // no activities → both stalled, same health score
-
-    const ctx = makeCtx()
-    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
-      if (name === 'em') return { find: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) }
-      throw new Error(`unexpected resolve: ${name}`)
+  it('keeps global counts when showing a page of healthy results', async () => {
+    mockRun.mockResolvedValue({ items: [makeDeal(1, 64), makeDeal(2, 3)] })
+    await expect(analyze({ offset: 1, limit: 1, daysOfActivityWindow: 6 })).resolves.toMatchObject({
+      totalAnalyzed: 2, stalledCount: 1, returnedCount: 1, pageStalledCount: 0, hasMore: false,
+      deals: [{ id: dealId(2), healthScore: 50 }],
     })
-
-    const result = (await tool.handler({}, ctx as any)) as {
-      deals: Array<{ id: string }>
-    }
-
-    expect(result.deals.map((d) => d.id)).toEqual(['high', 'low'])
   })
 
-  it('respects the limit input (truncation after ranking)', async () => {
-    const deals = Array.from({ length: 5 }, (_, idx) =>
-      makeDeal({
-        id: `deal-${idx}`,
-        title: `Deal ${idx}`,
-        valueAmount: String(1000 * (idx + 1)),
-      }),
-    )
-
-    findWithDecryptionMock
-      .mockResolvedValueOnce(deals)
-      .mockResolvedValueOnce([]) // no activities
-
-    const ctx = makeCtx()
-    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
-      if (name === 'em') return { find: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) }
-      throw new Error(`unexpected resolve: ${name}`)
+  it('narrows every page to the exact selected IDs and rejects empty or malformed selections', async () => {
+    const ids = Array.from({ length: 101 }, (_, index) => dealId(index))
+    mockRun.mockResolvedValueOnce({ items: [makeDeal(1), makeDeal(500)] })
+      .mockResolvedValueOnce({ items: [makeDeal(100)] })
+    await expect(analyze({ dealIds: [...ids, ids[1]] })).resolves.toMatchObject({
+      totalAnalyzed: 2, deals: [{ id: dealId(100) }, { id: dealId(1) }],
     })
-
-    const result = (await tool.handler({ limit: 2 }, ctx as any)) as { deals: unknown[]; totalAnalyzed: number }
-    expect(result.deals).toHaveLength(2)
-    expect(result.totalAnalyzed).toBe(5)
+    const url = new URL('http://localhost/api/customers/deals')
+    for (const [key, value] of Object.entries(mockRun.mock.calls[0][1].query)) url.searchParams.append(key, String(value))
+    expect(parseIdsParam(new URL(new Request(url).url).searchParams.get('ids'))).toEqual(ids.slice(0, 100))
+    expect(url.toString().length).toBeLessThan(4096)
+    expect(mockRun.mock.calls[1][1].query.ids).toBe(ids[100])
+    await expect(analyze({ dealIds: [] })).rejects.toThrow()
+    await expect(analyze({ dealIds: ['bad'] })).rejects.toThrow()
   })
 
-  it('limits deal, activity and link reads when no organization is selected', async () => {
-    findWithDecryptionMock
-      .mockResolvedValueOnce([
-        makeDeal({ id: 'deal-1' }),
-        { ...makeDeal({ id: 'deal-2' }), organizationId: 'org-2' },
-      ])
-      .mockResolvedValueOnce([])
+  it('distinguishes hidden contact timing from an authorized null and honors canonical open status', async () => {
+    mockRun.mockResolvedValue({ items: [
+      { ...makeDeal(1), last_contacted_at: undefined },
+      { ...makeDeal(2), status: 'won' },
+      { ...makeDeal(3), closure_outcome: 'lost' },
+      { ...makeDeal(4), closed_at: daysAgo(60) },
+      { ...makeDeal(5), status: 'in_progress' },
+    ] })
+    await expect(analyze()).resolves.toMatchObject({
+      totalMatched: 2, recencyUnavailableCount: 1, totalAnalyzed: 1, stalledCount: 1,
+      deals: [{ id: dealId(5) }],
+    })
+  })
 
-    const findMock = jest.fn().mockResolvedValue([])
+  it('preserves stage label filters and forwards exact owner, pipeline, stage and currency filters', async () => {
+    mockRun.mockResolvedValue({ items: [
+      { ...makeDeal(1), pipeline_stage: 'Meeting' },
+      makeDeal(2),
+    ] })
+    const filters = { ownerUserId: dealId(3), pipelineId: dealId(4), pipelineStageId: dealId(5), valueCurrency: 'USD' }
+    await expect(analyze({ ...filters, dealStageFilter: 'qualification' })).resolves.toMatchObject({
+      deals: [{ id: dealId(2) }],
+    })
+    expect(mockRun.mock.calls[0][1].query).toMatchObject(filters)
+  })
+
+  it('matches a legacy filter against either a custom status or a stage, without narrowing to open deals', async () => {
+    mockRun.mockResolvedValue({ items: [
+      { ...makeDeal(1), status: 'awaiting_review' },
+      { ...makeDeal(2), status: 'won', pipeline_stage: 'Awaiting_Review', closed_at: daysAgo(1) },
+      makeDeal(3),
+    ] })
+    await expect(analyze({ dealStageFilter: 'awaiting_review' })).resolves.toMatchObject({
+      totalAnalyzed: 2, deals: [{ id: dealId(2) }, { id: dealId(1) }],
+    })
+    expect(mockRun.mock.calls[0][1].query).not.toHaveProperty('status')
+  })
+
+  it('preserves status aliases and stage names when a legacy filter is also a status', async () => {
+    mockRun.mockResolvedValue({ items: [
+      { ...makeDeal(1), status: 'win' },
+      { ...makeDeal(2), pipeline_stage: 'Won' },
+      makeDeal(3),
+    ] })
+    await expect(analyze({ dealStageFilter: 'won' })).resolves.toMatchObject({
+      deals: [{ id: dealId(2) }, { id: dealId(1) }],
+    })
+    expect(mockRun.mock.calls[0][1].query).not.toHaveProperty('status')
+  })
+
+  it('allows a closed pipeline stage with or without an explicit status', async () => {
+    const pipelineStageId = dealId(7)
+    mockRun.mockResolvedValue({ items: [{ ...makeDeal(1), status: 'won', pipeline_stage_id: pipelineStageId }] })
+    await expect(analyze({ pipelineStageId })).resolves.toMatchObject({ totalAnalyzed: 1 })
+    expect(mockRun.mock.calls[0][1].query).not.toHaveProperty('status')
+    await expect(analyze({ pipelineStageId, status: 'won' })).resolves.toMatchObject({ totalAnalyzed: 1 })
+    expect(mockRun.mock.calls[1][1].query).toMatchObject({ pipelineStageId, status: 'won' })
+  })
+
+  it('only reports an explicitly primary, named contact, regardless of link order', async () => {
+    const other = { id: dealId(10), label: 'Other', isPrimary: false }
+    const primary = { id: dealId(11), label: 'Primary', isPrimary: true }
+    mockRun.mockResolvedValue({ items: [
+      { ...makeDeal(1), people: [other, primary] },
+      { ...makeDeal(2), people: [other, { id: dealId(12), label: 'Unmarked' }] },
+      { ...makeDeal(3), people: [{ ...primary, label: '  ' }, other] },
+      { ...makeDeal(4), people: [{ ...primary, label: primary.id }] },
+    ] })
+    await expect(analyze()).resolves.toMatchObject({
+      deals: [
+        { id: dealId(4), primaryContact: null },
+        { id: dealId(3), primaryContact: null },
+        { id: dealId(2), primaryContact: null },
+        { id: dealId(1), primaryContact: 'Primary' },
+      ],
+    })
+    expect(mockRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('enforces tenant and allowed-organization bounds even without a selection', async () => {
+    mockRun.mockResolvedValue({ items: [
+      makeDeal(1), { ...makeDeal(2), organization_id: 'org-2' }, { ...makeDeal(3), tenant_id: 'other-tenant' },
+    ] })
     const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
-    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
-      if (name === 'em') return { find: findMock, count: jest.fn().mockResolvedValue(0) }
-      throw new Error(`unexpected resolve: ${name}`)
-    })
-
-    await expect(tool.handler({}, ctx as never)).resolves.toMatchObject({
-      deals: [expect.objectContaining({ id: 'deal-1' })],
-      totalAnalyzed: 1,
-    })
-
-    // deal where
-    const dealWhere = findWithDecryptionMock.mock.calls[0][2]
-    expect(dealWhere).toMatchObject({ tenantId: 'tenant-1', organizationId: { $in: ['org-1'] }, deletedAt: null })
-    // activity where
-    const activityWhere = findWithDecryptionMock.mock.calls[1][2]
-    expect(activityWhere).toMatchObject({ tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } })
-    // person link where (raw em.find) — junction has no tenant/org columns, so
-    // DB scoping is via the tenant-filtered dealIds. Post-fetch filtering
-    // against the scoped deals map provides defense-in-depth (see next test).
-    expect(findMock).toHaveBeenCalledTimes(1)
-    const personLinkWhere = findMock.mock.calls[0][1]
-    expect(personLinkWhere).toEqual({ deal: { $in: ['deal-1'] } })
-    expect(personLinkWhere).not.toHaveProperty('tenantId')
-    expect(personLinkWhere).not.toHaveProperty('organizationId')
-  })
-
-  it('discards person links whose deal is not in the tenant-scoped deal set (defense-in-depth)', async () => {
-    const deal = makeDeal({ id: 'deal-1', title: 'Scoped Deal' })
-    findWithDecryptionMock
-      .mockResolvedValueOnce([deal]) // deals — only deal-1 is tenant-scoped
-      .mockResolvedValueOnce([]) // activities
-      .mockResolvedValueOnce([
-        {
-          id: 'person-1',
-          displayName: 'Alice InScope',
-          tenantId: 'tenant-1',
-          organizationId: 'org-1',
-        },
-      ]) // CustomerEntity — only the in-scope person is resolved
-
-    const findMock = jest.fn().mockResolvedValue([
-      { id: 'link-1', deal: { id: 'deal-1' }, person: { id: 'person-1' } },
-      { id: 'link-foreign', deal: { id: 'deal-other' }, person: { id: 'person-foreign' } },
-    ])
-    const ctx = makeCtx()
-    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
-      if (name === 'em') return { find: findMock, count: jest.fn().mockResolvedValue(0) }
-      throw new Error(`unexpected resolve: ${name}`)
-    })
-
-    const result = (await tool.handler({}, ctx as any)) as {
-      deals: Array<{ id: string; primaryContact: string | null }>
-    }
-
-    // The raw junction query still uses the scoped dealIds.
-    expect(findMock.mock.calls[0][1]).toEqual({ deal: { $in: ['deal-1'] } })
-    // But even if the DB returned an extra cross-tenant link (deal-other),
-    // the handler filtered it to the scoped set before resolving persons.
-    expect(findWithDecryptionMock.mock.calls[2][2]).toEqual({
-      id: { $in: ['person-1'] },
-      tenantId: 'tenant-1',
-      organizationId: { $in: ['org-1'] },
-    })
-    expect(result.deals).toHaveLength(1)
-    expect(result.deals[0].id).toBe('deal-1')
-    expect(result.deals[0].primaryContact).toBe('Alice InScope')
-  })
-
-  it('rejects calls with no tenant scope', async () => {
-    const ctx = makeCtx({ tenantId: null })
-    await expect(tool.handler({}, ctx as any)).rejects.toThrow()
+    await expect(analyze({}, ctx)).resolves.toMatchObject({ deals: [{ id: dealId(1) }], totalAnalyzed: 1 })
+    await expect(analyze({}, makeCtx({ organizationId: null, allowedOrganizationIds: [] }))).resolves.toMatchObject({ totalMatched: 0 })
+    await expect(analyze({}, makeCtx({ tenantId: null }))).rejects.toThrow()
+    expect(mockRun).toHaveBeenCalledTimes(1)
   })
 })

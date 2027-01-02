@@ -10,6 +10,8 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures';
 import { createDealFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures';
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
+import { DEFAULT_DEAL_STATUS_VOCABULARY } from '@open-mercato/core/modules/customers/data/dealStatusVocabulary';
+import { dealStageApprovalDigest } from '@open-mercato/core/modules/customers/lib/dealStageApproval';
 import { AI_RAW_TOOL_AGENT_ID } from '../../lib/pending-action-types';
 import { seedPendingActionInDb } from './aiAssistantFixtures';
 
@@ -61,6 +63,22 @@ export type PendingActionDetail = {
 
 export function uniqueStamp(): string {
   return `${Date.now()}-${randomUUID().slice(0, 8)}`;
+}
+
+export async function createServerApiKey(
+  request: APIRequestContext,
+  adminToken: string,
+  roleId: string,
+): Promise<{ id: string; secret: string }> {
+  const { organizationId } = getTokenScope(adminToken);
+  const response = await apiRequest(request, 'POST', '/api/api_keys/keys', {
+    token: adminToken,
+    data: { name: `it-mcp-server-${uniqueStamp()}`, roles: [roleId], organizationId },
+  });
+  expect(response.ok(), `server API key creation failed: ${response.status()}`).toBeTruthy();
+  const body = await readJsonSafe<{ id?: string; secret?: string }>(response);
+  expect(typeof body?.id === 'string' && typeof body?.secret === 'string').toBe(true);
+  return { id: body!.id!, secret: body!.secret! };
 }
 
 export async function createScopedUser(
@@ -135,13 +153,23 @@ export async function executeTool(
  * `/tools/execute` refuses mutation tools outright, so it cannot queue rows.
  */
 export async function queueDealStageChange(
-  _request: APIRequestContext,
+  request: APIRequestContext,
   token: string,
   dealId: string,
   options: { apiKeyId?: string | null } = {},
 ): Promise<{ pendingActionId: string }> {
   const scope = getTokenScope(token);
+  // This fixture moves an open deal to a nonterminal status in a default
+  // tenant. Mirror the version recorded by the real MCP preview for that move.
+  const response = await apiRequest(request, 'GET', `/api/customers/deals/${dealId}`, { token });
+  expect(response.status()).toBe(200);
+  const snapshot = await readJsonSafe<{ deal?: { updatedAt?: string } }>(response);
+  const version = snapshot?.deal?.updatedAt;
+  if (!version) throw new Error('Missing fixture deal timestamp');
+  const digest = dealStageApprovalDigest(DEFAULT_DEAL_STATUS_VOCABULARY, null, null);
   const seeded = await seedPendingActionInDb({
+    targetRecordId: dealId,
+    recordVersion: `${version}:${digest}`,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId || null,
     createdByUserId: scope.userId,

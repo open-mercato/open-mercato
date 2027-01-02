@@ -1,6 +1,10 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { runAiAgentObject } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-runtime'
+import {
+  defineAiAgent,
+  type AiAgentDefinition,
+} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import { createModelFactory } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import type { AiChatRequestContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/attachment-bridge-types'
 import type {
@@ -13,6 +17,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { getToolRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry'
 import { resolveAgentEffectiveTools, type AgentRegistryEntry } from '../sdk/defineAgent'
+import { loadActionVocabulary } from './actionVocabulary'
 import { resolveAgentDefinitionHash, resolveRunAgentVersion } from '../trace/definitionHash'
 import { buildAgentRunManifestInput, captureManifestTraceparent } from '../trace/runManifestEntry'
 import type { RunManifestCapture, RunManifestInput } from '../trace/runManifest'
@@ -66,14 +71,17 @@ import {
   isNativeTraceCaptureEnabled,
   type NativeStepRecord,
 } from './nativeTraceCapture'
+import { createNativeRunProgressReporter } from './nativeRunProgress'
 import { attachModelCallsToSteps, createNativeModelCallCollector } from './nativeModelCallRecorder'
 import { ensureRunIntegritySetSynced, storeRunRawOutput } from './integrityRunSupport'
 import {
+  AgentAttachmentError,
   AgentGuardrailBlockedError,
   AgentOutputInvalidError,
   AgentPrincipalMissingError,
   AgentRunCancelledError,
   AgentRunTimeoutError,
+  isProviderAttachmentUnsupportedError,
 } from './errors'
 import {
   type AgentRunCtx,
@@ -105,7 +113,11 @@ import {
 import { resolveEffectiveToolAcl } from '../identity/resolveEffectiveToolAcl'
 import { resolvePrincipalToolAclRecord } from '../identity/principalDeniedTools'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { extractFileInput } from './fileInput'
+import { parseFileInputStrict } from './fileInput'
+import {
+  resolveNativeAttachments,
+  type ResolvedNativeAttachments,
+} from './nativeAttachmentResolver'
 import { resolveNativeRunTimeoutMs } from './runTimeouts'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'native-agent-runner' })
@@ -170,14 +182,41 @@ export class NativeAgentRunner {
     ctx: AgentRunCtx,
   ): Promise<AgentResult> {
     const baseCommandCtx = buildCommandContext(this.container, ctx)
-    // The reserved `__files` envelope stages attachments into an OpenCode
-    // sandbox. Native has no sandbox, so it is dropped before the input is
-    // persisted or prompted — business data only, same as the OpenCode runner.
-    const { input, files: droppedFiles } = extractFileInput(rawInput)
-    if (droppedFiles) {
-      logger.warn('native run ignores the attachment envelope; the file plane is OpenCode-only', { agentId })
+    const { input, files } = parseFileInputStrict(rawInput)
+    const hasAttachments = Boolean(files && files.attachments.length > 0)
+
+    const runTimeoutMs = resolveNativeRunTimeoutMs(ctx.runTimeoutMs)
+    let preResolvedAcl: Awaited<ReturnType<typeof resolveEffectiveToolAcl>> | null = null
+    let earlyRunAbort: RunAbortControl | null = null
+    let earlyDeadlineAtMs: number | null = null
+    let resolvedAttachments: ResolvedNativeAttachments | null = null
+
+    if (hasAttachments && files) {
+      preResolvedAcl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
+      earlyRunAbort = createRunAbortControl(runTimeoutMs, ctx.abortSignal, agentId)
+      earlyDeadlineAtMs = Date.now() + runTimeoutMs
+      try {
+        resolvedAttachments = await resolveNativeAttachments({
+          container: this.container,
+          agentId,
+          entry,
+          files,
+          ctx,
+          effectiveAcl: preResolvedAcl,
+          signal: earlyRunAbort.signal,
+        })
+      } catch (attachmentErr) {
+        const cancelled = earlyRunAbort.isCancelledByCaller()
+        const timedOut = earlyRunAbort.isTimedOut()
+        earlyRunAbort.cleanup()
+        if (cancelled) throw new AgentRunCancelledError(agentId, ctx.abortSignal?.reason)
+        if (timedOut) throw new AgentRunTimeoutError(agentId, runTimeoutMs)
+        throw attachmentErr
+      }
     }
 
+    let earlyRunAbortCleanup: RunAbortControl | null = earlyRunAbort
+    try {
     const definitionHash = resolveAgentDefinitionHash(entry)
     const auditAgent = { agentId, agentVersion: resolveRunAgentVersion({ definitionHash }) }
     const traceEnabled = isNativeTraceCaptureEnabled()
@@ -190,6 +229,7 @@ export class NativeAgentRunner {
       organizationId: ctx.organizationId,
       agentId,
       input,
+      inputAttachments: resolvedAttachments?.persistedAttachments ?? null,
       parentRunId: ctx.parentRunId ?? null,
       // `(runtime='native', externalRunId=runId)` is the trace-ingestion
       // idempotency key: the post-run span ingest upserts onto THIS row instead
@@ -218,6 +258,15 @@ export class NativeAgentRunner {
       }
     }
 
+    const progress = createNativeRunProgressReporter({
+      ctx,
+      agentId,
+      runId,
+      maxSteps: entry.loop?.maxSteps ?? null,
+      toolIds: resolveAgentEffectiveTools(entry),
+    })
+    progress?.report('started')
+
     // Load the effective tool ACL BEFORE context assembly so both TDCR
     // retrieval (`searchService.search(..., { viewer })`) and the agent's
     // read-only tools execute under the exact same least-privilege boundary —
@@ -225,13 +274,17 @@ export class NativeAgentRunner {
     // it further. Defensive: if the RBAC service is unavailable, fall back to
     // no features (tool calls and visibility-filtered retrieval fail closed).
     let acl: Awaited<ReturnType<typeof resolveEffectiveToolAcl>>
-    try {
-      acl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
-    } catch (aclError) {
-      if (aclError instanceof AgentPrincipalMissingError) {
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: aclError.message })
+    if (preResolvedAcl) {
+      acl = preResolvedAcl
+    } else {
+      try {
+        acl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
+      } catch (aclError) {
+        if (aclError instanceof AgentPrincipalMissingError) {
+          await failRun(this.commandBus, commandCtx, { runId, errorMessage: aclError.message })
+        }
+        throw aclError
       }
-      throw aclError
     }
 
     // Context overlay (Phase 1): assemble + persist one append-only
@@ -290,10 +343,11 @@ export class NativeAgentRunner {
       await ensureRunIntegritySetSynced(this.container, ctx, entry)
       integritySetSynced = true
     }
+    const attachmentTextSpans = resolvedAttachments?.textSpans ?? []
     const inputGuardrail = new GuardrailService(this.container)
     const inputVerdict = await inputGuardrail.checkInput({
       capability: agentId,
-      untrustedSpans: [...untrustedSpans, ...untrustedInputSpans],
+      untrustedSpans: [...untrustedSpans, ...untrustedInputSpans, ...attachmentTextSpans],
       ...(integritySet && untrustedInputSpans.length > 0 ? { untrustedInputSetVersion: integritySet.version } : {}),
     })
     if (inputVerdict.checks.length > 0) {
@@ -332,9 +386,9 @@ export class NativeAgentRunner {
     // delegate_agent) and falls back to `OM_AGENT_RUN_TIMEOUT_MS`. Combined
     // with `ctx.abortSignal` into one AbortController so cancellation or
     // deadline expiry cooperatively aborts in-flight AI SDK and budget calls.
-    const runTimeoutMs = resolveNativeRunTimeoutMs(ctx.runTimeoutMs)
-    const runAbort = createRunAbortControl(runTimeoutMs, ctx.abortSignal, agentId)
-    const deadlineAtMs = Date.now() + runTimeoutMs
+    const runAbort = earlyRunAbort ?? createRunAbortControl(runTimeoutMs, ctx.abortSignal, agentId)
+    earlyRunAbortCleanup = runAbort
+    const deadlineAtMs = earlyDeadlineAtMs ?? (Date.now() + runTimeoutMs)
 
     // Per-step trace recording (Phase 1): the object-mode `loop.onStepFinish`
     // hook (forwarded by the additive ai-assistant change) records one entry per
@@ -361,6 +415,21 @@ export class NativeAgentRunner {
               modelCalls.observer.onModelCallEnd(event)
             },
           }
+    const primaryObserver = progress
+      ? {
+          ...promptObserver,
+          onModelCallStart(event: AiAgentModelCallStartEvent): void {
+            if (traceEnabled && runCapture?.level !== 'off') modelCalls.observer.onModelCallStart(event)
+            progress.modelCallStarted(event)
+          },
+          onModelCallEnd(event: AiAgentModelCallEndEvent): void {
+            if (traceEnabled && runCapture?.level !== 'off') modelCalls.observer.onModelCallEnd(event)
+            progress.modelCallEnded(event)
+          },
+        }
+      : traceEnabled
+        ? runObserver
+        : undefined
     const integrityRules = entry.integrity?.length ? entry.integrity : null
     const effectiveTools = resolveAgentEffectiveTools(entry)
     const collectToolCalls = integrityRules !== null || effectiveTools.length > 0
@@ -438,7 +507,11 @@ export class NativeAgentRunner {
     }
     const emitAgentAction = buildAgentActionEmitter()
     const wireStepFinish =
-      traceEnabled || emitAgentAction !== null || collectToolCalls || parentToolCallSink !== undefined
+      traceEnabled ||
+      emitAgentAction !== null ||
+      progress !== null ||
+      collectToolCalls ||
+      parentToolCallSink !== undefined
     const onAgentStepFinish = async (event: unknown): Promise<void> => {
       if (traceEnabled || collectToolCalls || parentToolCallSink) {
         const record = buildNativeStepRecord(event, Date.now())
@@ -456,6 +529,7 @@ export class NativeAgentRunner {
           }
         }
       }
+      progress?.stepFinished(event)
       if (emitAgentAction) await emitAgentAction(event)
     }
 
@@ -538,6 +612,22 @@ export class NativeAgentRunner {
           : {}),
       }
     }
+    const persistedAttachments = resolvedAttachments?.persistedAttachments ?? null
+    const attachmentManifestSummary =
+      persistedAttachments && persistedAttachments.length > 0
+        ? {
+            count: persistedAttachments.length,
+            totalBytes: persistedAttachments.reduce((sum, item) => sum + item.fileSize, 0),
+            mediaTypes: persistedAttachments.map((item) => item.mimeType),
+          }
+        : null
+    const attachmentTraceSummary =
+      attachmentManifestSummary && persistedAttachments
+        ? {
+            ...attachmentManifestSummary,
+            digests: persistedAttachments.map((item) => item.sha256),
+          }
+        : null
     const buildManifest = (): RunManifestInput | null => {
       try {
         return buildAgentRunManifestInput({
@@ -548,6 +638,7 @@ export class NativeAgentRunner {
           traceparent,
           capture: runCapture,
           toolAcl: toolAclRecord,
+          ...(attachmentManifestSummary ? { inputAttachments: attachmentManifestSummary } : {}),
         })
       } catch (err) {
         logger.warn('native run manifest build failed', {
@@ -591,6 +682,7 @@ export class NativeAgentRunner {
           ...(fallbackIgnoredSettings.length > 0 ? { fallbackIgnoredSettings } : {}),
           manifest: buildManifest(),
           priceSchedule: runPriceSchedule,
+          ...(attachmentTraceSummary ? { inputAttachments: attachmentTraceSummary } : {}),
           ...(runCapture ? { captureLevel: runCapture.level, redactPii: runCapture.redactPii } : {}),
         },
       ).catch((err: unknown) => {
@@ -646,6 +738,28 @@ export class NativeAgentRunner {
       let repairReason: StructuredOutputRepairReason | null = null
       let primaryRawText: string | undefined
 
+      const uiAgentDefinition: AiAgentDefinition | undefined =
+        entry.definitionSource === 'ui'
+          ? defineAiAgent({
+              id: entry.id,
+              moduleId: entry.moduleId || 'agent_orchestrator',
+              label: entry.label,
+              description: entry.description,
+              systemPrompt: entry.effectiveInstructions ?? entry.instructions,
+              allowedTools: entry.effectiveTools ?? entry.tools,
+              executionMode: 'object',
+              readOnly: true,
+              mutationPolicy: 'read-only',
+              ...(entry.defaultProvider ? { defaultProvider: entry.defaultProvider } : {}),
+              ...(entry.defaultModel ? { defaultModel: entry.defaultModel } : {}),
+              ...(entry.modelSettings ? { modelSettings: entry.modelSettings } : {}),
+              ...(entry.loop ? { loop: entry.loop } : {}),
+              output: { schemaName: entry.id.replace(/\W+/g, '_'), schema: entry.modelSchema ?? entry.schema },
+              ...(entry.requiredFeatures ? { requiredFeatures: entry.requiredFeatures } : {}),
+              ...(entry.acceptedMediaTypes?.length ? { acceptedMediaTypes: [...entry.acceptedMediaTypes] } : {}),
+            })
+          : undefined
+
       try {
         // Bind this run's id as the current in-process run so a `delegate_agent`
         // tool call (from a sub-agent-capable agent) can stamp `parent_run_id` on
@@ -660,6 +774,7 @@ export class NativeAgentRunner {
                 runWithProviderBudget({ providerId, deadlineAtMs, abortSignal: runAbort.signal }, async () => {
                   const objectResult = await runAiAgentObject({
                     agentId,
+                    ...(uiAgentDefinition ? { agentDefinition: uiAgentDefinition } : {}),
                     input: renderedInput,
                     authContext,
                     container: this.container,
@@ -671,9 +786,12 @@ export class NativeAgentRunner {
                     // Writes never execute directly (read-only policy + proposal → effector).
                     enableTools: true,
                     trace: { persist: false },
+                    ...(resolvedAttachments && resolvedAttachments.preResolvedParts.length > 0
+                      ? { preResolvedAttachments: resolvedAttachments.preResolvedParts }
+                      : {}),
                     abortSignal: runAbort.signal,
                     ...(ctx.callSettings ? { callSettings: ctx.callSettings } : {}),
-                    ...(traceEnabled ? { observe: runObserver } : {}),
+                    ...(primaryObserver ? { observe: primaryObserver } : {}),
                     ...(wireStepFinish
                       ? {
                           loop: {
@@ -736,6 +854,24 @@ export class NativeAgentRunner {
         }
         if (runAbort.isTimedOut()) {
           await settleTimedOut()
+        }
+        if (
+          resolvedAttachments &&
+          resolvedAttachments.preResolvedParts.length > 0 &&
+          isProviderAttachmentUnsupportedError(err)
+        ) {
+          const unsupportedErr = new AgentAttachmentError(
+            'agent_attachment_model_unsupported',
+            'Target model rejected input attachment content',
+            { cause: err },
+          )
+          await failRun(this.commandBus, commandCtx, {
+            runId,
+            errorMessage: unsupportedErr.message,
+            ...(await buildUsageStamp()),
+          })
+          await captureTrace()
+          throw unsupportedErr
         }
         // When provider-native structured output fails (`AI_NoObjectGeneratedError`
         // or `AI_NoOutputGeneratedError`), recover any parseable JSON and judge it
@@ -849,6 +985,7 @@ export class NativeAgentRunner {
           })
         }
 
+        progress?.report('repairing')
         logger.warn('attempting bounded 1-turn structured-output repair retry', {
           runId,
           agentId,
@@ -864,6 +1001,7 @@ export class NativeAgentRunner {
                   runWithProviderBudget({ providerId, deadlineAtMs, abortSignal: runAbort.signal }, async () => {
                     const repairResult = await runAiAgentObject({
                       agentId,
+                      ...(uiAgentDefinition ? { agentDefinition: uiAgentDefinition } : {}),
                       input: repairPrompt,
                       authContext,
                       container: this.container,
@@ -871,6 +1009,9 @@ export class NativeAgentRunner {
                       // Repair turn MUST never invoke tools.
                       enableTools: false,
                       trace: { persist: false },
+                      ...(resolvedAttachments && resolvedAttachments.preResolvedParts.length > 0
+                        ? { preResolvedAttachments: resolvedAttachments.preResolvedParts }
+                        : {}),
                       abortSignal: runAbort.signal,
                       ...(ctx.callSettings ? { callSettings: ctx.callSettings } : {}),
                       ...(traceEnabled && repairObserver ? { observe: repairObserver } : {}),
@@ -949,6 +1090,8 @@ export class NativeAgentRunner {
     if (ctx.abortSignal?.aborted) {
       await settleCancelled()
     }
+
+    progress?.report('validating')
 
     // POST-CALL output guardrail hook (Phase 1): the per-capability proposal
     // contract IS the agent's declared outcome schema; the capability IS the
@@ -1107,6 +1250,33 @@ export class NativeAgentRunner {
 
       result = shapeResult(entry.resultKind, parsed.data, agentId)
 
+      // Live-path allowedActions enforcement for UI-defined proposal agents (pre-persistence).
+      // Scoped strictly to `entry.definitionSource === 'ui'` so static code/file agents keep
+      // their existing executeProposal / action_vocabulary behavior untouched.
+      if (entry.definitionSource === 'ui' && result.kind === 'proposal' && entry.allowedActions != null) {
+        const vocabulary = await loadActionVocabulary()
+        if (!vocabulary.available) {
+          throw new AgentOutputInvalidError(
+            agentId,
+            'action vocabulary is unavailable; refusing to persist UI agent proposal',
+          )
+        }
+        const allowed = new Set(entry.allowedActions)
+        for (const option of result.proposal.options) {
+          for (const action of option.actions) {
+            const inAllowed = allowed.has(action.type)
+            const inCatalogue =
+              vocabulary.commandIds.has(action.type) || vocabulary.activityTypeIds.has(action.type)
+            if (!inAllowed || !inCatalogue) {
+              throw new AgentOutputInvalidError(
+                agentId,
+                `proposed action "${action.type}" is not permitted by allowedActions or the active action catalogue`,
+              )
+            }
+          }
+        }
+      }
+
       await completeRun(this.commandBus, commandCtx, {
         runId,
         output: result,
@@ -1157,6 +1327,9 @@ export class NativeAgentRunner {
     await captureTrace()
 
     return result
+    } finally {
+      earlyRunAbortCleanup?.cleanup()
+    }
   }
 
   /**

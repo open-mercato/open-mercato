@@ -261,22 +261,39 @@ const getPendingActionTool = defineAiTool({
     if (!ctx.tenantId || !ctx.userId) throw new Error(notFoundMessage)
     const em = ctx.container.resolve<EntityManager>('em')
     const repo = new AiPendingActionRepository(em)
-    const row = await repo.getByIdForApprover(
-      input.pendingActionId,
-      { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null },
-      {
+    const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null }
+    // A stdio key identifies itself as api_key:<id>. The persisted creator is
+    // its human owner. Only a status read can use this narrower relationship.
+    // Never use the owner's approval grant, even for two keys with one owner.
+    const keyCaller = ctx.channel === 'mcp' && (ctx.apiKeyId || ctx.userId.startsWith('api_key:'))
+    let row
+    if (keyCaller) {
+      if (!ctx.apiKeyId || ctx.apiKeyId !== ctx.principalApiKeyId || !ctx.requesterUserId) {
+        throw new Error(notFoundMessage)
+      }
+      row = await repo.getById(input.pendingActionId, { ...scope, userId: ctx.requesterUserId })
+      if (!row || row.channel !== 'mcp' || row.apiKeyId !== ctx.apiKeyId) throw new Error(notFoundMessage)
+      const { getToolRegistry } = await import('../lib/tool-registry')
+      const { checkRawToolRequester } = await import('../lib/pending-action-recheck')
+      const requestedTool = getToolRegistry().getTool(row.toolName)
+      if (!requestedTool) throw new Error(notFoundMessage)
+      const live = await checkRawToolRequester(row, {
+        ...requestedTool,
+        requiredFeatures: ['ai_assistant.view', ...(requestedTool.requiredFeatures ?? [])],
+      }, { ...ctx, ...scope, em, userId: ctx.userId })
+      if (!live.ok) throw new Error(notFoundMessage)
+    } else {
+      row = await repo.getByIdForApprover(input.pendingActionId, scope, {
         userId: ctx.userId,
-        canApproveAny: hasRequiredFeatures(
-          [AI_PENDING_ACTION_APPROVE_FEATURE],
-          ctx.userFeatures,
-          ctx.isSuperAdmin,
-        ),
-      },
-    )
+        canApproveAny: hasRequiredFeatures([AI_PENDING_ACTION_APPROVE_FEATURE], ctx.userFeatures, ctx.isSuperAdmin),
+      })
+    }
     if (!row) throw new Error(notFoundMessage)
     const serialized = serializePendingActionForClient(row)
     return {
-      status: serialized.status,
+      status: serialized.status === 'pending' && Date.parse(serialized.expiresAt) <= Date.now()
+        ? 'expired'
+        : serialized.status,
       expiresAt: serialized.expiresAt,
       resolvedAt: serialized.resolvedAt,
       ...(serialized.executionResult ? { executionResult: serialized.executionResult } : {}),

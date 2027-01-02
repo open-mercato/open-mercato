@@ -10,7 +10,7 @@ const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const loadCustomFieldValuesMock = jest.fn()
 const runMock = jest.fn()
-const createRunnerMock = jest.fn(() => ({ run: runMock }))
+const createRunnerMock = jest.fn((..._args: unknown[]) => ({ run: runMock }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
@@ -35,7 +35,11 @@ jest.mock(
 )
 
 import './scope-fixture'
+import type { AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
+import { MAX_IDS_PER_REQUEST, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
+import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import peopleAiTools from '../../ai-tools/people-pack'
+import type { CustomersToolContext } from '../../ai-tools/types'
 import { knownFeatureIds, makeCtx } from './shared'
 
 function findTool(name: string) {
@@ -105,6 +109,15 @@ describe('customers.list_people', () => {
     expect(operation.query.search).toBeUndefined()
   })
 
+  it('reads both adjacent pages when offset is not a multiple of limit', async () => {
+    const ids = Array.from({ length: 11 }, (_, i) => ({ id: 'p' + i }))
+    runMock.mockResolvedValueOnce({ success: true, data: { items: ids.slice(0, 6), total: 11 } })
+      .mockResolvedValueOnce({ success: true, data: { items: ids.slice(6), total: 11 } })
+    const result = await tool.handler({ offset: 3, limit: 6 }, makeCtx() as unknown as CustomersToolContext)
+    expect(result).toMatchObject({ items: ids.slice(3, 9), total: 11, limit: 6, offset: 3 })
+    expect(runMock.mock.calls.map(([op]) => op.query.page)).toEqual([1, 2])
+  })
+
   it('translates q/limit/offset/tags inputs to API query params', async () => {
     runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
     const ctx = makeCtx()
@@ -127,12 +140,13 @@ describe('customers.list_people', () => {
     )
   })
 
-  it('limits company matching to allowed organizations when none is selected', async () => {
+  it('unions legacy and active secondary affiliations within allowed organizations and deduplicates linked people', async () => {
     findWithDecryptionMock.mockResolvedValueOnce([
-      { entity: { id: 'p1' }, tenantId: 'tenant-1', organizationId: 'org-1' },
-      { entity: 'p2', tenantId: 'tenant-1', organizationId: 'org-1' },
-      { entity: null, tenantId: 'tenant-1', organizationId: 'org-1' },
-      { entity: 'p3', tenantId: 'tenant-1', organizationId: 'org-2' },
+      { id: 'p1', tenantId: 'tenant-1', organizationId: 'org-1' },
+      { id: 'p2', tenantId: 'tenant-1', organizationId: 'org-1' },
+      { id: 'p3', tenantId: 'tenant-1', organizationId: 'org-2' },
+      { id: 'p4', tenantId: 'tenant-1', organizationId: 'org-1' },
+      { id: 'p5', tenantId: 'tenant-2', organizationId: 'org-1' },
     ])
     runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
     const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
@@ -140,17 +154,121 @@ describe('customers.list_people', () => {
       { companyId: '33333333-3333-3333-3333-333333333333' },
       ctx as any,
     )
-    expect(findWithDecryptionMock.mock.calls[0][2]).toEqual({
+    const scopedCompany = {
       tenantId: 'tenant-1',
       organizationId: { $in: ['org-1'] },
       company: '33333333-3333-3333-3333-333333333333',
+    }
+    expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({
+      kind: 'person', tenantId: 'tenant-1', organizationId: { $in: ['org-1'] }, deletedAt: null,
+      $or: [
+        { personCompanyLinks: { $some: { ...scopedCompany, employmentStatus: 'active', deletedAt: null } } },
+        { personProfile: scopedCompany, personCompanyLinks: { $none: { ...scopedCompany, employmentStatus: 'ended', deletedAt: null } } },
+      ],
     })
+    expect(findWithDecryptionMock.mock.calls[0][3]).toMatchObject({ limit: 301, offset: 0, orderBy: { id: 'asc' } })
     const operation = runMock.mock.calls[0][0]
-    expect(operation.query.ids).toBe('p1,p2')
+    expect(operation.query.ids).toBe('p1,p2,p4')
+  })
+
+  it('intersects selected person IDs with active company affiliations and fails closed on empty overlap', async () => {
+    const companyId = 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93'
+    const selected = '06ad27b4-9a9f-4568-93e1-cf54b7cac485'
+    const outside = '37971547-c7ea-4fd7-930f-d65e8c1f6192'
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const ctx = makeCtx({ userFeatures: ['customers.*'] }) as unknown as CustomersToolContext
+    findWithDecryptionMock.mockResolvedValueOnce([{ ...scope, id: outside }, { ...scope, id: selected }])
+      .mockResolvedValueOnce([{ ...scope, id: outside }])
+    runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
+    await tool.handler({ companyId, ids: [selected] }, ctx)
+    expect(findWithDecryptionMock.mock.calls[0][2].id).toEqual({ $in: [selected] })
+    expect(runMock.mock.calls[0][0].query.ids).toBe(selected)
+    await tool.handler({ companyId, ids: [selected] }, ctx)
+    expect(runMock.mock.calls[1][0].query.ids).toBe('00000000-0000-0000-0000-000000000000')
+  })
+
+  it('filters and pages all affiliations past the CRUD ids cap in global ID order', async () => {
+    const companyId = 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93'
+    const tag = '06ad27b4-9a9f-4568-93e1-cf54b7cac485'
+    const ids = Array.from({ length: MAX_IDS_PER_REQUEST + 25 }, (_, index) =>
+      `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`)
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const members = ids.map((id) => ({ ...scope, id }))
+    const visible = new Set(ids.filter((_id, index) => index % 4 === 0))
+    runMock.mockImplementation(async ({ path, query }: AiApiOperationRequest) => {
+      expect(path).toBe('/customers/people')
+      expect(query).toMatchObject({ search: 'west', tagIds: tag })
+      const batch = parseIdsParam(query?.ids)
+      expect(batch.join(',')).toBe(query?.ids)
+      const matches = batch.filter((id) => visible.has(id)).sort((a, b) => a.localeCompare(b))
+      const start = (Number(query?.page) - 1) * Number(query?.pageSize)
+      const items = matches.slice(start, start + Number(query?.pageSize)).map((id) => ({ id }))
+      return { success: true, statusCode: 200, data: { items, total: matches.length } }
+    })
+    const ctx = makeCtx() as unknown as CustomersToolContext
+    for (const offset of [48, 53, 54, 60]) {
+      findWithDecryptionMock.mockResolvedValueOnce(members)
+      const result = await tool.handler({ companyId, q: 'west', tags: [tag], limit: 6, offset }, ctx)
+      expect(result).toMatchObject({
+        items: [...visible].slice(offset, offset + 6).map((id) => ({ id })),
+        total: visible.size, totalIsCapped: false, limit: 6, offset,
+      })
+    }
+  })
+
+  it('bounds company reads even with sparse matches and lets the client continue after an empty window', async () => {
+    const companyId = 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93'
+    const rows = Array.from({ length: 950 }, (_, index) => ({
+      tenantId: 'tenant-1', organizationId: 'org-1', id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    }))
+    findWithDecryptionMock.mockImplementation(async (_em, _entity, _where, options) => {
+      expect(options.limit).toBe(301)
+      return rows.slice(options.offset, options.offset + options.limit)
+    })
+    runMock.mockImplementation(async ({ query }: AiApiOperationRequest) => {
+      const items = parseIdsParam(query?.ids).filter((id) => id === rows[480].id).map((id) => ({ id }))
+      return { success: true, data: { items, total: items.length } }
+    })
+    const ctx = makeCtx() as unknown as CustomersToolContext
+    const input = { companyId, limit: 1, q: 'west' }
+    const first = await tool.handler(input, ctx)
+    expect(first).toMatchObject({ items: [], total: 0, totalIsCapped: true, nextPage: { companyWindow: 1, offset: 0 } })
+    expect(runMock).toHaveBeenCalledTimes(3)
+    const second = await tool.handler({ ...input, companyWindow: 1 }, ctx)
+    expect(second).toMatchObject({ items: [{ id: rows[480].id }], total: 1, totalIsCapped: true, nextPage: { companyWindow: 2, offset: 0 } })
+    expect(findWithDecryptionMock.mock.calls[1][3].offset).toBe(300)
+    expect(runMock).toHaveBeenCalledTimes(6)
+  })
+
+  it('rejects a partial company list if a later batch fails after the requested page is full', async () => {
+    const companyId = 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93'
+    const profiles = Array.from({ length: MAX_IDS_PER_REQUEST + 1 }, (_, index) => ({
+      tenantId: 'tenant-1', organizationId: 'org-1', id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    }))
+    findWithDecryptionMock.mockResolvedValueOnce(profiles)
+    runMock.mockResolvedValueOnce({ success: true, data: { items: [{ id: profiles[0].id }], total: 1 } })
+      .mockResolvedValueOnce({ success: false, statusCode: 403, error: 'Forbidden' })
+    await expect(tool.handler({ companyId, limit: 1 }, makeCtx() as unknown as CustomersToolContext))
+      .rejects.toThrow('Forbidden')
+  })
+
+  it('does not resolve affiliation IDs without company visibility or allowed organizations', async () => {
+    const input = { companyId: 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93' }
+    runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
+    for (const ctx of [
+      makeCtx({ userFeatures: ['customers.people.view'] }),
+      makeCtx({ organizationId: null, allowedOrganizationIds: [] }),
+    ]) {
+      await tool.handler(input, ctx as unknown as CustomersToolContext)
+      expect(runMock).toHaveBeenLastCalledWith(expect.objectContaining({
+        query: expect.objectContaining({ ids: '00000000-0000-0000-0000-000000000000' }),
+      }))
+    }
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
   })
 
   it('feeds nil uuid as ids when companyId resolves to no people (route returns empty)', async () => {
-    findWithDecryptionMock.mockResolvedValueOnce([])
+    findWithDecryptionMock.mockResolvedValue([])
     runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
     const ctx = makeCtx()
     const result = (await tool.handler(
@@ -256,6 +374,10 @@ describe('customers.get_person', () => {
           companyEntityId: null,
         },
         customFields: { notes: 'vip' },
+        companies: [
+          { id: 'c1', displayName: 'Primary', isPrimary: true },
+          { id: 'c2', displayName: 'Secondary', isPrimary: false, extra: 'ignored' },
+        ],
       },
     })
     const ctx = makeCtx()
@@ -267,7 +389,25 @@ describe('customers.get_person', () => {
     const profile = result.profile as Record<string, unknown>
     expect(profile.jobTitle).toBe('CTO')
     expect(result.customFields).toEqual({ notes: 'vip' })
+    expect(result.companies).toEqual([
+      { id: 'c1', displayName: 'Primary', isPrimary: true },
+      { id: 'c2', displayName: 'Secondary', isPrimary: false },
+    ])
     expect(result.related).toBeNull()
+  })
+
+  it('applies company name field access to the affiliation summary', async () => {
+    const fixture = createRecordAccessFixture({ fieldLevels: { 'customers:customer_entity': { displayName: 'hidden' } } })
+    const ctx = makeCtx()
+    ctx.container.resolve.mockImplementation((name: string) => {
+      if (name === 'accessScopeFieldHook') return fixture.fieldHook
+      return undefined
+    })
+    runMock.mockResolvedValue({ success: true, statusCode: 200, data: {
+      person: { id: existingId }, companies: [{ id: 'c1', displayName: 'Private company', isPrimary: false }],
+    } })
+    const result = await tool.handler({ personId: existingId }, ctx as unknown as CustomersToolContext)
+    expect(result).toMatchObject({ companies: [{ id: 'c1', displayName: null, isPrimary: false }] })
   })
 
   it('includeRelated: true requests every relation via include and maps the aggregated payload', async () => {

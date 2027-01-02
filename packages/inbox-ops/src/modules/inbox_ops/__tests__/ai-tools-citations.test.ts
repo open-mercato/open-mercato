@@ -27,6 +27,7 @@ function buildProposal(id: string, summary: string) {
     category: 'order',
     confidence: '0.9',
     createdAt: new Date('2026-12-01T10:00:00.000Z'),
+    updatedAt: new Date('2026-12-01T10:00:00.000Z'),
   }
 }
 
@@ -79,6 +80,10 @@ describe('inbox_ops citation candidates', () => {
       .mockResolvedValueOnce([])
     const { ctx, register } = buildContext()
     await tool('inbox_ops_list_proposals').handler({ limit: 10 } as never, ctx)
+    expect(mockFindWithDecryption.mock.calls[1][2]).toEqual({
+      tenantId: ctx.tenantId, organizationId: ctx.organizationId, deletedAt: null, isActive: true,
+      proposalId: { $in: [PROPOSAL_ID, OTHER_PROPOSAL_ID] },
+    })
     expect(registered(register)).toEqual([
       {
         kind: 'record',

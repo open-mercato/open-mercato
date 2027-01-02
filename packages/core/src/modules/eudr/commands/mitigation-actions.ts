@@ -222,6 +222,7 @@ async function setMitigationActionCustomFields(
 
 const createMitigationActionCommand: CommandHandler<ScopedMitigationActionCreateInput, MitigationActionCommandResult> = {
   id: 'eudr.mitigation_actions.create',
+  replayAuthorization: { features: ['eudr.risk.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(mitigationActionCreateSchema, rawInput)
     const scope = parseScopedCommandInput(rawInput)
@@ -355,12 +356,13 @@ const updateMitigationActionSnapshots = new WeakMap<MitigationActionCommandResul
 
 const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdateInput, MitigationActionCommandResult> = {
   id: 'eudr.mitigation_actions.update',
+  replayAuthorization: { features: ['eudr.risk.manage'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(mitigationActionUpdateSchema, rawInput)
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadMitigationActionSnapshot(entityManager, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.mitigationActionNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -371,7 +373,7 @@ const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdate
     const { result, lifecycleEvent } = await entityManager.transactional(async (entityManager) => {
       const unlockedRecord = await findMitigationAction(entityManager, parsed.id, false)
       if (!unlockedRecord) throw new CrudHttpError(404, { error: 'eudr.errors.mitigationActionNotFound' })
-      ensureTenantScope(ctx, unlockedRecord.tenantId)
+      ensureTenantScope(ctx, unlockedRecord.tenantId, 'eudr.errors.mitigationActionNotFound')
       ensureOrganizationScope(ctx, unlockedRecord.organizationId)
       const record = await lockForUndo(entityManager, EudrMitigationAction, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'eudr.errors.mitigationActionNotFound' })
@@ -509,12 +511,13 @@ const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdate
 
 const deleteMitigationActionCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, MitigationActionCommandResult> = {
   id: 'eudr.mitigation_actions.delete',
+  replayAuthorization: { features: ['eudr.risk.manage'] },
   async prepare(input, ctx) {
     const entityId = requireId(input, 'eudr.errors.mitigationActionIdRequired')
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadMitigationActionSnapshot(entityManager, entityId)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.mitigationActionNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -524,7 +527,7 @@ const deleteMitigationActionCommand: CommandHandler<{ body?: Record<string, unkn
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findMitigationAction(entityManager, entityId, false)
     if (!record) throw new CrudHttpError(404, { error: 'eudr.errors.mitigationActionNotFound' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'eudr.errors.mitigationActionNotFound')
     ensureOrganizationScope(ctx, record.organizationId)
 
     const snapshot = await loadMitigationActionSnapshot(entityManager, entityId)

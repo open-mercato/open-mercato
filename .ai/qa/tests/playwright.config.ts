@@ -74,6 +74,9 @@ const DEFAULT_TEST_TIMEOUT_MS = 20_000;
 // browser sessions or scoped tenant fixtures end to end, or bootstraps the whole app inside
 // the Playwright worker, and cannot fit the default budget.
 const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
+  'packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-MCP-CRM-020-lead-replay.spec.ts': 300_000,
+  // With manual workers the mail specs bootstrap the app for each queue drain.
+  'packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-MCP-CRM-021-mail-delivery.spec.ts': 90_000,
   'packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-ACTIONS-SCOPE-012-transformed-attachments.spec.ts': 120_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-046-consent-events-and-panel.spec.ts': 90_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-047-consent-erasure-cli.spec.ts': 90_000,
@@ -81,14 +84,18 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/auth/__integration__/TC-AUTH-049-consent-idempotency.spec.ts': 90_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-12644-erasure-consent-log.spec.ts': 90_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-11489-serving-schedule.spec.ts': 180_000,
+  'packages/core/src/modules/auth/__integration__/TC-AUTH-13968-bcrypt-concurrency.spec.ts': 120_000,
   'packages/content/src/modules/content/__integration__/TC-CONTENT-006-legal-import-cli.spec.ts': 60_000,
   'packages/core/src/modules/customer_accounts/__integration__/TC-AI-INJECT-010-portal-inject.spec.ts': 120_000,
   'packages/core/src/modules/catalog/__integration__/TC-CAT-OMNI-007-variant-persistence-ui.spec.ts': 60_000,
   'packages/core/src/modules/catalog/__integration__/TC-CAT-11670-pricing-view-permission.spec.ts': 180_000,
   'packages/core/src/modules/catalog/__integration__/TC-CAT-11670-pricing-read-paths.spec.ts': 120_000,
   'packages/core/src/modules/currencies/__integration__/TC-CUR-021-code-change-rate-guard.spec.ts': 60_000,
+  // Creates two scoped organizations and exercises selection, switching and reload in the browser.
+  'packages/core/src/modules/customers/__integration__/TC-AI-AGENT-DEAL-ANALYZER-008-docked-selection.spec.ts': 120_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-12644-exists-tasks.spec.ts': 90_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-8989-root-workload.spec.ts': 60_000,
+  'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-AGENT-010.spec.ts': 90_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-001.spec.ts': 60_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-002.spec.ts': 60_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-003.spec.ts': 60_000,
@@ -107,9 +114,13 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/wms/__integration__/TC-WMS-004-sales-order-warehouse-assignment.spec.ts': 120_000,
   'packages/documents/src/modules/documents/__integration__/TC-DOCUMENTS-031.spec.ts': 120_000,
   'packages/documents/src/modules/documents/__integration__/TC-DOCUMENTS-032.spec.ts': 120_000,
+  'packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-14897-judge-money.spec.ts': 60_000,
+  'packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-EVAL-MOCK-006.spec.ts': 120_000,
+  'packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-EVAL-MOCK-007.spec.ts': 180_000,
   'packages/enterprise/src/modules/record_locks/__integration__/TC-LOCK-RECIPIENT-BUDGET.spec.ts': 60_000,
   'packages/enterprise/src/modules/record_locks/__integration__/TC-LOCK-ROW-PROVIDER-revocation.spec.ts': 180_000,
   'packages/onboarding/src/modules/onboarding/__integration__/TC-ONB-008-integration-preset-tenant-scope.spec.ts': 300_000,
+  'packages/onboarding/src/modules/onboarding/__integration__/TC-ONB-011-marketing-consent-ownership.spec.ts': 240_000,
 };
 
 const specPathsByTimeout = new Map<number, string[]>();

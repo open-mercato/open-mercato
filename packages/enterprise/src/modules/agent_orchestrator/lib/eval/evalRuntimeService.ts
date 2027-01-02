@@ -11,6 +11,7 @@ import {
 } from '../../data/entities'
 import { parseCaseAssertionRefs, resolveEffectiveAssertions } from './assertionResolution'
 import { canonicalInputKey } from './canonicalInputKey'
+import { reconstructRunInputWithFiles } from '../runtime/fileInput'
 import { loadRunGuardrailChecks, projectRunView } from './projectRunView'
 import { runScorer } from './registry'
 import { SKIP_REASON, type Json } from './types'
@@ -70,10 +71,12 @@ export async function evaluateRun(
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     type: 'deterministic',
-    enabled: true,
     deletedAt: null,
     appliesTo: { $in: [run.agentId, '*'] },
   })
+  // BOTH planes must resolve the assertion set the same way (including per-agent
+  // `enabled: false` suppression of non-gate '*' defaults and the gate policy floor).
+  const resolved = resolveEffectiveAssertions(assertions, [])
 
   // Golden-match lookup up-front (one indexed query): a live/playground run whose
   // input reproduces an APPROVED eval case is scored against that case's `expected`.
@@ -86,13 +89,13 @@ export async function evaluateRun(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       agentDefinitionId: run.agentId,
-      inputKey: canonicalInputKey(run.input),
+      inputKey: canonicalInputKey(reconstructRunInputWithFiles(run.input, run.inputAttachments)),
       status: 'approved',
     },
     { orderBy: { createdAt: 'asc' } },
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
-  if (!assertions.length && !matchedCase) return empty
+  if (!resolved.length && !matchedCase) return empty
 
   // Tool calls and spans feed the trajectory scorers; the proposal supplies
   // `disposition`. Loaded once and projected, so the scorer path stays pure.
@@ -123,14 +126,6 @@ export async function evaluateRun(
     disposition: proposal?.disposition ?? null,
     guardrailChecks,
   })
-
-  // BOTH planes must resolve the assertion set the same way. Skipping this call
-  // online (as an earlier version did) meant a wildcard assertion and an
-  // agent-specific one sharing a slug BOTH ran online but only ONE ran offline —
-  // so a seeded `'*'` gate could be shadowed away in the replay plane while still
-  // gating production, and the two planes would silently disagree about what was
-  // measured.
-  const resolved = resolveEffectiveAssertions(assertions, [])
 
   const verdicts: Array<{ severity: 'gate' | 'warn'; passed: boolean | null; score: number | null }> = []
 

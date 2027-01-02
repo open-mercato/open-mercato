@@ -14,14 +14,21 @@ type TestColumn = {
   cell: (context: { row: { original: TestRow } }) => React.ReactNode
   meta?: { hidden?: boolean; alwaysVisible?: boolean; filterOptions?: Array<{ value: string; label: string }> }
 }
+type TestTableContext = { tableId: string; title: string; rowCount: number }
 
 const mockReadDealTypes = jest.fn()
 const mockReportError = jest.fn()
 let mockScopeVersion = 0
 let mockSearch = ''
 const mockDealListUrls: string[] = []
+const mockOptionalUrls: string[] = []
+let mockFeatures: string[] | undefined
+let mockStaffModule: boolean | null = true
+let mockStaffStatus = 200
+let mockCapped = false
+const mockOptionalHeaders: unknown[] = []
 const mockTokens = ['renewal', 'Renewal', 'none', 'Renewal', null]
-const captured = { columns: [] as TestColumn[] }
+const captured: { columns: TestColumn[]; injectionContext?: TestTableContext; selectionScopeKey?: string } = { columns: [] }
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
@@ -32,25 +39,50 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/frontend/useOrganizationScope'),
   useOrganizationScopeVersion: () => mockScopeVersion,
 }))
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChromePolicy: () => ({ state: mockFeatures ? 'ready' : 'pending', features: mockFeatures }),
+}))
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({ useModuleEnabled: () => mockStaffModule }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   withDataTableNamespaces: <TRecord,>(record: TRecord) => record,
-  DataTable: ({ data, columns }: { data: TestRow[]; columns: TestColumn[] }) => {
+  DataTable: ({ data, columns, injectionContext, selectionScopeKey }: {
+    data: TestRow[]
+    columns: TestColumn[]
+    injectionContext?: TestTableContext
+    selectionScopeKey?: string
+  }) => {
     captured.columns = columns
+    captured.injectionContext = injectionContext
+    captured.selectionScopeKey = selectionScopeKey
     const column = columns.find((entry) => entry.accessorKey === 'dealType')
     return data.map((original) => <div data-testid="deal-type-cell" key={original.id}>{column?.cell({ row: { original } })}</div>)
   },
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCall: async (url: string) => {
+  apiCall: async (url: string, init?: RequestInit) => {
     if (url.startsWith('/api/customers/deals?')) mockDealListUrls.push(url)
+    if (url === '/api/customers/pipelines' || url.startsWith('/api/auth/users?')) {
+      mockOptionalUrls.push(url.split('?')[0])
+      mockOptionalHeaders.push(init?.headers)
+    }
     return {
       ok: true,
-      result: { items: url.startsWith('/api/customers/deals?') ? mockTokens.map((token, index) => ({ id: String(index), deal_type: token })) : [] },
+      result: {
+        items: url.startsWith('/api/customers/deals?') ? mockTokens.map((token, index) => ({ id: String(index), deal_type: token })) : [],
+        ...(mockCapped ? { total: 10_000, totalIsCapped: true } : {}),
+      },
     }
   },
-  readApiResultOrThrow: (url: string) => url.startsWith('/api/customers/dictionaries/deal_types?')
-    ? mockReadDealTypes(url)
-    : Promise.resolve({ items: [] }),
+  readApiResultOrThrow: (url: string, init?: RequestInit) => {
+    if (url.startsWith('/api/customers/dictionaries/deal_types?')) return mockReadDealTypes(url)
+    if (url.startsWith('/api/staff/team-members/assignable?')) {
+      mockOptionalUrls.push(url.split('?')[0])
+      mockOptionalHeaders.push(init?.headers)
+      if (mockStaffStatus !== 200) return Promise.reject({ status: mockStaffStatus })
+    }
+    return Promise.resolve({ items: [] })
+  },
 }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
@@ -69,11 +101,67 @@ const items = [
 
 beforeEach(() => {
   captured.columns = []
+  captured.injectionContext = undefined
+  captured.selectionScopeKey = undefined
   mockScopeVersion = 0
   mockSearch = ''
   mockDealListUrls.length = 0
+  mockOptionalUrls.length = 0
+  mockFeatures = undefined
+  mockStaffModule = true
+  mockOptionalHeaders.length = 0
+  mockStaffStatus = 200
+  mockCapped = false
   mockReadDealTypes.mockReset()
   mockReportError.mockReset()
+})
+
+it.each([
+  { staff: true, grants: [], paths: [] },
+  { staff: null, grants: ['customers.interactions.manage', 'auth.users.list'], paths: [] },
+  { staff: true, grants: ['customers.roles.view'], paths: [] },
+  { staff: true, grants: ['customers.pipelines.view', 'customers.interactions.manage'], paths: ['/api/customers/pipelines', '/api/staff/team-members/assignable'] },
+  { staff: true, grants: ['customers.roles.view', 'customers.activities.manage'], paths: ['/api/staff/team-members/assignable'] },
+  { staff: false, grants: [], paths: [] },
+  { staff: false, grants: ['auth.users.list'], paths: ['/api/auth/users'] },
+])('loads only permitted optional deal lookups (staff=$staff, grants=$grants)', async ({ staff, grants, paths }) => {
+  mockStaffModule = staff
+  mockReadDealTypes.mockResolvedValue({ items })
+  const { rerender } = renderWithProviders(<CustomersDealsPage />, { dict: messages })
+  expect(await screen.findAllByTestId('deal-type-cell')).toHaveLength(mockTokens.length)
+  expect(mockOptionalUrls).toEqual([])
+
+  mockFeatures = ['customers.deals.view', ...grants]
+  await act(async () => rerender(<CustomersDealsPage />))
+  expect([...mockOptionalUrls].sort()).toEqual([...paths].sort())
+  for (const headers of mockOptionalHeaders) expect(headers).toMatchObject({ 'x-om-forbidden-redirect': '0' })
+})
+
+it.each([
+  { status: 404, grants: [], fallback: false },
+  { status: 404, grants: ['auth.users.list'], fallback: true },
+  { status: 403, grants: ['auth.users.list'], fallback: false },
+])('keeps the deals page usable for staff $status with grants $grants', async ({ status, grants, fallback }) => {
+  mockFeatures = ['customers.deals.view', 'customers.interactions.manage', ...grants]
+  mockStaffStatus = status
+  mockCapped = true
+  mockReadDealTypes.mockResolvedValue({ items })
+  renderWithProviders(<CustomersDealsPage />, { dict: messages })
+  expect(await screen.findAllByTestId('deal-type-cell')).toHaveLength(mockTokens.length)
+  expect(mockOptionalUrls).toEqual(['/api/staff/team-members/assignable', ...(fallback ? ['/api/auth/users'] : [])])
+  for (const headers of mockOptionalHeaders) expect(headers).toMatchObject({ 'x-om-forbidden-redirect': '0' })
+  expect(captured.injectionContext?.rowCount).toBe(mockTokens.length)
+})
+
+it('gives the table a new selection scope immediately on an organization change', async () => {
+  mockReadDealTypes.mockResolvedValue({ items })
+  const { rerender } = renderWithProviders(<CustomersDealsPage />, { dict: messages })
+  expect(await screen.findAllByTestId('deal-type-cell')).toHaveLength(mockTokens.length)
+  expect(captured.selectionScopeKey).toBe('organization:0')
+
+  mockScopeVersion += 1
+  await act(async () => rerender(<CustomersDealsPage />))
+  expect(captured.selectionScopeKey).toBe('organization:1')
 })
 
 it.each([false, true])('offers exact dictionary and row tokens when organization required is %s', async (organizationRequired) => {
@@ -100,6 +188,10 @@ it.each([false, true])('offers exact dictionary and row tokens when organization
     }))
     expect(column.meta?.hidden).toBeFalsy()
     expect(column.meta?.alwaysVisible).toBeFalsy()
+    expect(captured.injectionContext).toMatchObject({
+      title: messages['customers.deals.list.title'],
+      rowCount: mockTokens.length,
+    })
   })
   expect(screen.getAllByTestId('deal-type-cell').map((cell) => cell.textContent)).toEqual([
     organizationRequired ? 'renewal' : 'Contract extension', 'Renewal', 'none', 'Renewal', messages['customers.deals.list.noValue'],

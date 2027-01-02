@@ -62,6 +62,7 @@ const createCommentCommand: CommandHandler<
   { commentId: string; authorUserId: string | null }
 > = {
   id: 'resources.resource-comments.create',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async execute(rawInput, ctx) {
     const parsed = resourcesResourceCommentCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -198,6 +199,7 @@ const createCommentCommand: CommandHandler<
 
 const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, { commentId: string }> = {
   id: 'resources.resource-comments.update',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(rawInput, ctx) {
     const parsed = resourcesResourceCommentUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -208,8 +210,10 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
     const parsed = resourcesResourceCommentUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const comment = await em.findOne(ResourcesResourceComment, { id: parsed.id, deletedAt: null })
-    if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
-    ensureTenantScope(ctx, comment.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.commentNotFound', 'Comment not found')
+    if (!comment) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, comment.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, comment.organizationId)
 
     if (parsed.entityId !== undefined) {
@@ -322,6 +326,7 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
 
 const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { commentId: string }> = {
   id: 'resources.resource-comments.delete',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(input, ctx) {
     const id = requireId(input, 'Comment id required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -332,8 +337,10 @@ const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; que
     const id = requireId(input, 'Comment id required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const comment = await em.findOne(ResourcesResourceComment, { id, deletedAt: null })
-    if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
-    ensureTenantScope(ctx, comment.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.commentNotFound', 'Comment not found')
+    if (!comment) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, comment.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, comment.organizationId)
     em.remove(comment)
     await em.flush()

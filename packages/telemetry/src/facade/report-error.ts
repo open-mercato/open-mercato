@@ -53,6 +53,26 @@ export type ReportErrorContext = {
  */
 let reporting = false
 
+function deliverSignal<Result>(name: string, send: () => Result, output: Pick<Logger, 'warn'>): Result | undefined {
+  try {
+    return send()
+  } catch (error) {
+    try {
+      output.warn(`Telemetry provider ${name} failed`, { err: error as Error })
+    } catch {
+      if (output !== logger) {
+        try {
+          logger.warn(`Telemetry provider ${name} failed`, { err: error as Error })
+        } catch {
+          return undefined
+        }
+      }
+      return undefined
+    }
+    return undefined
+  }
+}
+
 /**
  * The error funnel. Additive — existing `console.error` calls stay valid; this
  * is the path that reaches the active backend. It:
@@ -74,14 +94,15 @@ export function reportError(error: unknown, ctx?: ReportErrorContext): void {
     // funnel, and `code` reaches it from adapters and third-party modules. A
     // caller with a malformed code reports exactly as one with no code at all.
     const code = groupableCode(ctx?.code)
-    const span = currentSpan()
+    const output = ctx?.logger ?? logger
+    const span = deliverSignal('active span lookup', currentSpan, output)
     if (span) {
-      span.recordException(error)
-      span.setStatus('error')
+      deliverSignal('span exception', () => span.recordException(error), output)
+      deliverSignal('span status', () => span.setStatus('error'), output)
       // Span-level, because `recordException` takes no attributes. With several
       // reports on one span the last code wins; the per-error code always
       // survives on the log record and the metric.
-      if (code) span.setAttribute(CODE_ATTRIBUTE, code)
+      if (code) deliverSignal('span attribute', () => span.setAttribute(CODE_ATTRIBUTE, code), output)
     }
 
     const serialized = serializeError(error)
@@ -93,13 +114,15 @@ export function reportError(error: unknown, ctx?: ReportErrorContext): void {
     const safeError = new Error(serialized.message)
     safeError.name = serialized.name
     safeError.stack = serialized.stack
-    const output = ctx?.logger ?? logger
-    try {
-      output.error('Application error reported', { ...safeAttributes, err: safeError })
-    } catch {
-      logger.error('Application error reported', { ...safeAttributes, err: safeError })
-    }
-    counter('om.errors', 1, errorLabels(ctx?.module, code))
+    deliverSignal('error log', () => {
+      try {
+        output.error('Application error reported', { ...safeAttributes, err: safeError })
+      } catch (logError) {
+        if (output === logger) throw logError
+        logger.error('Application error reported', { ...safeAttributes, err: safeError })
+      }
+    }, output)
+    deliverSignal('error counter', () => counter('om.errors', 1, errorLabels(ctx?.module, code)), output)
 
     reportToProvider(serialized, ctx?.module, code, safeAttributes, output)
   } finally {
@@ -126,7 +149,7 @@ function reportToProvider(
   safeAttributes: Attributes,
   output: Pick<Logger, 'warn'>,
 ): void {
-  try {
+  deliverSignal('error sink', () => {
     const provider = getActiveProvider()
     if (!provider.reportError) return
     // `code` travels in the context. Repeating it in the attributes would land it
@@ -134,13 +157,7 @@ function reportToProvider(
     const providerAttributes: Attributes = { ...safeAttributes }
     delete providerAttributes[CODE_ATTRIBUTE]
     provider.reportError(serialized, { module, code, attributes: providerAttributes })
-  } catch (sinkError) {
-    try {
-      output.warn('Telemetry provider error sink failed', { err: sinkError as Error })
-    } catch {
-      logger.warn('Telemetry provider error sink failed', { err: sinkError as Error })
-    }
-  }
+  }, output)
 }
 
 function errorLabels(module?: string, code?: string): Attributes | undefined {

@@ -69,11 +69,13 @@ const sidebars: SidebarsConfig = {
       label: "Deployment",
       items: [
         "deployment/production-readiness",
+        "deployment/sizing",
         "deployment/shared-redis",
         "deployment/read-replicas",
         "deployment/readiness-scanner",
         "deployment/enterprise-backup-recovery",
         "deployment/railway",
+        "deployment/embedded-hosting",
         "deployment/github-ci",
         "deployment/agent-orchestration-scaling",
         {
@@ -485,6 +487,7 @@ const sidebars: SidebarsConfig = {
             "framework/ai-assistant/overview",
             "framework/ai-assistant/architecture",
             "framework/ai-assistant/mcp",
+            "framework/ai-assistant/crm-agent-workflows",
             "framework/ai-assistant/developer-guide",
             "framework/ai-assistant/agents",
             "framework/ai-assistant/ui-parts",

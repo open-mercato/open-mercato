@@ -494,9 +494,9 @@ const deliverOutboundMessageCommand: CommandHandler<
       ? { to: participantAddresses('to'), cc: participantAddresses('cc'), bcc: participantAddresses('bcc') }
       : null
 
-    if (!adapter) {
+    if (!adapter || (adapter.channelScope === 'tenant' && channel.userId)) {
       const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
-      const error = 'email_delivery_disabled'
+      const error = !adapter ? 'email_delivery_disabled' : 'provider_is_tenant_scoped'
       const deliveryFailureId = participants.length ? randomUUID() : undefined
       const disabledMetadata = {
         ...previousMetadata,
@@ -836,22 +836,32 @@ const deliverOutboundMessageCommand: CommandHandler<
         addPersonId(conversation?.contactPersonId)
 
         const messageObjects = await em.find(MessageObject, { messageId: message.id })
+        const requiredObjects = storedRequiredPolicyIds.length && Array.isArray(storedPolicyContext?.objects)
+          ? storedPolicyContext.objects
+          : []
+        const stopOnReplySince = storedPolicyContext?.stopOnReplySince
         const policyDecision = await evaluateOutboundPolicies({
           tenantId: input.scope.tenantId,
           organizationId: input.scope.organizationId ?? null,
           messageId: message.id,
+          ...(stopOnReplySince !== undefined ? { senderUserId: message.senderUserId } : {}),
           channel: channel.channelType,
           recipients: normalizeOutboundRecipients(participantRouting ?? { to: effectiveTo, cc: ccList, bcc: bccList }),
           requiredPolicyIds: storedRequiredPolicyIds,
           policyContext: {
             version: 1,
             channel: channel.channelType,
+            ...(requiredObjects.length || stopOnReplySince !== undefined ? { personId: storedPolicyContext?.personId } : {}),
+            ...(stopOnReplySince !== undefined ? { stopOnReplySince } : {}),
             personIds: Array.from(personIdSet),
-            objects: messageObjects.map((obj) => ({
-              entityModule: obj.entityModule,
-              entityType: obj.entityType,
-              entityId: obj.entityId,
-            })),
+            objects: [
+              ...requiredObjects,
+              ...messageObjects.map((obj) => ({
+                entityModule: obj.entityModule,
+                entityType: obj.entityType,
+                entityId: obj.entityId,
+              })),
+            ],
           },
           container: ctx.container,
         })

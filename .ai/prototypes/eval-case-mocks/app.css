@@ -1,0 +1,55 @@
+/* Prototype-only composition for eval-case mocks. DS tokens only. */
+.app { min-height: 52rem; }
+.frame .drawer { width: 36rem; max-width: 96%; }
+.modal { width: 36rem; }
+.sec { display: flex; flex-direction: column; gap: 0.5rem; }
+.sec-h { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.875rem; font-weight: 600; }
+.json { margin: 0; padding: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: color-mix(in oklab, var(--muted) 40%, transparent); font-family: var(--font-geist-mono); font-size: 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto; }
+.code { font-family: var(--font-geist-mono); font-size: 0.75rem; }
+.mocks { display: flex; flex-direction: column; gap: 0.5rem; }
+.mock { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--card); }
+.mock.bad { border-color: var(--status-error-border); }
+.mock-h { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.625rem; }
+.mock-t { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.5rem; border: 0; background: transparent; text-align: left; cursor: pointer; padding: 0.125rem; }
+.mock-t > svg { width: 1rem; height: 1rem; color: var(--muted-foreground); flex: none; }
+.mock-t .name { font-family: var(--font-geist-mono); font-size: 0.75rem; font-weight: 500; overflow-wrap: anywhere; }
+.mock-b { padding: 0.75rem; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.875rem; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.picker { position: relative; }
+.picker .popover { position: absolute; left: 0; right: 0; top: calc(100% + 0.25rem); z-index: var(--z-index-dropdown); max-height: 13rem; overflow: auto; }
+.picker .menu-item { width: 100%; border: 0; background: transparent; text-align: left; font-family: var(--font-geist-mono); font-size: 0.75rem; }
+.flip { transform: rotate(180deg); }
+.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.metric { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 0.75rem 1rem; background: var(--card); }
+.metric b { display: block; font-size: 1.125rem; }
+.metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+.drop { border: 1px dashed var(--input); border-radius: var(--radius-lg); padding: 1.5rem; display: flex; flex-direction: column; align-items: center; gap: 0.5rem; text-align: center; }
+.filebar { display: flex; align-items: center; gap: 0.5rem; border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 0.5rem 0.75rem; background: color-mix(in oklab, var(--muted) 40%, transparent); }
+.preview { border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.preview li { padding: 0.5rem 0.75rem; border-top: 1px solid var(--border); font-size: 0.75rem; }
+.preview ul { list-style: none; margin: 0; padding: 0; }
+.preview-h { padding: 0.625rem 0.75rem; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.checkrow { display: flex; gap: 0.5rem; align-items: flex-start; }
+.checkrow .check { margin-top: 0.125rem; }
+.variants { display: flex; align-items: center; gap: 0.5rem; margin: 0.75rem 0; flex-wrap: wrap; }
+.menu-pop { position: absolute; right: 0; top: calc(100% + 0.25rem); width: 12rem; z-index: var(--z-index-dropdown); }
+.rel { position: relative; }
+.p-toast { position: fixed; right: 1.5rem; bottom: 1.5rem; width: 26rem; max-width: calc(100vw - 3rem); z-index: var(--z-index-toast); box-shadow: var(--shadow-lg); }
+.conflict { position: absolute; left: 1.5rem; bottom: 4.5rem; right: 1.5rem; z-index: 5; box-shadow: var(--shadow-lg); align-items: center; }
+.steps { display: flex; flex-direction: column; gap: 1rem; }
+.scrim > .main, .scrim > .sidebar { pointer-events: none; }
+.grow { flex: 1; min-width: 0; }
+@media (max-width: 900px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .sidebar { display: none; }
+  .cols, .two { grid-template-columns: minmax(0, 1fr); }
+  .metrics { grid-template-columns: 1fr 1fr; }
+  .topbar-search { display: none; }
+  .frame .drawer { width: 100%; max-width: 100%; }
+}
+.frame { isolation: isolate; }
+.filebar > svg { width: 1rem; height: 1rem; flex: none; color: var(--muted-foreground); }
+summary.mock-h { cursor: pointer; list-style: none; }
+summary.mock-h::-webkit-details-marker { display: none; }
+details[open] > summary .mock-t > svg { transform: rotate(90deg); }

@@ -15,6 +15,7 @@ import type { PaymentGatewayClientSession } from '@open-mercato/shared/modules/p
 import { InjectionSpot, useInjectionSpotEvents, useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import { MarkdownContent } from '@open-mercato/ui/backend/markdown/MarkdownContent'
+import { useContentSecurityPolicyNonce } from '@open-mercato/ui/theme/ContentSecurityPolicyProvider'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { mapCrudServerErrorToFormErrors } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
@@ -448,9 +449,24 @@ function mixHexColors(start: string, end: string, weight: number) {
   })
 }
 
-function withAlpha(color: string, alpha: number) {
+function hexToRgbChannels(color: string) {
   const { r, g, b } = hexToRgb(color)
-  return `rgba(${r}, ${g}, ${b}, ${clamp(alpha, 0, 1)})`
+  return `${r}, ${g}, ${b}`
+}
+
+function withAlpha(color: string, alpha: number) {
+  const clampedAlpha = clamp(alpha, 0, 1)
+  const varMatch = color.trim().match(/^var\((--[a-zA-Z0-9_-]+)(?:,.*)?\)$/)
+  if (varMatch) {
+    const varName = varMatch[1]
+    if (varName === '--om-pay-surface' || varName === '--om-pay-shell-bg') {
+      return `rgba(var(${varName}-rgb), ${clampedAlpha})`
+    }
+    const percent = Math.round(clampedAlpha * 10000) / 100
+    return `color-mix(in srgb, ${color} ${percent}%, transparent)`
+  }
+  const { r, g, b } = hexToRgb(color)
+  return `rgba(${r}, ${g}, ${b}, ${clampedAlpha})`
 }
 
 function getContrastText(color: string) {
@@ -516,6 +532,93 @@ function resolveThemeTokens(payload: PayLinkPayload | null, prefersDark: boolean
     errorSurface: withAlpha(errorBase, mode === 'dark' ? 0.14 : 0.08),
     errorSurfaceStrong: withAlpha(errorBase, mode === 'dark' ? 0.2 : 0.12),
     errorRing: withAlpha(errorBase, mode === 'dark' ? 0.28 : 0.18),
+  }
+}
+
+const AUTO_THEME_CSS_VARS = {
+  text: '--om-pay-text',
+  mutedText: '--om-pay-muted-text',
+  pageBackground: '--om-pay-page-bg',
+  shellBackground: '--om-pay-shell-bg',
+  surface: '--om-pay-surface',
+  surfaceMuted: '--om-pay-surface-muted',
+  surfaceStrong: '--om-pay-surface-strong',
+  border: '--om-pay-border',
+  borderStrong: '--om-pay-border-strong',
+  shadow: '--om-pay-shadow',
+  accentShadow: '--om-pay-accent-shadow',
+  heroBackground: '--om-pay-hero-bg',
+  errorText: '--om-pay-error-text',
+  errorBorder: '--om-pay-error-border',
+  errorSurface: '--om-pay-error-surface',
+  errorSurfaceStrong: '--om-pay-error-surface-strong',
+  errorRing: '--om-pay-error-ring',
+} as const
+
+function normalizeCssValue(value: string) {
+  return value.trim().replace(/\s+/g, ' ')
+}
+
+function formatAutoThemeDeclarations(tokens: PayPageThemeTokens) {
+  return [
+    `color-scheme: ${tokens.mode};`,
+    `${AUTO_THEME_CSS_VARS.text}: ${normalizeCssValue(tokens.text)};`,
+    `${AUTO_THEME_CSS_VARS.mutedText}: ${normalizeCssValue(tokens.mutedText)};`,
+    `${AUTO_THEME_CSS_VARS.pageBackground}: ${normalizeCssValue(tokens.pageBackground)};`,
+    `${AUTO_THEME_CSS_VARS.shellBackground}: ${normalizeCssValue(tokens.shellBackground)};`,
+    `${AUTO_THEME_CSS_VARS.shellBackground}-rgb: ${hexToRgbChannels(tokens.shellBackground)};`,
+    `${AUTO_THEME_CSS_VARS.surface}: ${normalizeCssValue(tokens.surface)};`,
+    `${AUTO_THEME_CSS_VARS.surface}-rgb: ${hexToRgbChannels(tokens.surface)};`,
+    `${AUTO_THEME_CSS_VARS.surfaceMuted}: ${normalizeCssValue(tokens.surfaceMuted)};`,
+    `${AUTO_THEME_CSS_VARS.surfaceStrong}: ${normalizeCssValue(tokens.surfaceStrong)};`,
+    `${AUTO_THEME_CSS_VARS.border}: ${normalizeCssValue(tokens.border)};`,
+    `${AUTO_THEME_CSS_VARS.borderStrong}: ${normalizeCssValue(tokens.borderStrong)};`,
+    `${AUTO_THEME_CSS_VARS.shadow}: ${normalizeCssValue(tokens.shadow)};`,
+    `${AUTO_THEME_CSS_VARS.accentShadow}: ${normalizeCssValue(tokens.accentShadow)};`,
+    `${AUTO_THEME_CSS_VARS.heroBackground}: ${normalizeCssValue(tokens.heroBackground)};`,
+    `${AUTO_THEME_CSS_VARS.errorText}: ${normalizeCssValue(tokens.errorText)};`,
+    `${AUTO_THEME_CSS_VARS.errorBorder}: ${normalizeCssValue(tokens.errorBorder)};`,
+    `${AUTO_THEME_CSS_VARS.errorSurface}: ${normalizeCssValue(tokens.errorSurface)};`,
+    `${AUTO_THEME_CSS_VARS.errorSurfaceStrong}: ${normalizeCssValue(tokens.errorSurfaceStrong)};`,
+    `${AUTO_THEME_CSS_VARS.errorRing}: ${normalizeCssValue(tokens.errorRing)};`,
+  ].join(' ')
+}
+
+function buildAutoThemeStyleCss(
+  scopeId: string,
+  lightTokens: PayPageThemeTokens,
+  darkTokens: PayPageThemeTokens,
+) {
+  const selector = `[data-pay-theme-scope="${scopeId}"]`
+  return `${selector} { ${formatAutoThemeDeclarations(lightTokens)} } @media (prefers-color-scheme: dark) { ${selector} { ${formatAutoThemeDeclarations(darkTokens)} } }`
+}
+
+function buildAutoThemeTokens(
+  lightTokens: PayPageThemeTokens,
+  prefersDark: boolean,
+): PayPageThemeTokens {
+  return {
+    mode: prefersDark ? 'dark' : 'light',
+    accent: lightTokens.accent,
+    accentSecondary: lightTokens.accentSecondary,
+    accentContrast: lightTokens.accentContrast,
+    text: `var(${AUTO_THEME_CSS_VARS.text})`,
+    mutedText: `var(${AUTO_THEME_CSS_VARS.mutedText})`,
+    pageBackground: `var(${AUTO_THEME_CSS_VARS.pageBackground})`,
+    shellBackground: `var(${AUTO_THEME_CSS_VARS.shellBackground})`,
+    surface: `var(${AUTO_THEME_CSS_VARS.surface})`,
+    surfaceMuted: `var(${AUTO_THEME_CSS_VARS.surfaceMuted})`,
+    surfaceStrong: `var(${AUTO_THEME_CSS_VARS.surfaceStrong})`,
+    border: `var(${AUTO_THEME_CSS_VARS.border})`,
+    borderStrong: `var(${AUTO_THEME_CSS_VARS.borderStrong})`,
+    shadow: `var(${AUTO_THEME_CSS_VARS.shadow})`,
+    accentShadow: `var(${AUTO_THEME_CSS_VARS.accentShadow})`,
+    heroBackground: `var(${AUTO_THEME_CSS_VARS.heroBackground})`,
+    errorText: `var(${AUTO_THEME_CSS_VARS.errorText})`,
+    errorBorder: `var(${AUTO_THEME_CSS_VARS.errorBorder})`,
+    errorSurface: `var(${AUTO_THEME_CSS_VARS.errorSurface})`,
+    errorSurfaceStrong: `var(${AUTO_THEME_CSS_VARS.errorSurfaceStrong})`,
+    errorRing: `var(${AUTO_THEME_CSS_VARS.errorRing})`,
   }
 }
 
@@ -1539,6 +1642,8 @@ function PayPageContent({
   const router = useRouter()
   const t = useT()
   const locale = useLocale()
+  const cspNonce = useContentSecurityPolicyNonce()
+  const themeScopeId = React.useId().replace(/[^a-zA-Z0-9_-]/g, '-')
   const prefersDark = usePrefersDarkMode()
 
   const [payload, setPayload] = React.useState<PayLinkPayload | null>(initialPayload)
@@ -1562,10 +1667,43 @@ function PayPageContent({
   const [activeTransactionId, setActiveTransactionId] = React.useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = React.useState(false)
 
+  const requestedThemeMode: CheckoutThemeMode = payload?.themeMode ?? 'auto'
+  const isAutoThemeMode = requestedThemeMode === 'auto'
+  const themePalette = React.useMemo(() => {
+    if (requestedThemeMode === 'dark') {
+      return {
+        explicitTokens: resolveThemeTokens(payload, true),
+        lightTokens: null as PayPageThemeTokens | null,
+        autoCss: null as string | null,
+      }
+    }
+    if (requestedThemeMode === 'light') {
+      return {
+        explicitTokens: resolveThemeTokens(payload, false),
+        lightTokens: null as PayPageThemeTokens | null,
+        autoCss: null as string | null,
+      }
+    }
+    const lightTokens = resolveThemeTokens(payload, false)
+    const darkTokens = resolveThemeTokens(payload, true)
+    return {
+      explicitTokens: null as PayPageThemeTokens | null,
+      lightTokens,
+      autoCss: buildAutoThemeStyleCss(themeScopeId, lightTokens, darkTokens),
+    }
+  }, [payload, requestedThemeMode, themeScopeId])
+
   const themeTokens = React.useMemo(
-    () => resolveThemeTokens(payload, prefersDark),
-    [payload, prefersDark],
+    () => themePalette.explicitTokens ?? buildAutoThemeTokens(themePalette.lightTokens!, prefersDark),
+    [prefersDark, themePalette],
   )
+  const autoThemeStyle = themePalette.autoCss ? (
+    <style nonce={cspNonce} data-pay-theme-style={themeScopeId}>
+      {themePalette.autoCss}
+    </style>
+  ) : null
+  const explicitThemeClassName = isAutoThemeMode ? undefined : requestedThemeMode
+  const autoThemeScopeAttr = isAutoThemeMode ? themeScopeId : undefined
 
   const loadPayload = React.useCallback(async () => {
     if (!slug) return
@@ -2100,9 +2238,13 @@ function PayPageContent({
   if (!slug || isLoading) {
     return (
       <div
-        className="mx-auto flex min-h-[50vh] max-w-4xl items-center justify-center gap-3 px-4 py-16 text-sm"
+        className={explicitThemeClassName
+          ? `${explicitThemeClassName} mx-auto flex min-h-[50vh] max-w-4xl items-center justify-center gap-3 px-4 py-16 text-sm`
+          : 'mx-auto flex min-h-[50vh] max-w-4xl items-center justify-center gap-3 px-4 py-16 text-sm'}
+        data-pay-theme-scope={autoThemeScopeAttr}
         style={{ color: themeTokens.mutedText }}
       >
+        {autoThemeStyle}
         <Spinner size="sm" />
         <span>{t('checkout.payPage.loading', 'Loading payment link...')}</span>
       </div>
@@ -2136,9 +2278,13 @@ function PayPageContent({
   if (payload.requiresPassword) {
     return (
       <div
-        className="min-h-screen px-4 py-8 sm:px-6"
+        className={explicitThemeClassName
+          ? `${explicitThemeClassName} min-h-screen px-4 py-8 sm:px-6`
+          : 'min-h-screen px-4 py-8 sm:px-6'}
+        data-pay-theme-scope={autoThemeScopeAttr}
         style={{ background: themeTokens.pageBackground, color: themeTokens.text }}
       >
+        {autoThemeStyle}
         <div className="mx-auto max-w-lg">
           <Card
             className="rounded-xl border backdrop-blur"
@@ -2207,7 +2353,14 @@ function PayPageContent({
 
   if (payload.available === false && !isPreview) {
     return (
-      <div className="mx-auto max-w-3xl px-4 py-16 text-center text-sm" style={{ color: themeTokens.mutedText }}>
+      <div
+        className={explicitThemeClassName
+          ? `${explicitThemeClassName} mx-auto max-w-3xl px-4 py-16 text-center text-sm`
+          : 'mx-auto max-w-3xl px-4 py-16 text-center text-sm'}
+        data-pay-theme-scope={autoThemeScopeAttr}
+        style={{ color: themeTokens.mutedText }}
+      >
+        {autoThemeStyle}
         {t('checkout.payPage.unavailable', 'This payment link is no longer available.')}
       </div>
     )
@@ -2380,7 +2533,12 @@ function PayPageContent({
   )
 
   return (
-    <div data-component-handle={PAGE_HANDLE}>
+    <div
+      className={explicitThemeClassName}
+      data-component-handle={PAGE_HANDLE}
+      data-pay-theme-scope={autoThemeScopeAttr}
+    >
+      {autoThemeStyle}
       <SurfaceComponent
         previewBanner={previewBanner}
         leftColumn={leftColumn}

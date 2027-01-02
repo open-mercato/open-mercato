@@ -149,6 +149,12 @@ describe('diffSuiteRuns', () => {
     expect(comparison.totals).toEqual({ regressed: 1, fixed: 1, changed: 0, added: 1, removed: 1, unchanged: 1 })
   })
 
+  it('marks only cases without any label as deleted', () => {
+    const partial = new Map([...labels].filter(([caseId]) => caseId !== 'c-gone'))
+    const deleted = diffSuiteRuns(base, head, assertions, partial).cases.filter((entry) => entry.deleted)
+    expect(deleted.map((entry) => entry.caseId)).toEqual(['c-gone'])
+  })
+
   it('lists the assertions that flipped on a case', () => {
     const regressed = comparison.cases.find((entry) => entry.key === 'regress')
     expect(regressed?.flippedAssertions).toEqual([
@@ -176,6 +182,34 @@ describe('diffSuiteRuns', () => {
     const regression = diffSuiteRuns(base, worse, assertions, labels)
     expect(regression.assertions.find((entry) => entry.key === 'schema')).toMatchObject({ regressed: true, delta: -0.1667 })
     expect(regression.passScoreDelta).toBe(-0.25)
+  })
+
+  it('flags a regressed gate judge assertion only when head.summary.judgeMayGate is true', () => {
+    const baseTrial = caseRun({ evalCaseId: 'c-regress', status: 'passed', suiteRunId: 'j-base' })
+    const headTrial = caseRun({ evalCaseId: 'c-regress', status: 'failed', suiteRunId: 'j-head' })
+    const jBase: ComparisonSide = {
+      suite: { caseRuns: [baseTrial], results: [result(baseTrial, 'judge', true, 'gate')] },
+      summary: { ...summary('j-base', 1, 'sha256:aaa', ['v1']), judgeMayGate: true },
+    }
+    const jHeadGated: ComparisonSide = {
+      suite: { caseRuns: [headTrial], results: [result(headTrial, 'judge', false, 'gate')] },
+      summary: { ...summary('j-head', 0, 'sha256:aaa', ['v2']), judgeMayGate: true },
+    }
+    const jHeadWarnOnly: ComparisonSide = {
+      ...jHeadGated,
+      summary: { ...jHeadGated.summary, judgeMayGate: false },
+    }
+
+    expect(diffSuiteRuns(jBase, jHeadGated, assertions, labels).assertions.find((entry) => entry.key === 'judge')).toMatchObject({
+      judge: true,
+      severity: 'gate',
+      regressed: true,
+    })
+    expect(diffSuiteRuns(jBase, jHeadWarnOnly, assertions, labels).assertions.find((entry) => entry.key === 'judge')).toMatchObject({
+      judge: true,
+      severity: 'gate',
+      regressed: false,
+    })
   })
 
   it('reports whether both runs used the same frozen dataset', () => {

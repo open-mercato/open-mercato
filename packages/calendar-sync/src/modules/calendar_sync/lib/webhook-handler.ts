@@ -5,6 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { CalendarConnection } from '../data/entities'
+import { isCalendarOwnerActive } from './channel-reader'
 import { getCalendarProviderAdapter } from './provider/registry'
 import type { CalendarProviderAdapter } from './provider/types'
 import { enqueueInboundSync } from './queues'
@@ -144,7 +145,7 @@ export async function handleCalendarWebhookRequest(
       providerKey,
       deletedAt: null,
     })
-    if (!channel) {
+    if (!channel || !channel.isActive || channel.status !== 'connected') {
       droppedCount += 1
       continue
     }
@@ -165,6 +166,10 @@ export async function handleCalendarWebhookRequest(
       deletedAt: null,
     })
     if (!connection) {
+      droppedCount += 1
+      continue
+    }
+    if (connection.userId && !(await isCalendarOwnerActive(em, connection.userId, connection.tenantId))) {
       droppedCount += 1
       continue
     }

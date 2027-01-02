@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -45,15 +46,15 @@ export async function buildFormsRouteContext(req: Request): Promise<{
     })
   }
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
   const ctx: CommandRuntimeContext = {
     container,
     auth,
     organizationScope: scope,
-    selectedOrganizationId: scope?.selectedId ?? auth.orgId ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    selectedOrganizationId: organizationId,
+    organizationIds: scope?.filterIds ?? (organizationId ? [organizationId] : null),
     request: req,
   }
-  const organizationId = scope?.selectedId ?? auth.orgId ?? null
   const tenantId = auth.tenantId ?? null
   return { ctx, organizationId, tenantId, translate: translate as (key: string, fallback?: string) => string }
 }
@@ -64,7 +65,10 @@ export function jsonError(status: number, error: string): NextResponse {
 
 export function handleRouteError(scope: string, error: unknown): NextResponse {
   if (isCrudHttpError(error)) {
-    return NextResponse.json(error.body, { status: error.status })
+    return NextResponse.json(error.body, {
+      status: error.status,
+      ...(error.headers ? { headers: error.headers } : {}),
+    })
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {

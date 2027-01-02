@@ -22,7 +22,7 @@ import { computeDataExitEstimate } from './lib/estimateService'
 import { moveIntoOutputDir, prepareFreshOutputDir } from './lib/localOutput'
 import { executeDataExit } from './lib/runExecutor'
 import { DataExitPart, DataExitRun, DataExitRunItem } from './data/entities'
-import { createRunRecord, findRun, requestResume } from './lib/runStore'
+import { createRunRecord, findRun, isResumable, requestResume } from './lib/runStore'
 import { createRunWorkerDeps } from './lib/runService'
 import { createRunLifecycleHooks } from './lib/runHooks'
 import { processDataExitRun, type RunWorkerOutcome } from './lib/runWorker'
@@ -314,7 +314,7 @@ async function printStatus(em: EntityManager, runId: string): Promise<boolean> {
   const parts = await fork.find(DataExitPart, { runId, deletedAt: null }, { orderBy: { seq: 'asc' } })
   const totals = run.totals ?? { records: 0, files: 0, bytes: 0, parts: 0 }
   const profile = runProfile(run)
-  console.log(`Run ${run.id}: ${run.status}${run.errorCode ? ` (${run.errorCode})` : ''}${run.resumable ? ', resumable' : ''}`)
+  console.log(`Run ${run.id}: ${run.status}${run.errorCode ? ` (${run.errorCode})` : ''}${isResumable(run) ? ', resumable' : ''}`)
   console.log(`Scope: tenant ${run.tenantId}${run.organizationId ? `, organization ${run.organizationId}` : ' (whole tenant)'}; mode ${run.mode}${profile === 'gdpr_return' ? '; profile gdpr_return' : ''}; attempt ${run.attempt}`)
   console.log(`Totals: ${totals.records} records, ${totals.files} files, ${formatBytes(totals.bytes)}, ${totals.parts} part(s)`)
   if (run.checkpoint?.gdprReturnSummary && run.checkpoint.gdprReturnSummary.unresolvedCount > 0) {
@@ -557,6 +557,8 @@ const subjectEraseCommand: ModuleCli = {
       }
       const operator = {
         actorUserId: actor.id,
+        actorTenantId: args.tenantId,
+        actorOrganizationId: organizationId,
         tenantId: args.tenantId,
         organizationId,
         via: 'cli' as const,

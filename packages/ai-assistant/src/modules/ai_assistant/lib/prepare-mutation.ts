@@ -1,6 +1,8 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AiAgentDefinition, AiAgentMutationPolicy } from './ai-agent-definition'
@@ -561,6 +563,7 @@ export type RawToolMutationChannel = 'mcp' | 'tools-api'
 export interface PrepareRawToolMutationInput {
   tool: AiToolDefinition
   toolCallArgs: Record<string, unknown>
+  effectId?: string
   channel: RawToolMutationChannel
   requesterUserId: string | null
   apiKeyId: string | null
@@ -578,6 +581,7 @@ export interface RawToolMutationSummary {
 export interface PrepareRawToolMutationResult {
   pendingAction: AiPendingAction
   summary: RawToolMutationSummary
+  replayed?: boolean
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -603,6 +607,7 @@ export function computeRawToolIdempotencyKey(input: {
   apiKeyId: string | null
   toolName: string
   normalizedInput: Record<string, unknown>
+  effectId?: string
 }): string {
   const canonical = safeStringify({
     tenant: input.tenantId,
@@ -612,7 +617,7 @@ export function computeRawToolIdempotencyKey(input: {
     requester: input.requesterUserId,
     apiKey: input.apiKeyId ?? null,
     tool: input.toolName,
-    input: input.normalizedInput ?? {},
+    ...(input.effectId ? { effect: input.effectId } : { input: input.normalizedInput ?? {} }),
   })
   return createHash('sha256').update(canonical).digest('hex')
 }
@@ -642,6 +647,40 @@ export async function prepareRawToolMutation(
   const organizationId = ctx.organizationId ?? null
   const normalizedInput = input.toolCallArgs ?? {}
 
+  const owner = { tenantId, organizationId, userId: requesterUserId }
+  const idempotencyKey = computeRawToolIdempotencyKey({
+    tenantId, organizationId, channel: input.channel, requesterUserId,
+    apiKeyId: input.apiKeyId ?? null, toolName: tool.name, normalizedInput, effectId: input.effectId,
+  })
+  const receipt = async (pendingAction: AiPendingAction, replayed: boolean): Promise<PrepareRawToolMutationResult> => {
+    if (replayed && !isDeepStrictEqual(
+      JSON.parse(JSON.stringify(pendingAction.normalizedInput)),
+      JSON.parse(JSON.stringify(normalizedInput)),
+    )) {
+      const { translate } = await resolveTranslations()
+      throw new RawToolPreviewRefusal(translate(
+        'ai_assistant.errors.effectIdArgumentsChanged',
+        'This effect ID was already used with different arguments.',
+      ))
+    }
+    return {
+      pendingAction,
+      ...(replayed ? { replayed: true } : {}),
+      summary: {
+        toolName: tool.name,
+        targetEntityType: pendingAction.targetEntityType ?? null,
+        targetRecordId: pendingAction.targetRecordId ?? null,
+        recordCount: Array.isArray(pendingAction.records) ? pendingAction.records.length : 1,
+      },
+    }
+  }
+  // Recover before previewing. A previous successful write may have changed
+  // the target so that the original preview is no longer possible.
+  if (input.effectId) {
+    const existing = await repo.findDecision(idempotencyKey, owner)
+    if (existing) return receipt(existing, true)
+  }
+
   const preview = await buildMutationPreview(tool, normalizedInput, {
     ...ctx,
     apiKeyId: input.apiKeyId ?? ctx.apiKeyId,
@@ -655,21 +694,12 @@ export async function prepareRawToolMutation(
     throw error
   })
 
-  const idempotencyKey = computeRawToolIdempotencyKey({
-    tenantId,
-    organizationId,
-    channel: input.channel,
-    requesterUserId,
-    apiKeyId: input.apiKeyId ?? null,
-    toolName: tool.name,
-    normalizedInput,
-  })
-
   const { row: pendingAction, created } = await repo.createOrReuse(
     {
       agentId: AI_RAW_TOOL_AGENT_ID,
       toolName: tool.name,
       idempotencyKey,
+      ...(input.effectId ? { retainDecision: true } : {}),
       createdByUserId: requesterUserId,
       normalizedInput,
       conversationId: null,
@@ -686,11 +716,7 @@ export async function prepareRawToolMutation(
       ttlSeconds: resolveMcpPendingActionTtlSeconds(),
       now: input.now,
     },
-    {
-      tenantId,
-      organizationId,
-      userId: requesterUserId,
-    },
+    owner,
   )
   if (created) {
     await notifyPendingActionAwaitingApproval(ctx.container, pendingAction, {
@@ -699,14 +725,5 @@ export async function prepareRawToolMutation(
     })
   }
 
-  const pendingRecords = Array.isArray(pendingAction.records) ? pendingAction.records : null
-  return {
-    pendingAction,
-    summary: {
-      toolName: tool.name,
-      targetEntityType: pendingAction.targetEntityType ?? null,
-      targetRecordId: pendingAction.targetRecordId ?? null,
-      recordCount: pendingRecords ? pendingRecords.length : 1,
-    },
-  }
+  return receipt(pendingAction, Boolean(input.effectId) && !created)
 }

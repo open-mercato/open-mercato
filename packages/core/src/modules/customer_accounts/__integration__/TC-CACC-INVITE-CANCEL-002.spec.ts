@@ -193,9 +193,14 @@ test.describe('TC-CACC-INVITE-CANCEL-002: real route, command persistence and li
           if (originalTelemetry) app.telemetry.registerTelemetryRuntime(originalTelemetry)
         }
 
+        const invalidOrgResponse = await app.route.DELETE(new Request(`http://localhost${endpoint}?id=${invitationId}`, {
+          method: 'DELETE', headers: { authorization: `Bearer ${staffToken}`, cookie: `om_selected_org=${randomUUID()}` },
+        }))
+        expect(invalidOrgResponse.status).toBe(422)
+
         for (let occurrence = 0; occurrence < 2; occurrence += 1) {
           const response = await app.route.DELETE(new Request(`http://localhost${endpoint}?id=${invitationId}`, {
-            method: 'DELETE', headers: { authorization: `Bearer ${staffToken}`, cookie: `om_selected_org=${randomUUID()}` },
+            method: 'DELETE', headers: { authorization: `Bearer ${staffToken}`, cookie: `om_selected_org=${scope.organizationId}` },
           }))
           expect(response.status).toBe(200)
           expect(await response.json()).toEqual({ ok: true })

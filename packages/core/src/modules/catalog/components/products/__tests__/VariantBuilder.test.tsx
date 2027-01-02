@@ -64,7 +64,11 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
 
 jest.mock('../ProductMediaManager', () => ({
   ProductMediaManager: (props: Record<string, unknown>) => (
-    <div data-testid="product-media-manager" data-entity-id={props.entityId} />
+    <div
+      data-testid="product-media-manager"
+      data-entity-id={props.entityId}
+      data-show-label={String(props.showLabel)}
+    />
   ),
 }))
 jest.mock('../MetadataEditor', () => ({
@@ -428,11 +432,18 @@ describe('VariantPricesSection Omnibus row', () => {
 })
 
 describe('VariantMediaSection', () => {
-  it('renders the media label and media manager', () => {
+  it('renders the media label once and hides the nested ProductMediaManager label by default', () => {
     const setValue = jest.fn()
     render(<VariantMediaSection values={createDefaultValues()} setValue={setValue} />)
-    expect(screen.getByText('Media')).toBeInTheDocument()
-    expect(screen.getByTestId('product-media-manager')).toBeInTheDocument()
+    expect(screen.getAllByText('Media')).toHaveLength(1)
+    expect(screen.getByTestId('product-media-manager')).toHaveAttribute('data-show-label', 'false')
+  })
+
+  it('omits both its own label and the nested ProductMediaManager label when showLabel is false', () => {
+    const setValue = jest.fn()
+    render(<VariantMediaSection values={createDefaultValues()} setValue={setValue} showLabel={false} />)
+    expect(screen.queryByText('Media')).not.toBeInTheDocument()
+    expect(screen.getByTestId('product-media-manager')).toHaveAttribute('data-show-label', 'false')
   })
 })
 
