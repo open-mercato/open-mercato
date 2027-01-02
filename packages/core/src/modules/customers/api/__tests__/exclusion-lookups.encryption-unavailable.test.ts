@@ -13,7 +13,10 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 
 const LINKED_ID = 'a1111111-1111-4111-8111-111111111111'
 const ctx: CrudCtx = {
-  container: createContainer().register({ em: asValue({}) }),
+  container: createContainer().register({
+    em: asValue({}),
+    rbacService: asValue({ userHasAllFeatures: async () => true }),
+  }),
   auth: { sub: 'viewer', tenantId: 'tenant', orgId: 'org' },
   selectedOrganizationId: 'org',
   organizationScope: null,

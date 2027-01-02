@@ -18,11 +18,15 @@ jest.mock('../utils', () => ({
 const NO_MATCH_ID = '00000000-0000-0000-0000-000000000000'
 
 const ctx = {
-  auth: { tenantId: 'tenant-1' },
+  auth: { sub: 'viewer', tenantId: 'tenant-1' },
   selectedOrganizationId: 'org-1',
   organizationIds: ['org-1'],
   container: {
-    resolve: (key: string) => (key === 'queryEngine' ? { query: async () => ({ items: [], total: 0 }) } : undefined),
+    resolve: (key: string) => {
+      if (key === 'queryEngine') return { query: async () => ({ items: [], total: 0 }) }
+      if (key === 'rbacService') return { userHasAllFeatures: async () => true }
+      return undefined
+    },
   },
 }
 

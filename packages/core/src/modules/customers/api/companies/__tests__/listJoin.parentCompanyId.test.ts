@@ -30,7 +30,11 @@ const childFilters = {
 }
 const queryEngine = { query: jest.fn() }
 const ctx: CrudCtx = {
-  container: createContainer().register({ queryEngine: asValue(queryEngine), em: asValue({}) }),
+  container: createContainer().register({
+    queryEngine: asValue(queryEngine),
+    em: asValue({}),
+    rbacService: asValue({ userHasAllFeatures: async () => true, loadOrganizationAcls: async () => new Map() }),
+  }),
   auth: { sub: 'viewer', tenantId: 'tenant', orgId: 'org' },
   selectedOrganizationId: 'org',
   organizationScope: null,

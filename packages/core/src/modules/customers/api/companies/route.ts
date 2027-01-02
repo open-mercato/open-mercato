@@ -46,6 +46,14 @@ import {
 } from '../openapi'
 import { applyLastContactedAtToExport, rememberLastContactContext, withListLastContactedAt } from '../../lib/interactionRecencyHttp'
 import {
+  hasFeatureInListScope,
+  NEXT_INTERACTION_REQUIRED_FEATURE,
+  readItemOrganizationId,
+  redactNextInteraction,
+  resolveListItemFeatureOrganizations,
+  withNextInteractionFieldsDenied,
+} from '../../lib/interactionRecency'
+import {
   filterActivePersonCompanyLinks,
   withActiveCustomerPersonCompanyLinkFilter,
   withCustomerPersonCompanyLinkScope,
@@ -226,7 +234,12 @@ const crud = makeCrudRoute({
       updatedAt: 'updated_at',
     },
     buildFilters: async (query, ctx) => {
-      const tree = expandCreatedAtDayRules(await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed), 'UTC')
+      const canViewNextInteraction = ctx ? await hasFeatureInListScope(ctx, NEXT_INTERACTION_REQUIRED_FEATURE) : false
+      const allowsField = ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed
+      const tree = expandCreatedAtDayRules(await consumeAuthorizedAdvancedFilterState(
+        query,
+        canViewNextInteraction ? allowsField : withNextInteractionFieldsDenied(allowsField),
+      ), 'UTC')
       const advancedFilterTree = tree && hasCompanyRelationshipTypeFilterRule(tree)
         ? await rewriteCompanyRelationshipTypeFilterRules(tree, await resolveCompanyListScope(ctx))
         : tree
@@ -256,7 +269,7 @@ const crud = makeCrudRoute({
                     'status',
                     'lifecycle_stage',
                     'source',
-                    'next_interaction_name',
+                    ...(canViewNextInteraction ? ['next_interaction_name'] : []),
                   ],
                 },
                 {
@@ -288,7 +301,7 @@ const crud = makeCrudRoute({
             { primary_email: { $ilike: searchPattern } },
             { primary_phone: { $ilike: searchPattern } },
             { description: { $ilike: searchPattern } },
-            { next_interaction_name: { $ilike: searchPattern } },
+            ...(canViewNextInteraction ? [{ next_interaction_name: { $ilike: searchPattern } }] : []),
           ]
         }
       }
@@ -391,7 +404,7 @@ const crud = makeCrudRoute({
         filters.primary_phone = { $exists: hasPhone }
       }
       const hasNextInteraction = parseBooleanToken(query.hasNextInteraction)
-      if (hasNextInteraction !== null) {
+      if (hasNextInteraction !== null && canViewNextInteraction) {
         filters.next_interaction_at = { $exists: hasNextInteraction }
       }
       const createdRange: Record<string, Date> = {}
@@ -566,16 +579,22 @@ const crud = makeCrudRoute({
         })
       }
 
+      const featureOrganizations = await resolveListItemFeatureOrganizations(ctx, items, [NEXT_INTERACTION_REQUIRED_FEATURE])
+      const nextInteractionOrganizations = featureOrganizations.get(NEXT_INTERACTION_REQUIRED_FEATURE) ?? new Set<string>()
       payload.items = items.map((item) => {
         if (!item || typeof item !== 'object') return item
         const { relationship_health_hash: _hash, relationshipHealthHash: _entityHash, ...record } = item as Record<string, unknown>
         const id = typeof record.id === 'string' ? record.id : ''
-        return {
+        const organizationId = readItemOrganizationId(record)
+        const merged = {
           ...record,
           created_by_user_id: record.created_by_user_id ?? null,
           ...(profiles.get(id) ?? { parent_company_id: null }),
           relationship_type: relationshipTypes.get(id) ?? [],
         }
+        return organizationId !== null && nextInteractionOrganizations.has(organizationId)
+          ? merged
+          : redactNextInteraction(merged)
       })
       if (ctx.exportFormat) await applyLastContactedAtToExport(payload, ctx, { target: 'entity' })
     },

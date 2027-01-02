@@ -41,6 +41,15 @@ import {
 } from '../openapi'
 import { applyLastContactedAtToExport, rememberLastContactContext, withListLastContactedAt } from '../../lib/interactionRecencyHttp'
 import {
+  hasFeatureInListScope,
+  LINKED_COMPANY_REQUIRED_FEATURE,
+  NEXT_INTERACTION_REQUIRED_FEATURE,
+  readItemOrganizationId,
+  redactNextInteraction,
+  resolveListItemFeatureOrganizations,
+  withNextInteractionFieldsDenied,
+} from '../../lib/interactionRecency'
+import {
   filterActivePersonCompanyLinks,
   withActiveCustomerPersonCompanyLinkFilter,
   withCustomerPersonCompanyLinkScope,
@@ -167,7 +176,12 @@ const crud = makeCrudRoute({
       updatedAt: 'updated_at',
     },
     buildFilters: async (query, ctx) => {
-      const advancedFilterTree = expandCreatedAtDayRules(await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed), 'UTC')
+      const canViewNextInteraction = ctx ? await hasFeatureInListScope(ctx, NEXT_INTERACTION_REQUIRED_FEATURE) : false
+      const allowsField = ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed
+      const advancedFilterTree = expandCreatedAtDayRules(await consumeAuthorizedAdvancedFilterState(
+        query,
+        canViewNextInteraction ? allowsField : withNextInteractionFieldsDenied(allowsField),
+      ), 'UTC')
       const filters: Record<string, unknown> = { kind: { $eq: 'person' } }
       if (query.id) filters.id = { $eq: query.id }
       if (query.exactOrganizationId) filters.organization_id = { $eq: query.exactOrganizationId }
@@ -191,7 +205,7 @@ const crud = makeCrudRoute({
                     'status',
                     'lifecycle_stage',
                     'source',
-                    'next_interaction_name',
+                    ...(canViewNextInteraction ? ['next_interaction_name'] : []),
                   ],
                 },
                 {
@@ -224,7 +238,7 @@ const crud = makeCrudRoute({
             { primary_email: { $ilike: searchPattern } },
             { primary_phone: { $ilike: searchPattern } },
             { description: { $ilike: searchPattern } },
-            { next_interaction_name: { $ilike: searchPattern } },
+            ...(canViewNextInteraction ? [{ next_interaction_name: { $ilike: searchPattern } }] : []),
           ]
         }
       }
@@ -324,7 +338,7 @@ const crud = makeCrudRoute({
         filters.primary_phone = { $exists: hasPhone }
       }
       const hasNextInteraction = parseBooleanToken(query.hasNextInteraction)
-      if (hasNextInteraction !== null) {
+      if (hasNextInteraction !== null && canViewNextInteraction) {
         filters.next_interaction_at = { $exists: hasNextInteraction }
       }
       const createdRange: Record<string, Date> = {}
@@ -506,18 +520,30 @@ const crud = makeCrudRoute({
         if (entityId) profilesByEntityId.set(entityId, profile)
       }
 
+      const featureOrganizations = await resolveListItemFeatureOrganizations(
+        ctx,
+        items,
+        [NEXT_INTERACTION_REQUIRED_FEATURE, LINKED_COMPANY_REQUIRED_FEATURE],
+      )
+      const nextInteractionOrganizations = featureOrganizations.get(NEXT_INTERACTION_REQUIRED_FEATURE) ?? new Set<string>()
+      const companyOrganizations = featureOrganizations.get(LINKED_COMPANY_REQUIRED_FEATURE) ?? new Set<string>()
+
       payload.items = items.map((item: unknown) => {
         if (!item || typeof item !== 'object') return item
         const { relationship_health_hash: _hash, relationshipHealthHash: _entityHash, ...record } = item as Record<string, unknown>
+        const organizationId = readItemOrganizationId(record)
+        const canViewNextInteraction = organizationId !== null && nextInteractionOrganizations.has(organizationId)
+        const canViewCompany = organizationId !== null && companyOrganizations.has(organizationId)
         const entity = typeof record.id === 'string' ? entitiesById.get(record.id) : undefined
         const profile = typeof record.id === 'string' ? profilesByEntityId.get(record.id) : undefined
         if (!entity && !profile) {
-          return {
+          const fallback = {
             ...record,
             created_by_user_id: record.created_by_user_id ?? null,
           }
+          return canViewNextInteraction ? fallback : redactNextInteraction(fallback)
         }
-        return {
+        const merged = {
           ...record,
           display_name: entity ? (entity.displayName ?? null) : (record.display_name ?? null),
           description: entity ? (entity.description ?? null) : (record.description ?? null),
@@ -547,11 +573,13 @@ const crud = makeCrudRoute({
           twitter_url: profile?.twitterUrl ?? null,
           do_not_contact: profile?.doNotContact === true,
           do_not_email: profile?.doNotEmail === true,
-          company_entity_id:
-            profile?.company && typeof profile.company === 'object'
+          company_entity_id: !canViewCompany
+            ? null
+            : profile?.company && typeof profile.company === 'object'
               ? profile.company.id
               : profile?.company ?? null,
         }
+        return canViewNextInteraction ? merged : redactNextInteraction(merged)
       })
       if (ctx.exportFormat) await applyLastContactedAtToExport(payload, ctx, { target: 'entity' })
     },

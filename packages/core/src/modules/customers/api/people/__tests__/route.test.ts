@@ -119,6 +119,7 @@ describe('customers people route', () => {
       items: [
         {
           id: 'person-1',
+          organization_id: 'org-1',
           display_name: 'ATFBv2W3V5bqFwbD:FtL...',
           primary_email: '8nk3sjl5/acHOpE6...',
           primary_phone: 'RLhTo85oq08dVLJY...',
@@ -128,10 +129,14 @@ describe('customers people route', () => {
     }
     const em = {}
     const ctx = {
-      auth: { tenantId: 'tenant-1', orgId: 'org-1' },
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
       selectedOrganizationId: 'org-1',
       container: {
-        resolve: (token: string) => (token === 'em' ? em : null),
+        resolve: (token: string) => {
+          if (token === 'em') return em
+          if (token === 'rbacService') return { userHasAllFeatures: async () => true }
+          return null
+        },
       },
     }
 
