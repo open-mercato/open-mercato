@@ -382,7 +382,11 @@ export class LegalDocumentService {
           version: doc.version,
           contentHash,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId,
+          organizationId: doc.organizationId ?? null,
+        },
       )
     } catch (err) {
       logger.warn('Failed to emit content.legal_document.published event', { err, documentId: doc.id })

@@ -175,7 +175,11 @@ describe('elevenlabs.conversation.create', () => {
     const created = tx.create.mock.calls[0][1] as Record<string, unknown>
     expect(created).toMatchObject({ status: 'requested', channel: 'browser', agentRunId: RUN_ID, inviteeKind: 'user' })
     expect(new Date(result.ringDeadline).getTime()).toBe((created.deadlineAt as Date).getTime())
-    expect(mockEmit).toHaveBeenCalledWith('elevenlabs.conversation.requested', expect.objectContaining({ id: CONVERSATION_ID }), { persistent: true })
+    expect(mockEmit).toHaveBeenCalledWith(
+      'elevenlabs.conversation.requested',
+      expect.objectContaining({ id: CONVERSATION_ID }),
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
+    )
     expect(enqueueRingTimeout).toHaveBeenCalledWith(
       { conversationId: CONVERSATION_ID, tenantId: TENANT, organizationId: ORG },
       expect.any(Number),
@@ -242,7 +246,11 @@ describe('elevenlabs.conversation.transition', () => {
     expect(result).toMatchObject({ from: 'requested', to: 'in_progress', changed: true, agentRunId: RUN_ID })
     expect(record.remoteConversationId).toBe('conv_1')
     expect(tx.flush).toHaveBeenCalled()
-    expect(mockEmit).toHaveBeenCalledWith('elevenlabs.conversation.answered', expect.objectContaining({ status: 'in_progress' }), { persistent: true })
+    expect(mockEmit).toHaveBeenCalledWith(
+      'elevenlabs.conversation.answered',
+      expect.objectContaining({ status: 'in_progress' }),
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
+    )
   })
 
   it('is idempotent for the current status', async () => {

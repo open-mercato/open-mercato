@@ -119,7 +119,11 @@ const revokeGrantCommand: CommandHandler<RevokeGrantCommandInput, RevokeGrantCom
         tenantId: grant.tenantId,
         organizationId: grant.organizationId,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: grant.tenantId,
+        organizationId: grant.organizationId,
+      },
     )
 
     return {

@@ -171,7 +171,11 @@ export default async function handle(
         externalMessageId: delivered.externalMessageId ?? null,
         attempts: attempt,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId ?? null,
+      },
     )
   } catch (error) {
     logger.error('could not emit system email sent event', { deliveryId, err: error })
@@ -240,6 +244,10 @@ async function recordFailedAttempt(
       attempts: attempt,
       error: safeError,
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+    },
   )
 }

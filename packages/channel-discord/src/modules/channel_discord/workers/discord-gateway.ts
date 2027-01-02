@@ -375,7 +375,11 @@ export async function startChannelConnection(
           tenantId: channel.tenantId,
           organizationId: channel.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: channel.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
       )
       activeConnections.delete(channel.id)
     },

@@ -239,7 +239,7 @@ describe('jurisdiction screening rules and evaluation', () => {
           reason: 'invalid_configuration',
           phase: 'signup',
         },
-        { persistent: true },
+        { persistent: true, tenantId: null, organizationId: null },
       )
     }
   })
@@ -278,7 +278,7 @@ describe('jurisdiction screening rules and evaluation', () => {
         reason: 'rule_matched',
         phase: 'verify',
       },
-      { persistent: true },
+      { persistent: true, tenantId: null, organizationId: null },
     )
     const serializedEvent = JSON.stringify(mockEmitOnboardingEvent.mock.calls)
     expect(serializedEvent).not.toContain('private.person')

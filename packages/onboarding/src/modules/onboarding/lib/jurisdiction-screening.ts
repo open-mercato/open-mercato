@@ -325,7 +325,8 @@ export async function screenOnboardingJurisdiction(params: {
         reason: evaluation.reason,
         phase: params.phase,
       },
-      { persistent: true },
+      // Pre-tenant public signup event: no tenant or organization exists yet.
+      { persistent: true, tenantId: null, organizationId: null },
     )
   } catch (err) {
     try {

@@ -290,7 +290,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       expect(mockEmit).toHaveBeenCalledWith(
         'communication_channels.message.delivery_failed',
         expect.objectContaining({ error: 'email_delivery_disabled', transient: false, tenantId: TENANT, organizationId: ORG }),
-        { persistent: true },
+        { persistent: true, tenantId: TENANT, organizationId: ORG },
       )
       expect(refreshCredentialsIfNeeded).not.toHaveBeenCalled()
       expect(adapter.convertOutbound).not.toHaveBeenCalled()
@@ -331,7 +331,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     expect(mockEmit).toHaveBeenCalledWith(
       'communication_channels.message.delivery_failed',
       expect.objectContaining({ error: 'provider_is_tenant_scoped', transient: false, tenantId: TENANT, organizationId: ORG }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
     expect(refreshCredentialsIfNeeded).not.toHaveBeenCalled()
     expect(adapter.convertOutbound).not.toHaveBeenCalled()

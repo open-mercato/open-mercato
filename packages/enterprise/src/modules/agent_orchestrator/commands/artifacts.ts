@@ -82,7 +82,11 @@ const captureArtifactsCommand: CommandHandler<CaptureArtifactsInput, { artifactI
       organizationId: input.organizationId,
       count: created.length,
       artifactIds: created.map((row) => row.id),
-    }, { persistent: true })
+    }, {
+      persistent: true,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+    })
 
     return { artifactIds: created.map((row) => row.id) }
   },
@@ -162,7 +166,11 @@ const promoteArtifactCommand: CommandHandler<PromoteArtifactInput, { attachmentI
       recordId: input.recordId,
       tenantId: input.tenantId,
       organizationId: input.organizationId,
-    }, { persistent: true })
+    }, {
+      persistent: true,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+    })
 
     return { attachmentId: created.id }
   },

@@ -1,0 +1,209 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join, relative, resolve, sep } from 'node:path'
+
+const repoRoot = resolve(__dirname, '../../../..')
+
+const IGNORED_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'generated', 'external'])
+const TEST_PATH_PATTERN = /(\.test\.|\.spec\.|__tests__|__integration__|__mocks__)/
+
+// Intentional all-tenant maintenance emits explicitly authorized with `allowAllTenants: true`.
+const ALLOWED_ALL_TENANT_SITES = new Set([
+  'packages/cli/src/lib/db/migration-reindex.ts',
+])
+
+function walkProductionSourceFiles(dir: string, out: string[] = []): string[] {
+  if (!existsSync(dir)) return out
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (IGNORED_DIRS.has(entry.name)) continue
+    const fullPath = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      walkProductionSourceFiles(fullPath, out)
+    } else if (/\.(ts|tsx|mjs|js)$/.test(entry.name) && !TEST_PATH_PATTERN.test(fullPath)) {
+      out.push(fullPath)
+    }
+  }
+  return out
+}
+
+function splitTopLevelArgs(inner: string): string[] {
+  const args: string[] = []
+  let start = 0
+  let depth = 0
+  let inStr: string | null = null
+  let escaped = false
+  let inLineComment = false
+  let inBlockComment = false
+
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]
+    const next = inner[i + 1]
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false
+      continue
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false
+        i += 1
+      }
+      continue
+    }
+    if (inStr) {
+      if (escaped) {
+        escaped = false
+        continue
+      }
+      if (ch === '\\') {
+        escaped = true
+        continue
+      }
+      if (ch === inStr) inStr = null
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      inLineComment = true
+      i += 1
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true
+      i += 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch
+      continue
+    }
+    if (ch === '(' || ch === '{' || ch === '[') {
+      depth += 1
+    } else if (ch === ')' || ch === '}' || ch === ']') {
+      depth -= 1
+    } else if (ch === ',' && depth === 0) {
+      args.push(inner.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+
+  const tail = inner.slice(start).trim()
+  if (tail) args.push(tail)
+  return args
+}
+
+function findUnscopedPersistentEmitCalls(source: string, relPath: string): string[] {
+  const violations: string[] = []
+  const callRegex = /(?:\b(?:[A-Za-z0-9_$]*[Ee]mit[A-Za-z0-9_$]*)\s*\()/g
+  let match: RegExpExecArray | null
+
+  while ((match = callRegex.exec(source)) !== null) {
+    const start = match.index
+    const before = source.slice(Math.max(0, start - 35), start)
+    if (/(?:function|const|let|var|type|interface|class)\s+$/.test(before)) continue
+    if (/(?:async|public|private|protected)\s+$/.test(before) && !before.trim().endsWith('.')) continue
+
+    const lineStart = source.lastIndexOf('\n', start) + 1
+    const linePrefix = source.slice(lineStart, start).trim()
+    if (linePrefix.startsWith('*') || linePrefix.startsWith('//')) continue
+
+    let depth = 0
+    let end = start + match[0].length - 1
+    let inStr: string | null = null
+    let escaped = false
+    let inLineComment = false
+    let inBlockComment = false
+    for (; end < source.length; end += 1) {
+      const ch = source[end]
+      const next = source[end + 1]
+      if (inLineComment) {
+        if (ch === '\n') inLineComment = false
+        continue
+      }
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false
+          end += 1
+        }
+        continue
+      }
+      if (inStr) {
+        if (escaped) {
+          escaped = false
+          continue
+        }
+        if (ch === '\\') {
+          escaped = true
+          continue
+        }
+        if (ch === inStr) inStr = null
+        continue
+      }
+      if (ch === '/' && next === '/') {
+        inLineComment = true
+        end += 1
+        continue
+      }
+      if (ch === '/' && next === '*') {
+        inBlockComment = true
+        end += 1
+        continue
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        inStr = ch
+        continue
+      }
+      if (ch === '(') depth += 1
+      else if (ch === ')') {
+        depth -= 1
+        if (depth === 0) break
+      }
+    }
+
+    const callExpr = source.slice(start, end + 1)
+    if (!/persistent\s*:\s*true/.test(callExpr)) continue
+
+    const inner = callExpr.slice(callExpr.indexOf('(') + 1, -1)
+    const args = splitTopLevelArgs(inner)
+    const optionsArg = args[args.length - 1] ?? ''
+    if (!/persistent\s*:\s*true/.test(optionsArg)) continue
+
+    // Ignore CrudSideEffects helper calls (`emitCrudSideEffects({ ..., events: { ..., persistent: true } })`).
+    if (/\bevents\s*:\s*\{/.test(optionsArg) && /\bidentifiers\s*:/.test(optionsArg)) continue
+
+    const hasScopeHelper = /\b(?:organizationEventScope|matchingOrganizationEventScope)\s*\(/.test(optionsArg)
+    const hasExplicitTenant = /\btenantId\b/.test(optionsArg)
+    const hasExplicitOrg = /\borganizationId\b/.test(optionsArg)
+    const hasVerifiedScopeSpread = /\.\.\.(?:scope|trustedScope)\b/.test(optionsArg)
+    const isAllowedAllTenants =
+      ALLOWED_ALL_TENANT_SITES.has(relPath) &&
+      /\btenantId\s*:\s*null\b/.test(optionsArg) &&
+      /\ballowAllTenants\s*:\s*true\b/.test(optionsArg)
+
+    if (hasScopeHelper || (hasExplicitTenant && hasExplicitOrg) || hasVerifiedScopeSpread || isAllowedAllTenants) {
+      continue
+    }
+
+    const line = source.slice(0, start).split('\n').length
+    const callee = match[0].slice(0, -1).trim()
+    violations.push(`${relPath}:${line} (${callee}) — ${optionsArg.replace(/\s+/g, ' ')}`)
+  }
+
+  return violations
+}
+
+describe('persistent event emit trusted scope coverage (#5087)', () => {
+  it('requires every production persistent emit call to declare explicit tenantId and organizationId scope in emit options', () => {
+    const files = [
+      ...walkProductionSourceFiles(join(repoRoot, 'packages')),
+      ...walkProductionSourceFiles(join(repoRoot, 'apps')),
+    ]
+
+    const violations: string[] = []
+    for (const file of files) {
+      const source = readFileSync(file, 'utf8')
+      if (!source.includes('persistent')) continue
+      const relPath = relative(repoRoot, file).split(sep).join('/')
+      violations.push(...findUnscopedPersistentEmitCalls(source, relPath))
+    }
+
+    expect(violations).toEqual([])
+  })
+})

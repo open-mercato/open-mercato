@@ -31,8 +31,12 @@ function makeChannel(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function makeCtx(em: Record<string, unknown>) {
+function makeCtx(
+  em: Record<string, unknown>,
+  scope: { tenantId?: string | null; organizationId?: string | null; databaseTenantInferred?: boolean } = {},
+) {
   return {
+    ...scope,
     resolve: <T>(name: string): T => {
       if (name === 'em') return { fork: () => em } as unknown as T
       return null as unknown as T
@@ -90,7 +94,10 @@ describe('user-deactivated-pause subscriber behaviour', () => {
     })
     const flush = jest.fn(async () => undefined)
 
-    await handler({ id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' }, makeCtx({ findOne, find, flush }))
+    await handler(
+      { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+      makeCtx({ findOne, find, flush }, { tenantId: 'tenant-1', organizationId: 'org-1' }),
+    )
 
     expect(find).toHaveBeenCalledWith(
       CommunicationChannel,
@@ -110,8 +117,33 @@ describe('user-deactivated-pause subscriber behaviour', () => {
         userId: 'user-1',
         tenantId: 'tenant-1',
       }),
-      { persistent: true },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
     )
+  })
+
+  it('does not promote untrusted payload scope into emit options when ctx scope is missing, mismatched, or database-inferred', async () => {
+    for (const ctxScope of [
+      {},
+      { tenantId: 'other-tenant', organizationId: 'org-1' },
+      { tenantId: 'tenant-1', organizationId: 'org-1', databaseTenantInferred: true },
+    ]) {
+      jest.clearAllMocks()
+      const personalActive = makeChannel({ id: 'ch-untrusted', userId: 'user-1', isActive: true, organizationId: 'org-1' })
+      const findOne = jest.fn(async () => ({ id: 'user-1', isConfirmed: false, organizationId: 'org-1' }))
+      const find = jest.fn(async () => [personalActive])
+      const flush = jest.fn(async () => undefined)
+
+      await handler(
+        { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+        makeCtx({ findOne, find, flush }, ctxScope),
+      )
+
+      expect(emitMock).toHaveBeenCalledWith(
+        'communication_channels.channel.disconnected',
+        expect.objectContaining({ channelId: 'ch-untrusted', tenantId: 'tenant-1' }),
+        { persistent: true, tenantId: null, organizationId: null },
+      )
+    }
   })
 
   it('unregisters active push delivery before pausing a deactivated user channel', async () => {

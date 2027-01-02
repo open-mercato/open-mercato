@@ -39,7 +39,12 @@ async function publishProcessStart(container: RequestScopeContainer, execution: 
     await publishWithTimeout(() => runWithRequestScopeContainer(container, () => emitAgentOrchestratorEvent(
       'agent_orchestrator.process.execution.started',
       { ...execution, processDefinitionId: pending.processDefinitionId, workflowId: pending.workflowId, triggeredBy: pending.triggeredBy },
-      { persistent: true, enqueue: { jobId: `${jobId}-started`, timeoutMs: ENQUEUE_TIMEOUT_MS } },
+      {
+        persistent: true,
+        tenantId: execution.tenantId,
+        organizationId: execution.organizationId,
+        enqueue: { jobId: `${jobId}-started`, timeoutMs: ENQUEUE_TIMEOUT_MS },
+      },
     )), ENQUEUE_TIMEOUT_MS)
     const updated = await em.nativeUpdate(ProcessInstance, claim, { startEventPublishedAt: new Date() })
     if (!updated) return

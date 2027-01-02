@@ -201,7 +201,7 @@ describe('Deactivated user channel sync integration (#13938)', () => {
       id: deactivatedUserId,
       tenantId,
       organizationId,
-    })
+    }, { tenantId, organizationId })
     expect(dispatchResults).toHaveLength(1)
     expect(dispatchResults[0].error).toBeUndefined()
 
@@ -212,7 +212,7 @@ describe('Deactivated user channel sync integration (#13938)', () => {
     expect(emitChannelEventMock).toHaveBeenCalledWith(
       'communication_channels.channel.disconnected',
       expect.objectContaining({ channelId: deactivatedChannel.id, userId: deactivatedUserId }),
-      { persistent: true },
+      { persistent: true, tenantId, organizationId },
     )
   })
 })

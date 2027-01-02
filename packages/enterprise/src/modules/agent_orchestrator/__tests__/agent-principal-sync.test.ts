@@ -156,7 +156,7 @@ describe('syncAgentPrincipals', () => {
     expect(mockEmit).toHaveBeenCalledWith(
       'agent_orchestrator.agent_principal.registered',
       expect.objectContaining({ agentPrincipalId: principals[0].id, source: 'declaration', tenantId: 'tenant-A' }),
-      { persistent: true },
+      { persistent: true, tenantId: 'tenant-A', organizationId: 'org-A' },
     )
 
     const flushesBefore = em.flushCount()

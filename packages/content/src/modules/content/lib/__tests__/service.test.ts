@@ -147,7 +147,7 @@ describe('LegalDocumentService', () => {
         version: 2,
         contentHash: published.contentHash,
       }),
-      { persistent: true },
+      { persistent: true, tenantId: draft.tenantId, organizationId: null },
     )
   })
 

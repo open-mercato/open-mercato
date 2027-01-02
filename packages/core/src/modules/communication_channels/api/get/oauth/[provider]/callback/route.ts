@@ -443,7 +443,11 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
         tenantId: statePayload.tenantId,
         organizationId: channel.organizationId ?? null,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: statePayload.tenantId,
+        organizationId: channel.organizationId ?? null,
+      },
     )
     return redirectWithFlash(req, returnUrl, { type: 'error', code: 'credentials_persist_failed', provider })
   }
@@ -458,7 +462,11 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       tenantId: statePayload.tenantId,
       organizationId: channel.organizationId ?? null,
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: statePayload.tenantId,
+      organizationId: channel.organizationId ?? null,
+    },
   )
 
   // Spec C § Phase C5 — best-effort push registration for OAuth providers

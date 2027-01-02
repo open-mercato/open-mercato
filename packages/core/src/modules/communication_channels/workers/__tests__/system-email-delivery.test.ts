@@ -194,7 +194,7 @@ describe('system-email-delivery worker', () => {
         externalMessageId: 'em_1',
         attempts: 1,
       },
-      { persistent: true },
+      { persistent: true, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
     )
   })
 
@@ -290,7 +290,7 @@ describe('system-email-delivery worker', () => {
         attempts: 1,
         error: '[internal] permanent system email delivery failure',
       },
-      { persistent: true },
+      { persistent: true, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
     )
     const [, eventPayload] = emitMock.mock.calls[0] as unknown as [string, Record<string, unknown>]
     expect(JSON.stringify(eventPayload)).not.toContain('user@example.com')

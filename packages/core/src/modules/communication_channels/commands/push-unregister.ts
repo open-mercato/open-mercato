@@ -177,7 +177,11 @@ export async function pushUnregister(params: {
       organizationId: scope.organizationId,
       reason: 'unregistered',
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+    },
   )
 
   return { channelId: channel.id, status: 'unregistered' }

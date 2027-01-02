@@ -46,7 +46,7 @@ describe('markChannelRequiresReauth', () => {
         channelType: 'calendar',
         reason: 'invalid_grant',
       }),
-      { persistent: true },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 

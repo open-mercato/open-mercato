@@ -108,6 +108,11 @@ describe('conversation share events are addressed only to the users involved', (
     expect(payload.organizationId).toBe('org-1')
     expect(Array.isArray(payload.recipientUserIds)).toBe(true)
     expect([...(payload.recipientUserIds as string[])].sort()).toEqual([OWNER_ID, PARTICIPANT_ID].sort())
+    expect(emitMock).toHaveBeenCalledWith(
+      'ai_assistant.conversation.shared',
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }),
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
   })
 
   it('AC-2: ai_assistant.conversation.unshared carries recipientUserIds limited to the revoker and the removed participant', async () => {

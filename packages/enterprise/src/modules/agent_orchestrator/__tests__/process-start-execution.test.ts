@@ -170,7 +170,12 @@ describe('agent_orchestrator.processes.startExecution', () => {
     expect(emitAgentOrchestratorEvent).toHaveBeenCalledWith(
       'agent_orchestrator.process.execution.started',
       expect.objectContaining({ processDefinitionId: TASK_ID, organizationId: ORG }),
-      { persistent: true, enqueue: { jobId: `agent-process-${result.executionId}-started`, timeoutMs: 5_000 } },
+      {
+        persistent: true,
+        tenantId: TENANT,
+        organizationId: ORG,
+        enqueue: { jobId: `agent-process-${result.executionId}-started`, timeoutMs: 5_000 },
+      },
     )
   })
 

@@ -419,7 +419,11 @@ export async function pushRegister(params: {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId ?? null,
+      },
     )
   } else {
     await emitCommunicationChannelsEvent(
@@ -431,7 +435,11 @@ export async function pushRegister(params: {
         organizationId: scope.organizationId,
         error: registration.error ?? null,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId ?? null,
+      },
     )
   }
 

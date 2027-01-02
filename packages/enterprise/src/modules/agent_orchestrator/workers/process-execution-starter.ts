@@ -113,7 +113,11 @@ async function emitFailedBeforeStart(execution: ProcessInstance): Promise<void> 
       tenantId: execution.tenantId,
       organizationId: execution.organizationId,
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: execution.tenantId,
+      organizationId: execution.organizationId,
+    },
   )
 }
 

@@ -656,7 +656,11 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
         tenantId: proposal.tenantId,
         organizationId: proposal.organizationId,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: proposal.tenantId,
+        organizationId: proposal.organizationId,
+      },
     )
 
     // 8b. Correction flywheel: a human edit/reject is a correction — record it

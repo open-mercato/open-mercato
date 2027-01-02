@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '../data/entities'
@@ -53,6 +54,8 @@ export const metadata = {
 type SubscriberContext = {
   resolve: <T = unknown>(name: string) => T
   container?: unknown
+  tenantId?: string | null
+  organizationId?: string | null
 }
 
 function resolveContainer(ctx: SubscriberContext): AwilixContainer {
@@ -175,6 +178,14 @@ export default async function handler(
     await em.flush()
   }
 
+  const trustedTenantId =
+    !hasDatabaseInferredTenant(ctx) &&
+    typeof ctx.tenantId === 'string' &&
+    ctx.tenantId.trim().length > 0 &&
+    ctx.tenantId === parsed.tenantId
+      ? ctx.tenantId
+      : null
+
   for (const channel of pausedChannels) {
     await emitCommunicationChannelsEvent(
       'communication_channels.channel.disconnected',
@@ -186,7 +197,11 @@ export default async function handler(
         tenantId: parsed.tenantId,
         organizationId: channel.organizationId,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: trustedTenantId,
+        organizationId: trustedTenantId ? (channel.organizationId ?? null) : null,
+      },
     )
   }
 }

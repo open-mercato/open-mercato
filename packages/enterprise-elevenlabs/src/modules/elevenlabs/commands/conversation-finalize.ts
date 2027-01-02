@@ -121,7 +121,12 @@ const finalizeConversationCommand: CommandHandler<FinalizeConversationInput, Fin
     const { conversation, previousStatus, transitioned } = outcome
     const event = buildConversationEventPayload(conversation)
     const eventId = transitioned ? eventForTransition(previousStatus, conversation.status) : null
-    if (eventId) await emitConversationEventSafely(eventId, event)
+    if (eventId) {
+      await emitConversationEventSafely(eventId, event, {
+        tenantId: conversation.tenantId,
+        organizationId: conversation.organizationId,
+      })
+    }
 
     return {
       conversationId: conversation.id,

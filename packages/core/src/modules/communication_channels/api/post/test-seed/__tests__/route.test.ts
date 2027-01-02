@@ -213,7 +213,7 @@ describe('POST /api/communication_channels/test-seed — emit-inbound channel au
     expect(mockEmitEvent).toHaveBeenCalledWith(
       'communication_channels.message.received',
       expect.objectContaining({ channelId: CHANNEL_ID, tenantId: CALLER_TENANT }),
-      { persistent: true },
+      { persistent: true, tenantId: CALLER_TENANT, organizationId: CALLER_ORG },
     )
   })
 })

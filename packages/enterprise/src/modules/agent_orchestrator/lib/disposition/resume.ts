@@ -52,7 +52,11 @@ export async function resumeWorkflowForProposal(
       tenantId: input.tenantId,
       organizationId: input.organizationId,
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+    },
   )
 
   try {

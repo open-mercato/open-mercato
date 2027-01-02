@@ -245,7 +245,11 @@ async function emitMessageScheduledEvent(payload: {
   await emitMessagesEvent(
     'messages.message.scheduled',
     { ...payload, scheduledAt: payload.scheduledAt.toISOString(), recipientUserIds: [payload.senderUserId] },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId ?? null,
+    },
   )
 }
 

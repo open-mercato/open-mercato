@@ -68,7 +68,11 @@ export async function markChannelRequiresReauth(
           tenantId: input.tenantId,
           organizationId: row.organization_id ?? input.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: input.tenantId,
+          organizationId: row.organization_id ?? input.organizationId ?? null,
+        },
       )
     },
   }

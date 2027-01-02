@@ -279,7 +279,11 @@ export const acknowledgeRunReviewCommand: CommandHandler<
         tenantId: run.tenantId,
         organizationId: run.organizationId,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: run.tenantId,
+        organizationId: run.organizationId,
+      },
     )
 
     return commandResult

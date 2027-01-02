@@ -172,7 +172,7 @@ describe('processInboundReactionCommand on a provider copy shared with an outbou
     expect(mockEmit).toHaveBeenCalledWith(
       'communication_channels.reaction.added',
       expect.objectContaining({ messageId: 'msg-sent', channelLinkId: 'link-outbound' }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 })

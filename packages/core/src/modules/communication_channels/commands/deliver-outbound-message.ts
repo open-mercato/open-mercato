@@ -541,7 +541,11 @@ const deliverOutboundMessageCommand: CommandHandler<
           deliveryFailureId,
           ...dscope,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: dscope.tenantId,
+          organizationId: dscope.organizationId ?? null,
+        },
       )
       return {
         status: 'failed',
@@ -921,7 +925,11 @@ const deliverOutboundMessageCommand: CommandHandler<
               tenantId: input.scope.tenantId,
               organizationId: input.scope.organizationId ?? null,
             },
-            { persistent: true },
+            {
+              persistent: true,
+              tenantId: input.scope.tenantId,
+              organizationId: input.scope.organizationId ?? null,
+            },
           )
 
           return {
@@ -1115,7 +1123,11 @@ const deliverOutboundMessageCommand: CommandHandler<
             tenantId: input.scope.tenantId,
             organizationId: input.scope.organizationId ?? null,
           },
-          { persistent: true },
+          {
+            persistent: true,
+            tenantId: input.scope.tenantId,
+            organizationId: input.scope.organizationId ?? null,
+          },
         )
       }
 
@@ -1137,7 +1149,11 @@ const deliverOutboundMessageCommand: CommandHandler<
           tenantId: input.scope.tenantId,
           organizationId: input.scope.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId ?? null,
+        },
       )
 
       return {
@@ -1627,7 +1643,11 @@ async function persistAcceptedDelivery(
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
       },
-      { persistent: true },
+      {
+        persistent: true,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId ?? null,
+      },
     )
   } catch {
     reportAcceptedOutboundFailure('sent_event', { messageId: message.id, channelLinkId: link.id })

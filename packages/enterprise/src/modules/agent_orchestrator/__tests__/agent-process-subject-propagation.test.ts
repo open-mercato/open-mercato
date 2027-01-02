@@ -91,7 +91,7 @@ describe('subject propagation — INVOKE_AGENT subject → proposal.created payl
     expect(emitAgentOrchestratorEvent).toHaveBeenCalledWith(
       'agent_orchestrator.proposal.created',
       expect.objectContaining({ workflowInstanceId: PROCESS, subject: SUBJECT }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 
@@ -101,7 +101,7 @@ describe('subject propagation — INVOKE_AGENT subject → proposal.created payl
     expect(emitAgentOrchestratorEvent).toHaveBeenCalledWith(
       'agent_orchestrator.proposal.created',
       expect.objectContaining({ subject: null }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 })

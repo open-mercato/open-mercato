@@ -384,7 +384,11 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
             tenantId: matchedScope.tenantId,
             organizationId: matchedChannel.organizationId ?? null,
           },
-          { persistent: true },
+          {
+            persistent: true,
+            tenantId: matchedScope.tenantId,
+            organizationId: matchedChannel.organizationId ?? null,
+          },
         )
       } catch (error: unknown) {
         // Verified, but not recorded: answer 5xx so the provider retries the delivery.

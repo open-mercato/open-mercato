@@ -285,7 +285,11 @@ const connectCredentialChannelCommand: CommandHandler<
           tenantId: input.scope.tenantId,
           organizationId: channel.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: input.scope.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
       )
     } else if (channel.status === 'requires_reauth') {
       await emitCommunicationChannelsEvent(
@@ -298,7 +302,11 @@ const connectCredentialChannelCommand: CommandHandler<
           tenantId: input.scope.tenantId,
           organizationId: channel.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: input.scope.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
       )
     }
 

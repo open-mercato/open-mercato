@@ -459,7 +459,7 @@ describe('POST', () => {
         tenantId: null,
         organizationId: null,
       }),
-      { persistent: true, enqueue: { jobId: expect.stringMatching(/^webhook-receipt-.+-received_event$/), timeoutMs: expect.any(Number) } },
+      { persistent: true, tenantId: null, organizationId: null, enqueue: { jobId: expect.stringMatching(/^webhook-receipt-.+-received_event$/), timeoutMs: expect.any(Number) } },
     )
   })
 
@@ -523,7 +523,7 @@ describe('POST', () => {
         tenantId: 'tenant-1',
         organizationId: 'org-1',
       }),
-      { persistent: true, enqueue: { jobId: expect.stringMatching(/^webhook-receipt-.+-received_event$/), timeoutMs: expect.any(Number) } },
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1', enqueue: { jobId: expect.stringMatching(/^webhook-receipt-.+-received_event$/), timeoutMs: expect.any(Number) } },
     )
   })
 
@@ -542,7 +542,7 @@ describe('POST', () => {
     expect(mockEmitWebhooksEvent).toHaveBeenCalledTimes(2)
     expect(mockEmitWebhooksEvent.mock.calls[1]).toEqual([
     ...mockEmitWebhooksEvent.mock.calls[0].slice(0, 2),
-    { persistent: true, enqueue: { jobId: 'webhook-receipt-receipt-1-received_event', timeoutMs: expect.any(Number) } },
+    { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1', enqueue: { jobId: 'webhook-receipt-receipt-1-received_event', timeoutMs: expect.any(Number) } },
   ])
     expect(signed.adapter.verifyWebhook).toHaveBeenCalledTimes(2)
     expect(mockPersistedEntities).toHaveLength(1)
