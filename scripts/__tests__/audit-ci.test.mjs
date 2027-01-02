@@ -151,16 +151,39 @@ test('loadAllowlist fails closed on a malformed allowlist file', () => {
   }
 })
 
-test('partitionAllowlisted suppresses only advisories matched by GHSA id', () => {
+test('partitionAllowlisted suppresses only advisories matched by GHSA id and package', () => {
   const flagged = [
     { name: 'image-size', severity: 'high', range: '<=2.0.2', title: 'ICNS DoS', url: 'https://github.com/advisories/GHSA-w3rx-r6r6-pgpr' },
+    { name: 'other-image-lib', severity: 'high', range: '<=2.0.2', title: 'Shared GHSA on another package', url: 'https://github.com/advisories/GHSA-w3rx-r6r6-pgpr' },
     { name: 'lodash', severity: 'high', range: '<4.17.21', title: 'prototype pollution', url: 'https://github.com/advisories/GHSA-unrelated-0000-0000' },
   ]
   const allowlist = new Map([['GHSA-W3RX-R6R6-PGPR', { package: 'image-size', reason: 'archived, unpatched, build-time only' }]])
   const { blocking, suppressed } = partitionAllowlisted(flagged, allowlist)
-  assert.deepEqual(blocking.map((advisory) => advisory.name), ['lodash'])
+  assert.deepEqual(blocking.map((advisory) => advisory.name), ['other-image-lib', 'lodash'])
   assert.deepEqual(suppressed.map((advisory) => advisory.name), ['image-size'])
   assert.equal(suppressed[0].reason, 'archived, unpatched, build-time only')
+})
+
+test('partitionAllowlisted preserves legacy omitted-package entries and fails closed on malformed package fields', () => {
+  const advisory = {
+    name: 'image-size',
+    severity: 'high',
+    range: '<=2.0.2',
+    title: 'ICNS DoS',
+    url: 'https://github.com/advisories/GHSA-w3rx-r6r6-pgpr',
+  }
+
+  const legacyAllowlist = new Map([['GHSA-W3RX-R6R6-PGPR', { reason: 'legacy entry without package field' }]])
+  const legacyResult = partitionAllowlisted([advisory], legacyAllowlist)
+  assert.equal(legacyResult.blocking.length, 0)
+  assert.equal(legacyResult.suppressed.length, 1)
+
+  for (const invalidPackage of ['', null, 123, ['image-size']]) {
+    const malformedAllowlist = new Map([['GHSA-W3RX-R6R6-PGPR', { package: invalidPackage, reason: 'invalid package metadata' }]])
+    const result = partitionAllowlisted([advisory], malformedAllowlist)
+    assert.equal(result.suppressed.length, 0, `expected invalid package ${JSON.stringify(invalidPackage)} not to suppress`)
+    assert.equal(result.blocking.length, 1)
+  }
 })
 
 test('parses the baseline lockfile without mistaking it for the audited lockfile', () => {

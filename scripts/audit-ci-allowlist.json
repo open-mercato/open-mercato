@@ -10,6 +10,16 @@
       "package": "image-size",
       "reason": "image-size <=2.0.2 JXL/HEIF parser DoS (CVE-2025-71329). Same archived, unpatched image-size <=2.0.2 as GHSA-w3rx-r6r6-pgpr, reachable only via the docs build — see that entry for the full justification.",
       "addedAt": "2026-08-10"
+    },
+    "GHSA-8hjf-fpv2-qp3w": {
+      "package": "html-minifier-terser",
+      "reason": "html-minifier-terser <=8.0.0 quadratic-time ReDoS (CVE-2026-162110, Dependabot #673). No patched html-minifier-terser release exists upstream (8.0.0 is still latest on npm). Reachable exclusively through @docusaurus/bundler and html-webpack-plugin under open-mercato-docs (apps/docs), used solely at CI/dev build time on trusted, repo-controlled Markdown/MDX — never reachable from apps/mercato or any @open-mercato/* runtime package (guarded by scripts/__tests__/html-minifier-terser-security.test.mjs). Re-check when a patched html-minifier-terser (>8.0.0) ships or Docusaurus drops/replaces the dependency.",
+      "addedAt": "2026-12-31"
+    },
+    "GHSA-fqqw-8w82-9whr": {
+      "package": "html-minifier-terser",
+      "reason": "html-minifier-terser <=8.0.0 template injection via decoded escaped delimiters (CVE-2026-162103, Dependabot #680). Same unpatched html-minifier-terser <=8.0.0 as GHSA-8hjf-fpv2-qp3w (8.0.0 is still latest on npm), reachable exclusively through apps/docs build tooling (@docusaurus/bundler and html-webpack-plugin) on trusted, repo-controlled Markdown/MDX and never processed by a downstream template engine or reachable from apps/mercato or packages/* runtime code (guarded by scripts/__tests__/html-minifier-terser-security.test.mjs). Re-check when a patched html-minifier-terser (>8.0.0) ships or Docusaurus drops/replaces the dependency.",
+      "addedAt": "2026-12-31"
     }
   }
 }
