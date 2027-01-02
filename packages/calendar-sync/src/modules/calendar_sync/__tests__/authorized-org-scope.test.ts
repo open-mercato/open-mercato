@@ -53,7 +53,7 @@ const mockExecute = jest.fn()
 const mockDescribeForUser = jest.fn()
 const mockReadChannelRow = jest.fn()
 const mockReadChannelRowsByIds = jest.fn()
-const mockFindDisallowedChannelIdsForUser = jest.fn()
+const mockBuildAllowedChannelScopeCondition = jest.fn()
 const mockReadConnectionCounts = jest.fn()
 const mockEnqueueInboundSync = jest.fn()
 const mockEnqueueLifecycleReconcile = jest.fn()
@@ -101,7 +101,7 @@ jest.mock('@open-mercato/core/modules/communication_channels/lib/automatic-sync'
 jest.mock('../lib/channel-reader', () => ({
   readChannelRow: (...args: unknown[]) => mockReadChannelRow(...args),
   readChannelRowsByIds: (...args: unknown[]) => mockReadChannelRowsByIds(...args),
-  findDisallowedChannelIdsForUser: (...args: unknown[]) => mockFindDisallowedChannelIdsForUser(...args),
+  buildAllowedChannelScopeCondition: (...args: unknown[]) => mockBuildAllowedChannelScopeCondition(...args),
 }))
 
 jest.mock('../lib/connection-counts', () => ({
@@ -195,7 +195,9 @@ describe('calendar_sync authorized organization scope helpers and routes', () =>
     mockFindOneWithDecryption.mockResolvedValue(null)
     mockReadChannelRow.mockResolvedValue(null)
     mockReadChannelRowsByIds.mockResolvedValue(new Map())
-    mockFindDisallowedChannelIdsForUser.mockResolvedValue([])
+    mockBuildAllowedChannelScopeCondition.mockImplementation((allowedOrganizationIds: readonly string[]) => ({
+      __channelScopeSubquery: [...allowedOrganizationIds],
+    }))
     mockReadConnectionCounts.mockResolvedValue({ failures: new Map(), privacy: new Map() })
     mockDescribeForUser.mockResolvedValue({ visible: true, baseKind: 'meeting' })
     mockIsEnabled.mockResolvedValue(true)
@@ -834,7 +836,7 @@ describe('calendar_sync authorized organization scope helpers and routes', () =>
 
     it('filters out setups backed by out-of-scope channels in GET /setups and rejects forged body orgId on POST /setups/retry', async () => {
       const outOfScopeChannelId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-      mockFind
+      mockFindWithDecryption
         .mockResolvedValueOnce([
           {
             channelId: CHANNEL_ID,
@@ -862,6 +864,7 @@ describe('calendar_sync authorized organization scope helpers and routes', () =>
       const setupsBody = await setupsRes.json()
       expect(setupsBody.setups).toHaveLength(1)
       expect(setupsBody.setups[0].channelId).toBe(CHANNEL_ID)
+      expect(mockFind).not.toHaveBeenCalled()
 
       const forgedRetry = await retrySetup(
         makeReq('/api/calendar_sync/setups/retry', {
@@ -873,45 +876,114 @@ describe('calendar_sync authorized organization scope helpers and routes', () =>
       expect(forgedRetry.status).toBe(403)
     })
 
-    it('excludes disallowed channels at query time in GET /setups so limit=1 never leaks out-of-scope channelId or truncates pages', async () => {
-      const visibleChannelId = CHANNEL_ID
-      const disallowedIds = Array.from({ length: 25 }, (_, i) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(i + 1).padStart(12, '0')}`)
-      mockFindDisallowedChannelIdsForUser.mockResolvedValueOnce(disallowedIds)
-      mockFind
+    it('applies the DB channel scope subquery via findWithDecryption in GET /setups and paginates mixed allowed/null-org/missing channels at limit=1', async () => {
+      const allowedOrgBChannelId = CHANNEL_ID
+      const nullOrgChannelId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+      const missingChannelId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+      const t1 = new Date('2026-01-01T00:00:00.000Z')
+      const t2 = new Date('2026-01-01T00:01:00.000Z')
+      const t3 = new Date('2026-01-01T00:02:00.000Z')
+
+      // Page 1 (limit=1 fetches limit+1=2 rows from DB after subquery excludes disallowed channels)
+      mockFindWithDecryption
         .mockResolvedValueOnce([
-          {
-            channelId: visibleChannelId,
-            organizationId: ORG_B,
-            attempts: 1,
-            createdAt: new Date('2026-01-01T00:00:00.000Z'),
-          },
+          { channelId: allowedOrgBChannelId, organizationId: ORG_B, attempts: 1, createdAt: t1 },
+          { channelId: nullOrgChannelId, organizationId: null, attempts: 1, createdAt: t2 },
         ])
         .mockResolvedValueOnce([])
       mockReadChannelRowsByIds.mockResolvedValueOnce(
         new Map([
-          [visibleChannelId, { id: visibleChannelId, organizationId: ORG_B, providerKey: 'google_calendar', externalIdentifier: 'b@example.test' }],
+          [allowedOrgBChannelId, { id: allowedOrgBChannelId, organizationId: ORG_B, providerKey: 'google_calendar', externalIdentifier: 'b@example.test' }],
         ]),
       )
 
-      const setupsRes = await listSetups(makeReq('/api/calendar_sync/setups?limit=1', { cookie: `om_selected_org=${ORG_B}` }))
-      expect(setupsRes.status).toBe(200)
-      const body = await setupsRes.json()
-      expect(body.setups.map((s: { channelId: string }) => s.channelId)).toEqual([visibleChannelId])
-      expect(body.nextCursor).toBeUndefined()
-      expect(mockFindDisallowedChannelIdsForUser).toHaveBeenCalledWith(mockEm, {
-        tenantId: TENANT_ID,
-        userId: USER_ID,
-        allowedOrganizationIds: [ORG_B],
-      })
-      expect(mockFind).toHaveBeenCalledWith(
+      const page1Res = await listSetups(makeReq('/api/calendar_sync/setups?limit=1', { cookie: `om_selected_org=${ORG_B}` }))
+      expect(page1Res.status).toBe(200)
+      const page1 = await page1Res.json()
+      expect(page1.setups.map((s: { channelId: string }) => s.channelId)).toEqual([allowedOrgBChannelId])
+      expect(typeof page1.nextCursor).toBe('string')
+      expect(mockBuildAllowedChannelScopeCondition).toHaveBeenCalledWith([ORG_B])
+      expect(mockFind).not.toHaveBeenCalled()
+      expect(mockFindWithDecryption).toHaveBeenNthCalledWith(
+        1,
+        mockEm,
         expect.any(Function),
         expect.objectContaining({
+          tenantId: TENANT_ID,
+          userId: USER_ID,
           $and: expect.arrayContaining([
-            { channelId: { $nin: disallowedIds } },
+            { __channelScopeSubquery: [ORG_B] },
           ]),
         }),
         expect.objectContaining({ limit: 2 }),
+        { tenantId: TENANT_ID, organizationId: ORG_B },
       )
+      expect(mockFindWithDecryption).toHaveBeenNthCalledWith(
+        2,
+        mockEm,
+        expect.any(Function),
+        expect.objectContaining({
+          tenantId: TENANT_ID,
+          userId: USER_ID,
+          organizationId: null,
+          deletedAt: null,
+          $and: [{ __channelScopeSubquery: [ORG_B] }],
+        }),
+        expect.objectContaining({ orderBy: { createdAt: 'ASC' } }),
+        { tenantId: TENANT_ID, organizationId: ORG_B },
+      )
+
+      // Page 2 (null-org channel)
+      mockFindWithDecryption
+        .mockResolvedValueOnce([
+          { channelId: nullOrgChannelId, organizationId: null, attempts: 1, createdAt: t2 },
+          { channelId: missingChannelId, organizationId: null, attempts: 1, createdAt: t3 },
+        ])
+        .mockResolvedValueOnce([])
+      mockReadChannelRowsByIds.mockResolvedValueOnce(
+        new Map([
+          [nullOrgChannelId, { id: nullOrgChannelId, organizationId: null, providerKey: 'google_calendar', externalIdentifier: 'null@example.test' }],
+        ]),
+      )
+
+      const page2Res = await listSetups(
+        makeReq(`/api/calendar_sync/setups?limit=1&cursor=${encodeURIComponent(page1.nextCursor)}`, { cookie: `om_selected_org=${ORG_B}` }),
+      )
+      expect(page2Res.status).toBe(200)
+      const page2 = await page2Res.json()
+      expect(page2.setups.map((s: { channelId: string }) => s.channelId)).toEqual([nullOrgChannelId])
+      expect(typeof page2.nextCursor).toBe('string')
+
+      // Page 3 (missing channel — terminal page)
+      mockFindWithDecryption
+        .mockResolvedValueOnce([
+          { channelId: missingChannelId, organizationId: null, attempts: 1, createdAt: t3 },
+        ])
+        .mockResolvedValueOnce([])
+      mockReadChannelRowsByIds.mockResolvedValueOnce(new Map())
+
+      const page3Res = await listSetups(
+        makeReq(`/api/calendar_sync/setups?limit=1&cursor=${encodeURIComponent(page2.nextCursor)}`, { cookie: `om_selected_org=${ORG_B}` }),
+      )
+      expect(page3Res.status).toBe(200)
+      const page3 = await page3Res.json()
+      expect(page3.setups.map((s: { channelId: string }) => s.channelId)).toEqual([missingChannelId])
+      expect(page3.nextCursor).toBeUndefined()
+    })
+
+    it('builds a parameterized NOT EXISTS subquery in buildAllowedChannelScopeCondition with UUID sanitization', () => {
+      const { buildAllowedChannelScopeCondition } = jest.requireActual('../lib/channel-reader') as typeof import('../lib/channel-reader')
+      const condition = buildAllowedChannelScopeCondition([` ${ORG_B} `, ORG_B, 'not-a-uuid', ORG_C])
+      const keys = Object.getOwnPropertySymbols(condition)
+      const allKeys: Array<string | symbol> = [...Object.keys(condition), ...keys]
+      expect(allKeys).toHaveLength(1)
+      const serialized = String(allKeys[0])
+      expect(serialized).toContain('not exists')
+      expect(serialized).toContain('"communication_channels"')
+
+      // Empty or all-invalid list compiles to empty uuid[] literal (fail-closed)
+      const emptyCondition = buildAllowedChannelScopeCondition(['invalid-org'])
+      expect([...Object.keys(emptyCondition), ...Object.getOwnPropertySymbols(emptyCondition)]).toHaveLength(1)
     })
 
     it('rejects unresolved sentinel on superadmin, __all__ selectedId, and narrows multi-org body organizationId on POST /setups/retry', async () => {

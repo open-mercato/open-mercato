@@ -7,6 +7,7 @@ import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/a
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   buildCrudErrorResponse,
@@ -18,7 +19,7 @@ import {
 } from '../../lib/authorizedOrgScope'
 import { CalendarChannelSetup, CalendarConnection } from '../../data/entities'
 import { calendarSetupsQuerySchema } from '../../data/validators'
-import { findDisallowedChannelIdsForUser, readChannelRowsByIds } from '../../lib/channel-reader'
+import { buildAllowedChannelScopeCondition, readChannelRowsByIds } from '../../lib/channel-reader'
 import { deriveSetupState } from '../../lib/lifecycle'
 import { getCalendarProviderAdapter } from '../../lib/provider'
 import { isCalendarProviderAvailable } from '../../lib/provider-catalog'
@@ -95,13 +96,9 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       resolvedOrgId = resolveSuperAdminHomeOrgForTenant(auth, tenantId)
     }
     const em = (container.resolve('em') as EntityManager).fork()
-    const disallowedChannelIds = organizationIds !== null
-      ? await findDisallowedChannelIdsForUser(em, {
-          tenantId,
-          userId,
-          allowedOrganizationIds: organizationIds,
-        })
-      : []
+    const channelScopeCondition = organizationIds !== null
+      ? buildAllowedChannelScopeCondition(organizationIds)
+      : null
 
     const setupWhere: Record<string, unknown> = {
       tenantId,
@@ -116,10 +113,8 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
         ],
       })
     }
-    if (disallowedChannelIds.length > 0) {
-      setupAndConditions.push({
-        channelId: { $nin: disallowedChannelIds },
-      })
+    if (channelScopeCondition) {
+      setupAndConditions.push(channelScopeCondition)
     }
     if (cursor) {
       setupAndConditions.push({
@@ -138,20 +133,26 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       userId,
       organizationId: null,
       deletedAt: null,
-    }
-    if (disallowedChannelIds.length > 0) {
-      orgLessWhere.channelId = { $nin: disallowedChannelIds }
+      ...(channelScopeCondition ? { $and: [channelScopeCondition] } : {}),
     }
 
     const [setupRows, orgLessConnections] = await Promise.all([
-      em.find(CalendarChannelSetup, setupWhere, {
-        orderBy: { createdAt: 'ASC', channelId: 'ASC' },
-        limit: query.limit + 1,
-      }),
-      em.find(
+      findWithDecryption(
+        em,
+        CalendarChannelSetup,
+        setupWhere,
+        {
+          orderBy: { createdAt: 'ASC', channelId: 'ASC' },
+          limit: query.limit + 1,
+        },
+        { tenantId, organizationId: resolvedOrgId },
+      ),
+      findWithDecryption(
+        em,
         CalendarConnection,
         orgLessWhere,
         { orderBy: { createdAt: 'ASC' } },
+        { tenantId, organizationId: resolvedOrgId },
       ),
     ])
 

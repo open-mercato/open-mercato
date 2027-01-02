@@ -228,11 +228,24 @@ test.describe('TC-CALENDAR-SYNC-AUTHORIZED-ORG-SCOPE: calendar_sync fail-closed 
       const channelOrgB = randomUUID()
       const setupChannelOrgA = randomUUID()
       const setupChannelOrgB = randomUUID()
-      channelIds.push(channelOrgA, channelOrgB, setupChannelOrgA, setupChannelOrgB)
+      const setupChannelOrgANullSetup = randomUUID()
+      const setupChannelNullOrg = randomUUID()
+      const setupChannelMissing = randomUUID()
+      channelIds.push(
+        channelOrgA,
+        channelOrgB,
+        setupChannelOrgA,
+        setupChannelOrgB,
+        setupChannelOrgANullSetup,
+        setupChannelNullOrg,
+        setupChannelMissing,
+      )
 
       const connOrgA = randomUUID()
       const connOrgB = randomUUID()
-      connectionIds.push(connOrgA, connOrgB)
+      const orgLessConnExcluded = randomUUID()
+      const orgLessConnAllowedNull = randomUUID()
+      connectionIds.push(connOrgA, connOrgB, orgLessConnExcluded, orgLessConnAllowedNull)
 
       const linkOrgA = randomUUID()
       const linkOrgB = randomUUID()
@@ -252,6 +265,8 @@ test.describe('TC-CALENDAR-SYNC-AUTHORIZED-ORG-SCOPE: calendar_sync fail-closed 
           [channelOrgB, orgBId, `split-b-${suffix}@example.test`],
           [setupChannelOrgA, orgAId, `setup-a-${suffix}@example.test`],
           [setupChannelOrgB, orgBId, `setup-b-${suffix}@example.test`],
+          [setupChannelOrgANullSetup, orgAId, `setup-a-null-${suffix}@example.test`],
+          [setupChannelNullOrg, null, `setup-null-${suffix}@example.test`],
         ] as const) {
           await client.query(
             `insert into communication_channels
@@ -264,6 +279,8 @@ test.describe('TC-CALENDAR-SYNC-AUTHORIZED-ORG-SCOPE: calendar_sync fail-closed 
         for (const [cId, orgId, chId] of [
           [connOrgA, orgAId, channelOrgA],
           [connOrgB, orgBId, channelOrgB],
+          [orgLessConnExcluded, null, setupChannelOrgANullSetup],
+          [orgLessConnAllowedNull, null, setupChannelNullOrg],
         ] as const) {
           await client.query(
             `insert into calendar_sync_connections
@@ -273,15 +290,20 @@ test.describe('TC-CALENDAR-SYNC-AUTHORIZED-ORG-SCOPE: calendar_sync fail-closed 
           )
         }
 
-        for (const [chId, orgId] of [
-          [setupChannelOrgA, orgAId],
+        const setupBaseMs = Date.UTC(2026, 0, 1, 0, 0, 0)
+        for (const [idx, [chId, orgId]] of ([
+          [setupChannelOrgANullSetup, null],
           [setupChannelOrgB, orgBId],
-        ] as const) {
+          [setupChannelOrgA, orgAId],
+          [setupChannelNullOrg, null],
+          [setupChannelMissing, null],
+        ] as const).entries()) {
+          const createdAt = new Date(setupBaseMs + idx * 60_000).toISOString()
           await client.query(
             `insert into calendar_sync_channel_setups
-              (channel_id, tenant_id, organization_id, user_id, attempts)
-             values ($1, $2, $3, $4, 1)`,
-            [chId, tenantId, orgId, splitUserId],
+              (channel_id, tenant_id, organization_id, user_id, attempts, created_at, updated_at)
+             values ($1, $2, $3, $4, 1, $5::timestamptz, $5::timestamptz)`,
+            [chId, tenantId, orgId, splitUserId, createdAt],
           )
         }
 
@@ -385,14 +407,52 @@ test.describe('TC-CALENDAR-SYNC-AUTHORIZED-ORG-SCOPE: calendar_sync fail-closed 
         })).status(),
       ).toBe(404)
 
-      //    - GET /setups returns ONLY Org B setup (filters out Org A setup)
+      //    - GET /setups returns ONLY allowed setups (Org B, null-org channel, missing channel), excludes Org A setups and org-less connections, and paginates cleanly with limit=1
       const splitSetupsB = await apiRequest(request, 'GET', SETUPS_PATH, {
         token: splitToken,
         headers: orgCookie(orgBId),
       })
       expect(splitSetupsB.status()).toBe(200)
-      const splitSetupsBody = await readJsonSafe<{ setups: Array<{ channelId: string }> }>(splitSetupsB)
-      expect(splitSetupsBody?.setups.map((s) => s.channelId)).toEqual([setupChannelOrgB])
+      const splitSetupsBody = await readJsonSafe<{
+        setups: Array<{ channelId: string }>
+        organizationRequiredConnections: Array<{ id: string; channelId: string }>
+      }>(splitSetupsB)
+      expect(splitSetupsBody?.setups.map((s) => s.channelId)).toEqual([
+        setupChannelOrgB,
+        setupChannelNullOrg,
+        setupChannelMissing,
+      ])
+      expect(splitSetupsBody?.organizationRequiredConnections.map((c) => c.id)).toEqual([
+        orgLessConnAllowedNull,
+      ])
+
+      const paginatedSetupIds: string[] = []
+      let setupCursor: string | undefined
+      for (let page = 0; page < 10; page += 1) {
+        const qs = setupCursor ? `?limit=1&cursor=${encodeURIComponent(setupCursor)}` : '?limit=1'
+        const pageRes = await apiRequest(request, 'GET', `${SETUPS_PATH}${qs}`, {
+          token: splitToken,
+          headers: orgCookie(orgBId),
+        })
+        expect(pageRes.status(), `paginated setups page ${page + 1}`).toBe(200)
+        const pageBody = await readJsonSafe<{
+          setups: Array<{ channelId: string }>
+          nextCursor?: string
+        }>(pageRes)
+        expect(pageBody?.setups).toHaveLength(1)
+        paginatedSetupIds.push(pageBody!.setups[0].channelId)
+        if (!pageBody?.nextCursor) break
+        const decodedCursor = JSON.parse(Buffer.from(pageBody.nextCursor, 'base64').toString('utf8')) as {
+          channelId: string
+        }
+        expect([setupChannelOrgA, setupChannelOrgANullSetup]).not.toContain(decodedCursor.channelId)
+        setupCursor = pageBody.nextCursor
+      }
+      expect(paginatedSetupIds).toEqual([
+        setupChannelOrgB,
+        setupChannelNullOrg,
+        setupChannelMissing,
+      ])
 
       //    - GET /events lists ONLY Org B event; GET /events/[orgA] returns 404; POST /events/[orgA]/promote returns 404
       const splitEventsB = await apiRequest(request, 'GET', `${EVENTS_PATH}?${eventsQs}`, {

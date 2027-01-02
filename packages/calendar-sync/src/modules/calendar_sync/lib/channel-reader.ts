@@ -1,5 +1,5 @@
 import { LockMode } from '@mikro-orm/core'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { raw, type EntityManager } from '@mikro-orm/postgresql'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { resolveChannelCredentials, type ChannelCredentialsService } from '@open-mercato/core/modules/communication_channels/lib/channel-credentials'
 import { getChannelAdapter } from '@open-mercato/core/modules/communication_channels/lib/registry'
@@ -108,25 +108,31 @@ export async function readChannelRowsByIds(
 
 export const readChannelsByIds = readChannelRowsByIds
 
-export async function findDisallowedChannelIdsForUser(
-  em: EntityManager,
-  params: {
-    tenantId: string
-    userId: string
-    allowedOrganizationIds: readonly string[]
-  },
-): Promise<string[]> {
-  if (!params.tenantId || !params.userId) return []
-  const rows = await em.find(
-    CommunicationChannel,
-    {
-      tenantId: params.tenantId,
-      userId: params.userId,
-      organizationId: { $ne: null, $nin: [...params.allowedOrganizationIds] },
-    },
-    { fields: ['id'] },
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function buildAllowedChannelScopeCondition(
+  allowedOrganizationIds: readonly string[],
+): Record<string, unknown> {
+  const validOrganizationIds = Array.from(
+    new Set(
+      allowedOrganizationIds
+        .map((id) => id.trim())
+        .filter((id) => UUID_RE.test(id)),
+    ),
   )
-  return rows.map((row) => row.id)
+  const pgUuidArrayLiteral = `{${validOrganizationIds.join(',')}}`
+  return {
+    [raw(
+      (alias) => `not exists (
+        select 1 from "communication_channels" ch
+        where ch."id" = ${alias}."channel_id"
+          and ch."tenant_id" = ${alias}."tenant_id"
+          and ch."organization_id" is not null
+          and not (ch."organization_id" = any(?::uuid[]))
+      )`,
+      [pgUuidArrayLiteral],
+    )]: [],
+  }
 }
 
 export async function resolveUserHomeOrganizationId(

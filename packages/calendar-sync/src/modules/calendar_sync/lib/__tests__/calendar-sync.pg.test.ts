@@ -11,7 +11,9 @@ import {
   CalendarSyncSettings,
 } from '../../data/entities'
 import { createCalendarSyncPrivacyHandler } from '../actorPrivacy'
+import { buildAllowedChannelScopeCondition } from '../channel-reader'
 import { Migration20261215123000_calendar_sync } from '../../migrations/Migration20261215123000_calendar_sync'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createAutoCreatePeopleHandler } from '../auto-create-people'
 import type { HubCommandRunner } from '../demotion'
 
@@ -145,5 +147,121 @@ describePostgres('calendar sync on PostgreSQL', () => {
     const people = await read()
     expect(people).toHaveLength(1)
     expect(results).toEqual([[people[0].id], [people[0].id]])
+  })
+
+  it('filters setups and org-less connections in PostgreSQL via buildAllowedChannelScopeCondition with limit=1 pagination', async () => {
+    await orm.em.fork().transactional(async transaction => {
+      await transaction.execute(`set local search_path to "${schema}"`)
+      const migration = new Migration20261215123000_calendar_sync(transaction.getDriver(), orm.config)
+      migration.up()
+      for (const statement of migration.getQueries()) await transaction.execute(statement)
+      await transaction.execute(`create temporary table communication_channels (
+        id uuid primary key,
+        tenant_id uuid not null,
+        organization_id uuid null,
+        user_id uuid null
+      ) on commit drop`)
+
+      const tenantId = randomUUID()
+      const userId = randomUUID()
+      const orgA = randomUUID()
+      const orgB = randomUUID()
+      const excludedNullSetupCh = randomUUID()
+      const allowedOrgBCh = randomUUID()
+      const excludedOrgASetupCh = randomUUID()
+      const allowedNullOrgCh = randomUUID()
+      const missingChannelSetupId = randomUUID()
+      const connExcludedId = randomUUID()
+      const connAllowedNullId = randomUUID()
+      const connMissingChId = randomUUID()
+
+      for (const [chId, orgId] of [
+        [excludedNullSetupCh, orgA],
+        [allowedOrgBCh, orgB],
+        [excludedOrgASetupCh, orgA],
+        [allowedNullOrgCh, null],
+      ] as const) {
+        await transaction.execute(
+          `insert into communication_channels (id, tenant_id, organization_id, user_id) values (?, ?, ?, ?)`,
+          [chId, tenantId, orgId, userId],
+        )
+      }
+
+      const timestamps = [
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:01:00.000Z',
+        '2026-01-01T00:02:00.000Z',
+        '2026-01-01T00:03:00.000Z',
+        '2026-01-01T00:04:00.000Z',
+      ]
+      const setupsToSeed: Array<[string, string | null, string]> = [
+        [excludedNullSetupCh, null, timestamps[0]],
+        [allowedOrgBCh, orgB, timestamps[1]],
+        [excludedOrgASetupCh, orgA, timestamps[2]],
+        [allowedNullOrgCh, null, timestamps[3]],
+        [missingChannelSetupId, null, timestamps[4]],
+      ]
+      for (const [chId, orgId, createdAt] of setupsToSeed) {
+        await transaction.execute(
+          `insert into calendar_sync_channel_setups (channel_id, tenant_id, organization_id, user_id, attempts, created_at, updated_at)
+           values (?, ?, ?, ?, 1, ?::timestamptz, ?::timestamptz)`,
+          [chId, tenantId, orgId, userId, createdAt, createdAt],
+        )
+      }
+
+      for (const [connId, chId] of [
+        [connExcludedId, excludedNullSetupCh],
+        [connAllowedNullId, allowedNullOrgCh],
+        [connMissingChId, missingChannelSetupId],
+      ] as const) {
+        await transaction.execute(
+          `insert into calendar_sync_connections (id, tenant_id, organization_id, user_id, channel_id, provider_key, external_calendar_id, status)
+           values (?, ?, null, ?, ?, 'fixture', ?, 'active')`,
+          [connId, tenantId, userId, chId, connId],
+        )
+      }
+
+      const channelScopeCondition = buildAllowedChannelScopeCondition([orgB])
+      const collected: string[] = []
+      let cursor: { createdAt: Date; channelId: string } | null = null
+      for (let page = 0; page < 10; page += 1) {
+        const andConditions: Record<string, unknown>[] = [
+          { $or: [{ organizationId: null }, { organizationId: { $in: [orgB] } }] },
+          channelScopeCondition,
+        ]
+        if (cursor) {
+          andConditions.push({
+            $or: [
+              { createdAt: { $gt: cursor.createdAt } },
+              { createdAt: cursor.createdAt, channelId: { $gt: cursor.channelId } },
+            ],
+          })
+        }
+        const rows = await findWithDecryption(
+          transaction,
+          CalendarChannelSetup,
+          { tenantId, userId, $and: andConditions },
+          { orderBy: { createdAt: 'ASC', channelId: 'ASC' }, limit: 2 },
+          { tenantId, organizationId: orgB },
+        )
+        const hasMore = rows.length > 1
+        const pageRows = hasMore ? rows.slice(0, 1) : rows
+        collected.push(...pageRows.map((row) => row.channelId))
+        if (!hasMore || pageRows.length === 0) break
+        const last = pageRows[pageRows.length - 1]
+        cursor = { createdAt: last.createdAt, channelId: last.channelId }
+      }
+
+      expect(collected).toEqual([allowedOrgBCh, allowedNullOrgCh, missingChannelSetupId])
+
+      const orgLessConnections = await findWithDecryption(
+        transaction,
+        CalendarConnection,
+        { tenantId, userId, organizationId: null, deletedAt: null, $and: [channelScopeCondition] },
+        { orderBy: { createdAt: 'ASC' } },
+        { tenantId, organizationId: orgB },
+      )
+      expect(orgLessConnections.map((conn) => conn.id)).toEqual([connAllowedNullId, connMissingChId])
+    })
   })
 })
