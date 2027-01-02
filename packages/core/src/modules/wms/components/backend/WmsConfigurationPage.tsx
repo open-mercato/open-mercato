@@ -42,7 +42,7 @@ import { LocationEditDialog } from './LocationEditDialog'
 import { WarehouseEditDialog, type WarehouseFormValues } from './WarehouseEditDialog'
 import { formatWarehouseCountryLabel } from './warehouseFormOptions'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
-import { flashMutationError } from '../../lib/flashMutationError'
+import { flashMutationError, hasServerFieldErrors } from '../../lib/flashMutationError'
 
 type PagedResponse<T> = {
   items: T[]
@@ -1163,8 +1163,9 @@ export function InventoryProfilesSection() {
       closeDialog()
       await refresh()
     } catch (error) {
-      flashMutationError(error, t('wms.backend.config.profiles.errors.save', 'Failed to save inventory profile.'), t)
       setSubmitting(false)
+      if (hasServerFieldErrors(error)) throw error
+      flashMutationError(error, t('wms.backend.config.profiles.errors.save', 'Failed to save inventory profile.'), t)
     }
   }, [closeDialog, dialog, refresh, runMutation, t])
 
