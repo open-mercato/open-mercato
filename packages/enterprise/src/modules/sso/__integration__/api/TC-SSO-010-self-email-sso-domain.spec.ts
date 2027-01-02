@@ -31,24 +31,35 @@ async function readOwnEmail(token: string): Promise<unknown> {
   })
 }
 
-test.describe('TC-SSO-010: self-service email changes into SSO-claimed domains (#12017)', () => {
-  test('blocks self-service email changes to a verified domain and allows pending and unclaimed domains', async ({ request }) => {
+test.describe('TC-SSO-010: self-service email changes into SSO-claimed domains (#12017, #13943)', () => {
+  test('blocks self-service email changes to verified, pending, and inactive listed domains while allowing unclaimed domains', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenScope(adminToken)
     expect(tenantId).toBeTruthy()
     const stamp = randomUUID()
     const claimedDomain = `sso-claimed-${stamp}.example`
     const pendingDomain = `sso-pending-${stamp}.example`
+    const inactiveDomain = `sso-inactive-${stamp}.example`
     const password = `Test-${randomUUID()}!`
     const originalEmail = `sso-self-email-${stamp}@example.com`
-    const pendingEmail = `sso-self-email-${stamp}@${pendingDomain}`
+    const secondOriginalEmail = `sso-self-email-2-${stamp}@example.com`
+    const pendingEmail = `ceo-${stamp}@${pendingDomain}`
+    const inactiveEmail = `ceo-${stamp}@${inactiveDomain}`
     const unclaimedEmail = `sso-self-email-moved-${stamp}@unclaimed-${stamp}.example`
+    const secondUnclaimedEmail = `sso-self-email-moved-2-${stamp}@unclaimed-${stamp}.example`
     let config: Awaited<ReturnType<typeof createSsoConfigFixture>> | null = null
+    let inactiveConfig: Awaited<ReturnType<typeof createSsoConfigFixture>> | null = null
     let organizationId: string | null = null
+    let siblingOrganizationId: string | null = null
     let userId: string | null = null
+    let secondUserId: string | null = null
     try {
       organizationId = await createOrganizationFixture(request, adminToken, {
         name: `SSO self email ${stamp}`,
+        tenantId,
+      })
+      siblingOrganizationId = await createOrganizationFixture(request, adminToken, {
+        name: `SSO self email inactive sibling ${stamp}`,
         tenantId,
       })
       userId = await createUserFixture(request, adminToken, {
@@ -57,6 +68,13 @@ test.describe('TC-SSO-010: self-service email changes into SSO-claimed domains (
         organizationId,
         roles: [],
         name: 'SSO self email fixture',
+      })
+      secondUserId = await createUserFixture(request, adminToken, {
+        email: secondOriginalEmail,
+        password,
+        organizationId,
+        roles: [],
+        name: 'SSO self email fixture 2',
       })
       config = await createSsoConfigFixture(request, adminToken, {
         organizationId,
@@ -68,10 +86,25 @@ test.describe('TC-SSO-010: self-service email changes into SSO-claimed domains (
       await activateConfigFixture(request, adminToken, config.configId)
       await addDomainFixture(request, adminToken, config.configId, pendingDomain)
 
-      const userToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, originalEmail, password))
+      inactiveConfig = await createSsoConfigFixture(request, adminToken, {
+        organizationId: siblingOrganizationId,
+        tenantId,
+        issuer: 'https://accounts.google.com',
+        allowedDomains: [inactiveDomain],
+        jitEnabled: false,
+      })
 
-      for (const claimedAddress of [`cfo-${stamp}@${claimedDomain}`, `CFO-${stamp}@${claimedDomain.toUpperCase()}`]) {
-        const rejected = await changeOwnEmail(userToken, claimedAddress, password)
+      const userToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, originalEmail, password))
+      const secondUserToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, secondOriginalEmail, password))
+
+      // Keep rejected attempts per user below the 5-attempt staff-current-password rate limit.
+      for (const blockedAddress of [
+        `cfo-${stamp}@${claimedDomain}`,
+        `CFO-${stamp}@${claimedDomain.toUpperCase()}`,
+        pendingEmail,
+        `CEO-${stamp}@${pendingDomain.toUpperCase()}`,
+      ]) {
+        const rejected = await changeOwnEmail(userToken, blockedAddress, password)
         expect(rejected.status).toBe(403)
         expect(typeof rejected.body?.error).toBe('string')
         expect(rejected.body?.error).not.toBe('sso.errors.profileEmailDomainManaged')
@@ -79,27 +112,36 @@ test.describe('TC-SSO-010: self-service email changes into SSO-claimed domains (
       }
       expect(await readOwnEmail(userToken)).toBe(originalEmail)
 
-      const pending = await changeOwnEmail(userToken, pendingEmail, password)
-      expect(pending.status).toBe(200)
-      expect(pending.body?.email).toBe(pendingEmail)
-
-      const updatedToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, pendingEmail, password))
-      const allowed = await changeOwnEmail(updatedToken, unclaimedEmail, password)
+      const allowed = await changeOwnEmail(userToken, unclaimedEmail, password)
       expect(allowed.status).toBe(200)
       expect(allowed.body?.email).toBe(unclaimedEmail)
+
+      const inactiveRejected = await changeOwnEmail(secondUserToken, inactiveEmail, password)
+      expect(inactiveRejected.status).toBe(403)
+      expect(typeof inactiveRejected.body?.error).toBe('string')
+      expect(inactiveRejected.body?.error).not.toBe('sso.errors.profileEmailDomainManaged')
+      expect(inactiveRejected.body?.issues).toEqual([{ path: ['email'], message: inactiveRejected.body?.error }])
+      expect(await readOwnEmail(secondUserToken)).toBe(secondOriginalEmail)
+
+      const secondAllowed = await changeOwnEmail(secondUserToken, secondUnclaimedEmail, password)
+      expect(secondAllowed.status).toBe(200)
+      expect(secondAllowed.body?.email).toBe(secondUnclaimedEmail)
     } finally {
       try {
-        if (config) {
-          const { configId, cleanup } = config
-          await cleanup()
+        for (const fixture of [config, inactiveConfig]) {
+          if (!fixture) continue
+          const { configId, cleanup } = fixture
+          await cleanup().catch(() => undefined)
           await withClient(async (client) => {
             await client.query('delete from sso_domain_proofs where sso_config_id = $1', [configId])
             await client.query('delete from sso_configs where id = $1', [configId])
-          })
+          }).catch(() => undefined)
         }
       } finally {
-        await deleteUserIfExists(request, adminToken, userId)
-        await deleteOrganizationIfExists(request, adminToken, organizationId)
+        await deleteUserIfExists(request, adminToken, secondUserId).catch(() => undefined)
+        await deleteUserIfExists(request, adminToken, userId).catch(() => undefined)
+        await deleteOrganizationIfExists(request, adminToken, siblingOrganizationId).catch(() => undefined)
+        await deleteOrganizationIfExists(request, adminToken, organizationId).catch(() => undefined)
       }
     }
   })
