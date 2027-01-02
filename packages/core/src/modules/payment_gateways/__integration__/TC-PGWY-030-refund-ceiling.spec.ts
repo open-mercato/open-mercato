@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { getAuthToken, apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { createPaymentSession, getTransactionStatus } from './helpers/fixtures'
 
 /**
@@ -17,10 +18,20 @@ test.describe('TC-PGWY-030: Cumulative refund ceiling', () => {
     token: string,
     transactionId: string,
     operationId: string,
+    amount?: number,
   ) {
     return apiRequest(request, 'POST', '/api/payment_gateways/capture', {
       token,
-      data: { transactionId, operationId },
+      data: { transactionId, operationId, ...(amount !== undefined ? { amount } : {}) },
+    })
+  }
+
+  async function deleteTransactions(ids: string[]) {
+    if (!ids.length) return
+    await withClient(async (client) => {
+      await client.query("delete from integration_logs where scope_entity_type = 'payment_transaction' and scope_entity_id = any($1)", [ids])
+      await client.query('delete from gateway_payment_operations where transaction_id = any($1::uuid[])', [ids])
+      await client.query('delete from gateway_transactions where id = any($1::uuid[])', [ids])
     })
   }
 
@@ -156,5 +167,72 @@ test.describe('TC-PGWY-030: Cumulative refund ceiling', () => {
     expect(refundedTotal).toBeLessThanOrEqual(100)
     expect(accepted.length).toBeGreaterThan(0)
     expect(accepted.length).toBeLessThan(amounts.length)
+  })
+
+  test('enforces the cumulative refund ceiling against the partially captured amount rather than the authorized amount', async ({ request }) => {
+    const token = await getAuthToken(request)
+    const suffix = randomUUID()
+    const createdIds: string[] = []
+
+    try {
+      const session = await createPaymentSession(request, token, {
+        providerKey: 'mock',
+        amount: 100,
+        currencyCode: 'USD',
+        captureMethod: 'manual',
+      })
+      createdIds.push(session.transactionId)
+
+      const partialCapture = await capture(request, token, session.transactionId, `partial-cap-${suffix}`, 60)
+      expect(partialCapture.ok()).toBe(true)
+
+      const first = await refund(request, token, session.transactionId, 40, `partial-ref-a-${suffix}`)
+      expect(first.ok()).toBe(true)
+      expect((await first.json()).refundedAmount).toBe(40)
+
+      const over = await refund(request, token, session.transactionId, 21, `partial-ref-over-${suffix}`)
+      expect(over.status()).toBe(409)
+      expect((await over.json()).code).toBe('payment_refund_ceiling_exceeded')
+
+      const exactRest = await refund(request, token, session.transactionId, 20, `partial-ref-rest-${suffix}`)
+      expect(exactRest.ok()).toBe(true)
+      expect((await exactRest.json()).refundedAmount).toBe(20)
+    } finally {
+      await deleteTransactions(createdIds).catch(() => undefined)
+    }
+  })
+
+  test('enforces the refund ceiling when a captured payment already holds an acknowledged pending refund reservation', async ({ request }) => {
+    const token = await getAuthToken(request)
+    const suffix = randomUUID()
+    const createdIds: string[] = []
+
+    try {
+      const session = await capturedSession(request, token, 100)
+      createdIds.push(session.transactionId)
+
+      await withClient(async (client) => {
+        await client.query(
+          `update gateway_transactions
+             set refunded_amount = '60.0000'
+           where id = $1`,
+          [session.transactionId],
+        )
+      })
+
+      const over = await refund(request, token, session.transactionId, 61, `pending-over-${suffix}`)
+      expect(over.status()).toBe(409)
+      expect((await over.json()).code).toBe('payment_refund_ceiling_exceeded')
+
+      const remainder = await refund(request, token, session.transactionId, undefined, `pending-rest-${suffix}`)
+      expect(remainder.ok()).toBe(true)
+      expect((await remainder.json()).refundedAmount).toBe(40)
+
+      const extra = await refund(request, token, session.transactionId, 1, `pending-extra-${suffix}`)
+      expect(extra.status()).toBe(409)
+      expect((await extra.json()).code).toBe('payment_refund_ceiling_exceeded')
+    } finally {
+      await deleteTransactions(createdIds).catch(() => undefined)
+    }
   })
 })

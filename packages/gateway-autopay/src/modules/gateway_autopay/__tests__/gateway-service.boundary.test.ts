@@ -503,6 +503,83 @@ describe('Autopay through the payment gateway service', () => {
 
       expect(bodiesFor(fetchSpy, 'transactionRefund')).toHaveLength(0)
       expect(transaction.unifiedStatus).toBe('captured')
+      expect(transaction.refundedAmount).toBe('0')
+    })
+
+    it('keeps pending refunds counted against the captured ceiling and rejects refunds over the remaining total', async () => {
+      const boundary = buildBoundary()
+      const transaction = seedTransaction(boundary, tenantA, { id: 'txn-ceiling', orderId: ORDER_A, status: 'captured' })
+      const fetchSpy = stubAutopay(refundHandler)
+
+      const first = await boundary.service.refundPayment('txn-ceiling', 60, 'partial return', tenantA.scope, 'refund-ceiling-a')
+      expect(first.status).toBe('captured')
+      expect(first.refundedAmount).toBe(0)
+      expect(first.providerData).toMatchObject({ refundStatus: 'pending', requestedAmount: 60 })
+      expect(transaction.refundedAmount).toBe('60')
+
+      await expect(boundary.service.refundPayment('txn-ceiling', 61, 'too much', tenantA.scope, 'refund-ceiling-over'))
+        .rejects.toMatchObject({ status: 409, body: { code: 'payment_refund_ceiling_exceeded' } })
+      expect(bodiesFor(fetchSpy, 'transactionRefund')).toHaveLength(1)
+
+      const rest = await boundary.service.refundPayment('txn-ceiling', undefined, 'remainder', tenantA.scope, 'refund-ceiling-rest')
+      expect(rest.status).toBe('captured')
+      expect(rest.refundedAmount).toBe(0)
+      expect(transaction.refundedAmount).toBe('100')
+
+      const refundBodies = bodiesFor(fetchSpy, 'transactionRefund')
+      expect(refundBodies).toHaveLength(2)
+      expect(refundBodies[0].get('Amount')).toBe('60.00')
+      expect(refundBodies[1].get('Amount')).toBe('40.00')
+
+      await expect(boundary.service.refundPayment('txn-ceiling', 1, 'after full', tenantA.scope, 'refund-ceiling-extra'))
+        .rejects.toMatchObject({ status: 409, body: { code: 'payment_refund_ceiling_exceeded' } })
+      expect(bodiesFor(fetchSpy, 'transactionRefund')).toHaveLength(2)
+
+      const replayed = await boundary.service.refundPayment('txn-ceiling', 60, 'partial return', tenantA.scope, 'refund-ceiling-a')
+      expect(replayed).toEqual(first)
+      expect(bodiesFor(fetchSpy, 'transactionRefund')).toHaveLength(2)
+    })
+
+    it('rejects a second full refund after a full pending refund is acknowledged while preserving replay', async () => {
+      const boundary = buildBoundary()
+      const transaction = seedTransaction(boundary, tenantA, { id: 'txn-full-ceiling', orderId: ORDER_A, status: 'captured' })
+      const fetchSpy = stubAutopay(refundHandler)
+
+      const first = await boundary.service.refundPayment('txn-full-ceiling', undefined, 'full return', tenantA.scope, 'refund-full-1')
+      expect(first.status).toBe('captured')
+      expect(first.refundedAmount).toBe(0)
+      expect(transaction.refundedAmount).toBe('100')
+
+      const replay = await boundary.service.refundPayment('txn-full-ceiling', undefined, 'full return', tenantA.scope, 'refund-full-1')
+      expect(replay).toEqual(first)
+      expect(bodiesFor(fetchSpy, 'transactionRefund')).toHaveLength(1)
+
+      await expect(boundary.service.refundPayment('txn-full-ceiling', undefined, 'duplicate full', tenantA.scope, 'refund-full-2'))
+        .rejects.toMatchObject({ status: 409, body: { code: 'payment_refund_ceiling_exceeded' } })
+      expect(bodiesFor(fetchSpy, 'transactionRefund')).toHaveLength(1)
+    })
+
+    it('releases the pending refund reservation when the Autopay refund call fails', async () => {
+      const boundary = buildBoundary()
+      const transaction = seedTransaction(boundary, tenantA, { id: 'txn-fail-release', orderId: ORDER_A, status: 'captured' })
+      let failNextRefund = true
+      const fetchSpy = stubAutopay((endpoint, body) => {
+        if (endpoint === 'transactionRefund' && failNextRefund) {
+          failNextRefund = false
+          throw new Error('autopay timeout')
+        }
+        return refundHandler(endpoint, body)
+      })
+
+      await expect(boundary.service.refundPayment('txn-fail-release', 60, 'first try', tenantA.scope, 'refund-fail-1'))
+        .rejects.toThrow('autopay timeout')
+      expect(transaction.refundedAmount).toBe('0')
+
+      const recovered = await boundary.service.refundPayment('txn-fail-release', 100, 'full after failure', tenantA.scope, 'refund-fail-2')
+      expect(recovered.status).toBe('captured')
+      expect(recovered.refundedAmount).toBe(0)
+      expect(transaction.refundedAmount).toBe('100')
+      expect(bodiesFor(fetchSpy, 'transactionRefund')).toHaveLength(2)
     })
   })
 

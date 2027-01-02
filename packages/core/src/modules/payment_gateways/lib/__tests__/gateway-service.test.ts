@@ -697,6 +697,92 @@ describe('payment gateway service — cumulative refund ceiling (#13996)', () =>
     await service.refundPayment(transaction.id, 100, 'return', scope, 'refund-retry')
     expect(transaction.refundedAmount).toBe('100')
   })
+
+  it('keeps the reserved refund counted against the ceiling when the provider acknowledges a pending refund with refundedAmount 0', async () => {
+    const transaction = makeTransaction('captured', '100.0000')
+    const { service, refundFn } = buildService(transaction, {})
+    refundFn
+      .mockResolvedValueOnce({
+        status: 'captured',
+        refundedAmount: 0,
+        refundId: 're_pending_a',
+        providerData: { refundStatus: 'pending', requestedAmount: 60 },
+      })
+      .mockResolvedValueOnce({
+        status: 'captured',
+        refundedAmount: 0,
+        refundId: 're_pending_b',
+        providerData: { refundStatus: 'pending', requestedAmount: 40 },
+      })
+
+    const first = await service.refundPayment(transaction.id, 60, 'return', scope, 'pending-refund-a')
+    expect(first).toMatchObject({
+      status: 'captured',
+      refundedAmount: 0,
+      refundedAmountExact: '0',
+      refundId: 're_pending_a',
+      providerData: { refundStatus: 'pending', requestedAmount: 60 },
+    })
+    expect(transaction.refundedAmount).toBe('60')
+
+    const replay = await service.refundPayment(transaction.id, 60, 'return', scope, 'pending-refund-a')
+    expect(replay).toEqual(first)
+    expect(refundFn).toHaveBeenCalledTimes(1)
+    expect(transaction.refundedAmount).toBe('60')
+
+    await expect(service.refundPayment(transaction.id, 61, 'over', scope, 'pending-refund-over')).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'payment_refund_ceiling_exceeded' },
+    })
+    expect(refundFn).toHaveBeenCalledTimes(1)
+
+    const remainder = await service.refundPayment(transaction.id, undefined, 'rest', scope, 'pending-refund-rest')
+    expect(remainder).toMatchObject({ status: 'captured', refundedAmount: 0, refundId: 're_pending_b' })
+    expect(refundFn).toHaveBeenCalledTimes(2)
+    expect(refundFn.mock.calls[1]?.[0]).toMatchObject({ amount: 40, amountExact: '40' })
+    expect(transaction.refundedAmount).toBe('100')
+
+    await expect(service.refundPayment(transaction.id, 1, 'extra', scope, 'pending-refund-extra')).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'payment_refund_ceiling_exceeded' },
+    })
+    expect(refundFn).toHaveBeenCalledTimes(2)
+  })
+
+  it('still settles a non-pending refund down to the provider-reported refundedAmount', async () => {
+    const transaction = makeTransaction('captured', '100.0000')
+    const { service, refundFn } = buildService(transaction, {})
+    refundFn
+      .mockResolvedValueOnce({ status: 'partially_refunded', refundedAmount: 45, refundId: 're_short' })
+      .mockResolvedValueOnce({ status: 'refunded', refundedAmount: 55, refundId: 're_rest' })
+
+    await service.refundPayment(transaction.id, 60, 'short refund', scope, 'refund-short')
+    expect(transaction.refundedAmount).toBe('45')
+
+    await service.refundPayment(transaction.id, 55, 'remaining', scope, 'refund-short-rest')
+    expect(transaction.refundedAmount).toBe('100')
+    expect(refundFn).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the pending refund reservation if completion fails after the provider already acknowledged the refund', async () => {
+    const transaction = makeTransaction('captured', '100.0000')
+    const { service, refundFn, flush } = buildService(transaction, {})
+    refundFn.mockResolvedValue({
+      status: 'captured',
+      refundedAmount: 0,
+      refundId: 're_pending_commit_fail',
+      providerData: { refundStatus: 'pending', requestedAmount: 60 },
+    })
+    flush.mockRejectedValueOnce(new Error('database unavailable'))
+
+    await expect(service.refundPayment(transaction.id, 60, 'return', scope, 'pending-commit-fail'))
+      .rejects.toThrow('database unavailable')
+    expect(transaction.refundedAmount).toBe('60')
+
+    await expect(service.refundPayment(transaction.id, 61, 'over', scope, 'pending-after-commit-fail'))
+      .rejects.toMatchObject({ status: 409, body: { code: 'payment_refund_ceiling_exceeded' } })
+    expect(refundFn).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('payment gateway service — cumulative capture ceiling (#4487)', () => {
