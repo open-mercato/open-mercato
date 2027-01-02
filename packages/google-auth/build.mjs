@@ -3,6 +3,7 @@ import { glob } from 'glob'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { emitDeclarations } from '../../scripts/lib/emit-declarations.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -70,6 +71,8 @@ async function build() {
     sourcemap: true,
     plugins: [addJsExtension],
   })
+
+  await emitDeclarations(__dirname, { name: 'google-auth' })
 
   console.log('[build:google-auth] built successfully')
 }

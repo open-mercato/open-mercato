@@ -14,55 +14,63 @@
   "exports": {
     ".": "./dist/index.js",
     "./protocol": {
-      "types": "./src/protocol.ts",
+      "@open-mercato/source": "./src/protocol.ts",
+      "types": "./dist/protocol.d.ts",
       "default": "./dist/protocol.js"
     },
     "./*.ts": {
-      "types": "./src/*.ts",
+      "@open-mercato/source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.tsx": {
-      "types": "./src/*.tsx",
+      "@open-mercato/source": "./src/*.tsx",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.json": "./src/*.json",
     "./*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*.ts",
         "./src/*.tsx"
       ],
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*/*.json": "./src/*/*.json",
     "./*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*.ts",
         "./src/*/*.tsx"
       ],
+      "types": "./dist/*/*.d.ts",
       "default": "./dist/*/*.js"
     },
     "./*/*/*.json": "./src/*/*/*.json",
     "./*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*.ts",
         "./src/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*.d.ts",
       "default": "./dist/*/*/*.js"
     },
     "./*/*/*/*.json": "./src/*/*/*/*.json",
     "./*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*.ts",
         "./src/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*.js"
     },
     "./*/*/*/*/*.json": "./src/*/*/*/*/*.json",
     "./*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*/*.ts",
         "./src/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*/*.js"
     }
   },

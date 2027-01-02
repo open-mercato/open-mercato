@@ -5,7 +5,7 @@
   "description": "Open Mercato cache provider for a single writable Redis Open Source endpoint (ACL, TLS, bounded timeouts)",
   "type": "module",
   "main": "./dist/index.js",
-  "types": "./src/index.ts",
+  "types": "./dist/index.d.ts",
   "sideEffects": false,
   "files": [
     "dist",
@@ -22,7 +22,8 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./package.json": "./package.json"

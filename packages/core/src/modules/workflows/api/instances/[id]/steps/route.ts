@@ -76,7 +76,7 @@ function deriveDeprecatedExecutionTimeMs(step: StepInstance): number | null {
 /**
  * GET /api/workflows/instances/[id]/steps
  */
-export async function GET(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
+export async function GET(request: NextRequest, context: RouteContext & WorkflowRouteAuth): Promise<NextResponse> {
   try {
     const params = await context.params
     if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })

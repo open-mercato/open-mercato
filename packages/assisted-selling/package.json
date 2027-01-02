@@ -19,62 +19,71 @@
   },
   "imports": {
     "#generated/entities.ids.generated": {
-      "types": "./generated/entities.ids.generated.ts",
+      "@open-mercato/source": "./generated/entities.ids.generated.ts",
+      "types": "./dist/generated/entities.ids.generated.d.ts",
       "default": "./dist/generated/entities.ids.generated.js"
     },
     "#generated/entities/*": {
-      "types": "./generated/entities/*/index.ts",
+      "@open-mercato/source": "./generated/entities/*/index.ts",
+      "types": "./dist/generated/entities/*/index.d.ts",
       "default": "./dist/generated/entities/*/index.js"
     }
   },
   "exports": {
     ".": "./dist/index.js",
     "./*.ts": {
-      "types": "./src/*.ts",
+      "@open-mercato/source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.tsx": {
-      "types": "./src/*.tsx",
+      "@open-mercato/source": "./src/*.tsx",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.json": "./src/*.json",
     "./*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*.ts",
         "./src/*.tsx"
       ],
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*/*.json": "./src/*/*.json",
     "./*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*.ts",
         "./src/*/*.tsx"
       ],
+      "types": "./dist/*/*.d.ts",
       "default": "./dist/*/*.js"
     },
     "./*/*/*.json": "./src/*/*/*.json",
     "./*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*.ts",
         "./src/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*.d.ts",
       "default": "./dist/*/*/*.js"
     },
     "./*/*/*/*.json": "./src/*/*/*/*.json",
     "./*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*.ts",
         "./src/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*.js"
     },
     "./*/*/*/*/*.json": "./src/*/*/*/*/*.json",
     "./*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*/*.ts",
         "./src/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*/*.js"
     }
   },

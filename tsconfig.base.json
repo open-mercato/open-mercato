@@ -8,6 +8,7 @@
     "esModuleInterop": true,
     "module": "esnext",
     "moduleResolution": "bundler",
+    "customConditions": ["@open-mercato/source"],
     "resolveJsonModule": true,
     "isolatedModules": true,
     "jsx": "react-jsx",

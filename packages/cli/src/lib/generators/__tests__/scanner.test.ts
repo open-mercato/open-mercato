@@ -33,6 +33,21 @@ afterEach(() => {
 })
 
 describe('scanModuleDir', () => {
+  it('ignores declaration files that published packages keep next to the JavaScript', () => {
+    for (const file of ['api/tenants/lookup', 'subscribers/created', 'workers/sync']) {
+      touch(`${file}.js`)
+      touch(`${file}.d.ts`)
+    }
+
+    for (const [config, expected] of [
+      [SCAN_CONFIGS.apiPlainFiles, 'tenants/lookup.js'],
+      [SCAN_CONFIGS.subscribers, 'created.js'],
+      [SCAN_CONFIGS.workers, 'sync.js'],
+    ] as const) {
+      expect(scanModuleDir(roots, config).map((file) => file.relPath)).toEqual([expected])
+    }
+  })
+
   describe('frontend pages — app overrides package', () => {
     it('returns app file when same page exists in both app and package', () => {
       touch('frontend/page.tsx', 'pkg')

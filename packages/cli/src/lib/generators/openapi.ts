@@ -10,7 +10,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { ModuleEntry, PackageResolver } from '../resolver'
 import { getEnabledModuleIdentities } from '../module-identity'
-import { SCAN_CONFIGS, stripModuleCodeExtension } from './scanner'
+import { isDeclarationFile, SCAN_CONFIGS, stripModuleCodeExtension } from './scanner'
 import { resolveNamedObjectExport } from './module-registry'
 import { generatedDerivedCrudRouteIndex, readDerivedCrudFormSectionRouteIndex } from './form-sections'
 import {
@@ -216,7 +216,7 @@ function collectApiFiles(
         if (entry.name === '__tests__' || entry.name === '__mocks__') continue
         if (skipDirs?.(entry.name)) continue
         walk(base, fullPath)
-      } else if (entry.isFile() && include(entry.name)) {
+      } else if (entry.isFile() && !isDeclarationFile(entry.name) && include(entry.name)) {
         const relPath = path.relative(base, fullPath).split(path.sep).join('/')
         files.set(stripModuleCodeExtension(relPath), fullPath)
       }

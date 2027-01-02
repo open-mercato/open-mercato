@@ -3,7 +3,11 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import { emptyStateIllustrations as sourceEmptyStateIllustrations } from '../assets/empty-state-illustrations'
 import { mercatoEmptyStateIllustrations } from '../assets/mercato-empty-state-illustrations.generated'
 
-export const emptyStateIllustrations = [...mercatoEmptyStateIllustrations, ...sourceEmptyStateIllustrations] as const
+type EmptyStateIllustrationArtwork =
+  | (typeof mercatoEmptyStateIllustrations)[number]
+  | (typeof sourceEmptyStateIllustrations)[number]
+
+export const emptyStateIllustrations: readonly EmptyStateIllustrationArtwork[] = [...mercatoEmptyStateIllustrations, ...sourceEmptyStateIllustrations]
 export type EmptyStateIllustrationKind = typeof emptyStateIllustrations[number]['key']
 
 export type EmptyStateIllustrationProps = Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'src'> & {

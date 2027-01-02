@@ -9,7 +9,7 @@
     "*.css"
   ],
   "main": "./dist/index.js",
-  "types": "./src/index.ts",
+  "types": "./dist/index.d.ts",
   "scripts": {
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
@@ -19,13 +19,15 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./tokens.css": "./src/tokens.css",
     "./theme.css": "./src/theme.css",
     "./primitives/*": {
-      "types": "./src/primitives/*.tsx",
+      "@open-mercato/source": "./src/primitives/*.tsx",
+      "types": "./dist/primitives/*.d.ts",
       "default": "./dist/primitives/*.js"
     }
   },

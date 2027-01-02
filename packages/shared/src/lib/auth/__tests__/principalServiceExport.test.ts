@@ -4,7 +4,7 @@ import { join } from 'node:path'
 const PACKAGE_ROOT = join(__dirname, '..', '..', '..', '..')
 const SUBPATH = './lib/auth/principal-service'
 
-type ExportTarget = { types?: string | string[]; default?: string }
+type ExportTarget = { '@open-mercato/source'?: string; types?: string | string[]; default?: string }
 
 function readExports(): Record<string, ExportTarget | string> {
   const packageJson = JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8')) as {
@@ -42,20 +42,22 @@ describe('@open-mercato/shared principal-service export map', () => {
     expect(resolveSubpath(exports, SUBPATH)).toBe(SUBPATH)
   })
 
-  it('maps types to the source module and default to the built module', () => {
+  it('maps the source condition to the source module, types to the built declaration and default to the built module', () => {
     const target = exports[SUBPATH]
     expect(typeof target).toBe('object')
     expect(target).toEqual({
-      types: './src/lib/auth/principal-service.ts',
+      '@open-mercato/source': './src/lib/auth/principal-service.ts',
+      types: './dist/lib/auth/principal-service.d.ts',
       default: './dist/lib/auth/principal-service.js',
     })
   })
 
-  // Both halves of the mapping must exist in a packed package. `default` is
-  // produced by `yarn build:packages`, which the validation gate runs before
-  // `yarn test`.
-  it('ships both mapped files', () => {
+  // Every target of the mapping must exist in a packed package. `types` and
+  // `default` are produced by `yarn build:packages`, which the validation gate
+  // runs before `yarn test`.
+  it('ships every mapped file', () => {
     const target = exports[SUBPATH] as ExportTarget
+    expect(existsSync(join(PACKAGE_ROOT, target['@open-mercato/source'] as string))).toBe(true)
     expect(existsSync(join(PACKAGE_ROOT, target.types as string))).toBe(true)
     expect(existsSync(join(PACKAGE_ROOT, target.default as string))).toBe(true)
   })

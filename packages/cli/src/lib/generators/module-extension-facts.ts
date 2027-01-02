@@ -847,7 +847,7 @@ function sourceFilesBelow(directory: string): string[] {
         if (entry.name !== '__tests__' && entry.name !== '__integration__') visit(entryPath)
         continue
       }
-      if (entry.isFile() && /\.(?:ts|tsx)$/.test(entry.name) && !/\.(?:test|spec)\./.test(entry.name)) files.push(entryPath)
+      if (entry.isFile() && /\.(?:ts|tsx)$/.test(entry.name) && !/\.(?:test|spec|d)\./.test(entry.name)) files.push(entryPath)
     }
   }
   visit(directory)

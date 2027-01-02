@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 
-type ExportTarget = string | { types?: string | string[]; default?: string }
+type ExportTarget = string | { '@open-mercato/source'?: string | string[]; types?: string; default?: string }
 
 const coreRoot = resolve(__dirname, '../..')
 const inboxOpsRoot = resolve(coreRoot, '../inbox-ops/src/modules/inbox_ops')
@@ -225,26 +225,26 @@ describe('moved inbox_ops module keeps its deprecated @open-mercato/core import 
     }
   })
 
-  it('resolves every legacy inbox_ops specifier through the core export map (source types and built dist)', () => {
+  it('resolves every legacy inbox_ops specifier through the core export map (sources and built dist)', () => {
     const moduleSpecifiers = RUNTIME_MODULE_FILES.map(toLegacySpecifier)
     // Node's exports array does not fall back on ENOENT, so .tsx source entries resolve with
-    // explicit `.tsx` under Node `--conditions=types`, while TypeScript/bundlers resolve both
+    // explicit `.tsx` under Node `--conditions=@open-mercato/source`, while TypeScript/bundlers resolve both
     // extensionless and built `dist/*.js` resolves extensionless for all .ts and .tsx modules.
-    const typesSpecifiers = RUNTIME_MODULE_FILES.map((relPath) => (
+    const sourceSpecifiers = RUNTIME_MODULE_FILES.map((relPath) => (
       relPath.endsWith('.tsx') ? `${toLegacySpecifier(relPath)}.tsx` : toLegacySpecifier(relPath)
     ))
     const localeSpecifiers = REQUIRED_LOCALE_FILES.map((f) => `@open-mercato/core/modules/inbox_ops/i18n/${f}`)
     const snapshotSpecifiers = REQUIRED_SNAPSHOT_FILES.map((f) => `@open-mercato/core/modules/inbox_ops/migrations/${f}`)
 
-    const resolvedTypes = resolveFromCore([...typesSpecifiers, ...localeSpecifiers, ...snapshotSpecifiers], ['types'])
+    const resolvedSources = resolveFromCore([...sourceSpecifiers, ...localeSpecifiers, ...snapshotSpecifiers], ['@open-mercato/source'])
     for (let i = 0; i < RUNTIME_MODULE_FILES.length; i += 1) {
-      expect(resolvedTypes[typesSpecifiers[i]]).toBe(join(compatRoot, RUNTIME_MODULE_FILES[i]))
+      expect(resolvedSources[sourceSpecifiers[i]]).toBe(join(compatRoot, RUNTIME_MODULE_FILES[i]))
     }
     for (const locale of REQUIRED_LOCALE_FILES) {
-      expect(resolvedTypes[`@open-mercato/core/modules/inbox_ops/i18n/${locale}`]).toBe(join(compatLocalesRoot, locale))
+      expect(resolvedSources[`@open-mercato/core/modules/inbox_ops/i18n/${locale}`]).toBe(join(compatLocalesRoot, locale))
     }
     for (const snapshot of REQUIRED_SNAPSHOT_FILES) {
-      expect(resolvedTypes[`@open-mercato/core/modules/inbox_ops/migrations/${snapshot}`]).toBe(join(compatSnapshotsRoot, snapshot))
+      expect(resolvedSources[`@open-mercato/core/modules/inbox_ops/migrations/${snapshot}`]).toBe(join(compatSnapshotsRoot, snapshot))
     }
 
     const resolvedDefaultJson = resolveFromCore([...localeSpecifiers, ...snapshotSpecifiers], [])

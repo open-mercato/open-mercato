@@ -20,174 +20,199 @@
   },
   "imports": {
     "#generated/entities.ids.generated": {
-      "types": "./generated/entities.ids.generated.ts",
+      "@open-mercato/source": "./generated/entities.ids.generated.ts",
+      "types": "./dist/generated/entities.ids.generated.d.ts",
       "default": "./dist/generated/entities.ids.generated.js"
     },
     "#generated/entities/*": {
-      "types": "./generated/entities/*/index.ts",
+      "@open-mercato/source": "./generated/entities/*/index.ts",
+      "types": "./dist/generated/entities/*/index.d.ts",
       "default": "./dist/generated/entities/*/index.js"
     }
   },
   "exports": {
     ".": "./dist/index.js",
     "./modules/sales_invoices_gl_posting/*.ts": {
-      "types": "./src/modules/ledger_invoices/*.ts",
+      "@open-mercato/source": "./src/modules/ledger_invoices/*.ts",
+      "types": "./dist/modules/ledger_invoices/*.d.ts",
       "default": "./dist/modules/ledger_invoices/*.js"
     },
     "./modules/sales_invoices_gl_posting/*.tsx": {
-      "types": "./src/modules/ledger_invoices/*.tsx",
+      "@open-mercato/source": "./src/modules/ledger_invoices/*.tsx",
+      "types": "./dist/modules/ledger_invoices/*.d.ts",
       "default": "./dist/modules/ledger_invoices/*.js"
     },
     "./modules/sales_invoices_gl_posting/*.json": "./src/modules/ledger_invoices/*.json",
     "./modules/sales_invoices_gl_posting/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/modules/ledger_invoices/*.ts",
         "./src/modules/ledger_invoices/*.tsx"
       ],
+      "types": "./dist/modules/ledger_invoices/*.d.ts",
       "default": "./dist/modules/ledger_invoices/*.js"
     },
     "./modules/sales_invoices_gl_posting/*/*.json": "./src/modules/ledger_invoices/*/*.json",
     "./modules/sales_invoices_gl_posting/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/modules/ledger_invoices/*/*.ts",
         "./src/modules/ledger_invoices/*/*.tsx"
       ],
+      "types": "./dist/modules/ledger_invoices/*/*.d.ts",
       "default": "./dist/modules/ledger_invoices/*/*.js"
     },
     "./modules/sales_invoices_gl_posting/*/*/*.json": "./src/modules/ledger_invoices/*/*/*.json",
     "./modules/sales_invoices_gl_posting/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/modules/ledger_invoices/*/*/*.ts",
         "./src/modules/ledger_invoices/*/*/*.tsx"
       ],
+      "types": "./dist/modules/ledger_invoices/*/*/*.d.ts",
       "default": "./dist/modules/ledger_invoices/*/*/*.js"
     },
     "./modules/sales_invoices_gl_posting/*/*/*/*.json": "./src/modules/ledger_invoices/*/*/*/*.json",
     "./modules/sales_invoices_gl_posting/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/modules/ledger_invoices/*/*/*/*.ts",
         "./src/modules/ledger_invoices/*/*/*/*.tsx"
       ],
+      "types": "./dist/modules/ledger_invoices/*/*/*/*.d.ts",
       "default": "./dist/modules/ledger_invoices/*/*/*/*.js"
     },
     "./modules/sales_invoices_gl_posting/*/*/*/*/*.json": "./src/modules/ledger_invoices/*/*/*/*/*.json",
     "./modules/sales_invoices_gl_posting/*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/modules/ledger_invoices/*/*/*/*/*.ts",
         "./src/modules/ledger_invoices/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/modules/ledger_invoices/*/*/*/*/*.d.ts",
       "default": "./dist/modules/ledger_invoices/*/*/*/*/*.js"
     },
     "./modules/journal_entry_line_dimensions/*.ts": {
-      "types": "./src/modules/ledger_dimensions/*.ts",
+      "@open-mercato/source": "./src/modules/ledger_dimensions/*.ts",
+      "types": "./dist/modules/ledger_dimensions/*.d.ts",
       "default": "./dist/modules/ledger_dimensions/*.js"
     },
     "./modules/journal_entry_line_dimensions/*.tsx": {
-      "types": "./src/modules/ledger_dimensions/*.tsx",
+      "@open-mercato/source": "./src/modules/ledger_dimensions/*.tsx",
+      "types": "./dist/modules/ledger_dimensions/*.d.ts",
       "default": "./dist/modules/ledger_dimensions/*.js"
     },
     "./modules/journal_entry_line_dimensions/*.json": "./src/modules/ledger_dimensions/*.json",
     "./modules/journal_entry_line_dimensions/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/modules/ledger_dimensions/*.ts",
         "./src/modules/ledger_dimensions/*.tsx"
       ],
+      "types": "./dist/modules/ledger_dimensions/*.d.ts",
       "default": "./dist/modules/ledger_dimensions/*.js"
     },
     "./modules/journal_entry_line_dimensions/*/*.json": "./src/modules/ledger_dimensions/*/*.json",
     "./modules/journal_entry_line_dimensions/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/modules/ledger_dimensions/*/*.ts",
         "./src/modules/ledger_dimensions/*/*.tsx"
       ],
+      "types": "./dist/modules/ledger_dimensions/*/*.d.ts",
       "default": "./dist/modules/ledger_dimensions/*/*.js"
     },
     "./modules/journal_entry_line_dimensions/*/*/*.json": "./src/modules/ledger_dimensions/*/*/*.json",
     "./modules/journal_entry_line_dimensions/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/modules/ledger_dimensions/*/*/*.ts",
         "./src/modules/ledger_dimensions/*/*/*.tsx"
       ],
+      "types": "./dist/modules/ledger_dimensions/*/*/*.d.ts",
       "default": "./dist/modules/ledger_dimensions/*/*/*.js"
     },
     "./modules/journal_entry_line_dimensions/*/*/*/*.json": "./src/modules/ledger_dimensions/*/*/*/*.json",
     "./modules/journal_entry_line_dimensions/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/modules/ledger_dimensions/*/*/*/*.ts",
         "./src/modules/ledger_dimensions/*/*/*/*.tsx"
       ],
+      "types": "./dist/modules/ledger_dimensions/*/*/*/*.d.ts",
       "default": "./dist/modules/ledger_dimensions/*/*/*/*.js"
     },
     "./modules/journal_entry_line_dimensions/*/*/*/*/*.json": "./src/modules/ledger_dimensions/*/*/*/*/*.json",
     "./modules/journal_entry_line_dimensions/*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/modules/ledger_dimensions/*/*/*/*/*.ts",
         "./src/modules/ledger_dimensions/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/modules/ledger_dimensions/*/*/*/*/*.d.ts",
       "default": "./dist/modules/ledger_dimensions/*/*/*/*/*.js"
     },
     "./*.ts": {
-      "types": "./src/*.ts",
+      "@open-mercato/source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.tsx": {
-      "types": "./src/*.tsx",
+      "@open-mercato/source": "./src/*.tsx",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.json": "./src/*.json",
     "./*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*.ts",
         "./src/*.tsx"
       ],
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*/*.json": "./src/*/*.json",
     "./*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*.ts",
         "./src/*/*.tsx"
       ],
+      "types": "./dist/*/*.d.ts",
       "default": "./dist/*/*.js"
     },
     "./*/*/*.json": "./src/*/*/*.json",
     "./*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*.ts",
         "./src/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*.d.ts",
       "default": "./dist/*/*/*.js"
     },
     "./*/*/*/*.json": "./src/*/*/*/*.json",
     "./*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*.ts",
         "./src/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*.js"
     },
     "./*/*/*/*/*.json": "./src/*/*/*/*/*.json",
     "./*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*/*.ts",
         "./src/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*/*.js"
     },
     "./*/*/*/*/*/*.json": "./src/*/*/*/*/*/*.json",
     "./*/*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*/*/*.ts",
         "./src/*/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*/*/*.js"
     },
     "./*/*/*/*/*/*/*.json": "./src/*/*/*/*/*/*/*.json",
     "./*/*/*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*/*/*/*.ts",
         "./src/*/*/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*/*/*/*.js"
     }
   },

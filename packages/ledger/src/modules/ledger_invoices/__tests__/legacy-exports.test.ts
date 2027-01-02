@@ -19,9 +19,10 @@ describe('legacy @open-mercato/ledger module export aliases', () => {
     expect(keys.indexOf(wildcardKey)).toBeLessThan(keys.indexOf('./*'))
 
     for (const depth of ['*', '*/*', '*/*/*', '*/*/*/*', '*/*/*/*/*']) {
-      const entry = pkg.exports[`./modules/${legacyId}/${depth}`] as { types: string[]; default: string }
+      const entry = pkg.exports[`./modules/${legacyId}/${depth}`] as { '@open-mercato/source': string[]; types: string; default: string }
       expect(entry).toEqual({
-        types: [`./src/modules/${canonicalId}/${depth}.ts`, `./src/modules/${canonicalId}/${depth}.tsx`],
+        '@open-mercato/source': [`./src/modules/${canonicalId}/${depth}.ts`, `./src/modules/${canonicalId}/${depth}.tsx`],
+        types: `./dist/modules/${canonicalId}/${depth}.d.ts`,
         default: `./dist/modules/${canonicalId}/${depth}.js`,
       })
       const jsonEntry = pkg.exports[`./modules/${legacyId}/${depth}.json`]

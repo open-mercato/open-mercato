@@ -16,7 +16,7 @@ type ManifestEntry = {
   useServer: boolean
 }
 
-type ExportTarget = string | { types?: string | string[]; default?: string }
+type ExportTarget = string | { '@open-mercato/source'?: string | string[]; types?: string; default?: string }
 
 const coreRoot = resolve(__dirname, '../..')
 const manifest: ManifestEntry[] = JSON.parse(
@@ -151,9 +151,9 @@ describe('moved eCommerce modules keep their deprecated @open-mercato/core impor
   it('resolves every bridged JSON and migration subpath through the core export map', () => {
     const jsonSpecifiers = jsonEntries.map((entry) => entry.oldSpecifier)
     const migrationSpecifiers = migrationEntries.map((entry) => entry.oldSpecifier)
-    const asTypes = resolveFromCore([...jsonSpecifiers, ...migrationSpecifiers], ['types'])
+    const asSource = resolveFromCore([...jsonSpecifiers, ...migrationSpecifiers], ['@open-mercato/source'])
     for (const entry of [...jsonEntries, ...migrationEntries]) {
-      expect(asTypes[entry.oldSpecifier]).toBe(join(coreRoot, entry.shimFile))
+      expect(asSource[entry.oldSpecifier]).toBe(join(coreRoot, entry.shimFile))
     }
     const asDefault = resolveFromCore(jsonSpecifiers, [])
     for (const entry of jsonEntries) {
@@ -176,11 +176,13 @@ describe('moved eCommerce modules keep their deprecated @open-mercato/core impor
       const root = corePackageJson.exports[`./modules/${moduleId}`]
       const nested = corePackageJson.exports[`./modules/${moduleId}/*`]
       expect(root).toEqual({
-        types: `./src/compat/modules/${moduleId}/index.ts`,
+        '@open-mercato/source': `./src/compat/modules/${moduleId}/index.ts`,
+        types: `./dist/compat/modules/${moduleId}/index.d.ts`,
         default: `./dist/compat/modules/${moduleId}/index.js`,
       })
       expect(nested).toEqual({
-        types: [`./src/compat/modules/${moduleId}/*.ts`, `./src/compat/modules/${moduleId}/*.tsx`],
+        '@open-mercato/source': [`./src/compat/modules/${moduleId}/*.ts`, `./src/compat/modules/${moduleId}/*.tsx`],
+        types: `./dist/compat/modules/${moduleId}/*.d.ts`,
         default: `./dist/compat/modules/${moduleId}/*.js`,
       })
       expect(keys.indexOf(`./modules/${moduleId}`)).toBeLessThan(firstWildcard)

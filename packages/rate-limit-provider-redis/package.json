@@ -5,7 +5,7 @@
   "description": "Default Redis rate-limit provider for Open Mercato",
   "type": "module",
   "main": "./dist/index.js",
-  "types": "./src/index.ts",
+  "types": "./dist/index.d.ts",
   "sideEffects": false,
   "openMercato": {
     "rateLimitProvider": {
@@ -28,7 +28,8 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./package.json": "./package.json"

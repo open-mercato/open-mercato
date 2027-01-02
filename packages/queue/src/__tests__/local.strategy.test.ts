@@ -25,7 +25,7 @@ const queueLoggerError = createLogger('queue').error as jest.Mock
 const execute = promisify(execFile)
 
 function runQueueSubprocess(baseDir: string, action: string, args: string[] = []) {
-  return execute(process.execPath, ['--import', 'tsx', '--conditions=types', '--input-type=module', '--eval', `
+  return execute(process.execPath, ['--import', 'tsx', '--conditions=@open-mercato/source', '--input-type=module', '--eval', `
     import { createLocalQueue } from '@open-mercato/queue-provider-local'
     const [baseDir, ...args] = process.argv.slice(1)
     const queue = createLocalQueue('test-queue', { baseDir })

@@ -17,6 +17,21 @@ type DocumentRow = {
   organization_id: string
 }
 
+type Evidence = {
+  submissions: Array<EudrEvidenceSubmission & {
+    completenessScore: number
+    missingFields: ReturnType<typeof computeSubmissionCompleteness>['missingFields']
+    attachmentIds: string[]
+  }>
+  productMappings: EudrProductMapping[]
+  plots: EudrPlot[]
+  documentVersions: Array<{ id: string; submissionId: string; createdAt: Date; size: number; version: string }>
+  countries: string[]
+  inconsistent: boolean
+  missingHs: boolean
+  evidenceDigest: string
+}
+
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
@@ -50,12 +65,12 @@ export function matchesPlots(submission: EudrEvidenceSubmission, byPlot: Map<str
   })
 }
 
-export async function loadEvidence(em: EntityManager, statement: EudrDueDiligenceStatement, scope: Scope) {
+export async function loadEvidence(em: EntityManager, statement: EudrDueDiligenceStatement, scope: Scope): Promise<Evidence> {
   const [evidence] = await loadEvidenceBatch(em, [statement], scope)
   return evidence
 }
 
-export async function loadEvidenceBatch(em: EntityManager, statements: EudrDueDiligenceStatement[], scope: Scope) {
+export async function loadEvidenceBatch(em: EntityManager, statements: EudrDueDiligenceStatement[], scope: Scope): Promise<Evidence[]> {
   const allSubmissions = await findWithDecryption(
     em,
     EudrEvidenceSubmission,

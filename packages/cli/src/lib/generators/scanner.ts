@@ -40,6 +40,11 @@ export function stripModuleCodeExtension(name: string): string {
   return name
 }
 
+// Published packages keep `lookup.d.ts` next to `lookup.js`; it is a type, not a module file.
+export function isDeclarationFile(name: string): boolean {
+  return name.endsWith('.d.ts')
+}
+
 export function isModulePageFile(name: string): boolean {
   return stripModuleCodeExtension(name) === 'page'
 }
@@ -76,7 +81,7 @@ function walkDir(
       if (entry.name === '__tests__' || entry.name === '__mocks__') continue
       if (skipDirs && skipDirs(entry.name)) continue
       found.push(...walkDir(path.join(dir, entry.name), include, [...rel, entry.name], skipDirs))
-    } else if (entry.isFile() && include(entry.name)) {
+    } else if (entry.isFile() && !isDeclarationFile(entry.name) && include(entry.name)) {
       found.push([...rel, entry.name].join('/'))
     }
   }

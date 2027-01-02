@@ -7,11 +7,13 @@
   "main": "./dist/index.js",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./client": {
-      "types": "./src/client.ts",
+      "@open-mercato/source": "./src/client.ts",
+      "types": "./dist/client.d.ts",
       "default": "./dist/client.js"
     },
     "./package.json": "./package.json"

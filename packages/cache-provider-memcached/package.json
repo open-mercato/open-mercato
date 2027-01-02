@@ -5,7 +5,7 @@
   "description": "Open Mercato cache provider for a self-hosted Memcached server (fixed CAS buckets with tag invalidation)",
   "type": "module",
   "main": "./dist/index.js",
-  "types": "./src/index.ts",
+  "types": "./dist/index.d.ts",
   "sideEffects": false,
   "scripts": {
     "build": "node build.mjs",
@@ -17,11 +17,13 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./protocol": {
-      "types": "./src/protocol/index.ts",
+      "@open-mercato/source": "./src/protocol/index.ts",
+      "types": "./dist/protocol/index.d.ts",
       "default": "./dist/protocol/index.js"
     },
     "./package.json": "./package.json"

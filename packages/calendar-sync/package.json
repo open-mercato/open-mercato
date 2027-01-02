@@ -13,71 +13,82 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./provider": {
-      "types": "./src/modules/calendar_sync/lib/provider/index.ts",
+      "@open-mercato/source": "./src/modules/calendar_sync/lib/provider/index.ts",
+      "types": "./dist/modules/calendar_sync/lib/provider/index.d.ts",
       "default": "./dist/modules/calendar_sync/lib/provider/index.js"
     },
     "./modules/calendar_sync/lib/provider": {
-      "types": "./src/modules/calendar_sync/lib/provider/index.ts",
+      "@open-mercato/source": "./src/modules/calendar_sync/lib/provider/index.ts",
+      "types": "./dist/modules/calendar_sync/lib/provider/index.d.ts",
       "default": "./dist/modules/calendar_sync/lib/provider/index.js"
     },
     "./*.ts": {
-      "types": "./src/*.ts",
+      "@open-mercato/source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.tsx": {
-      "types": "./src/*.tsx",
+      "@open-mercato/source": "./src/*.tsx",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.json": "./src/*.json",
     "./*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*.ts",
         "./src/*.tsx"
       ],
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*/*.json": "./src/*/*.json",
     "./*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*.ts",
         "./src/*/*.tsx"
       ],
+      "types": "./dist/*/*.d.ts",
       "default": "./dist/*/*.js"
     },
     "./*/*/*.json": "./src/*/*/*.json",
     "./*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*.ts",
         "./src/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*.d.ts",
       "default": "./dist/*/*/*.js"
     },
     "./*/*/*/*.json": "./src/*/*/*/*.json",
     "./*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*.ts",
         "./src/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*.js"
     },
     "./*/*/*/*/*.json": "./src/*/*/*/*/*.json",
     "./*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*/*.ts",
         "./src/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*/*.js"
     },
     "./*/*/*/*/*/*.json": "./src/*/*/*/*/*/*.json",
     "./*/*/*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*/*/*.ts",
         "./src/*/*/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*/*/*.js"
     }
   },

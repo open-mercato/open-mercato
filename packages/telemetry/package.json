@@ -13,27 +13,32 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./browser": {
-      "types": "./src/browser/index.ts",
+      "@open-mercato/source": "./src/browser/index.ts",
+      "types": "./dist/browser/index.d.ts",
       "default": "./dist/browser/index.js"
     },
     "./browser/server": {
-      "types": "./src/browser/server.ts",
+      "@open-mercato/source": "./src/browser/server.ts",
+      "types": "./dist/browser/server.d.ts",
       "default": "./dist/browser/server.js"
     },
     "./*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*.ts"
       ],
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*.ts"
       ],
+      "types": "./dist/*/*.d.ts",
       "default": "./dist/*/*.js"
     }
   },
