@@ -6,6 +6,7 @@ import { analyzeModuleCoupling, optionalCapabilityLabel, PLATFORM_KERNEL } from 
 import { buildModuleIndex, inactiveModuleDependencies, missingModuleRequirements, resolveIndexedModule, type IndexedModule } from './module-index'
 import {
   movedCoreModuleDeprecationMessage,
+  movedCoreModuleInstallHint,
   movedCoreModuleMissingPackageMessage,
   resolveMovedCoreModuleEntries,
   type MovedCoreModuleRedirect,
@@ -74,7 +75,7 @@ function instructionFor(target: string, modules: IndexedModule[]): string {
   const installed = resolveIndexedModule(target, modules)
   if (installed?.packageName === '@app') return `Enable '${installed.id}' in src/modules.ts.`
   if (installed) return `yarn mercato module enable ${installed.packageName} --module ${installed.id}`
-  return getModuleRequirementHint(target)
+  return movedCoreModuleInstallHint(target) ?? getModuleRequirementHint(target)
 }
 
 function readMovedCoreModules(resolver: PackageResolver): { entries: ModuleEntry[]; redirects: MovedCoreModuleRedirect[] } {

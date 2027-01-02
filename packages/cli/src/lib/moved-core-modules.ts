@@ -65,6 +65,12 @@ export function movedCoreModuleMissingPackageMessage(redirect: MovedCoreModuleRe
   return `Module "${redirect.moduleId}" moved from ${CORE_PACKAGE} to ${redirect.packageName}, which is not installed. Install ${redirect.packageName} (yarn add ${redirect.packageName}) and update src/modules.ts to ${activationHint(redirect)}.`
 }
 
+export function movedCoreModuleInstallHint(moduleId: string): string | null {
+  if (!Object.hasOwn(MOVED_CORE_MODULES, moduleId)) return null
+  const packageName = MOVED_CORE_MODULES[moduleId]
+  return `Install ${packageName} (yarn add ${packageName}), then run yarn mercato module enable ${packageName} --module ${moduleId}`
+}
+
 const warnedMovedCoreModuleIds = new Set<string>()
 
 export function redirectMovedCoreModules(
