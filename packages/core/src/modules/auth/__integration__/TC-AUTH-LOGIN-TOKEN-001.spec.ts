@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, clearAuthTokenCache, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createApiKeyFixture } from '@open-mercato/core/helpers/integration/apiKeysFixtures'
 import {
   createOrganizationFixture,
@@ -176,7 +176,9 @@ test.describe('TC-AUTH-LOGIN-TOKEN-001: one-time staff login tokens', () => {
           await context.close()
         }
       } finally {
-        await deleteUserIfExists(request, adminToken, userId)
+        // Confirming the switch ends the session behind the cached admin token.
+        clearAuthTokenCache()
+        await deleteUserIfExists(request, await getAuthToken(request, 'admin'), userId)
       }
     })
 

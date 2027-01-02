@@ -88,7 +88,7 @@ test.describe('TC-ENTITIES-017: encryption settings rules', () => {
       expect(await readStoredMaps(entityId, actor.homeOrgId)).toEqual([])
 
       expect((await saveMap(request, actor.token, { entityId, fields: [{ field: 'secret_note' }] })).status()).toBe(200)
-      expect((await saveMap(request, actor.token, { entityId, fields: [], isActive: false })).status()).toBe(200)
+      expect((await saveMap(request, actor.token, { entityId, fields: [{ field: 'secret_note' }], isActive: false })).status()).toBe(200)
 
       const logs = await apiRequest(
         request,
@@ -109,7 +109,7 @@ test.describe('TC-ENTITIES-017: encryption settings rules', () => {
       }
       expect(entries.find((entry) => entry.snapshotBefore)).toMatchObject({
         snapshotBefore: { entityId, fields: [{ field: 'secret_note' }], isActive: true },
-        snapshotAfter: { entityId, fields: [], isActive: false },
+        snapshotAfter: { entityId, fields: [{ field: 'secret_note' }], isActive: false },
       })
     } finally {
       await withClient((client) => client.query('delete from encryption_maps where entity_id = $1', [entityId])).catch(() => undefined)
