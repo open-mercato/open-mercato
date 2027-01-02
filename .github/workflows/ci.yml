@@ -653,7 +653,7 @@ jobs:
 
       - name: Checkout repository
         if: steps.draft.outputs.draft != 'true'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # A pull_request checkout is GitHub's merge commit; its first parent is
           # the base commit the PR was merged onto, so depth 2 is enough to diff
