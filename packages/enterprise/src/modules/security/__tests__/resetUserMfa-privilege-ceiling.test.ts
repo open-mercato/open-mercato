@@ -181,6 +181,8 @@ function buildScenario(input: {
   jest.mocked(resolveSecurityUsersContext).mockResolvedValue({
     auth,
     container,
+    organizationId: actorOrgId,
+    organizationScope: { selectedId: actorOrgId, filterIds: [actorOrgId], allowedIds: [actorOrgId], tenantId: actorTenantId },
     commandContext,
     mfaAdminService: dependencies.mfaAdminService,
   } as never)

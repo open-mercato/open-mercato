@@ -1,6 +1,15 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { NextResponse } from 'next/server'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
+import {
+  getSelectedOrganizationFromRequest,
+  isSelectionRejectedByFeatureScope,
+  resolveFeatureCheckContext,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { EnforcementAudience, EnforcementScope, type MfaEnforcementPolicy } from '../../../data/entities'
 import { resolveEnforcementAudienceAccess } from '../_access'
@@ -8,6 +17,7 @@ import {
   assertActorOwnsEnforcementScope,
   attachPolicyScopeNames,
   resolveActorContext,
+  resolveEnforcementContext,
   type EnforcementRequestContext,
 } from '../_shared'
 
@@ -25,16 +35,44 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
   resolveIsSuperAdmin: jest.fn(async () => false),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  getSelectedOrganizationFromRequest: jest.fn(() => null),
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
+  resolveFeatureCheckContext: jest.fn(),
+  resolveOrganizationScopeForRequest: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback: string) => fallback,
+  })),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
+  isSuperAdminAuth: (auth: { isSuperAdmin?: boolean } | null | undefined) => auth?.isSuperAdmin === true,
 }))
 
 const mockedResolveIsSuperAdmin = resolveIsSuperAdmin as jest.MockedFunction<typeof resolveIsSuperAdmin>
 const mockedEnforceTenantSelection = enforceTenantSelection as jest.MockedFunction<typeof enforceTenantSelection>
+const mockedGetAuthFromRequest = getAuthFromRequest as jest.MockedFunction<typeof getAuthFromRequest>
+const mockedCreateRequestContainer = createRequestContainer as jest.MockedFunction<typeof createRequestContainer>
+const mockedGetSelectedOrg = getSelectedOrganizationFromRequest as jest.MockedFunction<
+  typeof getSelectedOrganizationFromRequest
+>
+const mockedIsSelectionRejectedByFeatureScope = isSelectionRejectedByFeatureScope as jest.MockedFunction<
+  typeof isSelectionRejectedByFeatureScope
+>
+const mockedResolveFeatureCheckContext = resolveFeatureCheckContext as jest.MockedFunction<
+  typeof resolveFeatureCheckContext
+>
+const mockedResolveOrgScope = resolveOrganizationScopeForRequest as jest.MockedFunction<
+  typeof resolveOrganizationScopeForRequest
+>
 
 const tenantId = '33333333-3333-4333-8333-333333333333'
 const orgA = '55555555-5555-4555-8555-555555555555'
@@ -202,6 +240,74 @@ describe('assertActorOwnsEnforcementScope', () => {
     await expect(resolveEnforcementAudienceAccess(noFeature)).resolves.toEqual({
       backoffice: false,
       portal: false,
+    })
+  })
+
+  test('resolveEnforcementAudienceAccess scopes split-audience access to the selected organization when selectedId is set', async () => {
+    const { context } = buildContext({
+      'security.portal_mfa.manage': [orgA],
+      'security.admin.manage': [orgB],
+    })
+    context.organizationScope = { selectedId: orgA, filterIds: [orgA], allowedIds: [orgA, orgB], tenantId }
+
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: false,
+      portal: true,
+    })
+
+    context.organizationScope = { selectedId: orgB, filterIds: [orgB], allowedIds: [orgA, orgB], tenantId }
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: true,
+      portal: true,
+    })
+
+    context.organizationScope = { selectedId: null, filterIds: [orgA, orgB], allowedIds: [orgA, orgB], tenantId }
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: true,
+      portal: true,
+    })
+
+    // Narrowed filterIds with selectedId: null restricts audience checks to filterIds only.
+    context.organizationScope = { selectedId: null, filterIds: [orgA], allowedIds: [orgA], tenantId }
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: false,
+      portal: true,
+    })
+
+    context.organizationScope = { selectedId: null, filterIds: [], allowedIds: [], tenantId }
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: false,
+      portal: false,
+    })
+
+    // Child organization inherits parent orgB security.admin.manage grant.
+    context.organizationScope = { selectedId: orgBChild, filterIds: [orgBChild], allowedIds: [orgA, orgB, orgBChild], tenantId }
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: true,
+      portal: true,
+    })
+  })
+
+  test('resolveEnforcementAudienceAccess fallback avoids raw auth.orgId when organizationScope is present', async () => {
+    const userHasAllFeatures = jest.fn(async () => true)
+    const context = {
+      auth: { sub: 'admin-1', tenantId, orgId: orgA },
+      organizationScope: { selectedId: null, filterIds: null },
+      container: {
+        resolve: jest.fn((name: string) => {
+          if (name === 'rbacService') return { userHasAllFeatures }
+          throw new Error(`Unexpected dependency: ${name}`)
+        }),
+      },
+    }
+
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: true,
+      portal: true,
+    })
+    expect(userHasAllFeatures).toHaveBeenCalledWith('admin-1', ['security.admin.manage'], {
+      tenantId,
+      organizationId: null,
     })
   })
 })
@@ -373,5 +479,192 @@ describe('attachPolicyScopeNames', () => {
     expect(multiTenant[1]).toMatchObject({ tenantName: 'Tenant Two', organizationName: 'Secret Foreign Org' })
     expect(multiTenant[2]).toMatchObject({ tenantName: deletedTenantId, organizationName: orgOfDeletedTenantId })
     expect(multiTenant[3]).toMatchObject({ tenantName: null, organizationName: foreignOrgId })
+  })
+})
+
+describe('resolveEnforcementContext organization scope', () => {
+  const orgC = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockedGetSelectedOrg.mockReturnValue(null)
+    mockedIsSelectionRejectedByFeatureScope.mockReturnValue(false)
+    mockedCreateRequestContainer.mockResolvedValue({
+      resolve: jest.fn((name: string) => {
+        if (name === 'mfaEnforcementService') return { listPolicies: jest.fn() }
+        throw new Error(`Unexpected dependency: ${name}`)
+      }),
+    } as never)
+  })
+
+  test('uses authorized selected organization B instead of unauthorized home organization A in commandContext', async () => {
+    const auth = { sub: 'admin-1', tenantId, orgId: orgA }
+    const scope = { selectedId: orgB, filterIds: [orgB, orgBChild], allowedIds: [orgB, orgBChild], tenantId }
+    mockedGetAuthFromRequest.mockResolvedValue(auth as never)
+    mockedResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: orgB,
+      scope,
+      allowedOrganizationIds: scope.allowedIds,
+    })
+
+    const req = new Request('https://example.test/api/security/enforcement', { method: 'POST' })
+    const result = await resolveEnforcementContext(req)
+
+    expect(result).not.toBeInstanceOf(NextResponse)
+    const ctx = result as EnforcementRequestContext
+    expect(mockedResolveFeatureCheckContext).toHaveBeenCalledWith({
+      container: ctx.container,
+      auth,
+      request: req,
+      requiredFeatures: ['security.admin.manage'],
+      legacyFeatureSets: [['security.portal_mfa.manage']],
+    })
+    expect(ctx.organizationId).toBe(orgB)
+    expect(ctx.organizationScope).toEqual(scope)
+    expect(ctx.auth.orgId).toBe(orgB)
+    expect(ctx.commandContext).toMatchObject({
+      organizationScope: scope,
+      selectedOrganizationId: orgB,
+      organizationIds: [orgB, orgBChild],
+      request: req,
+    })
+    expect(ctx.commandContext.auth?.orgId).toBe(orgB)
+  })
+
+  test('uses sole authorized organization B when no org cookie is selected rather than unauthorized home org A', async () => {
+    const auth = { sub: 'admin-1', tenantId, orgId: orgA }
+    const scope = { selectedId: null, filterIds: [orgB], allowedIds: [orgB], tenantId }
+    mockedGetAuthFromRequest.mockResolvedValue(auth as never)
+    mockedResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: orgB,
+      scope,
+      allowedOrganizationIds: scope.allowedIds,
+    })
+
+    const req = new Request('https://example.test/api/security/enforcement', { method: 'GET' })
+    const ctx = await resolveEnforcementContext(req) as EnforcementRequestContext
+
+    expect(ctx.organizationId).toBe(orgB)
+    expect(ctx.commandContext.selectedOrganizationId).toBe(orgB)
+    expect(ctx.commandContext.organizationIds).toEqual([orgB])
+    expect(ctx.commandContext.auth?.orgId).toBe(orgB)
+  })
+
+  test('does not stamp home org A when multiple authorized organizations are in scope without a selection', async () => {
+    const auth = { sub: 'admin-1', tenantId, orgId: orgA }
+    const scope = { selectedId: null, filterIds: [orgB, orgC], allowedIds: [orgB, orgC], tenantId }
+    mockedGetAuthFromRequest.mockResolvedValue(auth as never)
+    mockedResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: orgB,
+      scope,
+      allowedOrganizationIds: scope.allowedIds,
+    })
+
+    const req = new Request('https://example.test/api/security/enforcement', { method: 'DELETE' })
+    const ctx = await resolveEnforcementContext(req) as EnforcementRequestContext
+
+    expect(ctx.organizationId).toBe(orgB)
+    expect(ctx.commandContext.selectedOrganizationId).toBeNull()
+    expect(ctx.commandContext.organizationIds).toEqual([orgB, orgC])
+    expect(ctx.commandContext.auth?.orgId).toBeNull()
+  })
+
+  test('preserves tenant-wide null scope for superadmin or All Organizations selection', async () => {
+    const auth = { sub: 'superadmin-1', tenantId, orgId: orgA, isSuperAdmin: true }
+    const scope = { selectedId: null, filterIds: null, allowedIds: null, tenantId }
+    mockedGetAuthFromRequest.mockResolvedValue(auth as never)
+    mockedResolveOrgScope.mockResolvedValue(scope)
+
+    const req = new Request('https://example.test/api/security/enforcement', { method: 'GET' })
+    const ctx = await resolveEnforcementContext(req) as EnforcementRequestContext
+
+    expect(ctx.organizationId).toBeNull()
+    expect(ctx.commandContext.selectedOrganizationId).toBeNull()
+    expect(ctx.commandContext.organizationIds).toBeNull()
+    expect(ctx.commandContext.auth?.orgId).toBeNull()
+  })
+
+  test('rejects mixed-role explicit unauthorized org selection with 403 while narrowing implicit no-cookie home org to granted org B', async () => {
+    const auth = { sub: 'mixed-1', tenantId, orgId: orgA }
+    const featureRejectedScope = { selectedId: null, filterIds: [], allowedIds: [orgB], tenantId, selectionRejected: true }
+    mockedGetAuthFromRequest.mockResolvedValue(auth as never)
+    mockedResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: orgA,
+      scope: featureRejectedScope,
+      allowedOrganizationIds: [orgB],
+    })
+    mockedIsSelectionRejectedByFeatureScope.mockReturnValue(true)
+
+    mockedGetSelectedOrg.mockReturnValueOnce(orgA)
+    const explicitDenied = await resolveEnforcementContext(
+      new Request('https://example.test/api/security/enforcement', { method: 'POST' }),
+    )
+    expect(explicitDenied).toBeInstanceOf(NextResponse)
+    expect((explicitDenied as NextResponse).status).toBe(403)
+
+    mockedGetSelectedOrg.mockReturnValueOnce(null)
+    const implicitNarrowed = await resolveEnforcementContext(
+      new Request('https://example.test/api/security/enforcement', { method: 'DELETE' }),
+    ) as EnforcementRequestContext
+    expect(implicitNarrowed.organizationId).toBe(orgB)
+    expect(implicitNarrowed.commandContext.selectedOrganizationId).toBe(orgB)
+    expect(implicitNarrowed.commandContext.organizationIds).toEqual([orgB])
+    expect(implicitNarrowed.commandContext.auth?.orgId).toBe(orgB)
+  })
+
+  test('fails closed with 422 and clears cookie on GET when selected organization is rejected', async () => {
+    const auth = { sub: 'admin-1', tenantId, orgId: orgA }
+    mockedGetAuthFromRequest.mockResolvedValue(auth as never)
+    mockedResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: orgB,
+      scope: { selectedId: null, filterIds: [orgB], allowedIds: [orgB], tenantId, selectionRejected: true },
+      allowedOrganizationIds: [orgB],
+    })
+
+    const req = new Request('https://example.test/api/security/enforcement', { method: 'GET' })
+    const result = await resolveEnforcementContext(req)
+
+    expect(result).toBeInstanceOf(NextResponse)
+    const response = result as NextResponse
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+  })
+
+  test('fails closed with 422 without clearing cookie on POST when organizationScope marks selectionRejected', async () => {
+    const auth = { sub: 'superadmin-1', tenantId, orgId: orgA, isSuperAdmin: true }
+    mockedGetAuthFromRequest.mockResolvedValue(auth as never)
+    mockedResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: null,
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const req = new Request('https://example.test/api/security/enforcement', { method: 'POST' })
+    const result = await resolveEnforcementContext(req)
+
+    expect(result).toBeInstanceOf(NextResponse)
+    const response = result as NextResponse
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toBeNull()
+  })
+
+  test('fails closed with 403 when organization scope is explicitly empty', async () => {
+    const auth = { sub: 'admin-1', tenantId, orgId: orgA }
+    mockedGetAuthFromRequest.mockResolvedValue(auth as never)
+    mockedResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: null,
+      scope: { selectedId: null, filterIds: [], allowedIds: [], tenantId },
+      allowedOrganizationIds: [],
+    })
+
+    const req = new Request('https://example.test/api/security/enforcement', { method: 'GET' })
+    const result = await resolveEnforcementContext(req)
+
+    expect(result).toBeInstanceOf(NextResponse)
+    expect((result as NextResponse).status).toBe(403)
   })
 })

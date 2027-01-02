@@ -46,16 +46,11 @@
   "packages/enterprise/src/modules/data_exit/api/subjects/erasure/batch/route.ts": "Data exit erasure route scopes by ctx.access.allowedOrganizationIds and resolved scope; passes ctx.auth.orgId solely as actorOrganizationId metadata for #13877 user-target guards.",
   "packages/enterprise/src/modules/data_exit/api/subjects/erasure/preview/route.ts": "Data exit erasure route scopes by ctx.access.allowedOrganizationIds and resolved scope; passes ctx.auth.orgId solely as actorOrganizationId metadata for #13877 user-target guards.",
   "packages/enterprise/src/modules/data_exit/api/subjects/erasure/route.ts": "Data exit erasure route scopes by ctx.access.allowedOrganizationIds and resolved scope; passes ctx.auth.orgId solely as actorOrganizationId metadata for #13877 user-target guards.",
-  "packages/enterprise/src/modules/security/api/enforcement/_shared.ts": "Enterprise security enforcement helper outside #13899 scope.",
   "packages/enterprise/src/modules/security/api/mfa/_shared.ts": "Enterprise security MFA self-service helper outside #13899 scope.",
   "packages/enterprise/src/modules/security/api/mfa/providers/route.ts": "Enterprise security MFA self-service providers route outside #13899 scope.",
   "packages/enterprise/src/modules/security/api/mfa/route.ts": "Enterprise security MFA self-service route outside #13899 scope.",
   "packages/enterprise/src/modules/security/api/profile/password/route.ts": "Self-service password route outside #13899 scope.",
   "packages/enterprise/src/modules/security/api/profile/route.ts": "Self-service security profile route outside #13899 scope.",
   "packages/enterprise/src/modules/security/api/sudo/route.ts": "Self-service sudo verification route outside #13899 scope.",
-  "packages/enterprise/src/modules/security/api/sudo/verify/route.ts": "Self-service sudo verification route outside #13899 scope.",
-  "packages/enterprise/src/modules/security/api/users/[id]/mfa/reset/route.ts": "Enterprise security user MFA reset route outside #13899 scope.",
-  "packages/enterprise/src/modules/security/api/users/[id]/mfa/status/route.ts": "Enterprise security user MFA status route outside #13899 scope.",
-  "packages/enterprise/src/modules/security/api/users/_shared.ts": "Enterprise security user administration helper outside #13899 scope.",
-  "packages/enterprise/src/modules/security/api/users/mfa/compliance/route.ts": "Enterprise security MFA compliance route outside #13899 scope."
+  "packages/enterprise/src/modules/security/api/sudo/verify/route.ts": "Self-service sudo verification route outside #13899 scope."
 }

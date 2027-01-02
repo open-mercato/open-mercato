@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
+import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { EnforcementAudience, EnforcementScope, type MfaEnforcementPolicy } from '../../data/entities'
 import {
   canAccessFeatureOrganization,
@@ -17,8 +18,10 @@ import type {
   MfaEnforcementServiceError,
   MfaEnforcementService,
 } from '../../services/MfaEnforcementService'
+import { resolveSecurityRequestOrganizationScope } from '../_requestScope'
 import { attachTenantAndOrganizationNames } from '../_scopeNames'
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
+import { PORTAL_MFA_POLICY_MANAGE_FEATURE, SECURITY_ADMIN_MANAGE_FEATURE } from './_access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('security').child({ component: 'enforcement' })
@@ -29,6 +32,8 @@ type Auth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
 export type EnforcementRequestContext = {
   auth: Auth
   container: RequestContainer
+  organizationId: string | null
+  organizationScope: OrganizationScope
   commandContext: CommandRuntimeContext
   enforcementService: MfaEnforcementService
 }
@@ -174,15 +179,28 @@ export async function resolveEnforcementContext(req: Request): Promise<Enforceme
   }
 
   const container = await createRequestContainer()
+  let resolvedScope: Awaited<ReturnType<typeof resolveSecurityRequestOrganizationScope>>
+  try {
+    resolvedScope = await resolveSecurityRequestOrganizationScope(container, auth, req, {
+      requiredFeatures: [SECURITY_ADMIN_MANAGE_FEATURE],
+      legacyFeatureSets: [[PORTAL_MFA_POLICY_MANAGE_FEATURE]],
+      allowImplicitHomeFallbackToFeatureScope: true,
+    })
+  } catch (error) {
+    return await mapEnforcementError(error)
+  }
+
   return {
-    auth,
+    auth: resolvedScope.scopedAuth,
     container,
+    organizationId: resolvedScope.organizationId,
+    organizationScope: resolvedScope.organizationScope,
     commandContext: {
       container,
-      auth,
-      organizationScope: null,
-      selectedOrganizationId: auth.orgId ?? null,
-      organizationIds: auth.orgId ? [auth.orgId] : null,
+      auth: resolvedScope.scopedAuth,
+      organizationScope: resolvedScope.organizationScope,
+      selectedOrganizationId: resolvedScope.selectedOrganizationId,
+      organizationIds: resolvedScope.organizationIds,
       request: req,
     },
     enforcementService: container.resolve<MfaEnforcementService>('mfaEnforcementService'),
@@ -190,8 +208,11 @@ export async function resolveEnforcementContext(req: Request): Promise<Enforceme
 }
 
 export async function mapEnforcementError(error: unknown): Promise<NextResponse> {
-  if (error instanceof CrudHttpError) {
-    return NextResponse.json(await localizeSecurityApiBody(error.body), { status: error.status })
+  if (isCrudHttpError(error)) {
+    return NextResponse.json(await localizeSecurityApiBody(error.body), {
+      status: error.status,
+      ...(error.headers ? { headers: error.headers } : {}),
+    })
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {

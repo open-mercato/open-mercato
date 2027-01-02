@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
-import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -8,12 +8,17 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
+import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   canAccessFeatureOrganization,
   resolveAllowedFeatureOrganizationIds,
 } from '../../lib/feature-organization-scope'
 import { isSudoRequiredError } from '../../lib/sudo-middleware'
 import type { MfaAdminService, MfaAdminServiceError } from '../../services/MfaAdminService'
+import {
+  resolveSecurityRequestOrganizationScope,
+  type ResolveSecurityRequestScopeOptions,
+} from '../_requestScope'
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -25,12 +30,15 @@ type Auth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
 export type SecurityUsersRequestContext = {
   auth: Auth
   container: RequestContainer
+  organizationId: string | null
+  organizationScope: OrganizationScope
   commandContext: CommandRuntimeContext
   mfaAdminService: MfaAdminService
 }
 
 export async function resolveSecurityUsersContext(
   req: Request,
+  options?: ResolveSecurityRequestScopeOptions,
 ): Promise<SecurityUsersRequestContext | NextResponse> {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub) {
@@ -38,15 +46,24 @@ export async function resolveSecurityUsersContext(
   }
 
   const container = await createRequestContainer()
+  let resolvedScope: Awaited<ReturnType<typeof resolveSecurityRequestOrganizationScope>>
+  try {
+    resolvedScope = await resolveSecurityRequestOrganizationScope(container, auth, req, options)
+  } catch (error) {
+    return await mapSecurityUsersError(error)
+  }
+
   return {
-    auth,
+    auth: resolvedScope.scopedAuth,
     container,
+    organizationId: resolvedScope.organizationId,
+    organizationScope: resolvedScope.organizationScope,
     commandContext: {
       container,
-      auth,
-      organizationScope: null,
-      selectedOrganizationId: auth.orgId ?? null,
-      organizationIds: auth.orgId ? [auth.orgId] : null,
+      auth: resolvedScope.scopedAuth,
+      organizationScope: resolvedScope.organizationScope,
+      selectedOrganizationId: resolvedScope.selectedOrganizationId,
+      organizationIds: resolvedScope.organizationIds,
       request: req,
     },
     mfaAdminService: container.resolve<MfaAdminService>('mfaAdminService'),
@@ -119,8 +136,11 @@ export async function assertActorOwnsTenantScope(
 }
 
 export async function mapSecurityUsersError(error: unknown): Promise<NextResponse> {
-  if (error instanceof CrudHttpError) {
-    return NextResponse.json(await localizeSecurityApiBody(error.body), { status: error.status })
+  if (isCrudHttpError(error)) {
+    return NextResponse.json(await localizeSecurityApiBody(error.body), {
+      status: error.status,
+      ...(error.headers ? { headers: error.headers } : {}),
+    })
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {

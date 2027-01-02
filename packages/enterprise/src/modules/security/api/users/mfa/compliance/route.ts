@@ -35,7 +35,7 @@ export const metadata = {
 }
 
 export async function GET(req: Request) {
-  const context = await resolveSecurityUsersContext(req)
+  const context = await resolveSecurityUsersContext(req, { requiredFeatures: ['security.admin.manage'] })
   if (context instanceof NextResponse) return context
 
   const url = new URL(req.url)
@@ -54,7 +54,7 @@ export async function GET(req: Request) {
     const isSuperAdmin = await resolveIsSuperAdmin({ auth: context.auth, container: context.container })
     const scope: MfaAdminAuthScope = {
       tenantId: (context.auth.tenantId as string | null | undefined) ?? null,
-      organizationId: (context.auth.orgId as string | null | undefined) ?? null,
+      organizationId: context.organizationId ?? null,
       isSuperAdmin,
       allowedOrganizationIds: await resolveActorAllowedOrganizationIds(context, isSuperAdmin),
     }
@@ -78,6 +78,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 400, description: 'Invalid query or missing tenant context', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
         { status: 403, description: 'Not authorized for the requested tenant scope', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
   },

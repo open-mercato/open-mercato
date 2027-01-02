@@ -33,7 +33,7 @@ export const metadata = {
 }
 
 export async function POST(req: Request, routeContext: { params: Promise<{ id: string }> }) {
-  const context = await resolveSecurityUsersContext(req)
+  const context = await resolveSecurityUsersContext(req, { requiredFeatures: ['security.admin.manage'] })
   if (context instanceof NextResponse) return context
 
   const parsedParams = paramsSchema.safeParse(await routeContext.params)
@@ -63,7 +63,7 @@ export async function POST(req: Request, routeContext: { params: Promise<{ id: s
       requireBoundRbac: true,
       actorUserId: context.auth.sub,
       tenantId: context.auth.tenantId ?? null,
-      organizationId: context.auth.orgId ?? null,
+      organizationId: context.organizationId ?? null,
       targetUserId: parsedParams.data.id,
     })
     await assertActorCanManageUserTarget({
@@ -106,6 +106,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
         { status: 403, description: 'Forbidden or sudo required', schema: securityErrorSchema },
         { status: 404, description: 'User not found', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
   },
