@@ -221,6 +221,31 @@ describe('staff self-scope interceptors (#10188)', () => {
       expect(result.request.query).toMatchObject({ staffMemberId: `${memberInOrgA.id},${secondMemberInOrgA.id}` })
     })
 
+    it('states the own-entries limit even when the request already names the own staff member', async () => {
+      useStaffRows([memberInOrgA, secondMemberInOrgA])
+      const { context } = buildContext({ organizationId: orgA })
+      const ownIds = [memberInOrgA.id, secondMemberInOrgA.id]
+      const query = { staffMemberId: ownIds.join(','), format: 'json', exportScope: 'full' }
+
+      const result = await runTimeEntriesBefore(context, query)
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.request.query).toEqual(query)
+      expect(result.accessTerms).toEqual([{ op: 'in', column: 'staff_member_id', values: ownIds }])
+    })
+
+    it('sets no own-entries limit for a caller who manages all entries', async () => {
+      const { context, userHasAllFeatures } = buildContext({ organizationId: orgA })
+      userHasAllFeatures.mockResolvedValue(true)
+
+      const result = await runTimeEntriesBefore(context, { exportScope: 'full' })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.accessTerms ?? []).toEqual([])
+    })
+
     it('answers 403 when the user is not staff in the selected organization', async () => {
       const { context } = buildContext({ organizationId: orgB })
 
