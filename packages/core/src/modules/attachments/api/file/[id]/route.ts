@@ -24,6 +24,11 @@ import {
 } from "@open-mercato/core/modules/attachments/lib/security";
 import { StorageDriverFactory } from '../../../lib/drivers';
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope';
+import {
+  bindAttachmentAuthToAuthorizedOrganization,
+  buildAttachmentReadOrganizationFilter,
+  resolveAttachmentReadOrganizationIds,
+} from '../../../lib/scope';
 import { createLogger } from '@open-mercato/shared/lib/logger';
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime';
 import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory';
@@ -96,14 +101,23 @@ async function readAttachmentFile(
       { status: 404 },
     );
   }
-  const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth;
+  const readOrgIds = resolveAttachmentReadOrganizationIds(requestScope, auth);
+  if (auth && !isSuperAdminAuth(auth) && Array.isArray(readOrgIds) && readOrgIds.length === 0) {
+    return NextResponse.json(
+      { error: "Attachment not found" },
+      { status: 404 },
+    );
+  }
   const findFilter: Record<string, unknown> = { id: parsedId.data };
-  if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
-    const scopedBranch: Record<string, unknown> = {};
-    if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId;
-    if (scopedAuth.orgId) scopedBranch.organizationId = scopedAuth.orgId;
-    if (Object.keys(scopedBranch).length > 0) {
-      findFilter.$or = [scopedBranch, { tenantId: null, organizationId: null }];
+  if (auth && !isSuperAdminAuth(auth)) {
+    if (auth.tenantId) {
+      findFilter.$or = [
+        { tenantId: auth.tenantId, ...buildAttachmentReadOrganizationFilter(readOrgIds) },
+        { tenantId: null, organizationId: null },
+      ];
+    } else {
+      findFilter.tenantId = null;
+      findFilter.organizationId = null;
     }
   }
   const attachment = await em.findOne(Attachment, findFilter);
@@ -125,6 +139,7 @@ async function readAttachmentFile(
   const url = new URL(req.url);
   const forceDownload = url.searchParams.get("download") === "1";
   const renderInline = !forceDownload && canRenderInlineAttachment(attachment.mimeType);
+  const scopedAuth = bindAttachmentAuthToAuthorizedOrganization(auth, requestScope, attachment);
   const access = await evaluateAttachmentAccess({
     auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true, allowOrganizationLogoRender: renderInline,
     requireParentEntityAccess: !partition.isPublic, action: renderInline ? 'render' : 'read',

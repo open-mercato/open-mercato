@@ -13,7 +13,13 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '../lib/imageUrls'
 import { sanitizePartitionCode } from '../lib/partitions'
 import { Attachment, AttachmentPartition } from '../data/entities'
+import { isSuperAdminAuth } from '../lib/access'
 import { resolveAttachmentRequestScope } from '../lib/requestScope'
+import {
+  bindAttachmentAuthToAuthorizedOrganization,
+  buildAttachmentReadOrganizationFilter,
+  resolveAttachmentReadOrganizationIds,
+} from '../lib/scope'
 import {
   normalizeAttachmentAssignments,
   normalizeAttachmentTags,
@@ -207,6 +213,10 @@ async function listRecordAttachments(req: Request) {
   const requestScope = await resolveAttachmentRequestScope(container, auth, req)
   if (requestScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = requestScope.organizationId
+  const readOrgIds = resolveAttachmentReadOrganizationIds(requestScope, auth)
+  if (Array.isArray(readOrgIds) && readOrgIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const scopedAuth = { ...auth, orgId }
   const parentAccess = await authorizeAttachmentParentEntityRequest({
     container,
@@ -224,22 +234,34 @@ async function listRecordAttachments(req: Request) {
       { status: parentAccess.status },
     )
   }
-  const filter: Record<string, unknown> = { entityId, recordId, tenantId: auth.tenantId! }
-  if (orgId) filter.organizationId = orgId
+  const superAdmin = isSuperAdminAuth(auth)
+  const filter: Record<string, unknown> = {
+    entityId,
+    recordId,
+    tenantId: auth.tenantId!,
+    ...buildAttachmentReadOrganizationFilter(readOrgIds, { isSuperAdmin: superAdmin }),
+  }
   const orderBy: Record<string, 'ASC' | 'DESC'> = { createdAt: 'DESC', id: 'DESC' }
   const usePaging = typeof page === 'number' && typeof pageSize === 'number'
   const currentPage = usePaging ? Math.max(1, page) : null
   const currentPageSize = usePaging ? pageSize : null
   const pageOffset = usePaging ? (currentPage! - 1) * currentPageSize! : undefined
-  const scope = { tenantId: auth.tenantId ?? null, organizationId: orgId ?? null }
-  const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, !orgId))
+  const multiOrgRead = readOrgIds === null || readOrgIds.length > 1
+  const scope = { tenantId: auth.tenantId ?? null, organizationId: multiOrgRead ? null : (readOrgIds[0] ?? orgId ?? null) }
+  const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, multiOrgRead || !orgId))
   const protectedScan = requiresAttachmentAccessScan(partitions)
+  const needsRowScan = protectedScan || (multiOrgRead && !superAdmin)
   let items: Attachment[]
   let total: number | null
-  if (protectedScan) {
+  if (needsRowScan) {
     const scanned = await scanAuthorizedAttachments({
-      auth: scopedAuth, context: createAttachmentAccessContext(container), partitions,
-      offset: pageOffset, limit: currentPageSize ?? ATTACHMENT_LIST_MAX_PAGE_SIZE,
+      auth: scopedAuth,
+      context: createAttachmentAccessContext(container),
+      partitions,
+      offset: pageOffset,
+      limit: currentPageSize ?? ATTACHMENT_LIST_MAX_PAGE_SIZE,
+      resolveAuthForAttachment: (attachment) =>
+        bindAttachmentAuthToAuthorizedOrganization(auth, requestScope, attachment),
       loadBatch: (offset, limit) => findWithDecryption(em, Attachment, filter, { orderBy, offset, limit }, scope),
     })
     items = scanned.records
@@ -274,14 +296,26 @@ async function listRecordAttachments(req: Request) {
     }
   })
 
+  const distinctItemOrgIds = Array.from(
+    new Set(
+      items
+        .map((item) => item.organizationId ?? null)
+        .filter((value): value is string => typeof value === 'string' && value.length > 0),
+    ),
+  )
+  const auditOrganizationId = multiOrgRead
+    ? (distinctItemOrgIds.length === 1 ? distinctItemOrgIds[0] : null)
+    : (orgId ?? null)
+  const auditAuth = multiOrgRead ? { ...auth, orgId: auditOrganizationId } : scopedAuth
+
   await logCrudAccess({
     container,
-    auth: scopedAuth,
+    auth: auditAuth,
     request: req,
     items: responseItems,
     idField: 'id',
     resourceKind: ATTACHMENT_AUDIT_RESOURCE_KIND,
-    organizationId: orgId ?? null,
+    organizationId: auditOrganizationId,
     tenantId: auth.tenantId,
     query: parsedQuery.data,
     accessType: 'read:list',

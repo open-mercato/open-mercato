@@ -97,6 +97,17 @@ function matchesWhere(where: Record<string, unknown>, record: Record<string, unk
       }
       continue
     }
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const op = value as { $ne?: unknown; $in?: unknown[] }
+      if ('$ne' in op) {
+        if (record[key] === op.$ne) return false
+        continue
+      }
+      if ('$in' in op && Array.isArray(op.$in)) {
+        if (!op.$in.includes(record[key])) return false
+        continue
+      }
+    }
     if (record[key] !== value) return false
   }
   return true
@@ -512,5 +523,190 @@ describe('attachments image route', () => {
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
     expect(mockResolveForPartition).not.toHaveBeenCalled()
+  })
+
+  describe('cross-organization reads under All organizations (#14717)', () => {
+    it('serves another organization public product image when All organizations is selected by a non-superadmin tenant admin', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
+      getAuthFromRequest.mockResolvedValueOnce({
+        sub: 'admin-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-home',
+        roles: ['admin'],
+        isSuperAdmin: false,
+      })
+      mockResolveAttachmentRequestScope.mockResolvedValueOnce({
+        denied: false,
+        organizationId: 'org-home',
+        organizationIds: null,
+      })
+      const orgBImage = {
+        ...mockAttachment,
+        entityId: 'catalog:catalog_product',
+        partitionCode: 'productsMedia',
+        tenantId: 'tenant-1',
+        organizationId: 'org-other',
+      }
+      mockEm.findOne
+        .mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+          matchesWhere(where, orgBImage) ? orgBImage : null,
+        )
+        .mockResolvedValueOnce({ code: 'productsMedia', isPublic: true })
+      prepareValidImageRendering()
+
+      const response = await GET(
+        new Request(`http://localhost/api/attachments/image/${ATT_ID}/photo.png?width=360&height=360`) as Parameters<ImageRoute['GET']>[0],
+        { params: Promise.resolve({ id: ATT_ID, slug: ['photo.png'] }) },
+      )
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Cache-Control')).toBe('private, max-age=60')
+      expect(mockEm.findOne.mock.calls[0][1]).toEqual({
+        id: ATT_ID,
+        $or: [
+          { tenantId: 'tenant-1', organizationId: { $ne: null } },
+          { tenantId: null, organizationId: null },
+        ],
+      })
+    })
+
+    it('evaluates live RBAC in the attachment organization for private images under All organizations', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
+      getAuthFromRequest.mockResolvedValueOnce({
+        sub: 'admin-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-home',
+        roles: ['admin'],
+        isSuperAdmin: false,
+      })
+      mockResolveAttachmentRequestScope.mockResolvedValueOnce({
+        denied: false,
+        organizationId: 'org-home',
+        organizationIds: null,
+      })
+      mockRbacService.loadAcl.mockResolvedValueOnce({ isSuperAdmin: false, organizations: null })
+      mockRbacService.getEffectiveFeatures.mockResolvedValueOnce(['attachments.view', 'catalog.products.view'])
+      const orgBPrivateImage = {
+        ...mockAttachment,
+        entityId: 'catalog:catalog_product',
+        partitionCode: 'privateAttachments',
+        tenantId: 'tenant-1',
+        organizationId: 'org-other',
+      }
+      mockEm.findOne
+        .mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+          matchesWhere(where, orgBPrivateImage) ? orgBPrivateImage : null,
+        )
+        .mockResolvedValueOnce({ code: 'privateAttachments', isPublic: false })
+      prepareValidImageRendering()
+
+      const response = await GET(
+        new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+        { params: Promise.resolve({ id: ATT_ID }) },
+      )
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+      expect(mockRbacService.loadAcl).toHaveBeenCalledWith('admin-1', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-other',
+      })
+    })
+
+    it.each([
+      { name: 'cross-tenant', tenantId: 'tenant-2', organizationId: 'org-other' },
+      { name: 'partial-null tenant-only', tenantId: 'tenant-1', organizationId: null },
+    ])('still blocks $name images under All organizations', async ({ tenantId, organizationId }) => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
+      getAuthFromRequest.mockResolvedValueOnce({
+        sub: 'admin-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-home',
+        roles: ['admin'],
+        isSuperAdmin: false,
+      })
+      mockResolveAttachmentRequestScope.mockResolvedValueOnce({
+        denied: false,
+        organizationId: 'org-home',
+        organizationIds: null,
+      })
+      const candidate = { ...mockAttachment, partitionCode: 'productsMedia', tenantId, organizationId }
+      mockEm.findOne.mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+        matchesWhere(where, candidate) ? candidate : null,
+      )
+
+      const response = await GET(
+        new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+        { params: Promise.resolve({ id: ATT_ID }) },
+      )
+
+      expect(response.status).toBe(404)
+      expect(mockStorageRead).not.toHaveBeenCalled()
+    })
+
+    it('blocks images from organizations outside a bounded multi-org scope', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
+      getAuthFromRequest.mockResolvedValueOnce({
+        sub: 'scoped-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-a',
+        roles: ['editor'],
+        isSuperAdmin: false,
+      })
+      mockResolveAttachmentRequestScope.mockResolvedValueOnce({
+        denied: false,
+        organizationId: 'org-a',
+        organizationIds: ['org-a', 'org-b'],
+      })
+      const foreignOrgImage = {
+        ...mockAttachment,
+        partitionCode: 'productsMedia',
+        tenantId: 'tenant-1',
+        organizationId: 'org-c',
+      }
+      mockEm.findOne.mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+        matchesWhere(where, foreignOrgImage) ? foreignOrgImage : null,
+      )
+
+      const response = await GET(
+        new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+        { params: Promise.resolve({ id: ATT_ID }) },
+      )
+
+      expect(response.status).toBe(404)
+      expect(mockStorageRead).not.toHaveBeenCalled()
+    })
+
+    it('restricts a tenantless non-superadmin caller to global attachments only', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
+      getAuthFromRequest.mockResolvedValueOnce({
+        sub: 'no-tenant-user',
+        tenantId: null,
+        orgId: null,
+        roles: ['admin'],
+        isSuperAdmin: false,
+      })
+      mockResolveAttachmentRequestScope.mockResolvedValueOnce({
+        denied: false,
+        organizationId: null,
+        organizationIds: null,
+      })
+      mockEm.findOne.mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+        matchesWhere(where, mockAttachment) ? mockAttachment : null,
+      )
+
+      const response = await GET(
+        new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+        { params: Promise.resolve({ id: ATT_ID }) },
+      )
+
+      expect(response.status).toBe(404)
+      expect(mockEm.findOne.mock.calls[0][1]).toEqual({
+        id: ATT_ID,
+        tenantId: null,
+        organizationId: null,
+      })
+      expect(mockStorageRead).not.toHaveBeenCalled()
+    })
   })
 })

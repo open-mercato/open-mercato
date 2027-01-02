@@ -14,6 +14,14 @@ export type AttachmentRequestScope = {
    */
   denied: boolean
   organizationId: string | null
+  /**
+   * Organizations the caller is authorized to read in this request:
+   * - `null`: all organizations in the caller's tenant (e.g. "All organizations"
+   *   selected by a tenant-wide principal or superadmin).
+   * - `string[]`: explicit set of authorized organization IDs (selected org +
+   *   descendants, or bounded role organizations).
+   */
+  organizationIds?: string[] | null
 }
 
 /**
@@ -31,16 +39,47 @@ export type AttachmentRequestScope = {
  * rather than the uploader's home organization (#3765). Without a selection, the
  * home organization is used only when the caller may access it; otherwise the
  * organization the API dispatcher checked the route's features in is used.
+ *
+ * For read paths, `organizationIds` preserves the resolved multi-organization
+ * scope (`null` when "All organizations" is authorized across the tenant, or
+ * the deduplicated list of authorized organization IDs) so cross-organization
+ * reads under "All organizations" are not collapsed back to the home
+ * organization (#14717).
  */
+function normalizeOrganizationIds(ids: readonly string[]): string[] {
+  return Array.from(
+    new Set(
+      ids
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => id.length > 0),
+    ),
+  )
+}
+
 export async function resolveAttachmentRequestScope(
   container: AwilixContainer,
   auth: AuthContext,
   request: Request,
 ): Promise<AttachmentRequestScope> {
-  if (!auth) return { denied: false, organizationId: null }
+  if (!auth) return { denied: false, organizationId: null, organizationIds: null }
   const { organizationId, scope } = await resolveFeatureCheckContext({ container, auth, request })
-  if (isExplicitlyEmptyOrganizationScope(scope)) return { denied: true, organizationId: null }
-  return { denied: false, organizationId }
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    return { denied: true, organizationId: null, organizationIds: [] }
+  }
+  const selectedId = typeof scope.selectedId === 'string' && scope.selectedId.trim().length > 0
+    ? scope.selectedId.trim()
+    : null
+  const organizationIds = Array.isArray(scope.filterIds)
+    ? normalizeOrganizationIds(scope.filterIds)
+    : selectedId
+      ? [selectedId]
+      : Array.isArray(scope.allowedIds)
+        ? normalizeOrganizationIds(scope.allowedIds)
+        : null
+  if (Array.isArray(organizationIds) && organizationIds.length === 0) {
+    return { denied: true, organizationId: null, organizationIds: [] }
+  }
+  return { denied: false, organizationId, organizationIds }
 }
 
 /**
