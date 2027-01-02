@@ -11,6 +11,7 @@
   "notifications.delivery.email.heading": "You have a new notification",
   "notifications.delivery.email.openCta": "Open notification center",
   "notifications.delivery.email.preview": "New notification",
+  "notifications.delivery.email.viewCta": "View details",
   "notifications.delivery.settings.invalid": "Invalid delivery settings",
   "notifications.empty": "No notifications",
   "notifications.error.action": "Failed to execute action",

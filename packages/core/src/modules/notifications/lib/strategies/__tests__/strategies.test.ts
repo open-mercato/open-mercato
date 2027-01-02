@@ -4,9 +4,11 @@ jest.mock('@open-mercato/shared/lib/email/send', () => ({
   sendEmail: (...args: unknown[]) => sendEmailMock(...args),
 }))
 
+const notificationEmailMock = jest.fn((_props: unknown) => 'email-body')
+
 jest.mock('../../../emails/NotificationEmail', () => ({
   __esModule: true,
-  default: () => 'email-body',
+  default: (props: unknown) => notificationEmailMock(props),
 }))
 
 import { inAppDeliveryStrategy, IN_APP_CHANNEL } from '../in-app-delivery-strategy'
@@ -57,6 +59,21 @@ describe('emailDeliveryStrategy', () => {
   it('sends when a recipient email and panel link are present', async () => {
     await emailDeliveryStrategy.deliver(ctx())
     expect(sendEmailMock).toHaveBeenCalledWith(expect.objectContaining({ to: 'user@example.com' }))
+  })
+
+  it('passes the notification link to the template when present', async () => {
+    await emailDeliveryStrategy.deliver(ctx({ linkUrl: 'https://app.example.com/backend/sales/orders/o-1' }))
+    expect(notificationEmailMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        linkUrl: 'https://app.example.com/backend/sales/orders/o-1',
+        panelUrl: 'https://app.example.com/backend/notifications?notificationId=n1',
+      }),
+    )
+  })
+
+  it('passes a null notification link when the context has none', async () => {
+    await emailDeliveryStrategy.deliver(ctx())
+    expect(notificationEmailMock).toHaveBeenCalledWith(expect.objectContaining({ linkUrl: null }))
   })
 
   it('skips when the recipient has no email', async () => {
