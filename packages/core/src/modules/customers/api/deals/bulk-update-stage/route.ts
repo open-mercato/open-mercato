@@ -204,7 +204,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
       },
     }, resolveRouteAccessSubject({
       request: req,
-      auth,
+      auth: { ...auth, sub: actorSub },
       requiredFeatures: metadata.POST.requireFeatures,
       effectiveOrganizationId: organizationId,
     })))

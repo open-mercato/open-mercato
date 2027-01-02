@@ -263,6 +263,7 @@ test.describe('TC-CRM-10944: Bulk deal updates propagate requester auth and enfo
         features: ['customers.deals.manage'],
         async beforeExecute(input, context) {
           const id = typeof (input as { id?: unknown })?.id === 'string' ? (input as { id: string }).id : null
+          if (id !== allowedDealId && id !== blockedDealId) return { ok: true }
           observedStageAuth.push({
             dealId: id,
             sub: context.auth?.sub ?? null,
@@ -343,6 +344,7 @@ test.describe('TC-CRM-10944: Bulk deal updates propagate requester auth and enfo
         features: ['customers.deals.manage'],
         async beforeExecute(input, context) {
           const id = typeof (input as { id?: unknown })?.id === 'string' ? (input as { id: string }).id : null
+          if (id !== allowedDealId) return { ok: true }
           observedOwnerAuth.push({
             dealId: id,
             sub: context.auth?.sub ?? null,
@@ -471,9 +473,9 @@ test.describe('TC-CRM-10944: Bulk deal updates propagate requester auth and enfo
       })
 
       // 1. Registered mutation guards block both bulk routes before creating progress jobs.
-      for (const { route, body } of [
-        { route: 'bulk-update-owner', body: { ids: [dealId], ownerUserId: null } },
-        { route: 'bulk-update-stage', body: { ids: [dealId], pipelineStageId: targetStageId } },
+      for (const { route, jobType, body } of [
+        { route: 'bulk-update-owner', jobType: 'customers.deals.bulk_update_owner', body: { ids: [dealId], ownerUserId: null } },
+        { route: 'bulk-update-stage', jobType: 'customers.deals.bulk_update_stage', body: { ids: [dealId], pipelineStageId: targetStageId } },
       ]) {
         const denied = await apiRequest(request, 'POST', `${DEALS_PATH}/${route}`, {
           token,
@@ -485,6 +487,9 @@ test.describe('TC-CRM-10944: Bulk deal updates propagate requester auth and enfo
           error: 'example test guard denied',
           guardId: 'example.test-guard-deny.customers.deal',
         })
+        const jobs = await apiRequest(request, 'GET', `/api/progress/jobs?jobType=${jobType}&includeCompleted=true`, { token })
+        expect(jobs.status()).toBe(200)
+        expect(await readJsonSafe(jobs)).toMatchObject({ total: 0, items: [] })
       }
 
       // 2. Enqueue a valid bulk owner clear, then revoke customers.deals.manage before the worker executes.
