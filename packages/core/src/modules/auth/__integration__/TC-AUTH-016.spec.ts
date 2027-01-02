@@ -343,6 +343,66 @@ test.describe('TC-AUTH-016: Rate Limiting on Authentication Endpoints', () => {
     });
     expect(portalMagicAfterInvalid.status()).toBe(200);
   });
+
+  test('portal login rate limit — returns 429 before tenant/organization resolution (#13630)', async ({ request }) => {
+    test.skip(!authRateLimitingEnabled, 'Auth rate limiting is disabled in this runtime');
+
+    const parsedIpLimit = Number(process.env.RATE_LIMIT_CUSTOMER_LOGIN_IP_POINTS);
+    const ipLimit = Number.isInteger(parsedIpLimit) && parsedIpLimit > 0 ? parsedIpLimit : 20;
+    const rateLimitHeaders = createRateLimitHeaders();
+    const unknownOrganizationId = randomUUID();
+    const runTag = `${Date.now()}-${randomInt(10_000)}`;
+
+    for (let i = 1; i <= ipLimit; i += 1) {
+      const response = await request.post('/api/customer_accounts/login', {
+        data: {
+          email: `ratelimit-portal-org-${runTag}-${i}@test.invalid`,
+          password: 'wrong-password',
+          organizationId: unknownOrganizationId,
+        },
+        headers: rateLimitHeaders,
+      });
+
+      expect(response.status(), `attempt ${i}/${ipLimit} before IP quota should reach tenant resolution`).toBe(400);
+      const body = await response.json();
+      expect(body).toMatchObject({ ok: false, error: 'Organization not found' });
+    }
+
+    const blockedResponse = await request.post('/api/customer_accounts/login', {
+      data: {
+        email: `ratelimit-portal-org-${runTag}-blocked@test.invalid`,
+        password: 'wrong-password',
+        organizationId: unknownOrganizationId,
+      },
+      headers: rateLimitHeaders,
+    });
+
+    expect(blockedResponse.status()).toBe(429);
+    const blockedHeaders = blockedResponse.headers();
+    expect(blockedHeaders['retry-after']).toMatch(/^[1-9]\d*$/);
+    expect(blockedHeaders['x-ratelimit-limit']).toBe(String(ipLimit));
+    expect(blockedHeaders['x-ratelimit-remaining']).toBe('0');
+
+    const blockedRawBody = await blockedResponse.text();
+    expect(blockedRawBody).not.toContain('Organization not found');
+    const blockedBody = JSON.parse(blockedRawBody) as { error?: unknown };
+    expect(typeof blockedBody.error).toBe('string');
+    expect((blockedBody.error as string).length).toBeGreaterThan(0);
+
+    const otherIpHeaders = createRateLimitHeaders();
+    const otherIpResponse = await request.post('/api/customer_accounts/login', {
+      data: {
+        email: `ratelimit-portal-org-${runTag}-other-ip@test.invalid`,
+        password: 'wrong-password',
+        organizationId: unknownOrganizationId,
+      },
+      headers: otherIpHeaders,
+    });
+
+    expect(otherIpResponse.status()).toBe(400);
+    const otherIpBody = await otherIpResponse.json();
+    expect(otherIpBody).toMatchObject({ ok: false, error: 'Organization not found' });
+  });
 });
 
 test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
