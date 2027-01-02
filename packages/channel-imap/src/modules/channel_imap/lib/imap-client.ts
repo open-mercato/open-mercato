@@ -131,6 +131,7 @@ class ImapflowClient implements ImapClient {
       host: pinned.host,
       port: options.port,
       secure: options.transport === 'tls',
+      doSTARTTLS: options.transport === 'starttls' ? true : undefined,
       auth: { user: options.user, pass: options.pass },
       // Enforce certificate verification on every encrypted transport (implicit
       // TLS and STARTTLS). Only cleartext ('none', gated behind an env opt-in)

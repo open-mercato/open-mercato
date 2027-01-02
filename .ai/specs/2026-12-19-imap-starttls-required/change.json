@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-19-imap-starttls-required",
+  "title": "IMAP STARTTLS transport authenticates in cleartext when the upgrade is missing",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/imap-starttls-required",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T01:17:53.203Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "yarn workspace @open-mercato/channel-imap jest src/modules/channel_imap/lib/__tests__/imap-client-starttls.test.ts",
+    "red": {
+      "state": "ee1172285654",
+      "code": 1,
+      "at": "2026-12-19T01:17:41.178Z"
+    },
+    "green": {
+      "state": "a4765d0b57f0",
+      "at": "2026-12-19T01:18:10.314Z"
+    }
+  },
+  "gate": {
+    "state": "21841646c07b",
+    "at": "2026-12-19T01:20:12.229Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 13
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 14
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 9
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 61
+      }
+    ],
+    "complete": false
+  }
+}
