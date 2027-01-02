@@ -802,6 +802,10 @@ describe('POST /api/customer_accounts/login — rate limit precedes tenant resol
 
     expect(res.status).toBe(400)
     expect(mockCheckAuthRateLimit).toHaveBeenCalledTimes(1)
+    expect(mockCheckAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
+      isolateByIdentifierWithoutTrustedIp: true,
+      directModeFallbackMode: 'slowdown',
+    }))
     expect(mockCheckAuthRateLimit.mock.invocationCallOrder[0]).toBeLessThan(mockResolveTenantContext.mock.invocationCallOrder[0])
   })
 })

@@ -349,7 +349,7 @@ test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
   test.skip(process.env.OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE !== '1', 'Requires the dedicated auth rate-limit fixture');
 
   for (const audience of ['staff', 'portal'] as const) {
-    test(`${audience} login enforces the shared fallback quota across identifiers`, async ({ request }, testInfo) => {
+    test(`${audience} login enforces per-identifier quota without globally locking out other users at trustProxyDepth=0 (#14949)`, async ({ request }, testInfo) => {
       const statePath = path.join(process.cwd(), '.ai/qa/ephemeral-env.json');
       expect(existsSync(statePath), 'The dedicated fixture requires its managed environment').toBe(true);
       const state = JSON.parse(readFileSync(statePath, 'utf8')) as { baseUrl?: string; ownerPid?: number };
@@ -364,13 +364,14 @@ test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
       await testInfo.attach('native-readiness-reuse', { body: reuse.stdout, contentType: 'application/json' });
       const tenantId = randomUUID();
       const headers = { 'x-om-test-rate-limit': 'on' };
-      const login = (email: string) => {
-        const data = { email, password: 'fixture-password' };
+      const login = (email: string, password = 'fixture-password') => {
+        const data = { email, password };
         return audience === 'staff'
           ? postForm(request, '/api/auth/login', data, { headers })
           : request.post('/api/customer_accounts/login', { data: { ...data, tenantId }, headers });
       };
 
+      // Exhaust per-identifier quota (RATE_LIMIT_*_LOGIN_IP_POINTS=2 in fixture) on a single email
       const firstIdentifier = `rate-limit-${randomUUID()}@test.invalid`;
       expect((await login(firstIdentifier)).status()).toBe(401);
 
@@ -381,15 +382,31 @@ test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
         const identifierLimited = await login(firstIdentifier);
         expect(identifierLimited.status()).toBe(429);
         expect(identifierLimited.headers()['x-ratelimit-limit']).toBe('1');
+      } else {
+        expect((await login(firstIdentifier)).status()).toBe(401);
+        const limitedSameIdentifier = await login(firstIdentifier);
+        expect(limitedSameIdentifier.status(), 'The dedicated fixture must enforce the per-identifier two-attempt quota').toBe(429);
+        expect(limitedSameIdentifier.headers()['retry-after']).toMatch(/^[1-9]\d*$/);
+        expect(limitedSameIdentifier.headers()['x-ratelimit-limit']).toBe('2');
+        expect(limitedSameIdentifier.headers()['x-ratelimit-remaining']).toBe('0');
       }
 
-      expect((await login(`rate-limit-${randomUUID()}@test.invalid`)).status()).toBe(401);
+      // Flood with distinct invented emails well past the 2-attempt IP threshold
+      for (let i = 0; i < 4; i += 1) {
+        const inventedRes = await login(`rate-limit-flood-${i}-${randomUUID()}@test.invalid`);
+        expect(inventedRes.status(), `distinct invented email #${i + 1} must not trigger global 429 lockout`).toBe(401);
+      }
 
-      const limited = await login(`rate-limit-${randomUUID()}@test.invalid`);
-      expect(limited.status(), 'The dedicated fixture must enforce the shared two-attempt quota').toBe(429);
-      expect(limited.headers()['retry-after']).toMatch(/^[1-9]\d*$/);
-      expect(limited.headers()['x-ratelimit-limit']).toBe('2');
-      expect(limited.headers()['x-ratelimit-remaining']).toBe('0');
+      // Another untouched email must NOT receive 429; for staff, valid credentials must still sign in (200)
+      if (audience === 'staff') {
+        const { email, password } = DEFAULT_CREDENTIALS.admin;
+        const legitRes = await login(email, password);
+        expect(legitRes.status(), 'legitimate staff sign-in on a fresh browser must succeed after invented-email flood').toBe(200);
+      } else {
+        const otherRes = await login(`rate-limit-other-${randomUUID()}@test.invalid`);
+        expect(otherRes.status(), 'unrelated portal user must not receive 429 after invented-email flood').toBe(401);
+      }
+
       const duration = Number(audience === 'staff'
         ? process.env.RATE_LIMIT_LOGIN_IP_DURATION ?? '60'
         : process.env.RATE_LIMIT_CUSTOMER_LOGIN_IP_DURATION ?? '60');
@@ -397,6 +414,57 @@ test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
       expect(Date.now() - probeStartedAt, 'The quota must not expire between native readiness and the assertions').toBeLessThan(duration * 1000);
     });
   }
+
+  test('password reset confirm and validate isolate direct-mode limits per token hash at trustProxyDepth=0 (#14949)', async ({ request }) => {
+    const headers = { 'x-om-test-rate-limit': 'on' };
+    const repeatedToken = `invented-reset-token-${randomUUID()}`;
+
+    // Exhaust the 5-attempt limit on one invented token
+    for (let i = 0; i < 5; i += 1) {
+      const res = await postForm(request, '/api/auth/reset/confirm', {
+        token: repeatedToken,
+        password: 'Str0ng-Passw0rd!',
+      }, { headers });
+      expect(res.status()).toBe(400);
+    }
+    const blockedSameToken = await postForm(request, '/api/auth/reset/confirm', {
+      token: repeatedToken,
+      password: 'Str0ng-Passw0rd!',
+    }, { headers });
+    expect(blockedSameToken.status()).toBe(429);
+    expect(blockedSameToken.headers()['x-ratelimit-limit']).toBe('5');
+    expect(blockedSameToken.headers()['retry-after']).toMatch(/^[1-9]\d*$/);
+
+    // Flood with 5 distinct invented tokens, then check another token — must NOT get 429
+    for (let i = 0; i < 5; i += 1) {
+      const res = await postForm(request, '/api/auth/reset/confirm', {
+        token: `invented-distinct-${i}-${randomUUID()}`,
+        password: 'Str0ng-Passw0rd!',
+      }, { headers });
+      expect(res.status()).toBe(400);
+    }
+    const freshTokenRes = await postForm(request, '/api/auth/reset/confirm', {
+      token: `genuine-candidate-${randomUUID()}`,
+      password: 'Str0ng-Passw0rd!',
+    }, { headers });
+    expect(freshTokenRes.status(), 'another reset token must not receive 429 after invented-token flood').toBe(400);
+
+    // Reset validate: 10 attempts on the same token -> 11th gets 429, while a fresh token still returns 200
+    const repeatedValidateToken = `invented-validate-token-${randomUUID()}`;
+    for (let i = 0; i < 10; i += 1) {
+      const res = await postForm(request, '/api/auth/reset/validate', { token: repeatedValidateToken }, { headers });
+      expect(res.status()).toBe(200);
+    }
+    const blockedValidate = await postForm(request, '/api/auth/reset/validate', { token: repeatedValidateToken }, { headers });
+    expect(blockedValidate.status()).toBe(429);
+    expect(blockedValidate.headers()['x-ratelimit-limit']).toBe('10');
+
+    const freshValidate = await postForm(request, '/api/auth/reset/validate', {
+      token: `fresh-validate-${randomUUID()}`,
+    }, { headers });
+    expect(freshValidate.status()).toBe(200);
+    expect(await freshValidate.json()).toEqual({ ok: true, valid: false });
+  });
 
   test('non-auth enforceIpRateLimit routes stay enforced without the auth opt-in header', async ({ request }) => {
     const origin = new URL(process.env.BASE_URL || 'http://localhost:3000').origin;

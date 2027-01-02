@@ -236,6 +236,7 @@ async function handleLoginRequest(req: Request) {
     isolateByIdentifierWithoutTrustedIp: true, ipCheck: 'untrusted-only',
     useSignedClientCookieWithoutTrustedIp: true,
     bypassAccountLimitWithSignedClientCookie: true,
+    directModeFallbackMode: 'slowdown',
   })
   if (rateLimitError) return rateLimitError
   const parsed = userLoginSchema.pick({ email: true, password: true, tenantId: true }).safeParse({

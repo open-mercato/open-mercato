@@ -13,21 +13,65 @@ import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimi
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { withTenantHintPath } from '@open-mercato/core/modules/auth/lib/tenantHint'
+import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('auth').child({ component: 'reset-confirm' })
 
 const resetConfirmRateLimitConfig = readEndpointRateLimitConfig('RESET_CONFIRM', {
   points: 5, duration: 300, keyPrefix: 'reset-confirm',
 })
+const RESET_FORM_MAX_BYTES = 16 * 1024
+const RESET_TOKEN_MAX_LENGTH = 512
+
+async function parseResetConfirmForm(req: Request): Promise<{ token: string; password: string }> {
+  const rawContentType = req.headers.get('content-type') ?? ''
+  const contentType = rawContentType.split(';')[0].trim().toLowerCase()
+  try {
+    const body = Buffer.from(await readBoundedRequestBytes(req, { maxBytes: RESET_FORM_MAX_BYTES }))
+    if (contentType === 'application/x-www-form-urlencoded') {
+      const params = new URLSearchParams(body.toString('utf8'))
+      return {
+        token: String(params.get('token') ?? ''),
+        password: String(params.get('password') ?? ''),
+      }
+    }
+    const form = await new Response(body, { headers: { 'content-type': rawContentType } }).formData()
+    return {
+      token: String(form.get('token') ?? ''),
+      password: String(form.get('password') ?? ''),
+    }
+  } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) throw error
+    return { token: '', password: '' }
+  }
+}
 
 // validation via confirmPasswordResetSchema
 
 export async function POST(req: Request) {
-  const form = await req.formData()
-  const token = String(form.get('token') ?? '')
-  const password = String(form.get('password') ?? '')
-  // Rate limit by IP — checked before validation and DB work
-  const { error: rateLimitError } = await checkAuthRateLimit({ req, ipConfig: resetConfirmRateLimitConfig })
+  let token: string
+  let password: string
+  try {
+    ({ token, password } = await parseResetConfirmForm(req))
+  } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ ok: false, error: translate('auth.login.errors.generic') }, { status: 413 })
+    }
+    throw error
+  }
+  const rateLimitToken = token.trim().length <= RESET_TOKEN_MAX_LENGTH ? token : ''
+  // Rate limit by trusted client IP, or per hashed token when no trusted proxy IP is available
+  // so invented-token floods cannot globally lock out genuine password resets (#14949).
+  const { error: rateLimitError } = await checkAuthRateLimit({
+    req,
+    ipConfig: resetConfirmRateLimitConfig,
+    compoundConfig: resetConfirmRateLimitConfig,
+    compoundIdentifier: rateLimitToken,
+    isolateByIdentifierWithoutTrustedIp: true,
+    directModeFallbackMode: 'slowdown',
+  })
   if (rateLimitError) return rateLimitError
   const parsed = confirmPasswordResetSchema.safeParse({ token, password })
   if (!parsed.success) return NextResponse.json({ ok: false, error: 'Invalid request' }, { status: 400 })
@@ -93,6 +137,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid token or payload', schema: passwordResetErrorSchema },
       ],
       errors: [
+        { status: 413, description: 'Reset confirmation payload is too large', schema: passwordResetErrorSchema },
         { status: 429, description: 'Too many reset confirmation attempts', schema: rateLimitErrorSchema },
       ],
     },

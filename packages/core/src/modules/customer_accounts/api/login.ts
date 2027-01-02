@@ -98,6 +98,7 @@ async function handlePortalLoginRequest(req: Request) {
     compoundConfig: customerLoginRateLimitConfig,
     compoundIdentifier: email,
     isolateByIdentifierWithoutTrustedIp: true,
+    directModeFallbackMode: 'slowdown',
   })
   if (rateLimitError) return rateLimitError
 
