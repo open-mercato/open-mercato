@@ -97,6 +97,8 @@ export function toCartAdminListRow(item: unknown): ListRow {
   }
 }
 
+const authorizedCartKinds = new WeakMap<CrudCtx, CartAdminListQuery['kind']>()
+
 async function throwProposalsViewForbidden(): Promise<never> {
   const { translate } = await resolveTranslations()
   throw new CrudHttpError(403, {
@@ -230,9 +232,10 @@ export const cartAdminListCrud = makeCrudRoute<never, never, CartAdminListQuery>
     },
     defaultSort: { field: 'lastActivityAt', dir: 'desc' },
     tiebreakSortField: 'id',
-    buildFilters: (query) => {
-      const filters: Record<string, unknown> = { kind: { $eq: query.kind } }
-      if (query.kind === 'proposal' && query.proposedToCartId) filters.proposed_to_cart_id = { $eq: query.proposedToCartId }
+    buildFilters: (query, ctx) => {
+      const kind = authorizedCartKinds.get(ctx) ?? 'basket'
+      const filters: Record<string, unknown> = { kind: { $eq: kind } }
+      if (kind === 'proposal' && query.proposedToCartId) filters.proposed_to_cart_id = { $eq: query.proposedToCartId }
       if (query.status) filters.status = { $eq: query.status }
       if (query.channel) filters.channel = { $eq: query.channel }
       if (query.storeId) filters.store_id = { $eq: query.storeId }
@@ -254,6 +257,7 @@ export const cartAdminListCrud = makeCrudRoute<never, never, CartAdminListQuery>
   hooks: {
     beforeList: async (query, ctx) => {
       if (query.kind === 'proposal') await assertProposalsViewGranted(ctx)
+      authorizedCartKinds.set(ctx, query.kind)
     },
     afterList: async (res, ctx) => {
       const payload = res as { items?: ListRow[] }

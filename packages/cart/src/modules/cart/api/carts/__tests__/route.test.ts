@@ -19,7 +19,7 @@ import { CartLine } from '../../../data/entities'
 
 type CartAdminListOpts = {
   list: {
-    buildFilters: (query: Record<string, unknown>) => Record<string, unknown>
+    buildFilters: (query: Record<string, unknown>, ctx: unknown) => Record<string, unknown>
     transformItem: (item: unknown) => Record<string, unknown>
   }
   hooks: {
@@ -76,6 +76,13 @@ function makeCtx(options: {
   }
 }
 
+async function listFilters(query: Record<string, unknown>): Promise<Record<string, unknown>> {
+  mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-1'])
+  const { ctx } = makeCtx()
+  await opts.hooks.beforeList(query, ctx)
+  return opts.list.buildFilters(query, ctx)
+}
+
 async function capture(promise: Promise<unknown>): Promise<unknown> {
   try {
     await promise
@@ -127,8 +134,8 @@ describe('cart admin list — query schema', () => {
 })
 
 describe('cart admin list — buildFilters', () => {
-  it('filters the kind and narrows by every supplied filter', () => {
-    const filters = opts.list.buildFilters(
+  it('filters the kind and narrows by every supplied filter', async () => {
+    const filters = await listFilters(
       cartAdminListQuerySchema.parse({
         status: 'active',
         channel: 'storefront',
@@ -150,27 +157,39 @@ describe('cart admin list — buildFilters', () => {
     })
   })
 
-  it('filters on awaiting_approval_since being set or not (awaitingApproval)', () => {
-    expect(opts.list.buildFilters(cartAdminListQuerySchema.parse({ awaitingApproval: 'true' }))).toEqual({
+  it('filters on awaiting_approval_since being set or not (awaitingApproval)', async () => {
+    expect(await listFilters(cartAdminListQuerySchema.parse({ awaitingApproval: 'true' }))).toEqual({
       kind: { $eq: 'basket' },
       awaiting_approval_since: { $ne: null },
     })
-    expect(opts.list.buildFilters(cartAdminListQuerySchema.parse({ awaitingApproval: 'false' }))).toEqual({
+    expect(await listFilters(cartAdminListQuerySchema.parse({ awaitingApproval: 'false' }))).toEqual({
       kind: { $eq: 'basket' },
       awaiting_approval_since: { $eq: null },
     })
     expect(cartAdminListQuerySchema.safeParse({ awaitingApproval: 'yes' }).success).toBe(false)
   })
 
-  it('omits every optional filter when none is named', () => {
-    expect(opts.list.buildFilters(cartAdminListQuerySchema.parse({}))).toEqual({ kind: { $eq: 'basket' } })
+  it('omits every optional filter when none is named', async () => {
+    expect(await listFilters(cartAdminListQuerySchema.parse({}))).toEqual({ kind: { $eq: 'basket' } })
   })
 
-  it('filters proposals by their target basket', () => {
-    expect(opts.list.buildFilters(cartAdminListQuerySchema.parse({ kind: 'proposal', proposedToCartId: PROPOSED_TO }))).toEqual({
+  it('filters proposals by their target basket', async () => {
+    expect(await listFilters(cartAdminListQuerySchema.parse({ kind: 'proposal', proposedToCartId: PROPOSED_TO }))).toEqual({
       kind: { $eq: 'proposal' },
       proposed_to_cart_id: { $eq: PROPOSED_TO },
     })
+  })
+
+  it.each(['basket', 'proposal'])('keeps the authorized %s kind when a full export drops the query filters', async (kind) => {
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-1'])
+    const { ctx } = makeCtx()
+    await opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind }), ctx)
+
+    expect(opts.list.buildFilters({}, ctx)).toEqual({ kind: { $eq: kind } })
+  })
+
+  it('lists baskets only when no kind was authorized', () => {
+    expect(opts.list.buildFilters({ kind: 'proposal' }, makeCtx().ctx)).toEqual({ kind: { $eq: 'basket' } })
   })
 })
 
