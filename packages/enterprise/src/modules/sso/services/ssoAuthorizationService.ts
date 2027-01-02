@@ -5,6 +5,7 @@ import { lockAuthorizationState } from '@open-mercato/core/modules/auth/lib/auth
 import {
   assertActorCanModifySuperAdminUserTarget,
   createCurrentGrantChecks,
+  isUserEffectivelySuperAdmin,
 } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -109,6 +110,65 @@ export class SsoAuthorizationService {
     scimActorUserId?: string | null,
   ): Promise<string> {
     return (await this.authorizeAccount(em, config, user, scimActorUserId)).tenantId
+  }
+
+  /**
+   * Authorizes a SCIM deprovisioning-only action (`DELETE` or `PATCH` setting `active: false`
+   * with no other modifications) even when the configuration author or SCIM token creator has
+   * since left or lost permissions, so leavers can still be switched off promptly.
+   *
+   * Super administrator targets always retain the full active-author check. Legacy configs and
+   * tokens without recorded author provenance continue to fail closed.
+   */
+  async assertDeprovisionAccount(
+    em: EntityManager,
+    config: SsoConfig,
+    user: User,
+    scimActorUserId?: string | null,
+  ): Promise<string> {
+    if (
+      !em.isInTransaction()
+      || typeof this.rbacService?.loadAclWithEntityManager !== 'function'
+      || typeof this.rbacService?.userHasAllFeaturesWithEntityManager !== 'function'
+    ) {
+      return denyAuthorization()
+    }
+
+    const configurationActorId = normalizeId(config.authorizationUserId)
+    const scimActorId = normalizeId(scimActorUserId)
+    if (!configurationActorId || (scimActorUserId !== undefined && !scimActorId)) {
+      return denyAuthorization()
+    }
+
+    if (await isUserEffectivelySuperAdmin(em, user.id)) {
+      return this.assertAccount(em, config, user, scimActorUserId)
+    }
+
+    const tenantId = await this.resolveTenant(em, config)
+    await lockAuthorizationState(em, {
+      userIds: [user.id],
+      roleIds: [],
+      tenantIds: [tenantId],
+    })
+
+    if (await this.resolveTenant(em, config) !== tenantId) return denyAuthorization()
+
+    const scope = { tenantId, organizationId: config.organizationId }
+    const currentTarget = await findOneWithDecryption(
+      em,
+      User,
+      { id: user.id, tenantId, organizationId: config.organizationId, deletedAt: null, kind: 'human' },
+      { refresh: true },
+      scope,
+    )
+    if (!currentTarget) return denyAuthorization()
+
+    // Re-check under the target user lock in case the target was promoted to superadmin concurrently.
+    if (await isUserEffectivelySuperAdmin(em, currentTarget.id)) {
+      return denyAuthorization()
+    }
+
+    return tenantId
   }
 
   async assertAccountInSnapshot(em: EntityManager, config: SsoConfig, user: User): Promise<string> {

@@ -8,8 +8,6 @@ import {
   lockLateAuthorizationApiKeyRows,
 } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { SsoConfig, SsoIdentity, SsoUserDeactivation, ScimProvisioningLog } from '../data/entities'
 import { toScimUserResource, fromScimUserPayload, type ScimUserResource, type ScimUserPayload } from '../lib/scim-mapper'
 import { coerceBoolean } from '../lib/scim-utils'
@@ -17,19 +15,58 @@ import { parseScimFilter, scimFilterToWhere } from '../lib/scim-filter'
 import { buildListResponse } from '../lib/scim-response'
 import type { ScimScope } from '../api/scim/context'
 import type { ScimPatchOperation } from '../lib/scim-patch'
-import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getSharedApiKeyAuthCache } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { SsoAuthorizationService } from './ssoAuthorizationService'
 import { isBrandedSsoHttpError } from '../lib/errors'
 
-const logger = createLogger('sso').child({ component: 'scim-service' })
+const logger = createLogger('sso').child({ component: 'scim' })
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+type ScimLogMeta = {
+  operation: string
+  resourceId?: string | null
+  externalId?: string | null
+}
 
 type UserStatusChangeEvent = {
   id: string
   tenantId: string | null
   organizationId: string | null
+}
+
+function isDeactivationOnlyPatch(operations: ScimPatchOperation[]): boolean {
+  if (!Array.isArray(operations) || operations.length === 0) return false
+  for (const op of operations) {
+    const normalizedOp = op.op.toLowerCase()
+    if (normalizedOp !== 'replace' && normalizedOp !== 'add') return false
+    if (op.path) {
+      if (op.path.toLowerCase() !== 'active') return false
+      if (coerceBoolean(op.value) !== false) return false
+      continue
+    }
+    if (!op.value || typeof op.value !== 'object' || Array.isArray(op.value)) return false
+    const entries = Object.entries(op.value as Record<string, unknown>)
+    if (entries.length !== 1 || entries[0][0].toLowerCase() !== 'active') return false
+    if (coerceBoolean(entries[0][1]) !== false) return false
+  }
+  return true
+}
+
+function extractRefusalErrorMessage(error: unknown): string {
+  const raw = error instanceof Error && error.message.trim().length > 0
+    ? error.message.trim()
+    : 'Authorization denied'
+  return raw.slice(0, 500)
+}
+
+function isForbiddenError(error: unknown): boolean {
+  return (isCrudHttpError(error) && error.status === 403)
+    || (isScimServiceError(error) && error.statusCode === 403)
 }
 
 async function isApiKeysModuleAvailable(em: EntityManager): Promise<boolean> {
@@ -65,7 +102,10 @@ export class ScimService {
     }
 
     let userStatusEvent: UserStatusChangeEvent | null = null
-    const outcome = await this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
+    const outcome = await this.withConfigTransaction(
+      scope,
+      { operation: 'CREATE', externalId: parsed.externalId ?? null },
+      async (txEm, scope, authorization, onCommit) => {
       if (parsed.externalId) {
         const existingIdentity = await txEm.findOne(SsoIdentity, {
           ssoConfigId: scope.ssoConfigId,
@@ -230,7 +270,10 @@ export class ScimService {
   }
 
   async getUser(scimId: string, scope: ScimScope, baseUrl: string): Promise<ScimUserResource> {
-    return this.withConfigTransaction(scope, async (txEm, currentScope, authorization) => {
+    return this.withConfigTransaction(
+      scope,
+      { operation: 'GET', resourceId: scimId },
+      async (txEm, currentScope, authorization) => {
       const tenantId = await authorization.assertConfiguration(txEm, currentScope.config, undefined, currentScope.actorUserId ?? null)
       const identity = await txEm.findOne(SsoIdentity, {
         id: scimId,
@@ -263,7 +306,10 @@ export class ScimService {
     scope: ScimScope,
     baseUrl: string,
   ): Promise<Record<string, unknown>> {
-    return this.withConfigTransaction(scope, async (txEm, currentScope, authorization) => {
+    return this.withConfigTransaction(
+      scope,
+      { operation: 'LIST' },
+      async (txEm, currentScope, authorization) => {
       const tenantId = await authorization.assertConfiguration(txEm, currentScope.config, undefined, currentScope.actorUserId ?? null)
       const conditions = parseScimFilter(filter)
       const where = scimFilterToWhere(conditions, scope.ssoConfigId, scope.organizationId)
@@ -313,8 +359,10 @@ export class ScimService {
     scope: ScimScope,
     baseUrl: string,
   ): Promise<ScimUserResource> {
+    const logMeta: ScimLogMeta = { operation: 'PATCH', resourceId: scimId }
+    const deactivationOnly = isDeactivationOnlyPatch(operations)
     let userStatusEvent: UserStatusChangeEvent | null = null
-    const resource = await this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
+    const resource = await this.withConfigTransaction(scope, logMeta, async (txEm, scope, authorization, onCommit) => {
       const identity = await txEm.findOne(SsoIdentity, {
         id: scimId,
         ssoConfigId: scope.ssoConfigId,
@@ -322,6 +370,7 @@ export class ScimService {
         deletedAt: null,
       })
       if (!identity) throw new ScimServiceError(404, 'User not found')
+      logMeta.externalId = identity.externalId ?? null
 
       const user = await findOneWithDecryption(
         txEm, User,
@@ -331,7 +380,9 @@ export class ScimService {
       )
       if (!user) throw new ScimServiceError(404, 'User not found')
 
-      const resolvedTenantId = await authorization.assertAccount(txEm, scope.config, user, scope.actorUserId ?? null)
+      const resolvedTenantId = deactivationOnly && typeof authorization.assertDeprovisionAccount === 'function'
+        ? await authorization.assertDeprovisionAccount(txEm, scope.config, user, scope.actorUserId ?? null)
+        : await authorization.assertAccount(txEm, scope.config, user, scope.actorUserId ?? null)
       const effectiveTenantId = scope.tenantId ?? user.tenantId ?? null
       if (user.kind && user.kind !== 'human') {
         throw new ScimServiceError(400, 'Cannot provision or link a non-human system account via SCIM')
@@ -354,13 +405,13 @@ export class ScimService {
 
       const activeOp = operations.find((op) =>
         op.path?.toLowerCase() === 'active' ||
-        (!op.path && op.value && typeof op.value === 'object' && 'active' in (op.value as Record<string, unknown>)),
+        (!op.path && op.value && typeof op.value === 'object' && Object.keys(op.value).some((key) => key.toLowerCase() === 'active')),
       )
 
       if (activeOp) {
         const activeValue = activeOp.path
           ? coerceBoolean(activeOp.value)
-          : coerceBoolean((activeOp.value as Record<string, unknown>).active)
+          : coerceBoolean(Object.entries(activeOp.value as Record<string, unknown>).find(([key]) => key.toLowerCase() === 'active')?.[1])
 
         if (activeValue === false) {
           await this.deactivateUserInTransaction(txEm, user.id, scope, resolvedTenantId, onCommit)
@@ -395,8 +446,9 @@ export class ScimService {
   }
 
   async deleteUser(scimId: string, scope: ScimScope): Promise<void> {
+    const logMeta: ScimLogMeta = { operation: 'DELETE', resourceId: scimId }
     let userStatusEvent: UserStatusChangeEvent | null = null
-    await this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
+    await this.withConfigTransaction(scope, logMeta, async (txEm, scope, authorization, onCommit) => {
       const identity = await txEm.findOne(SsoIdentity, {
         id: scimId,
         ssoConfigId: scope.ssoConfigId,
@@ -404,6 +456,7 @@ export class ScimService {
         deletedAt: null,
       })
       if (!identity) throw new ScimServiceError(404, 'User not found')
+      logMeta.externalId = identity.externalId ?? null
 
       const user = await findOneWithDecryption(
         txEm, User,
@@ -412,7 +465,9 @@ export class ScimService {
         { tenantId: scope.tenantId, organizationId: scope.organizationId },
       )
       if (!user) throw new ScimServiceError(404, 'User not found')
-      const resolvedTenantId = await authorization.assertAccount(txEm, scope.config, user, scope.actorUserId ?? null)
+      const resolvedTenantId = typeof authorization.assertDeprovisionAccount === 'function'
+        ? await authorization.assertDeprovisionAccount(txEm, scope.config, user, scope.actorUserId ?? null)
+        : await authorization.assertAccount(txEm, scope.config, user, scope.actorUserId ?? null)
       await this.deactivateUserInTransaction(txEm, identity.userId, scope, resolvedTenantId, onCommit)
       userStatusEvent = {
         id: identity.userId,
@@ -426,6 +481,7 @@ export class ScimService {
 
   private async withConfigTransaction<Result>(
     scope: ScimScope,
+    logMeta: ScimLogMeta,
     operation: (
       em: EntityManager,
       scope: ScimScope,
@@ -433,37 +489,90 @@ export class ScimService {
       onCommit: (callback: () => void) => void,
     ) => Promise<Result>,
   ): Promise<Result> {
-    const authorization = this.ssoAuthorizationService
-    if (!authorization || !scope.actorUserId) {
-      const { translate } = await resolveTranslations()
-      throw forbidden(translate('sso.errors.authorizationDenied'))
-    }
-    const afterCommitCallbacks: Array<() => void> = []
-    const result = await this.em.transactional(async (txEm) => {
-      const config = await findOneWithDecryption(
-        txEm, SsoConfig,
-        {
-          id: scope.ssoConfigId,
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          isActive: true,
-          deletedAt: null,
-        },
-        { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE },
-        { tenantId: scope.tenantId, organizationId: scope.organizationId },
-      )
-      if (!config || config.jitEnabled) {
+    try {
+      const authorization = this.ssoAuthorizationService
+      if (!authorization || !scope.actorUserId) {
         const { translate } = await resolveTranslations()
         throw forbidden(translate('sso.errors.authorizationDenied'))
       }
-      return operation(txEm, { ...scope, config }, authorization, (callback) => {
-        afterCommitCallbacks.push(callback)
+      const afterCommitCallbacks: Array<() => void> = []
+      const result = await this.em.transactional(async (txEm) => {
+        const config = await findOneWithDecryption(
+          txEm, SsoConfig,
+          {
+            id: scope.ssoConfigId,
+            organizationId: scope.organizationId,
+            tenantId: scope.tenantId,
+            isActive: true,
+            deletedAt: null,
+          },
+          { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE },
+          { tenantId: scope.tenantId, organizationId: scope.organizationId },
+        )
+        if (!config || config.jitEnabled) {
+          const { translate } = await resolveTranslations()
+          throw forbidden(translate('sso.errors.authorizationDenied'))
+        }
+        return operation(txEm, { ...scope, config }, authorization, (callback) => {
+          afterCommitCallbacks.push(callback)
+        })
       })
-    })
-    for (const callback of afterCommitCallbacks) {
-      callback()
+      for (const callback of afterCommitCallbacks) {
+        callback()
+      }
+      return result
+    } catch (error) {
+      if (isForbiddenError(error)) {
+        await this.logRefusalBestEffort(scope, logMeta, error)
+      }
+      throw error
     }
-    return result
+  }
+
+  private async logRefusalBestEffort(
+    scope: ScimScope,
+    logMeta: ScimLogMeta,
+    error: unknown,
+  ): Promise<void> {
+    const resourceId = typeof logMeta.resourceId === 'string' && UUID_PATTERN.test(logMeta.resourceId)
+      ? logMeta.resourceId
+      : null
+    const errorMessage = extractRefusalErrorMessage(error)
+    logger.warn('SCIM request refused with 403', {
+      operation: logMeta.operation,
+      ssoConfigId: scope.ssoConfigId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId ?? null,
+      resourceId,
+    })
+    if (typeof this.em.fork !== 'function') return
+    try {
+      // Fork an independent EntityManager so the 403 audit row commits outside the rolled-back transaction.
+      const logEm = this.em.fork()
+      const entry = logEm.create(ScimProvisioningLog, {
+        tenantId: scope.tenantId ?? null,
+        organizationId: scope.organizationId,
+        ssoConfigId: scope.ssoConfigId,
+        operation: logMeta.operation,
+        resourceType: 'User',
+        resourceId,
+        scimExternalId: logMeta.externalId ?? null,
+        responseStatus: 403,
+        errorMessage,
+      } as RequiredEntityData<ScimProvisioningLog>)
+      await logEm.persist(entry).flush()
+    } catch (logError) {
+      logger.warn('Failed to persist SCIM 403 provisioning log entry', {
+        operation: logMeta.operation,
+        ssoConfigId: scope.ssoConfigId,
+        organizationId: scope.organizationId,
+        err: logError,
+      })
+      reportTelemetryError(logError, {
+        module: 'sso',
+        code: 'sso.scim_refusal_log_failed',
+      })
+    }
   }
 
   private applyPatchValue(

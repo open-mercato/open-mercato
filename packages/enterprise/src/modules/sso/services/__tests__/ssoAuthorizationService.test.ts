@@ -392,4 +392,53 @@ describe('SSO delegation authorization', () => {
     })
     expect(lockAuthorizationState).not.toHaveBeenCalled()
   })
+
+  describe('assertDeprovisionAccount (#14646)', () => {
+    it('allows deprovisioning a linked ordinary user even when both config author and SCIM token creator have left or lost rights', async () => {
+      const { service, em, config, actor, target, actorAcl, scimActorAcl } = fixture()
+      actor.isConfirmed = false
+      actorAcl.features = []
+      scimActorAcl.features = []
+      jest.mocked(isSsoUserDeactivated).mockResolvedValue(true)
+
+      await expect(service.assertDeprovisionAccount(em, config, target as User, 'scim-editor')).resolves.toBe('tenant')
+      expect(lockAuthorizationState).toHaveBeenCalledWith(em, expect.objectContaining({
+        userIds: ['target'],
+        tenantIds: ['tenant'],
+      }))
+    })
+
+    it('retains full superadmin protection for targets with direct UserAcl.isSuperAdmin or a superadmin role', async () => {
+      const first = fixture()
+      first.tables.set(UserAcl, [{ user: first.target, tenantId: 'tenant', isSuperAdmin: true, deletedAt: null }])
+      await expect(first.service.assertDeprovisionAccount(first.em, first.config, first.target as User, 'scim-editor'))
+        .rejects.toMatchObject({ status: 403 })
+
+      const second = fixture()
+      second.roleAcl.isSuperAdmin = true
+      await expect(second.service.assertDeprovisionAccount(second.em, second.config, second.target as User, 'scim-editor'))
+        .rejects.toMatchObject({ status: 403 })
+    })
+
+    it('fails closed for provenance-free legacy configs or tokens, non-human targets, cross-org targets, or outside a transaction', async () => {
+      const noConfigAuthor = fixture()
+      noConfigAuthor.config.authorizationUserId = null
+      await expect(noConfigAuthor.service.assertDeprovisionAccount(noConfigAuthor.em, noConfigAuthor.config, noConfigAuthor.target as User, 'scim-editor'))
+        .rejects.toMatchObject({ status: 403 })
+
+      const noTokenAuthor = fixture()
+      await expect(noTokenAuthor.service.assertDeprovisionAccount(noTokenAuthor.em, noTokenAuthor.config, noTokenAuthor.target as User, null))
+        .rejects.toMatchObject({ status: 403 })
+
+      const crossOrg = fixture()
+      crossOrg.target.organizationId = 'other-org'
+      await expect(crossOrg.service.assertDeprovisionAccount(crossOrg.em, crossOrg.config, crossOrg.target as User, 'scim-editor'))
+        .rejects.toMatchObject({ status: 403 })
+
+      const outsideTx = fixture()
+      outsideTx.emDouble.isInTransaction.mockReturnValue(false)
+      await expect(outsideTx.service.assertDeprovisionAccount(outsideTx.em, outsideTx.config, outsideTx.target as User, 'scim-editor'))
+        .rejects.toMatchObject({ status: 403 })
+    })
+  })
 })

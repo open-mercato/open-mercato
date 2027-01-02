@@ -472,4 +472,164 @@ test.describe('TC-SSO-008: SSO authority ceilings', () => {
       })
     })
   })
+
+  test('allows SCIM leaver deactivation after author departure while logging 403 refusals (#14646)', async ({ request }) => {
+    await withAuthorityFixture(request, async (fixture) => {
+      const configId = await createConfig(request, fixture)
+      await activateFixture(fixture, configId)
+      const token = await issueToken(request, fixture, configId)
+
+      const createPasswordUser = async () => {
+        const email = `sso-leaver-${randomUUID()}@example.com`
+        const password = `Test-${randomUUID()}!`
+        const userId = await createUserFixture(request, fixture.adminToken, {
+          email, password, organizationId: fixture.organizationId, roles: [], name: 'Leaver fixture',
+        })
+        fixture.userIds.push(userId)
+        const linked = await scimRequest(request, 'POST', '/api/sso/scim/v2/Users', token.rawToken, {
+          userName: email, externalId: randomUUID(), active: true,
+        })
+        expect(linked.status()).toBe(201)
+        const identityId = (await readJsonSafe<{ id: string }>(linked))?.id
+        expect(identityId).toBeTruthy()
+        return { userId, email, password, identityId: identityId! }
+      }
+
+      const firstLeaver = await createPasswordUser()
+      const secondLeaver = await createPasswordUser()
+      const thirdLeaver = await createPasswordUser()
+      const caseInsensitiveLeaver = await createPasswordUser()
+
+      // Switch off the SCIM token creator (fixture.managerUserId).
+      const disableTokenCreator = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: fixture.adminToken,
+        data: { id: fixture.managerUserId, isConfirmed: false },
+      })
+      expect(disableTokenCreator.status()).toBe(200)
+
+      // Pure deactivation PATCH succeeds and revokes password sign-in.
+      const patchDeactivate = await scimRequest(request, 'PATCH', `/api/sso/scim/v2/Users/${firstLeaver.identityId}`, token.rawToken, {
+        schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
+        Operations: [{ op: 'replace', path: 'active', value: false }],
+      })
+      expect(patchDeactivate.status()).toBe(200)
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const login = await postForm(isolated, '/api/auth/login', {
+          email: firstLeaver.email, password: firstLeaver.password,
+        })
+        expect(login.status()).toBe(401)
+      })
+
+      const caseInsensitiveDeactivate = await scimRequest(request, 'PATCH', `/api/sso/scim/v2/Users/${caseInsensitiveLeaver.identityId}`, token.rawToken, {
+        schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
+        Operations: [{ op: 'replace', value: { Active: false } }],
+      })
+      expect(caseInsensitiveDeactivate.status()).toBe(200)
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const login = await postForm(isolated, '/api/auth/login', {
+          email: caseInsensitiveLeaver.email, password: caseInsensitiveLeaver.password,
+        })
+        expect(login.status()).toBe(401)
+      })
+
+      // DELETE succeeds and revokes password sign-in.
+      const deleteDeactivate = await scimRequest(request, 'DELETE', `/api/sso/scim/v2/Users/${secondLeaver.identityId}`, token.rawToken)
+      expect(deleteDeactivate.status()).toBe(204)
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const login = await postForm(isolated, '/api/auth/login', {
+          email: secondLeaver.email, password: secondLeaver.password,
+        })
+        expect(login.status()).toBe(401)
+      })
+
+      // Attribute-changing PATCH is still refused with 403 and recorded in GET /api/sso/scim/logs.
+      const refusedPatch = await scimRequest(request, 'PATCH', `/api/sso/scim/v2/Users/${thirdLeaver.identityId}`, token.rawToken, {
+        schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
+        Operations: [{ op: 'replace', path: 'displayName', value: 'Should be refused' }],
+      })
+      expect(refusedPatch.status()).toBe(403)
+
+      const logsRes = await apiRequest(request, 'GET', `/api/sso/scim/logs?ssoConfigId=${configId}`, {
+        token: fixture.adminToken,
+      })
+      expect(logsRes.status()).toBe(200)
+      const logsBody = await readJsonSafe<{ items?: Array<{ operation: string; resourceId: string | null; responseStatus: number; errorMessage: string | null }> }>(logsRes)
+      const refusalRow = (logsBody?.items ?? []).find(
+        (row) => row.operation === 'PATCH' && row.resourceId === thirdLeaver.identityId && row.responseStatus === 403,
+      )
+      expect(refusalRow).toBeTruthy()
+      expect(typeof refusalRow?.errorMessage).toBe('string')
+      expect(refusalRow!.errorMessage!.length).toBeGreaterThan(0)
+
+      // Repeat with the configuration author switched off instead while a separate active manager holds the token.
+      const configAuthorEmail = `sso-config-author-${randomUUID()}@example.com`
+      const configAuthorPassword = `Test-${randomUUID()}!`
+      const configAuthorId = await createUserFixture(request, fixture.adminToken, {
+        email: configAuthorEmail,
+        password: configAuthorPassword,
+        organizationId: fixture.organizationId,
+        roles: [fixture.managerRoleId],
+        name: 'Config author manager',
+      })
+      fixture.userIds.push(configAuthorId)
+      const configAuthorToken = await getAuthToken(request, configAuthorEmail, configAuthorPassword)
+
+      const activeManagerEmail = `sso-manager-2-${randomUUID()}@example.com`
+      const activeManagerPassword = `Test-${randomUUID()}!`
+      const activeManagerId = await createUserFixture(request, fixture.adminToken, {
+        email: activeManagerEmail,
+        password: activeManagerPassword,
+        organizationId: fixture.organizationId,
+        roles: [fixture.managerRoleId],
+        name: 'Active token manager',
+      })
+      fixture.userIds.push(activeManagerId)
+      const activeManagerToken = await getAuthToken(request, activeManagerEmail, activeManagerPassword)
+
+      const configAuthorUpdate = await apiRequest(request, 'PUT', `/api/sso/config/${configId}`, {
+        token: configAuthorToken,
+        data: { name: `Authored by configAuthor ${randomUUID()}` },
+      })
+      expect(configAuthorUpdate.status()).toBe(200)
+      const activeToken = await createScimTokenFixture(request, activeManagerToken, configId, `Active mgr2 ${randomUUID()}`)
+      fixture.tokenIds.push(activeToken.tokenId)
+
+      const fourthEmail = `sso-leaver-4-${randomUUID()}@example.com`
+      const fourthPassword = `Test-${randomUUID()}!`
+      const fourthUserId = await createUserFixture(request, fixture.adminToken, {
+        email: fourthEmail, password: fourthPassword, organizationId: fixture.organizationId, roles: [], name: 'Leaver 4',
+      })
+      fixture.userIds.push(fourthUserId)
+      const fourthLinked = await scimRequest(request, 'POST', '/api/sso/scim/v2/Users', activeToken.rawToken, {
+        userName: fourthEmail, externalId: randomUUID(), active: true,
+      })
+      expect(fourthLinked.status()).toBe(201)
+      const fourthIdentityId = (await readJsonSafe<{ id: string }>(fourthLinked))!.id
+
+      // Switch off the config author while the token creator stays active.
+      expect((await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: fixture.adminToken,
+        data: { id: configAuthorId, isConfirmed: false },
+      })).status()).toBe(200)
+
+      const patchAfterConfigAuthorLeft = await scimRequest(request, 'PATCH', `/api/sso/scim/v2/Users/${thirdLeaver.identityId}`, activeToken.rawToken, {
+        schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
+        Operations: [{ op: 'replace', path: 'active', value: false }],
+      })
+      expect(patchAfterConfigAuthorLeft.status()).toBe(200)
+      await withCredentialIsolatedRequest(async (isolated) => {
+        expect((await postForm(isolated, '/api/auth/login', {
+          email: thirdLeaver.email, password: thirdLeaver.password,
+        })).status()).toBe(401)
+      })
+
+      const deleteAfterConfigAuthorLeft = await scimRequest(request, 'DELETE', `/api/sso/scim/v2/Users/${fourthIdentityId}`, activeToken.rawToken)
+      expect(deleteAfterConfigAuthorLeft.status()).toBe(204)
+      await withCredentialIsolatedRequest(async (isolated) => {
+        expect((await postForm(isolated, '/api/auth/login', {
+          email: fourthEmail, password: fourthPassword,
+        })).status()).toBe(401)
+      })
+    })
+  })
 })
