@@ -1,4 +1,5 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
 import { decimalToNumber, parseDecimal, type DecimalInput } from '@open-mercato/shared/lib/decimal'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -31,8 +32,6 @@ import type { EcommercePriceDisplayMode } from '../data/validators'
 import type { StoreContext } from './types'
 
 const logger = createLogger('ecommerce')
-
-const AMOUNT_PRECISION = 4
 
 export type StorefrontPricingContext = PricingContext & {
   channelId: string | null
@@ -163,10 +162,15 @@ export function selectStorefrontTaxRate(
   return selectBuyerTaxRate(rates, customerGroupIds, date)
 }
 
-function deriveSide(other: DecimalInput, ratePercent: DecimalInput, target: EcommercePriceDisplayMode): number | null {
+function deriveSide(
+  other: DecimalInput,
+  ratePercent: DecimalInput,
+  target: EcommercePriceDisplayMode,
+  decimalPlaces: number,
+): number | null {
   try {
     if (!hasPositiveBuyerTaxFactor(ratePercent)) return null
-    return decimalToNumber(deriveBuyerPriceSide({ amount: other, ratePercent, target, decimalPlaces: AMOUNT_PRECISION }))
+    return decimalToNumber(deriveBuyerPriceSide({ amount: other, ratePercent, target, decimalPlaces }))
   } catch (err) {
     logger.warn('[internal] ecommerce storefront price derivation failed', { target, err })
     getTelemetryRuntime()?.reportError(err, {
@@ -190,6 +194,7 @@ type PageRuntime = {
   pricingContext: StorefrontPricingContext
   taxMode: EcommercePriceDisplayMode
   fallbackRate: () => Promise<number | null>
+  amountDecimalPlaces: () => Promise<number>
 }
 
 async function selectAmount(runtime: PageRuntime, source: AmountSource): Promise<number | null> {
@@ -200,7 +205,7 @@ async function selectAmount(runtime: PageRuntime, source: AmountSource): Promise
   const rowRate = parseDecimal(source.rowTaxRate)
   const rate = rowRate ?? (await runtime.fallbackRate())
   if (rate === null) return null
-  return deriveSide(other, rate, runtime.taxMode)
+  return deriveSide(other, rate, runtime.taxMode, await runtime.amountDecimalPlaces())
 }
 
 function rowAmountSource(row: PriceRow): AmountSource {
@@ -236,6 +241,17 @@ function createFallbackRateLoader(
         return selectBuyerTaxRate(rates, groupIds, pricingContext.date)
       })()
     }
+    return pending
+  }
+}
+
+function createAmountDecimalPlacesLoader(container: StorefrontPricingContainer, ctx: StoreContext): () => Promise<number> {
+  let pending: Promise<number> | null = null
+  return () => {
+    pending ??= resolveCurrencyAmountDecimalPlaces(
+      { resolve: <T>(name: string) => container.resolve(name) as T },
+      { code: ctx.currencyCode, tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    )
     return pending
   }
 }
@@ -461,6 +477,7 @@ export async function resolveStorefrontPrices(
     pricingContext,
     taxMode: ctx.buyer.taxMode,
     fallbackRate: createFallbackRateLoader(em, ctx, pricingContext),
+    amountDecimalPlaces: createAmountDecimalPlacesLoader(container, ctx),
   }
   const detail = options.detail === true
 

@@ -148,11 +148,12 @@ function makeStoreContext(buyer: Partial<BuyerContext> = {}): StoreContext {
   }
 }
 
-function makeContainer() {
+function makeContainer(extraServices: Record<string, unknown> = {}) {
   const services: Record<string, unknown> = {
     em: {},
     catalogPricingService: new DefaultCatalogPricingService(null),
     catalogOmnibusService: undefined,
+    ...extraServices,
   }
   return {
     resolve: (name: string) => {
@@ -402,12 +403,17 @@ describe('buyer price derivation characterization on both production paths (#111
   async function priceBothPaths(
     rows: PriceRow[],
     mode: Mode,
-    options: { taxRates?: Array<Record<string, unknown>>; buyer?: Partial<BuyerPricingContext>; groups?: string[] } = {},
+    options: {
+      taxRates?: Array<Record<string, unknown>>
+      buyer?: Partial<BuyerPricingContext>
+      groups?: string[]
+      services?: Record<string, unknown>
+    } = {},
   ) {
     installPriceRows(rows, options.taxRates ?? [])
     const groups = options.groups ?? []
     const storefront = await resolveStorefrontPrices(
-      makeContainer(),
+      makeContainer(options.services),
       makeStoreContext({ taxMode: mode, customerGroupIds: groups }),
       [{ productId: 'product-1', variantIds: [] }],
     )
@@ -495,15 +501,25 @@ describe('buyer price derivation characterization on both production paths (#111
     expect(storefront).toBeNull()
   })
 
-  it('applies each caller precision policy above four places until #10376 lands', async () => {
+  it('rounds a derived side to the configured currency precision above four places on both paths', async () => {
     const rows = [buildRow({ id: 'fine', productId: 'product-1', net: '1.0000001', taxRate: '10' })]
     const sameDefault = await priceBothPaths(rows, 'gross')
     expect(sameDefault.line.amountGrossExact).toBe('1.1')
     expect(sameDefault.storefront?.amount).toBe(1.1)
 
-    const configured = await priceBothPaths(rows, 'gross', { buyer: { currencyDecimalPlaces: 8 } })
+    const getDecimalPlaces = jest.fn(async () => 8)
+    const configured = await priceBothPaths(rows, 'gross', {
+      buyer: { currencyDecimalPlaces: 8 },
+      services: { currencyPrecisionService: { getDecimalPlaces } },
+    })
     expect(configured.line.amountGrossExact).toBe('1.10000011')
-    expect(configured.storefront?.amount).toBe(1.1)
+    expect(configured.storefront?.amount).toBe(1.10000011)
+    expect(getDecimalPlaces).toHaveBeenCalledTimes(1)
+    expect(getDecimalPlaces).toHaveBeenCalledWith({
+      code: 'EUR',
+      tenantId: TENANT_ID,
+      organizationId: ORGANIZATION_ID,
+    })
   })
 
   it('selects the same fallback rate for grouped, channel-specific, default and priority candidates', async () => {
