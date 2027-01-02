@@ -1,5 +1,6 @@
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { isAllOrganizationsSelection } from '@open-mercato/shared/lib/scope/cookies'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -23,7 +24,7 @@ export function calendarOrganizationId(
     return null
   }
   const organizationId = normalizeScopeId(scope.selectedId)
-  if (!organizationId) return null
+  if (!organizationId || isAllOrganizationsSelection(organizationId)) return null
   if (!isOrganizationAllowedByScope(scope, organizationId)) return null
   return organizationId
 }
@@ -36,6 +37,7 @@ export function commandOrganizationId(ctx: CommandRuntimeContext) {
   const ctxSelectedId = normalizeScopeId(ctx.selectedOrganizationId)
   if (
     !organizationId
+    || isAllOrganizationsSelection(organizationId)
     || (ctxSelectedId && ctxSelectedId !== organizationId)
     || (ctx.organizationIds && !ctx.organizationIds.includes(organizationId))
   ) {

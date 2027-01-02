@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -19,7 +20,9 @@ import {
   assertExplicitBodyScopeAllowed,
   buildCrudErrorResponse,
   createScopeTranslate,
+  isOrganizationAllowedByScope,
   normalizeScopeId,
+  organizationScopeRequiredError,
   throwIfSelectionRejected,
   type ScopeTranslateFn,
 } from '../../../lib/authorizedOrgScope'
@@ -61,19 +64,33 @@ function isOrganizationAllowed(
 
 function resolveRetryOrganizationScope(params: {
   scope: OrganizationScope
-  tenantId: string
+  auth: AuthContext
   request: Request
   translate: ScopeTranslateFn
 }): {
+  tenantId: string
   effectiveOrganizationId: string | null
   scopedOrganizationIds: string[] | null
 } {
-  const { scope, tenantId, request, translate } = params
+  const { scope, auth, request, translate } = params
+  const superAdmin = isSuperAdminAuth(auth)
+  const scopeTenantId = normalizeScopeId(scope.tenantId)
+  const authTenantId = normalizeScopeId(auth?.tenantId)
   const allowedIds = normalizeIdList(scope.allowedIds)
-  if (
-    normalizeScopeId(scope.tenantId) !== tenantId
-    || (allowedIds !== null && allowedIds.length === 0)
-  ) {
+  let tenantId: string
+  if (superAdmin) {
+    const candidateTenantId = scopeTenantId ?? authTenantId
+    if (!candidateTenantId) {
+      throw organizationScopeRequiredError(translate)
+    }
+    tenantId = candidateTenantId
+  } else {
+    if (!authTenantId || scopeTenantId !== authTenantId) {
+      throw forbidden()
+    }
+    tenantId = authTenantId
+  }
+  if (allowedIds !== null && allowedIds.length === 0) {
     throw forbidden()
   }
 
@@ -113,14 +130,15 @@ function resolveRetryOrganizationScope(params: {
   const effectiveOrganizationId = selectedOrganizationId
     ?? (scopedOrganizationIds && scopedOrganizationIds.length === 1 ? scopedOrganizationIds[0] : null)
 
-  return { effectiveOrganizationId, scopedOrganizationIds }
+  return { tenantId, effectiveOrganizationId, scopedOrganizationIds }
 }
 
 export async function POST(req: Request, context?: { auth?: AuthContext }) {
   const translate = createScopeTranslate(await resolveTranslations())
   try {
     const auth = context?.auth ?? await getAuthFromRequest(req)
-    if (!auth?.tenantId || !auth.sub) {
+    const userId = normalizeScopeId(auth?.sub)
+    if (!auth || !userId || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
       throw new CrudHttpError(401, { error: translate('calendar_sync.errors.unauthorized', 'Unauthorized') })
     }
     let rawBody: unknown
@@ -129,30 +147,57 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
     } catch {
       throw new CrudHttpError(400, { error: translate('calendar_sync.errors.validation', 'Validation failed') })
     }
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      throw new CrudHttpError(400, { error: translate('calendar_sync.errors.validation', 'Validation failed') })
+    }
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const { effectiveOrganizationId, scopedOrganizationIds } = resolveRetryOrganizationScope({
+    const resolvedRetry = resolveRetryOrganizationScope({
       scope,
-      tenantId: auth.tenantId,
+      auth,
       request: req,
       translate,
     })
-    assertExplicitBodyScopeAllowed(
+    const { tenantId } = resolvedRetry
+    let { effectiveOrganizationId, scopedOrganizationIds } = resolvedRetry
+    const { requestedOrganizationId } = assertExplicitBodyScopeAllowed(
       rawBody,
       {
-        tenantId: auth.tenantId,
+        tenantId,
         organizationId: effectiveOrganizationId,
         allowedOrganizationIds: scopedOrganizationIds,
       },
       translate,
     )
+    if (requestedOrganizationId !== null) {
+      if (scopedOrganizationIds === null) {
+        const validatedBodyScope = await resolveOrganizationScopeForRequest({
+          container,
+          auth,
+          request: req,
+          selectedId: requestedOrganizationId,
+          tenantId,
+        })
+        if (
+          !validatedBodyScope
+          || validatedBodyScope.selectionRejected === true
+          || normalizeScopeId(validatedBodyScope.tenantId) !== tenantId
+          || normalizeScopeId(validatedBodyScope.selectedId) !== requestedOrganizationId
+          || !isOrganizationAllowedByScope(validatedBodyScope, requestedOrganizationId)
+        ) {
+          throw forbidden()
+        }
+      }
+      effectiveOrganizationId = requestedOrganizationId
+      scopedOrganizationIds = [requestedOrganizationId]
+    }
     const parsed = calendarSetupRetrySchema.parse(rawBody)
 
     const em = (container.resolve('em') as EntityManager).fork()
-    const ownedChannel = await readChannelRow(em, parsed.channelId, auth.tenantId)
+    const ownedChannel = await readChannelRow(em, parsed.channelId, tenantId)
     if (
       !ownedChannel
-      || ownedChannel.userId !== auth.sub
+      || ownedChannel.userId !== userId
       || !isOrganizationAllowed(ownedChannel.organizationId, scopedOrganizationIds)
     ) {
       throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
@@ -160,13 +205,13 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
 
     const existingConnPreview = await em.findOne(
       CalendarConnection,
-      { channelId: parsed.channelId, tenantId: auth.tenantId, deletedAt: null },
+      { channelId: parsed.channelId, tenantId, deletedAt: null },
       { fields: ['id', 'userId', 'organizationId'] },
     )
     if (
       existingConnPreview
       && (
-        (existingConnPreview.userId && existingConnPreview.userId !== auth.sub)
+        (existingConnPreview.userId && existingConnPreview.userId !== userId)
         || !isOrganizationAllowed(existingConnPreview.organizationId, scopedOrganizationIds)
       )
     ) {
@@ -177,13 +222,13 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       ? null
       : await em.findOne(
           CalendarChannelSetup,
-          { channelId: parsed.channelId, tenantId: auth.tenantId },
+          { channelId: parsed.channelId, tenantId },
           { fields: ['channelId', 'userId', 'organizationId'] },
         )
     if (
       existingSetupPreview
       && (
-        (existingSetupPreview.userId && existingSetupPreview.userId !== auth.sub)
+        (existingSetupPreview.userId && existingSetupPreview.userId !== userId)
         || !isOrganizationAllowed(existingSetupPreview.organizationId, scopedOrganizationIds)
       )
     ) {
@@ -200,8 +245,8 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       container,
       req,
       auth: {
-        userId: auth.sub,
-        tenantId: auth.tenantId,
+        userId,
+        tenantId,
         organizationId: guardOrganizationId,
         organizationScope: scope,
       },
@@ -224,7 +269,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
 
     const nowMs = Date.now()
     const limiter = container.resolve<RateLimiterService>('rateLimiterService', { allowUnregistered: true })
-    if (limiter && !(await limiter.consume(`${auth.tenantId}:${auth.sub}:${channelId}`, retryRateLimit)).allowed) {
+    if (limiter && !(await limiter.consume(`${tenantId}:${userId}:${channelId}`, retryRateLimit)).allowed) {
       throw new CrudHttpError(429, {
         error: translate('calendar_sync.errors.retryLimit', 'Retry setup can be called at most once per minute per channel'),
         code: 'rate_limited',
@@ -232,10 +277,10 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
     }
 
     const outcome = await runHubReadCommittedTx(em, async (trx) => {
-      const channel = await readChannelRow(trx, channelId, auth.tenantId!, LockMode.PESSIMISTIC_READ)
+      const channel = await readChannelRow(trx, channelId, tenantId, LockMode.PESSIMISTIC_READ)
       if (
         !channel
-        || channel.userId !== auth.sub
+        || channel.userId !== userId
         || !isOrganizationAllowed(channel.organizationId, scopedOrganizationIds)
       ) {
         throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
@@ -243,13 +288,13 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
 
       const existingConn = await trx.findOne(CalendarConnection, {
         channelId,
-        tenantId: auth.tenantId!,
+        tenantId,
         deletedAt: null,
       })
 
       if (existingConn) {
         if (
-          (existingConn.userId && existingConn.userId !== auth.sub)
+          (existingConn.userId && existingConn.userId !== userId)
           || !isOrganizationAllowed(existingConn.organizationId, scopedOrganizationIds)
         ) {
           throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
@@ -276,13 +321,13 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
 
       const setup = await trx.findOne(
         CalendarChannelSetup,
-        { channelId, tenantId: auth.tenantId! },
+        { channelId, tenantId },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
       )
 
       if (setup) {
         if (
-          (setup.userId && setup.userId !== auth.sub)
+          (setup.userId && setup.userId !== userId)
           || !isOrganizationAllowed(setup.organizationId, scopedOrganizationIds)
         ) {
           throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
@@ -301,12 +346,12 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       // Guarded insert: create setup row if still no connection exists
       const connRecheck = await trx.findOne(CalendarConnection, {
         channelId,
-        tenantId: auth.tenantId!,
+        tenantId,
         deletedAt: null,
       })
       if (connRecheck) {
         if (
-          (connRecheck.userId && connRecheck.userId !== auth.sub)
+          (connRecheck.userId && connRecheck.userId !== userId)
           || !isOrganizationAllowed(connRecheck.organizationId, scopedOrganizationIds)
         ) {
           throw notFound(translate('calendar_sync.errors.notFound', 'Not found'))
@@ -321,7 +366,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
         channelId: channel.id,
         tenantId: channel.tenantId,
         organizationId: channel.organizationId,
-        userId: auth.sub!,
+        userId,
         attempts: 0,
       })
       trx.persist(freshSetup)
@@ -337,7 +382,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       ? Math.max(0, new Date(outcome.retryAfterAt).getTime() - nowMs)
       : undefined
     await enqueueLifecycleReconcile(
-      { channelId, tenantId: auth.tenantId },
+      { channelId, tenantId },
       delayMs && delayMs > 0 ? { delayMs } : undefined,
     )
     await guardResult.runAfterSuccess()

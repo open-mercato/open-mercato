@@ -5,6 +5,7 @@ import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import {
   ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
   isExplicitlyEmptyOrganizationScope,
+  resolveActiveOrganizationId,
 } from '@open-mercato/shared/lib/auth/organizationScope'
 import {
   SELECTED_ORGANIZATION_COOKIE,
@@ -101,7 +102,7 @@ export function isOrganizationAllowedByScope(
 ): boolean {
   if (!scope || isUnresolvedScopeSentinel(scope)) return false
   const normalizedOrgId = normalizeScopeId(organizationId)
-  if (!normalizedOrgId) return false
+  if (!normalizedOrgId || isAllOrganizationsSelection(normalizedOrgId)) return false
   if (Array.isArray(scope.allowedIds) && !scope.allowedIds.includes(normalizedOrgId)) {
     return false
   }
@@ -109,6 +110,23 @@ export function isOrganizationAllowedByScope(
     return false
   }
   return true
+}
+
+export function resolveSuperAdminHomeOrgForTenant(
+  auth: AuthContext | null | undefined,
+  tenantId: string,
+): string | null {
+  if (!auth || !isSuperAdminAuth(auth)) return null
+  const actorTenantId = auth.actorTenantId === undefined
+    ? normalizeScopeId(auth.tenantId)
+    : normalizeScopeId(auth.actorTenantId)
+  if (!actorTenantId || actorTenantId !== tenantId) return null
+  return resolveActiveOrganizationId({
+    orgId: auth.orgId,
+    actorOrgId: auth.actorOrgId,
+    tenantId,
+    actorTenantId,
+  })
 }
 
 export function isUnrestrictedAllOrganizationsScope(
@@ -323,9 +341,12 @@ export function assertExplicitBodyScopeAllowed(
     allowedOrganizationIds: readonly string[] | null
   },
   translate?: ScopeTranslateFn,
-): unknown {
-  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return rawInput
+): { requestedOrganizationId: string | null } {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    return { requestedOrganizationId: null }
+  }
   const record = rawInput as Record<string, unknown>
+  let seenOrgId: string | null = null
   for (const key of ['organizationId', 'organization_id'] as const) {
     if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined && record[key] !== null) {
       if (typeof record[key] !== 'string') {
@@ -339,6 +360,10 @@ export function assertExplicitBodyScopeAllowed(
           error: translate ? translate('calendar_sync.errors.validation', 'Validation failed') : 'Validation failed',
         })
       }
+      if (seenOrgId !== null && seenOrgId !== requested) {
+        throw forbidden()
+      }
+      seenOrgId = requested
       if (resolved.organizationId !== null) {
         if (requested !== resolved.organizationId) {
           throw forbidden()
@@ -366,7 +391,7 @@ export function assertExplicitBodyScopeAllowed(
       }
     }
   }
-  return rawInput
+  return { requestedOrganizationId: seenOrgId }
 }
 
 export function readExplicitBodyOrganizationId(rawBody: unknown): string | undefined {

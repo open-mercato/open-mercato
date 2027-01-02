@@ -577,7 +577,43 @@ test.describe('TC-CALENDAR-SYNC-AUTHORIZED-ORG-SCOPE: calendar_sync fail-closed 
           data: { ...c.data, tenantId: randomUUID() },
         })
         expect(forgedTenantRes.status(), `forged body tenantId on ${c.method} ${c.path} should be 403`).toBe(403)
+
+        const forgedSnakeTenantRes = await apiRequest(request, c.method, c.path, {
+          token: splitToken,
+          headers: orgCookie(orgBId),
+          data: { ...c.data, tenant_id: randomUUID() },
+        })
+        expect(forgedSnakeTenantRes.status(), `forged body tenant_id on ${c.method} ${c.path} should be 403`).toBe(403)
       }
+
+      // 6. Superadmin under __all__: single-org routes reject with 400, multi-org list succeeds, forged non-existent orgId on setups/retry rejected with 403
+      const superAllSettings = await apiRequest(request, 'GET', SETTINGS_PATH, {
+        token: superadminToken,
+        headers: orgCookie(ALL_ORGS),
+      })
+      expect(superAllSettings.status()).toBe(400)
+      expect(await readJsonSafe(superAllSettings)).toMatchObject({ code: 'organization_scope_required' })
+
+      const superAllConnections = await apiRequest(request, 'GET', CONNECTIONS_PATH, {
+        token: superadminToken,
+        headers: orgCookie(ALL_ORGS),
+      })
+      expect(superAllConnections.status()).toBe(200)
+
+      const superForgedRetry = await apiRequest(request, 'POST', SETUPS_RETRY_PATH, {
+        token: superadminToken,
+        headers: orgCookie(ALL_ORGS),
+        data: { channelId: channelOrgB, organizationId: randomUUID() },
+      })
+      expect(superForgedRetry.status()).toBe(403)
+
+      // 7. Non-object JSON body on POST /events/[id]/promote rejected with 400
+      const nonObjectPromote = await apiRequest(request, 'POST', `${EVENTS_PATH}/${eventOrgB}/promote`, {
+        token: splitToken,
+        headers: orgCookie(orgBId),
+        data: [],
+      })
+      expect(nonObjectPromote.status()).toBe(400)
     } finally {
       await withClient(async (client) => {
         if (externalEventIds.length > 0) {

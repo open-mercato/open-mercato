@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -15,6 +14,7 @@ import {
   isUnrestrictedAllOrganizationsScope,
   normalizeScopeId,
   resolveAuthorizedMultiOrgScope,
+  resolveSuperAdminHomeOrgForTenant,
 } from '../../lib/authorizedOrgScope'
 import { listCalendarProviderCatalog } from '../../lib/provider-catalog'
 
@@ -60,12 +60,7 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
     let organizationId = resolved.selectedOrganizationId
       ?? (resolved.organizationIds && resolved.organizationIds.length === 1 ? resolved.organizationIds[0] : null)
     if (!organizationId && isSuperAdminAuth(auth) && isUnrestrictedAllOrganizationsScope(scope)) {
-      const activeOrgId = resolveActiveOrganizationId(
-        auth as { orgId?: string | null; actorOrgId?: unknown; tenantId?: string | null; actorTenantId?: unknown },
-      )
-      if (activeOrgId) {
-        organizationId = activeOrgId
-      }
+      organizationId = resolveSuperAdminHomeOrgForTenant(auth, resolved.tenantId)
     }
 
     const items = await listCalendarProviderCatalog({

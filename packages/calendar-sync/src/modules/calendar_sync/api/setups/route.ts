@@ -4,7 +4,6 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -15,6 +14,7 @@ import {
   isUnrestrictedAllOrganizationsScope,
   normalizeScopeId,
   resolveAuthorizedMultiOrgScope,
+  resolveSuperAdminHomeOrgForTenant,
 } from '../../lib/authorizedOrgScope'
 import { CalendarChannelSetup, CalendarConnection } from '../../data/entities'
 import { calendarSetupsQuerySchema } from '../../data/validators'
@@ -92,70 +92,91 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
     let resolvedOrgId = resolved.selectedOrganizationId
       ?? (organizationIds && organizationIds.length === 1 ? organizationIds[0] : null)
     if (!resolvedOrgId && isSuperAdminAuth(auth) && isUnrestrictedAllOrganizationsScope(scope)) {
-      const activeOrgId = resolveActiveOrganizationId(
-        auth as { orgId?: string | null; actorOrgId?: unknown; tenantId?: string | null; actorTenantId?: unknown },
-      )
-      if (activeOrgId) {
-        resolvedOrgId = activeOrgId
-      }
+      resolvedOrgId = resolveSuperAdminHomeOrgForTenant(auth, tenantId)
     }
     const em = (container.resolve('em') as EntityManager).fork()
 
-    const setupWhere: Record<string, unknown> = {
-      tenantId,
-      userId,
-    }
-    const setupAndConditions: Record<string, unknown>[] = []
-    if (organizationIds !== null) {
-      setupAndConditions.push({
-        $or: [
-          { organizationId: null },
-          { organizationId: { $in: organizationIds } },
-        ],
-      })
-    }
-    if (cursor) {
-      setupAndConditions.push({
-        $or: [
-          { createdAt: { $gt: cursor.createdAt } },
-          { createdAt: cursor.createdAt, channelId: { $gt: cursor.channelId } },
-        ],
-      })
-    }
-    if (setupAndConditions.length > 0) {
-      setupWhere.$and = setupAndConditions
+    const MAX_SETUP_FILTER_PAGES = 10
+    const buildSetupWhere = (pageCursor: { createdAt: Date; channelId: string } | null): Record<string, unknown> => {
+      const setupWhere: Record<string, unknown> = {
+        tenantId,
+        userId,
+      }
+      const setupAndConditions: Record<string, unknown>[] = []
+      if (organizationIds !== null) {
+        setupAndConditions.push({
+          $or: [
+            { organizationId: null },
+            { organizationId: { $in: organizationIds } },
+          ],
+        })
+      }
+      if (pageCursor) {
+        setupAndConditions.push({
+          $or: [
+            { createdAt: { $gt: pageCursor.createdAt } },
+            { createdAt: pageCursor.createdAt, channelId: { $gt: pageCursor.channelId } },
+          ],
+        })
+      }
+      if (setupAndConditions.length > 0) {
+        setupWhere.$and = setupAndConditions
+      }
+      return setupWhere
     }
 
-    const [setupRows, orgLessConnections] = await Promise.all([
-      em.find(CalendarChannelSetup, setupWhere, {
-        orderBy: { createdAt: 'ASC', channelId: 'ASC' },
-        limit: query.limit + 1,
-      }),
-      em.find(
-        CalendarConnection,
-        {
-          tenantId,
-          userId,
-          organizationId: null,
-          deletedAt: null,
-        },
-        { orderBy: { createdAt: 'ASC' } },
-      ),
-    ])
-
-    const hasMore = setupRows.length > query.limit
-    const pageSetups = setupRows.slice(0, query.limit)
-    const channels = await readChannelRowsByIds(
-      em,
-      pageSetups.map((s) => s.channelId),
-      tenantId,
+    const orgLessConnectionsPromise = em.find(
+      CalendarConnection,
+      {
+        tenantId,
+        userId,
+        organizationId: null,
+        deletedAt: null,
+      },
+      { orderBy: { createdAt: 'ASC' } },
     )
 
-    const visibleSetups = pageSetups.filter((setup) => {
-      const channel = channels.get(setup.channelId) ?? null
-      return isChannelOrganizationAllowed(setup.organizationId, organizationIds)
-        && isChannelOrganizationAllowed(channel?.organizationId, organizationIds)
-    })
+    const collectedVisible: Array<{ setup: CalendarChannelSetup; channel: Awaited<ReturnType<typeof readChannelRowsByIds>> extends Map<string, infer V> ? V | null : null }> = []
+    let batchCursor = cursor
+    let dbExhausted = false
+    for (let pageAttempt = 0; pageAttempt < MAX_SETUP_FILTER_PAGES; pageAttempt += 1) {
+      const batchRows = await em.find(CalendarChannelSetup, buildSetupWhere(batchCursor), {
+        orderBy: { createdAt: 'ASC', channelId: 'ASC' },
+        limit: query.limit + 1,
+      })
+      if (batchRows.length === 0) {
+        dbExhausted = true
+        break
+      }
+      const batchHasMore = batchRows.length > query.limit
+      const batchChannels = await readChannelRowsByIds(
+        em,
+        batchRows.map((s) => s.channelId),
+        tenantId,
+      )
+      for (const setup of batchRows) {
+        const channel = batchChannels.get(setup.channelId) ?? null
+        if (
+          isChannelOrganizationAllowed(setup.organizationId, organizationIds)
+          && isChannelOrganizationAllowed(channel?.organizationId, organizationIds)
+        ) {
+          collectedVisible.push({ setup, channel })
+          if (collectedVisible.length > query.limit) {
+            break
+          }
+        }
+      }
+      if (collectedVisible.length > query.limit || !batchHasMore) {
+        if (!batchHasMore) dbExhausted = true
+        break
+      }
+      const lastFetched = batchRows[batchRows.length - 1]
+      batchCursor = { createdAt: lastFetched.createdAt, channelId: lastFetched.channelId }
+    }
+
+    const orgLessConnections = await orgLessConnectionsPromise
+    const hasMore = collectedVisible.length > query.limit || !dbExhausted
+    const visiblePage = collectedVisible.slice(0, query.limit)
 
     const availability = new Map<string, Promise<boolean>>()
     function providerAvailableFor(providerKey: string, organizationId: string | null) {
@@ -171,8 +192,7 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       return result
     }
 
-    const pendingSetups = await Promise.all(visibleSetups.map(async (setup) => {
-      const channel = channels.get(setup.channelId) ?? null
+    const pendingSetups = await Promise.all(visiblePage.map(async ({ setup, channel }) => {
       const providerKey = channel?.providerKey ?? 'unknown'
       const adapter = getCalendarProviderAdapter(providerKey)
       const providerLabelKey = adapter?.labelKey ?? `calendar_sync.providers.${providerKey}`
@@ -227,8 +247,8 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
       }
     }))
 
-    const last = pageSetups[pageSetups.length - 1]
-    const nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.channelId) : undefined
+    const last = visiblePage[visiblePage.length - 1]
+    const nextCursor = hasMore && last ? encodeCursor(last.setup.createdAt, last.setup.channelId) : undefined
 
     return NextResponse.json({
       setups: pendingSetups,

@@ -21,6 +21,7 @@ import {
   normalizeScopeId,
   resolveAuthorizedMultiOrgScope,
   resolveAuthorizedSingleOrgScope,
+  throwIfSelectionRejected,
 } from '../../lib/authorizedOrgScope'
 import { readConnectionCounts } from '../../lib/connection-counts'
 import { CalendarConnection } from '../../data/entities'
@@ -49,10 +50,11 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
     if (!auth || !userId || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
       throw new CrudHttpError(401, { error: translate('calendar_sync.errors.unauthorized', 'Unauthorized') })
     }
-    const url = new URL(req.url)
-    const query = listQuerySchema.parse(Object.fromEntries(url.searchParams))
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    throwIfSelectionRejected(scope, req, translate)
+    const url = new URL(req.url)
+    const query = listQuerySchema.parse(Object.fromEntries(url.searchParams))
 
     let tenantId: string
     let selectedOrganizationId: string | null

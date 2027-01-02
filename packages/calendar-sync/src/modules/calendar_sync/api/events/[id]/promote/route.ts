@@ -53,7 +53,13 @@ export async function POST(
     let body: unknown = {}
     try {
       const text = await req.text()
-      if (text.trim()) body = JSON.parse(text)
+      if (text.trim()) {
+        const parsedJson = JSON.parse(text)
+        if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson)) {
+          return NextResponse.json({ error: translate('calendar_sync.errors.invalidBody', 'Invalid JSON body') }, { status: 400 })
+        }
+        body = parsedJson
+      }
     } catch {
       return NextResponse.json({ error: translate('calendar_sync.errors.invalidBody', 'Invalid JSON body') }, { status: 400 })
     }
