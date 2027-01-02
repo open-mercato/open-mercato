@@ -335,6 +335,7 @@
   "forms.runner.review.actions.back": "Wróć do edycji",
   "forms.runner.review.actions.submit": "Wyślij",
   "forms.runner.review.callout": "Po wysłaniu ta wersja zostaje zablokowana i generowana jest migawka PDF. Plik PDF nadal będzie można pobrać później.",
+  "forms.runner.review.changed_elsewhere": "Ten formularz został zmieniony w innym miejscu, dlatego Twoje odpowiedzi nie zostały jeszcze wysłane. Sprawdź je i wyślij ponownie.",
   "forms.runner.review.empty": "Nie podano odpowiedzi.",
   "forms.runner.review.title": "Sprawdź swoje odpowiedzi",
   "forms.runner.save.error": "Nie udało się zapisać formularza. Spróbuj ponownie.",

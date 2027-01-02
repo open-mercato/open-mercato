@@ -20,7 +20,7 @@ export type ReviewStepProps = {
   onSubmit: () => void
   submitting: boolean
   /** Why the last attempt to save or submit did not go through. */
-  error?: string | null
+  problem?: { status: 'error' | 'warning'; message: string } | null
 }
 
 export function ReviewStep({
@@ -30,7 +30,7 @@ export function ReviewStep({
   onBack,
   onSubmit,
   submitting,
-  error,
+  problem,
 }: ReviewStepProps) {
   const t = useT()
   const defaultLocale = schemaResponse.form.defaultLocale
@@ -108,9 +108,9 @@ export function ReviewStep({
         )}
       </div>
 
-      {error ? (
-        <Alert status="error" style="light">
-          <AlertDescription>{error}</AlertDescription>
+      {problem ? (
+        <Alert status={problem.status} style="light">
+          <AlertDescription>{problem.message}</AlertDescription>
         </Alert>
       ) : null}
 

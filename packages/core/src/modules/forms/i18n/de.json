@@ -335,6 +335,7 @@
   "forms.runner.review.actions.back": "Zurück zur Bearbeitung",
   "forms.runner.review.actions.submit": "Einreichen",
   "forms.runner.review.callout": "Beim Einreichen wird diese Version gesperrt und ein PDF-Snapshot erstellt. Sie können das PDF später weiterhin herunterladen.",
+  "forms.runner.review.changed_elsewhere": "Dieses Formular wurde an anderer Stelle geändert. Ihre Antworten wurden daher noch nicht eingereicht. Bitte prüfen Sie sie und reichen Sie sie erneut ein.",
   "forms.runner.review.empty": "Keine Antwort angegeben.",
   "forms.runner.review.title": "Überprüfen Sie Ihre Antworten",
   "forms.runner.save.error": "Das Formular konnte nicht gespeichert werden. Versuchen Sie es erneut.",

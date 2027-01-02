@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { FormRunner } from '../ui/public/FormRunner'
 import type { RuntimeClient, RuntimeStartedState } from '../ui/public/state/runtime-client'
 import type { RunnerActiveFormResponse } from '../ui/public/types'
@@ -73,6 +73,36 @@ describe('FormRunner — refused requests', () => {
 
     expect(await screen.findByText(message)).toBeTruthy()
     expect(screen.getByText('forms.runner.review.actions.submit')).toBeTruthy()
+  })
+
+  it('repeats the reason of a refused save below the questions', async () => {
+    const client = buildClient('text')
+    client.save.mockResolvedValue({ status: 401, result: null })
+    const { container } = renderRunner(client)
+    await screen.findByText('forms.runner.section.actions.review')
+    jest.useFakeTimers()
+    try {
+      fireEvent.change(container.querySelector('input')!, { target: { value: 'my answer' } })
+      await act(() => jest.advanceTimersByTimeAsync(10_000))
+    } finally {
+      jest.useRealTimers()
+    }
+
+    expect(screen.getByRole('alert').textContent).toBe('forms.runner.error.access_ended')
+    expect(screen.getByRole('status').textContent).toBe('forms.runner.error.access_ended')
+    expect(container.querySelector('input')!.value).toBe('my answer')
+  })
+
+  it('asks to submit again when the form was changed elsewhere', async () => {
+    const client = buildClient('text')
+    client.submit.mockResolvedValue({ status: 409, result: null })
+    renderRunner(client)
+    fireEvent.click(await screen.findByText('forms.runner.section.actions.review'))
+
+    fireEvent.click(await screen.findByText('forms.runner.review.actions.submit'))
+
+    expect(await screen.findByText('forms.runner.review.changed_elsewhere')).toBeTruthy()
+    expect(screen.queryByText('forms.runner.save_indicator.refreshed')).toBeNull()
   })
 
   it('shows at the file field that access to the form has ended', async () => {

@@ -25,7 +25,7 @@ import { styleProps } from './style/applyStyle'
 import { CompletionScreen } from './components/CompletionScreen'
 import { LocaleSwitch } from './components/LocaleSwitch'
 import { ResumeGate } from './components/ResumeGate'
-import { ReviewStep } from './components/ReviewStep'
+import { ReviewStep, type ReviewStepProps } from './components/ReviewStep'
 import { SaveIndicator } from './components/SaveIndicator'
 import { SectionStepper } from './components/SectionStepper'
 import { CORE_RENDERER_MAP, registerCoreRenderers } from './renderers'
@@ -34,6 +34,7 @@ import type {
   RunnerFieldDescriptor,
   RunnerFieldNode,
   RunnerFieldRendererProps,
+  RunnerSaveState,
   RunnerSchema,
 } from './types'
 
@@ -72,6 +73,12 @@ export type FormRunnerProps = {
    * when the form does not support it.
    */
   initialLocale?: string | null
+}
+
+function reviewProblem(saveState: RunnerSaveState, t: ReturnType<typeof useT>): ReviewStepProps['problem'] {
+  if (saveState.status === 'error') return { status: 'error', message: saveState.message }
+  if (saveState.status === 'conflict') return { status: 'warning', message: t('forms.runner.review.changed_elsewhere') }
+  return null
 }
 
 export function FormRunner(props: FormRunnerProps) {
@@ -265,7 +272,7 @@ export function FormRunner(props: FormRunnerProps) {
           void submit()
         }}
         submitting={false}
-        error={saveState.status === 'error' || saveState.status === 'conflict' ? saveState.message : null}
+        problem={reviewProblem(saveState, t)}
       />
     )
   }
@@ -435,6 +442,12 @@ export function FormRunner(props: FormRunnerProps) {
           )
         })}
       </section>
+
+      {saveState.status === 'error' ? (
+        <Alert status="error" style="light">
+          <AlertDescription>{saveState.message}</AlertDescription>
+        </Alert>
+      ) : null}
 
       {sectionMissing.length > 0 ? (
         <p className="text-xs text-status-warning-text">

@@ -335,6 +335,7 @@
   "forms.runner.review.actions.back": "Back to editing",
   "forms.runner.review.actions.submit": "Submit",
   "forms.runner.review.callout": "On submit, this version is locked and a PDF snapshot is generated. You can still download the PDF later.",
+  "forms.runner.review.changed_elsewhere": "이 양식이 다른 곳에서 변경되어 답변이 아직 제출되지 않았습니다. 답변을 확인한 후 다시 제출해 주세요.",
   "forms.runner.review.empty": "No answer provided.",
   "forms.runner.review.title": "Review your answers",
   "forms.runner.save.error": "양식을 저장하지 못했습니다. 다시 시도하세요.",

@@ -335,6 +335,7 @@
   "forms.runner.review.actions.back": "Volver a editar",
   "forms.runner.review.actions.submit": "Enviar",
   "forms.runner.review.callout": "Al enviar, esta versión queda bloqueada y se genera una instantánea en PDF. Aún podrá descargar el PDF más tarde.",
+  "forms.runner.review.changed_elsewhere": "Este formulario se modificó en otro lugar, por lo que sus respuestas aún no se han enviado. Revíselas y envíelas de nuevo.",
   "forms.runner.review.empty": "No se proporcionó ninguna respuesta.",
   "forms.runner.review.title": "Revise sus respuestas",
   "forms.runner.save.error": "No se pudo guardar el formulario. Inténtelo de nuevo.",

@@ -335,6 +335,7 @@
   "forms.runner.review.actions.back": "Back to editing",
   "forms.runner.review.actions.submit": "Submit",
   "forms.runner.review.callout": "On submit, this version is locked and a PDF snapshot is generated. You can still download the PDF later.",
+  "forms.runner.review.changed_elsewhere": "This form was changed elsewhere, so your answers have not been submitted yet. Please check them and submit again.",
   "forms.runner.review.empty": "No answer provided.",
   "forms.runner.review.title": "Review your answers",
   "forms.runner.save.error": "Could not save the form. Try again.",
