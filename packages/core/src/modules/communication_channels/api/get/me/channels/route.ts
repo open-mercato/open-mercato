@@ -1,14 +1,41 @@
 import { NextResponse } from 'next/server'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveSessionReadUserId } from '@open-mercato/shared/lib/ai/session-user'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { FilterQuery } from '@mikro-orm/core'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CommunicationChannel } from '../../../../data/entities'
 import { isAutomaticSyncEnabledForOrganization } from '../../../../lib/automatic-sync'
 import { isHubPolledChannel } from '../../../../lib/polling-eligibility'
 import type { ChannelAdapterRegistry } from '../../../../lib/registry'
 import { inboundSourcesVersion, readStoredInboundSources } from '../../../../lib/inbound-sources'
+
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+
+function normalizeNonEmptyId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function normalizeIdList(values: readonly string[] | null | undefined): string[] | null {
+  if (!Array.isArray(values)) return null
+  return Array.from(
+    new Set(
+      values
+        .map((value) => normalizeNonEmptyId(value))
+        .filter((value): value is string => value !== null),
+    ),
+  )
+}
 
 export const metadata = {
   path: '/communication_channels/me/channels',
@@ -18,35 +45,119 @@ export const metadata = {
   },
 }
 
+type RouteContext = {
+  auth?: AuthContext
+}
+
 /**
  * List the current user's owned channels. Used by the profile page.
  *
  * Returns the user-scoped subset only (NOT tenant-wide channels). Admin views
  * of all channels live under `/api/communication_channels/channels` (slice 2e).
  */
-export async function GET(req: Request): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, context?: RouteContext): Promise<Response> {
+  const auth = context?.auth ?? (await getAuthFromRequest(req))
   if (!auth?.sub || !auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const userId = resolveSessionReadUserId(auth)
-  if (!userId) return NextResponse.json({ items: [], total: 0, automaticSyncEnabled: false })
-
   const container = await createRequestContainer()
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+  const allowedIds = normalizeIdList(organizationScope.allowedIds)
+  if (
+    !organizationScope.tenantId
+    || organizationScope.tenantId !== auth.tenantId
+    || (allowedIds !== null && allowedIds.length === 0)
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  if (organizationScope.selectionRejected === true) {
+    if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(organizationScope)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      {
+        status: 422,
+        headers: { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE },
+      },
+    )
+  }
+
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  const filterIds = normalizeIdList(organizationScope.filterIds)
+  const selectedOrganizationId = normalizeNonEmptyId(organizationScope.selectedId)
+  if (
+    selectedOrganizationId !== null
+    && (
+      (allowedIds !== null && !allowedIds.includes(selectedOrganizationId))
+      || (filterIds !== null && !filterIds.includes(selectedOrganizationId))
+    )
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  const allowedOrganizationSet = allowedIds !== null ? new Set(allowedIds) : null
+  const rawScopedOrganizationIds = filterIds !== null
+    ? filterIds
+    : selectedOrganizationId !== null
+      ? [selectedOrganizationId]
+      : allowedIds
+  const scopedOrganizationIds = rawScopedOrganizationIds !== null
+    ? (allowedOrganizationSet
+        ? rawScopedOrganizationIds.filter((id) => allowedOrganizationSet.has(id))
+        : rawScopedOrganizationIds)
+    : null
+  if (scopedOrganizationIds !== null && scopedOrganizationIds.length === 0) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  const tenantId = organizationScope.tenantId
+  const effectiveOrganizationId = selectedOrganizationId
+    ?? (scopedOrganizationIds && scopedOrganizationIds.length === 1 ? scopedOrganizationIds[0] : null)
+
+  const userId = resolveSessionReadUserId(auth)
+  if (!userId) {
+    return NextResponse.json({ items: [], total: 0, automaticSyncEnabled: false })
+  }
+
   const em = (container.resolve('em') as EntityManager).fork()
+
+  const where: FilterQuery<CommunicationChannel> = {
+    tenantId,
+    userId,
+    deletedAt: null,
+    ...(scopedOrganizationIds !== null
+      ? {
+          organizationId:
+            scopedOrganizationIds.length === 1
+              ? scopedOrganizationIds[0]
+              : { $in: scopedOrganizationIds },
+        }
+      : {}),
+  }
 
   const channels = await findWithDecryption(
     em,
     CommunicationChannel,
-    {
-      tenantId: auth.tenantId as string,
-      organizationId: (auth as { orgId?: string | null }).orgId ?? null,
-      userId,
-      deletedAt: null,
-    },
+    where,
     { orderBy: { createdAt: 'desc' } },
-    { tenantId: auth.tenantId as string, organizationId: (auth as { orgId?: string | null }).orgId ?? null },
+    { tenantId, organizationId: effectiveOrganizationId },
   )
 
   // The profile grid renders "is this channel polled or push-driven?" and
@@ -67,7 +178,7 @@ export async function GET(req: Request): Promise<Response> {
     /** `false` when no scheduler polls this organization's channels, so mail arrives only on "Poll now" (#8804). */
     automaticSyncEnabled: await isAutomaticSyncEnabledForOrganization(
       container,
-      (auth as { orgId?: string | null }).orgId ?? null,
+      effectiveOrganizationId,
     ),
   })
 }
@@ -151,6 +262,8 @@ export const openApi = {
       responses: [
         { status: 200, description: 'List of user-owned channels' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Forbidden or empty organization scope' },
+        { status: 422, description: 'Selected organization is no longer available' },
       ],
     },
   },
