@@ -19,6 +19,7 @@ let mockSearchParams = new URLSearchParams()
 const mockRunMutation = jest.fn()
 const mockConfirm = jest.fn(async () => true)
 const mockFlash = jest.fn()
+let mockGrantedFeatures: string[] = ['eudr.statements.view', 'eudr.statements.manage']
 
 const messages: Record<string, string> = {
   'eudr.errors.archivedReadOnly': 'Archived statements are read-only.',
@@ -38,6 +39,10 @@ function statementRow(id: string, status: string): StatementRowStub {
     latestRisk: null,
   }
 }
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ isReady: true, payload: { grantedFeatures: mockGrantedFeatures } }),
+}))
 
 jest.mock('next/navigation', () => ({
   usePathname: () => '/backend',
@@ -60,15 +65,25 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   DataTable: ({
     data,
+    actions,
     rowActions,
+    onRowClick,
+    emptyState,
+    columns,
   }: {
     data?: StatementRowStub[]
+    actions?: React.ReactNode
     rowActions?: (row: StatementRowStub) => React.ReactNode
+    onRowClick?: (row: StatementRowStub) => void
+    emptyState?: React.ReactNode
+    columns: Array<{ cell: (context: { row: { original: StatementRowStub } }) => React.ReactNode }>
   }) => (
-    <div>
+    <div data-testid="statements-list" data-clickable={Boolean(onRowClick)}>
+      {actions}
+      {emptyState}
       {(data ?? []).map((row) => (
         <div key={row.id} data-testid={`row-${row.id}`}>
-          {row.title}
+          {columns[0].cell({ row: { original: row } })}
           {rowActions?.(row)}
         </div>
       ))}
@@ -89,7 +104,7 @@ jest.mock('@open-mercato/ui/backend/RowActions', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/filters/ListEmptyState', () => ({
-  ListEmptyState: () => null,
+  ListEmptyState: ({ createHref }: { createHref?: string }) => createHref ? <a href={createHref}>Empty action</a> : null,
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
@@ -149,11 +164,16 @@ async function renderListWith(rows: StatementRowStub[]): Promise<void> {
   await waitFor(() => expect(screen.getByTestId(`row-${rows[0].id}`)).toBeTruthy())
 }
 
+function linkHrefs(): Array<string | null> {
+  return screen.queryAllByRole('link').map((link) => link.getAttribute('href'))
+}
+
 describe('EUDR statements list', () => {
   beforeEach(() => {
     mockSearchParams = new URLSearchParams()
     jest.clearAllMocks()
     mockConfirm.mockResolvedValue(true)
+    mockGrantedFeatures = ['eudr.statements.view', 'eudr.statements.manage']
   })
 
   it('loads available statements directly from the overview link', async () => {
@@ -226,4 +246,29 @@ describe('EUDR statements list', () => {
     }
   })
 
+  it('hides create, row actions and editor links from a statements viewer', async () => {
+    mockGrantedFeatures = ['eudr.statements.view']
+    await renderListWith([statementRow('draft-1', 'draft')])
+
+    expect(screen.getByText('Statement draft-1')).toBeTruthy()
+    expect(linkHrefs()).toEqual([])
+    expect(screen.queryByTestId('action-edit')).toBeNull()
+    expect(screen.queryByTestId('action-duplicate')).toBeNull()
+    expect(screen.queryByTestId('action-delete')).toBeNull()
+    expect(screen.getByTestId('statements-list')).toHaveAttribute('data-clickable', 'false')
+  })
+
+  it('keeps create, row actions and editor links for a statements manager', async () => {
+    mockGrantedFeatures = ['eudr.statements.*']
+    await renderListWith([statementRow('draft-1', 'draft')])
+
+    expect(linkHrefs()).toEqual(expect.arrayContaining([
+      '/backend/eudr/statements/create',
+      '/backend/eudr/statements/draft-1',
+    ]))
+    expect(screen.queryByTestId('action-edit')).not.toBeNull()
+    expect(screen.queryByTestId('action-duplicate')).not.toBeNull()
+    expect(screen.queryByTestId('action-delete')).not.toBeNull()
+    expect(screen.getByTestId('statements-list')).toHaveAttribute('data-clickable', 'true')
+  })
 })

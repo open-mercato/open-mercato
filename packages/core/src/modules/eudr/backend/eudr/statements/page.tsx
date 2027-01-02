@@ -27,6 +27,7 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { EudrActivityType, EudrCommodity, EudrRiskConclusion, EudrRiskTier, EudrStatementStatus } from '../../../data/validators'
 import { commodityOptions, statementStatusOptions, statusBadgeVariant, translateEudrErrorMessage } from '../../../components/formConfig'
 import { canDeleteStatement } from '../../../lib/statement-lifecycle'
+import { useEudrPermissions } from '../../../components/useEudrPermissions'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import {
   riskConclusionBadgeVariant,
@@ -69,6 +70,7 @@ export default function EudrStatementsPage() {
   const translate = useT()
   const locale = useLocale()
   const router = useRouter()
+  const { canManageStatements } = useEudrPermissions()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [rows, setRows] = React.useState<StatementRow[]>([])
@@ -211,21 +213,30 @@ export default function EudrStatementsPage() {
       accessorKey: 'title',
       meta: { truncate: false },
       header: translate('eudr.statements.list.columns.title'),
-      cell: ({ row }) => (
-        <Link
-          href={`/backend/eudr/statements/${row.original.id}`}
-          className="block w-40 max-w-full hover:underline md:w-60"
-          onClick={(event) => event.stopPropagation()}
-        >
-          <span className="line-clamp-2 whitespace-normal font-medium md:block md:truncate" title={row.original.title}>{row.original.title}</span>
-          {row.original.quantityKg != null ? (
-            <span className="block text-xs tabular-nums text-muted-foreground md:hidden">{weightFormat.format(Number(row.original.quantityKg))}</span>
-          ) : null}
-          {row.original.referenceNumber ? (
-            <span className="block truncate text-xs text-muted-foreground">{row.original.referenceNumber}</span>
-          ) : null}
-        </Link>
-      ),
+      cell: ({ row }) => {
+        const content = (
+          <>
+            <span className="line-clamp-2 whitespace-normal font-medium md:block md:truncate" title={row.original.title}>{row.original.title}</span>
+            {row.original.quantityKg != null ? (
+              <span className="block text-xs tabular-nums text-muted-foreground md:hidden">{weightFormat.format(Number(row.original.quantityKg))}</span>
+            ) : null}
+            {row.original.referenceNumber ? (
+              <span className="block truncate text-xs text-muted-foreground">{row.original.referenceNumber}</span>
+            ) : null}
+          </>
+        )
+        return canManageStatements ? (
+          <Link
+            href={`/backend/eudr/statements/${row.original.id}`}
+            className="block w-40 max-w-full hover:underline md:w-60"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {content}
+          </Link>
+        ) : (
+          <div className="block w-40 max-w-full md:w-60">{content}</div>
+        )
+      },
     },
     {
       accessorKey: 'status',
@@ -297,7 +308,7 @@ export default function EudrStatementsPage() {
       header: translate('eudr.statements.list.columns.updatedAt'),
       cell: ({ row }) => formatDateTime(row.original.updatedAt, translate('eudr.common.empty'), locale),
     },
-  ], [locale, massFormat, translate, weightFormat])
+  ], [canManageStatements, locale, massFormat, translate, weightFormat])
 
   const filterDefs = React.useMemo<FilterDef[]>(() => [
     {
@@ -353,15 +364,17 @@ export default function EudrStatementsPage() {
                   <SegmentedControlItem key={option.value} value={option.value}>{option.label}</SegmentedControlItem>
                 ))}
               </SegmentedControl>
-              <Button asChild>
-                <Link href="/backend/eudr/statements/create">
-                  <Plus className="size-4" aria-hidden />
-                  {translate('eudr.statements.list.actions.create')}
-                </Link>
-              </Button>
+              {canManageStatements ? (
+                <Button asChild>
+                  <Link href="/backend/eudr/statements/create">
+                    <Plus className="size-4" aria-hidden />
+                    {translate('eudr.statements.list.actions.create')}
+                  </Link>
+                </Button>
+              ) : null}
             </>
           )}
-          rowActions={(row) => {
+          rowActions={canManageStatements ? (row) => {
             const items: RowActionItem[] = [
               {
                 id: 'edit',
@@ -385,14 +398,14 @@ export default function EudrStatementsPage() {
               })
             }
             return <RowActions items={items} />
-          }}
-          onRowClick={(row) => router.push(`/backend/eudr/statements/${row.id}`)}
+          } : undefined}
+          onRowClick={canManageStatements ? (row) => router.push(`/backend/eudr/statements/${row.id}`) : undefined}
           rowClickActionIds={['edit']}
           emptyState={(
             <ListEmptyState
               entityName={translate('eudr.statements.list.entityName')}
-              createHref="/backend/eudr/statements/create"
-              createLabel={translate('eudr.statements.list.actions.create')}
+              createHref={canManageStatements ? '/backend/eudr/statements/create' : undefined}
+              createLabel={canManageStatements ? translate('eudr.statements.list.actions.create') : undefined}
             />
           )}
           sortable

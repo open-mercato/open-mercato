@@ -10,5 +10,6 @@ export function useEudrPermissions() {
     canManageSubmissions: hasFeature(grants, 'eudr.submissions.manage'),
     canManageRisk: hasFeature(grants, 'eudr.risk.manage'),
     canManageStatements: hasFeature(grants, 'eudr.statements.manage'),
+    canManagePlots: hasFeature(grants, 'eudr.plots.manage'),
   }
 }
