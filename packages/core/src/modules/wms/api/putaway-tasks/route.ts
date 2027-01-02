@@ -185,7 +185,7 @@ export const openApi = createWmsCrudOpenApi({
   create: {
     schema: putawayTaskCreateSchema,
     description:
-      'Creates an open putaway task after verifying available staging balance (on-hand minus reserved/allocated minus open/in-progress putaway commitments). Target location may be null until completion. Assignee changes use POST .../assign.',
+      'Creates an open putaway task after verifying available staging balance (on-hand minus reserved/allocated minus open/in-progress putaway commitments). Target location may be null until completion. An assignedTo must be a user of the tenant (400 putaway_assignee_not_found). Assignee changes use POST .../assign.',
   },
   update: {
     schema: putawayTaskUpdateSchema,

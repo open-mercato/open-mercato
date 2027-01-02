@@ -256,6 +256,7 @@ Collection routes:
   - GET `status` may be a single value or comma-separated (`open,in_progress`) for multi-status pagination (active queue)
   - POST create verifies staging availability (same floor as create-from-balance)
   - PUT update forbids `status` / `assignedTo` — use lifecycle assign/start/complete/cancel
+  - `assignedTo` on create, create-from-balance and `POST .../:id/assign` must be a non-deleted user of the task's tenant (the acting user is always accepted); otherwise `400 putaway_assignee_not_found`
 
 Member routes:
 - `GET|PUT|DELETE /api/wms/asns/:id`
@@ -590,6 +591,10 @@ None.
 - See pre-implement analysis: `.ai/specs/analysis/ANALYSIS-2026-08-12-wms-phase-2-inbound-putaway.md`
 
 ## Changelog
+
+### 2026-12-19 (rev 51) — putaway assignee must be a user of the tenant
+
+- Putaway create, create-from-balance and assign reject an `assignedTo` that is not a non-deleted user of the task's tenant with `400 putaway_assignee_not_found`. Covered by `putaway-assign-assignee.test.ts` and `TC-WMS-PUTAWAY-ASSIGN-002`.
 
 ### 2026-12-18 (rev 50) — ASN receiving and putaway QA corrections
 

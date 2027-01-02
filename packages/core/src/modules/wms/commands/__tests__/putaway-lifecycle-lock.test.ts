@@ -3,6 +3,7 @@
 import { LockMode } from '@mikro-orm/core'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { InventoryBalance, PutawayTask, WarehouseLocation } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -131,6 +132,7 @@ describe('putaway lifecycle commands — pessimistic lock', () => {
         expect(options).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
         return task
       }
+      if (entity === User) return { id: ASSIGNEE, tenantId: TENANT }
       return null
     })
 
