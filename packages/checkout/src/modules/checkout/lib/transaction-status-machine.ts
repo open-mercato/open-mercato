@@ -34,6 +34,15 @@ export const VALID_CHECKOUT_TRANSITIONS: Record<CheckoutTransaction['status'], C
 }
 
 /**
+ * Returns `true` for a status with no allowed transitions out of it, so a
+ * client can stop polling once the transaction has settled.
+ */
+export function isTerminalCheckoutStatus(status: string | null | undefined): boolean {
+  if (!status || !Object.prototype.hasOwnProperty.call(VALID_CHECKOUT_TRANSITIONS, status)) return false
+  return VALID_CHECKOUT_TRANSITIONS[status as CheckoutTransaction['status']].length === 0
+}
+
+/**
  * Returns `true` when transitioning from `from` to `to` is allowed by the
  * state machine. Same-state transitions are allowed as safe no-ops to support
  * idempotency.
