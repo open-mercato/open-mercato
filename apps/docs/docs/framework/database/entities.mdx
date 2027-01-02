@@ -8,10 +8,13 @@ Each module owns its MikroORM entities under `data/entities.ts`. Entities must f
 ## Authoring entities
 
 ```ts title="data/entities.ts"
-import { Entity, PrimaryKey, Property } from '@mikro-orm/core';
+import { OptionalProps } from '@mikro-orm/core';
+import { Entity, PrimaryKey, Property } from '@mikro-orm/decorators/legacy';
 
 @Entity({ tableName: 'inventory_items' })
 export class InventoryItem {
+  [OptionalProps]?: 'created_at' | 'updated_at';
+
   @PrimaryKey({ type: 'uuid' })
   id!: string;
 
@@ -40,6 +43,21 @@ Guidelines:
 - **No cross-module relations** – reference other modules via foreign key IDs rather than MikroORM relations.
 - **Soft deletes** – add `deleted_at timestamptz null`; the query engine excludes deleted records automatically.
 - **Indexes** – declare them in the entity decorator or migrations as needed.
+
+### Columns with a default value
+
+`em.create(Entity, data)` takes its required keys from the class type. TypeScript cannot see a property initializer or a database default, so a property such as `isActive: boolean = true`, or `created_at!: Date` filled by `defaultRaw`, is still required in `em.create`. Adding one to an existing entity then breaks every place that creates the entity without passing it.
+
+Mark such properties as optional for creation, either with the `[OptionalProps]` key (as in the example above, and as the core modules do) or with the `Opt` type on the property:
+
+```ts
+import { type Opt } from '@mikro-orm/core';
+
+@Property({ name: 'is_active', type: 'boolean', default: true })
+isActive: Opt<boolean> = true;
+```
+
+Nullable properties (`deleted_at?: Date | null`) and the primary key are already optional.
 
 ## Extensions
 
