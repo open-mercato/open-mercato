@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { act, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import EditEudrStatementPage from '../page'
 
 const apiCallMock = jest.fn()
@@ -49,12 +50,13 @@ jest.mock('@open-mercato/ui/backend/detail', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
-  updateCrud: jest.fn(),
+  updateCrud: jest.fn().mockResolvedValue({ ok: true }),
   deleteCrud: jest.fn(),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
-  createCrudFormError: (message: string) => new Error(message),
+  createCrudFormError: (message: string, fieldErrors?: Record<string, string>) =>
+    Object.assign(new Error(message), { fieldErrors }),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -157,6 +159,7 @@ async function renderDetailFor(status: string): Promise<void> {
 describe('EditEudrStatementPage', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
+    ;(updateCrud as jest.Mock).mockClear()
     mockGrantedFeatures = ['eudr.statements.manage', 'eudr.submissions.view', 'eudr.risk.view']
     crudFormPropsCapture.current = null
   })
@@ -212,5 +215,33 @@ describe('EditEudrStatementPage', () => {
     await renderDetailFor('archived')
 
     expect(crudFormPropsCapture.current?.deleteVisible).toBe(false)
+  })
+
+  it('rejects quantityKg and supplementaryQuantity of 10^11 or more with field errors', async () => {
+    await renderDetailFor('draft')
+    const submit = crudFormPropsCapture.current?.onSubmit as (data: Record<string, unknown>) => Promise<void>
+    await expect(submit({ ...statementRecord('draft'), quantityKg: '999999999999', supplementaryQuantity: '5' })).rejects.toMatchObject({
+      message: 'eudr.errors.quantityTooLarge',
+      fieldErrors: { quantityKg: 'eudr.errors.quantityTooLarge' },
+    })
+    await expect(submit({ ...statementRecord('draft'), quantityKg: '5', supplementaryQuantity: '1000000000000' })).rejects.toMatchObject({
+      message: 'eudr.errors.quantityTooLarge',
+      fieldErrors: { supplementaryQuantity: 'eudr.errors.quantityTooLarge' },
+    })
+    expect(updateCrud).not.toHaveBeenCalled()
+  })
+
+  it('submits maximum valid numeric(14,3) quantityKg and supplementaryQuantity', async () => {
+    await renderDetailFor('draft')
+    const submit = crudFormPropsCapture.current?.onSubmit as (data: Record<string, unknown>) => Promise<void>
+    await submit({ ...statementRecord('draft'), quantityKg: '99999999999,999', supplementaryQuantity: '99999999999' })
+    expect(updateCrud).toHaveBeenCalledWith(
+      'eudr/statements',
+      expect.objectContaining({
+        quantityKg: 99_999_999_999.999,
+        supplementaryQuantity: 99_999_999_999,
+      }),
+      expect.anything(),
+    )
   })
 })

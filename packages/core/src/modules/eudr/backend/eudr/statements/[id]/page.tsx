@@ -17,7 +17,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatLocaleDecimalInput, parseLocaleNumber } from '@open-mercato/shared/lib/number'
+import { formatLocaleDecimalInput } from '@open-mercato/shared/lib/number'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import {
   OrderSelectField,
@@ -31,6 +31,7 @@ import {
   type ReferencedStatementValue,
   translateEudrCrudError,
 } from '../../../../components/formConfig'
+import { parseEudrQuantityInput } from '../../../../components/quantityForm'
 import { canDeleteStatement } from '../../../../lib/statement-lifecycle'
 import { StatementLifecycleBar } from '../../../../components/StatementLifecycleBar'
 import { useEudrPermissions } from '../../../../components/useEudrPermissions'
@@ -123,25 +124,17 @@ function optionalText(value: unknown): string | null {
 }
 
 function optionalNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
-  const text = optionalText(value)
-  if (!text) return null
-  const parsedNumber = parseLocaleNumber(text, locale)
-  if (parsedNumber === null) {
-    const message = translate('eudr.statements.form.quantityKgInvalid')
-    throw createCrudFormError(message, { quantityKg: message })
-  }
-  return parsedNumber
+  return parseEudrQuantityInput(value, translate, locale, {
+    field: 'quantityKg',
+    invalidMessage: translate('eudr.statements.form.quantityKgInvalid'),
+  })
 }
 
 function optionalSupplementaryNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
-  const text = optionalText(value)
-  if (!text) return null
-  const parsedNumber = parseLocaleNumber(text, locale)
-  if (parsedNumber === null) {
-    const message = translate('eudr.statements.form.supplementaryQuantityInvalid')
-    throw createCrudFormError(message, { supplementaryQuantity: message })
-  }
-  return parsedNumber
+  return parseEudrQuantityInput(value, translate, locale, {
+    field: 'supplementaryQuantity',
+    invalidMessage: translate('eudr.statements.form.supplementaryQuantityInvalid'),
+  })
 }
 
 function isOrderSnapshot(value: unknown): value is OrderSnapshot {

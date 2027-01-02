@@ -44,7 +44,8 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
-  createCrudFormError: (message: string) => new Error(message),
+  createCrudFormError: (message: string, fieldErrors?: Record<string, string>) =>
+    Object.assign(new Error(message), { fieldErrors }),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -124,6 +125,7 @@ describe('EditEudrEvidenceSubmissionPage optimistic-lock snapshot', () => {
   beforeEach(() => {
     mockGrantedFeatures = ['eudr.*']
     apiCallMock.mockReset()
+    ;(updateCrud as jest.Mock).mockClear()
     crudFormPropsCapture.current = null
   })
 
@@ -220,6 +222,29 @@ describe('EditEudrEvidenceSubmissionPage optimistic-lock snapshot', () => {
     await submit({ ...submissionRecord(STALE_UPDATED_AT), quantityKg: '132,5' })
     expect(updateCrud).toHaveBeenCalledWith(
       'eudr/evidence-submissions', expect.objectContaining({ quantityKg: 132.5 }), expect.anything(),
+    )
+  })
+
+  it('rejects quantityKg of 10^11 or more with a field error before calling updateCrud', async () => {
+    apiCallMock.mockResolvedValueOnce({ ok: true, result: { items: [submissionRecord(STALE_UPDATED_AT)] } })
+    renderWithProviders(<EditEudrEvidenceSubmissionPage params={{ id: 'sub-1' }} />)
+    await screen.findByTestId('mock-upload')
+    const submit = crudFormPropsCapture.current?.onSubmit as (data: Record<string, unknown>) => Promise<void>
+    await expect(submit({ ...submissionRecord(STALE_UPDATED_AT), quantityKg: '1000000000000' })).rejects.toMatchObject({
+      message: 'eudr.errors.quantityTooLarge',
+      fieldErrors: { quantityKg: 'eudr.errors.quantityTooLarge' },
+    })
+    expect(updateCrud).not.toHaveBeenCalled()
+  })
+
+  it('submits the maximum valid numeric(14,3) quantityKg', async () => {
+    apiCallMock.mockResolvedValueOnce({ ok: true, result: { items: [submissionRecord(STALE_UPDATED_AT)] } })
+    renderWithProviders(<EditEudrEvidenceSubmissionPage params={{ id: 'sub-1' }} />)
+    await screen.findByTestId('mock-upload')
+    const submit = crudFormPropsCapture.current?.onSubmit as (data: Record<string, unknown>) => Promise<void>
+    await submit({ ...submissionRecord(STALE_UPDATED_AT), quantityKg: '99999999999,999' })
+    expect(updateCrud).toHaveBeenCalledWith(
+      'eudr/evidence-submissions', expect.objectContaining({ quantityKg: 99_999_999_999.999 }), expect.anything(),
     )
   })
 
