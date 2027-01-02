@@ -755,7 +755,9 @@ const rotateEncryptionKey: ModuleCli = {
         exitMaintenance: parseBooleanToken(String(args[EXIT_MAINTENANCE_FLAG] ?? '')) === true,
       },
       async (maintenance) => protectKeyRotation(
-      { tenantId: tenantIdArg, organizationId: organizationIdArg, dryRun, entityManager: em, previousKey: oldKey, systemScopedEntityIds: [...systemScopedEntityIds], systemRotationMaps },
+      { tenantId: tenantIdArg, organizationId: organizationIdArg, dryRun, entityManager: em, previousKey: oldKey,
+        queueHold: maintenance.hold, discardQueueStdin: parseBooleanToken(String(args['discard-queue-stdin'] ?? '')) === true,
+        systemScopedEntityIds: [...systemScopedEntityIds], systemRotationMaps },
       args[UNPROTECTED_ROTATION_ACKNOWLEDGMENT],
       protection,
       async (providers?: RotationKeyProviders) => {

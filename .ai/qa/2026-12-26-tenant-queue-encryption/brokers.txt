@@ -1,0 +1,14 @@
+rabbitmq PASS opaque publish, typed delivery, unverifiable inventory refused, no rotation
+sqs PASS opaque publish, typed delivery, unverifiable inventory refused, no rotation
+azure-storage PASS opaque publish, typed delivery, unverifiable inventory refused, no rotation
+gcp-pubsub PASS opaque publish, typed delivery, unverifiable inventory refused, no rotation
+kafka PASS opaque publish, typed delivery, unverifiable inventory refused, no rotation
+PASS missing write
+PASS produce oss
+PASS consume compatibility
+PASS produce write
+PASS consume compatibility
+PASS produce write
+PASS consume write
+PASS produce write
+PASS consume off

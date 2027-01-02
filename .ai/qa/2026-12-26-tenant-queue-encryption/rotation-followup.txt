@@ -1,0 +1,83 @@
+14:58:50.183 INFO  [queue] Job completed queue=fixture jobId=a9e86ffd-0543-4cf6-ae8e-95b6d06d1c9b
+✔ Local enqueue persists ciphertext and worker restores the typed payload (59.865232ms)
+✔ Missing tenant, unavailable key and unqualified transport refuse writes (5.036788ms)
+✔ local host codec binds job, scope and version, rejects damaged data (2.358859ms)
+✔ bullmq host codec binds job, scope and version, rejects damaged data (2.328624ms)
+✔ @open-mercato/enterprise-queue-rabbitmq host codec binds job, scope and version, rejects damaged data (1.751863ms)
+✔ @open-mercato/enterprise-queue-sqs host codec binds job, scope and version, rejects damaged data (1.968583ms)
+✔ @open-mercato/enterprise-queue-azure-storage host codec binds job, scope and version, rejects damaged data (1.871543ms)
+✔ @open-mercato/enterprise-queue-gcp-pubsub host codec binds job, scope and version, rejects damaged data (1.560138ms)
+✔ @open-mercato/enterprise-queue-kafka host codec binds job, scope and version, rejects damaged data (1.636196ms)
+{"code":"QUEUE_VERIFIED_EMPTY","deleted":0,"remaining":0}
+{"code":"QUEUE_ROTATION_COMPLETE","deleted":0}
+✔ Empty Local inventory permits synthetic key change under fence and historical read (39.502724ms)
+14:58:50.287 INFO  [queue] Job completed queue=fixture jobId=ac5cc396-b0fe-4bab-82e8-76c40aa8d679
+14:58:50.288 INFO  [queue] Job completed queue=fixture jobId=3cb03d17-2414-47ce-a4fc-c5e491e2abc9
+✔ Same coalescing key cannot collapse jobs across tenants or leak its value (39.131737ms)
+14:58:50.340 INFO  [queue] Job completed queue=events jobId=1181f75d-34de-4e6d-85db-66dd05e900f8
+14:58:50.368 INFO  [queue] Job completed queue=webhook-inbound-dispatch jobId=90ec8e53-532d-40fb-a61f-b3d6f04985d9
+✔ Persistent event declaration binds nested scope and chains a webhook job (85.708243ms)
+{"code":"QUEUE_PREVIEW","count":2,"deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":1,"delayed":1,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_NOT_EMPTY","count":2,"deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":1,"delayed":1,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_NOT_EMPTY","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_NOT_EMPTY","count":2,"deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":1,"delayed":1,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_NOT_EMPTY","deleted":0,"remaining":"unknown"}
+✔ Waiting and delayed jobs block by default. Preview and stale approval change nothing (43.024394ms)
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+✔ Missing fence, active producer, legacy data or approximate provider refuse rotation (10.778886ms)
+{"code":"QUEUE_NOT_EMPTY","count":2,"deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":1,"delayed":1,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+✔ Cancellation after approval and a missing source key both leave the spool unchanged (320.432278ms)
+{"code":"QUEUE_NOT_EMPTY","count":2,"deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":1,"delayed":1,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_DISCARD_APPROVED","deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":1,"delayed":1,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_DISCARDED","deleted":2}
+{"code":"QUEUE_VERIFIED_EMPTY","deleted":2,"remaining":0}
+{"code":"QUEUE_ROTATION_COMPLETE","deleted":2}
+14:58:50.810 INFO  [queue] Job completed queue=fixture jobId=8eddc177-87ab-43da-8914-dda5ab60428c
+14:58:50.838 INFO  [queue] Job completed queue=fixture-system jobId=c52445a2-3247-486e-9792-acb1e8b3ba48
+✔ Current consent purges two affected jobs, proves zero, rotates and preserves tenant B and system (93.165408ms)
+{"code":"QUEUE_NOT_EMPTY","count":1,"deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":1,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+✔ Changed inventory during approval refuses purge and preserves key custody (12.758512ms)
+{"code":"QUEUE_COVERAGE_UNKNOWN","deleted":0,"remaining":"unknown"}
+14:58:51.349 INFO  [queue] Worker started queue=synthetic-b377937c-2f0f-4ca8-8678-4f42f3ef46be concurrency=1
+14:58:51.383 INFO  [queue] Job completed queue=synthetic-b377937c-2f0f-4ca8-8678-4f42f3ef46be jobId=1
+✔ BullMQ standalone producer and worker protect synthetic Redis records (529.231719ms)
+✔ rabbitmq external host fixture seals before publish, restores at dispatch and enforces encoded size (266.551208ms)
+✔ sqs external host fixture seals before publish, restores at dispatch and enforces encoded size (285.855593ms)
+✔ azure-storage external host fixture seals before publish, restores at dispatch and enforces encoded size (240.168563ms)
+✔ gcp-pubsub external host fixture seals before publish, restores at dispatch and enforces encoded size (315.029412ms)
+✔ kafka external host fixture seals before publish, restores at dispatch and enforces encoded size (253.534404ms)
+{"code":"QUEUE_NOT_EMPTY","count":2,"deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":2,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_NOT_EMPTY","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_NOT_EMPTY","count":2,"deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":2,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_DISCARD_APPROVED","deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":2,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_DISCARDED","deleted":2}
+{"code":"QUEUE_VERIFIED_EMPTY","deleted":2,"remaining":0}
+{"code":"QUEUE_ROTATION_COMPLETE","deleted":2}
+14:58:53.251 INFO  [queue] Job completed queue=fixture jobId=dabd9c4c-356d-4b09-b288-4a19e620ba36
+✔ Enterprise coordinator refuses before backup, then scoped purge precedes verified synthetic DEK rotation (504.229ms)
+{"code":"QUEUE_NOT_EMPTY","count":2,"deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":1,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture-two","waiting":1,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_DISCARD_APPROVED","deleted":0,"routes":[{"provider":"local","queue":"events","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture","waiting":1,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture-system","waiting":0,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"fixture-two","waiting":1,"delayed":0,"retry":0,"parked":0},{"provider":"local","queue":"webhook-inbound-dispatch","waiting":0,"delayed":0,"retry":0,"parked":0}]}
+{"code":"QUEUE_DISCARDED","deleted":1}
+{"code":"QUEUE_PARTIAL_PURGE","deleted":1,"remaining":"unknown"}
+✔ Fence loss after first removal reports partial purge and never rotates (18.261016ms)
+ℹ tests 25
+ℹ suites 0
+ℹ pass 25
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3600.979066

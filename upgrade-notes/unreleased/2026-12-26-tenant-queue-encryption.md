@@ -1,0 +1,3 @@
+## Enterprise tenant queue encryption (#14382)
+
+No schema migration. Qualification remains pending. Install the restricted queue encryption package on every producer, worker and maintenance host. Stage compatible readers using `OM_ENTERPRISE_QUEUE_ENCRYPTION_MODE=compatibility`, drain legacy records with old keys retained and cut over together to the default `write` mode. Review explicit cache settings. Follow the [offline queue preflight](../../apps/docs/docs/user-guide/key-rotation-protection.mdx#tenant-queue-preflight) before rotation. Unsupported provider coverage blocks rotation even with operator consent.

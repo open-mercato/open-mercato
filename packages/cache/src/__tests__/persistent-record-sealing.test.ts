@@ -1,3 +1,4 @@
+import { verifySealedCacheIsolation } from '../testing/conformance'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,6 +45,52 @@ describe('persistent cache record sealing', () => {
       rotate() { current = { ...initial, key: generateDek() } },
     }
   }
+
+  const strategies = ['jsonfile', 'sqlite', 'registered', ...(process.env.QUEUE_TEST_REDIS_URL ? ['redis' as const] : [])] as const
+  it.each(strategies)('isolates two tenant DEKs through the %s service wrapper', async strategy => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const keys = new Map([tenantId, secondTenantId].map(id => [id, { tenantId: id, key: generateDek(), fetchedAt: 0 }]))
+    const initial = keys.get(tenantId)!
+    const lookup = async (id: string | null | undefined) => keys.get(id ?? '') ?? null
+    const recordSealer = createTenantCacheRecordSealer(async () => ({
+      requireWriteDek: lookup, getCurrentReadDek: lookup,
+      getReadDeks: async id => id === tenantId && keys.has(id) ? [initial] : [],
+    }))
+    const path = join(directory, 'fixture.' + strategy)
+    const redisUrl = process.env.QUEUE_TEST_REDIS_URL
+    if (strategy === 'redis') expect(redisUrl).toMatch(/^redis:\/\/127\.0\.0\.1:\d+\/0$/)
+    const redis = strategy === 'redis' ? new (await import('ioredis')).default(redisUrl!) : undefined
+    const raw = createMemoryStrategy()
+    const definition = defineCacheProvider({
+      id: 'testing/persistent', settings: { safeParse: () => ({ success: true, data: {} }) },
+      capability: () => ({ placement: 'local' }), create: () => ({ ...raw, async healthcheck() {}, async close() {} }),
+    })
+    const cache = strategy === 'registered'
+      ? createCacheService({ provider: { id: definition.id, config: {}, placement: 'local', namespace: 'fixture', definition }, recordSealer })
+      : createCacheService({ strategy, sqlitePath: path, jsonFilePath: path, redisUrl, recordSealer })
+    try {
+      await verifySealedCacheIsolation({
+        cache, tenants: [tenantId, secondTenantId],
+        rotate() { keys.set(tenantId, { ...initial, key: generateDek() }) },
+        revoke() { keys.delete(tenantId) },
+        async inspect() {
+          if (redis) {
+            const names = await redis.keys('*')
+            expect(names.length).toBeGreaterThan(0)
+            return Buffer.concat(await Promise.all(names.map(async name =>
+              Buffer.concat([Buffer.from(name), (await redis.dumpBuffer(name))!]))))
+          }
+          if (strategy !== 'registered') return readFile(path)
+          const names = await raw.keys()
+          expect(names.length).toBeGreaterThan(0)
+          return Buffer.from(JSON.stringify(await Promise.all(names.map(async name => [name, await raw.get(name)]))))
+        },
+      })
+    } finally {
+      redis?.disconnect()
+      await cache.close?.()
+    }
+  })
 
   it('seals a JSON-file value and its logical key, reads across rotation and invalidates by tag', async () => {
     process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'

@@ -128,6 +128,21 @@ describe('entities rotate-encryption-key CLI', () => {
     cli = require('@open-mercato/core/modules/entities/cli').default
   })
 
+  it('refuses Enterprise rotation without queue evidence even with generic acknowledgments', async () => {
+    const original = process.env.OM_ENABLE_ENTERPRISE_MODULES
+    try {
+      process.env.OM_ENABLE_ENTERPRISE_MODULES = 'true'
+      const command = cli.find(entry => entry.command === 'rotate-encryption-key')!
+      await expect(command.run(['--tenant', scopeTenantId, '--yes', '--force',
+        '--acknowledge-unprotected-key-rotation'])).rejects.toThrow('QUEUE_COVERAGE_UNKNOWN')
+      expect(execute).not.toHaveBeenCalled()
+      expect(find).not.toHaveBeenCalled()
+    } finally {
+      if (original === undefined) delete process.env.OM_ENABLE_ENTERPRISE_MODULES
+      else process.env.OM_ENABLE_ENTERPRISE_MODULES = original
+    }
+  })
+
   it.each([
     [['--tenant', 'bad'], '--tenant'],
     [['--tenantId'], '--tenant'],

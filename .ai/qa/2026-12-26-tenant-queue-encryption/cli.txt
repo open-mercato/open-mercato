@@ -1,0 +1,5 @@
+Test Suites: 1 skipped, 1 passed, 1 of 2 total
+Tests:       89 skipped, 1 passed, 90 total
+Snapshots:   0 total
+Time:        12.217 s, estimated 40 s
+Ran all test suites matching cli-rotate-encryption.test.ts with tests matching "refuses Enterprise rotation without queue evidence".

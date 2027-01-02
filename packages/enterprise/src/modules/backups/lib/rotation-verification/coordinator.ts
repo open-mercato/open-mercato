@@ -1,3 +1,4 @@
+import { withQueueRotation } from '@open-mercato/enterprise-queue-encryption/rotation'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, rename, realpath, unlink } from 'node:fs/promises'
@@ -127,6 +128,10 @@ async function readLockRunId(path: string): Promise<string | undefined> {
 
 export function createEnterpriseRotationProtection(options: RotationCoordinatorOptions): RotationProtectionService {
   return {
+    queueGateVersion: 1,
+    async previewQueues(context) {
+      await withQueueRotation({ ...context, dryRun: true }, async () => {})
+    },
     async protect(context, operation) {
       const startedAt = Date.now()
       if (context.entityManager?.isInTransaction?.() || context.entityManager?.getTransactionContext?.()) throw new Error('[internal] ROTATION_ACTIVE_TRANSACTION_UNSUPPORTED')
@@ -151,8 +156,31 @@ export function createEnterpriseRotationProtection(options: RotationCoordinatorO
       let verificationAttemptId: string | undefined
       let verified: VerificationResult | undefined
       let journal: RotationCheckpointJournal | undefined
+      let admitted = false
       try {
         await lock.writeFile(JSON.stringify({ pid: process.pid, host: hostname(), id, startedAt: new Date().toISOString() })); await lock.sync()
+        await withQueueRotation({ ...context, signal: options.signal }, runProtected)
+      } catch (error) {
+        if (!admitted) throw error
+        const code = error instanceof Error ? error.message.match(/\bROTATION_[A-Z_]+\b/)?.[0] ?? 'ROTATION_FAILED' : 'ROTATION_FAILED'
+        const details: RotationFailureDetails = { elapsedMs: Math.max(0, Date.now() - startedAt) }
+        if (verified) { const { expectedRows, comparedRows, expectedFields, comparedFields, expectedBytes, comparedBytes, durationMs } = verified; Object.assign(details, { expectedRows, comparedRows, expectedFields, comparedFields, expectedBytes, comparedBytes, verificationDurationMs: durationMs }) }
+        else if (state && runKey && verificationAttemptId && failureStore) { try { Object.assign(details, await readVerificationFailureAggregates(state.prepared, failureStore, runKey, verificationAttemptId)) } catch { /* Unknown aggregates stay absent. */ } }
+        if (!options.resumeId || state) await options.reportFailure?.(code, state?.recovery ?? pendingRecovery, id, options.signal?.aborted ? 'interrupted' : 'failed', details).catch(() => undefined)
+        if (state) {
+          state.status = options.signal?.aborted ? 'interrupted' : 'failed'
+          await journal?.append({ kind: 'phase', status: state.status, code }).catch(() => undefined)
+          await publishState(trustPath, state)
+        }
+        throw error
+      } finally {
+        runKey?.fill(0)
+        await lock.close()
+        await unlink(lockPath)
+      }
+
+      async function runProtected() {
+        admitted = true
         await ownerDirectory(anchors)
         const store = new RotationArtifactStore(join(artifactRoot, id), await options.cipher()); failureStore = store
         await options.reportRun?.(id)
@@ -333,22 +361,6 @@ export function createEnterpriseRotationProtection(options: RotationCoordinatorO
         await providers.refresh()
         await journal.append({ kind: 'phase', status: 'passed' })
         state.status = 'passed'; await publishState(trustPath, state)
-      } catch (error) {
-        const code = error instanceof Error ? error.message.match(/\bROTATION_[A-Z_]+\b/)?.[0] ?? 'ROTATION_FAILED' : 'ROTATION_FAILED'
-        const details: RotationFailureDetails = { elapsedMs: Math.max(0, Date.now() - startedAt) }
-        if (verified) { const { expectedRows, comparedRows, expectedFields, comparedFields, expectedBytes, comparedBytes, durationMs } = verified; Object.assign(details, { expectedRows, comparedRows, expectedFields, comparedFields, expectedBytes, comparedBytes, verificationDurationMs: durationMs }) }
-        else if (state && runKey && verificationAttemptId && failureStore) { try { Object.assign(details, await readVerificationFailureAggregates(state.prepared, failureStore, runKey, verificationAttemptId)) } catch { /* Unknown aggregates stay absent. */ } }
-        if (!options.resumeId || state) await options.reportFailure?.(code, state?.recovery ?? pendingRecovery, id, options.signal?.aborted ? 'interrupted' : 'failed', details).catch(() => undefined)
-        if (state) {
-          state.status = options.signal?.aborted ? 'interrupted' : 'failed'
-          await journal?.append({ kind: 'phase', status: state.status, code }).catch(() => undefined)
-          await publishState(trustPath, state)
-        }
-        throw error
-      } finally {
-        runKey?.fill(0)
-        await lock.close()
-        await unlink(lockPath)
       }
     },
   }

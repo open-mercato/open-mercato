@@ -57,6 +57,7 @@
     "@open-mercato/documents": "workspace:*",
     "@open-mercato/ecommerce": "workspace:*",
     "@open-mercato/enterprise": "workspace:*",
+    "@open-mercato/enterprise-queue-encryption": "workspace:*",
     "@open-mercato/enterprise-channel-google-calendar": "workspace:*",
     "@open-mercato/enterprise-elevenlabs": "workspace:*",
     "@open-mercato/enterprise-ocr-provider-antigravity": "workspace:*",

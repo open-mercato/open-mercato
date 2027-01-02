@@ -45,7 +45,7 @@ Three tiers scale the level of service with company size. Every tier includes th
 | Capability | Basic | Medium | Enterprise |
 |---|---|---|---|
 | Company revenue band | below $25M | $25M–$250M | above $250M |
-| [Enterprise Security Bundle](#enterprise-security-bundle), including MFA, SSO, record locking, PostgreSQL row-level security (RLS), and Cloud KMS adapters | Included | Included | Included |
+| [Enterprise Security Bundle](#enterprise-security-bundle), including tenant queue protection (qualification pending), MFA, SSO, record locking, PostgreSQL row-level security (RLS), and Cloud KMS adapters | Included | Included | Included |
 | [Enterprise Maintenance and Deployment Toolkit](#enterprise-maintenance-and-deployment-toolkit), including encrypted database backup and restore (CLI, admin panel, and pluggable cloud/SSH storage providers), safe (protected) key rotation, maintenance mode, Database Usage, and Data Exit Kit | Included | Included | Included |
 | [Enterprise AI Toolkit](#enterprise-ai-toolkit) | Included | Included | Included |
 | Unlimited users & servers (per project / monorepo) | Included | Included | Included |
@@ -89,6 +89,8 @@ Every Enterprise subscription includes the proprietary modules in `@open-mercato
 **Package naming & OSS boundary:** Separate commercial packages in this repository are always named `packages/enterprise-*` (`@open-mercato/enterprise-*`), marked `"private": true` with `LICENSE.md` (`"license": "SEE LICENSE IN LICENSE.md"`) and restricted publishing, and gated at runtime behind `OM_ENABLE_ENTERPRISE_MODULES=true`. Open Mercato Core (MIT) keeps the neutral hubs and default stock providers — for example, for Document OCR **only** the default OpenAI provider (`@open-mercato/ocr-provider-openai`) is MIT open source while all eight additional first-party OCR providers (`@open-mercato/enterprise-ocr-provider-*`) are commercial Enterprise packages, and for Calendar Sync the provider-neutral hub (`@open-mercato/calendar-sync`) and shared Google OAuth library (`@open-mercato/google-auth`) are MIT open source while the Google Calendar provider (`@open-mercato/enterprise-channel-google-calendar`) is a commercial Enterprise package.
 
 ### Enterprise Security Bundle
+
+- **[Tenant queue protection](../enterprise-queue-encryption/README.md)** — Restricted package `@open-mercato/enterprise-queue-encryption`. Application-side tenant payload sealing and offline rotation checks. Qualification pending.
 
 - **Multi-factor authentication** — Protect sign-in with authenticator apps (TOTP), WebAuthn passkeys, or email one-time codes. Set enforcement policies, track enrollment, and support account recovery with backup codes and administrator resets. [MFA administration](../../apps/docs/docs/enterprise/security/mfa-admin.mdx)
 - **Customer portal MFA** — Let customer portal users protect their accounts with authenticator apps (TOTP), passkeys, and recovery codes. Every portal sign-in path (password, magic link, invitation) is challenged before a session is issued; administrators can enforce portal MFA per tenant or organization and reset a customer user's MFA. [Portal MFA](../../apps/docs/docs/enterprise/security/mfa-portal.mdx) · [Specification](../../.ai/specs/enterprise/2026-11-13-customer-portal-mfa.md)

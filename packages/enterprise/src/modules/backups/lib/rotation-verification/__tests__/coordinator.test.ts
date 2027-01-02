@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -11,7 +11,21 @@ import { canonicalRotationTimestamp } from '../postgres-dataset'
 import { RotationArtifactStore } from '../store'
 
 let directory: string
-beforeEach(async () => { directory = await mkdtemp(join(tmpdir(), 'rotation-coordinator-')) })
+const previousEnvironment = process.env
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'rotation-coordinator-'))
+  const root = join(directory, 'spool')
+  await mkdir(join(root, 'fixture'), { recursive: true })
+  await writeFile(join(root, 'fixture', 'queue.json'), '[]')
+  process.env = { ...previousEnvironment, QUEUE_BASE_DIR: root, QUEUE_STRATEGY: 'local', QUEUE_ROUTES: '' }
+})
+afterEach(() => { process.env = previousEnvironment })
+
+// These coordinator unit tests never open a payload. The separate integration
+// suite exercises real host registration, encryption and scoped deletion.
+jest.mock('@open-mercato/queue-provider-kit/payload-encryption', () => ({
+  queueProtection: async () => ({ version: 1, mode: 'write' }),
+}))
 afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
 function fixture() {
   const source = randomBytes(32).toString('base64'); const target = randomBytes(32).toString('base64'); const artifactKey = randomBytes(32).toString('base64')
@@ -42,7 +56,12 @@ function fixture() {
     } },
     async report() { state.reports++ },
   }
-  const context = { tenantId: 'tenant', organizationId: null, previousKey: 'source-root', dryRun: false, entityManager: {} as EntityManager }
+  const queueHold: import('@open-mercato/shared/lib/maintenance/types').MaintenanceHold = {
+    id: 'fixture-hold', windowId: 'fixture-window',
+    drainReport: { drained: true, gateRevision: 1, processes: [], outstanding: [], missing: [], checkedAt: new Date().toISOString() },
+    async assertLive() {}, async release() {},
+  }
+  const context = { queueHold, tenantId: 'tenant', organizationId: null, previousKey: 'source-root', dryRun: false, entityManager: {} as EntityManager }
   return { state, options, context }
 }
 

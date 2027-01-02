@@ -1,3 +1,4 @@
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import type { RotationProtectionContext, RotationProtectionService, RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
@@ -16,6 +17,10 @@ export async function protectKeyRotation(
   service: RotationProtectionService | undefined,
   operation: (providers?: RotationKeyProviders) => Promise<void>,
 ): Promise<void> {
+  if (parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false)) {
+    if (service?.queueGateVersion !== 1 || !service.previewQueues) throw new Error('[internal] QUEUE_COVERAGE_UNKNOWN')
+    if (context.dryRun) await service.previewQueues(context)
+  }
   if (context.dryRun) {
     const { translate } = await resolveTranslations()
     console.log(service && typeof service.protect === 'function'

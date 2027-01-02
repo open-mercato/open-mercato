@@ -567,3 +567,38 @@ export function defineCacheProviderConformance(options: CacheProviderConformance
     }), timeout)
   })
 }
+
+/** Run against a fresh disposable persistent provider with two independent DEKs. */
+export async function verifySealedCacheIsolation(input: {
+  cache: CacheStrategy
+  tenants: [string, string]
+  inspect(): Promise<Buffer>
+  rotate(): void
+  revoke(): void
+}) {
+  const [first, second] = input.tenants
+  const key = 'secret-key-' + randomBytes(12).toString('hex')
+  const value = 'secret-value-' + randomBytes(12).toString('hex')
+  const other = 'other-value-' + randomBytes(12).toString('hex')
+  const read = (tenant: string) => runWithCacheTenant(tenant, () => input.cache.get(key))
+  await runWithCacheTenant(first, () => input.cache.set(key, value))
+  await runWithCacheTenant(second, () => input.cache.set(key, other, { tags: ['other'] }))
+  const stored = await input.inspect()
+  assert.ok(stored.length > 0)
+  for (const secret of [key, value, other]) assert.ok(!stored.includes(secret))
+  assert.equal(await read(first), value)
+  input.rotate()
+  assert.equal(await read(first), value)
+  await runWithCacheTenant(first, () => input.cache.set(key, value))
+  input.revoke()
+  assert.equal(await read(first), null)
+  assert.equal(await read(second), other)
+  await runWithCacheTenant(second, async () => {
+    assert.equal(await input.cache.deleteByTags(['other']), 1)
+    assert.equal(await input.cache.get(key), null)
+    await input.cache.set(key, other, { ttl: 100 })
+    assert.equal(await input.cache.get(key), other)
+    await new Promise(resolve => setTimeout(resolve, 200))
+    assert.equal(await input.cache.get(key), null)
+  })
+}
