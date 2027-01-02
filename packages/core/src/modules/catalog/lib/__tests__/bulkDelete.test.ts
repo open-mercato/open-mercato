@@ -71,8 +71,8 @@ describe('deleteCatalogProductsWithProgress', () => {
           keyId: keyUuid,
         }),
       }),
-      skipCacheInvalidation: true,
     })
+    expect(execute.mock.calls[0][1].skipCacheInvalidation).toBeUndefined()
   })
 
   it('invalidates prices from completed deletions when a later deletion fails', async () => {
@@ -93,7 +93,7 @@ describe('deleteCatalogProductsWithProgress', () => {
     expect(mockInvalidateCrudCache).toHaveBeenCalledWith(
       container,
       'catalog.product',
-      { id: 'prod-1', organizationId: 'org-1', tenantId: 'tenant-1' },
+      { organizationId: 'org-1', tenantId: 'tenant-1' },
       'tenant-1',
       'bulk-delete:catalog.products',
       ['catalog.products', 'catalog.price'],
@@ -123,7 +123,6 @@ describe('deleteCatalogProductsWithProgress', () => {
         selectedOrganizationId: 'org-1',
         organizationIds: ['org-1'],
       }),
-      skipCacheInvalidation: true,
     })
     expect(execute).toHaveBeenNthCalledWith(2, 'catalog.products.delete', {
       input: { body: { id: 'prod-2' } },
@@ -131,28 +130,13 @@ describe('deleteCatalogProductsWithProgress', () => {
         selectedOrganizationId: 'org-1',
         organizationIds: ['org-1'],
       }),
-      skipCacheInvalidation: true,
     })
-    expect(mockInvalidateCrudCache).toHaveBeenCalledTimes(2)
+    expect(mockInvalidateCrudCache).toHaveBeenCalledTimes(1)
     expect(mockInvalidateCrudCache).toHaveBeenNthCalledWith(
       1,
       container,
       'catalog.product',
       {
-        id: 'prod-1',
-        organizationId: 'org-1',
-        tenantId: 'tenant-1',
-      },
-      'tenant-1',
-      'bulk-delete:catalog.products',
-      ['catalog.products', 'catalog.price'],
-    )
-    expect(mockInvalidateCrudCache).toHaveBeenNthCalledWith(
-      2,
-      container,
-      'catalog.product',
-      {
-        id: 'prod-2',
         organizationId: 'org-1',
         tenantId: 'tenant-1',
       },
@@ -171,8 +155,12 @@ describe('deleteCatalogProductsWithProgress', () => {
     )
   })
 
-  it('invokes cache invalidation inside the correct cache tenant scope so tag deletes match stored entries', async () => {
-    const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
+  it('invokes command execution and cache invalidation inside the correct cache tenant scope so tag deletes match stored entries', async () => {
+    const observedCommandTenants: Array<string | null> = []
+    const execute = jest.fn(async () => {
+      observedCommandTenants.push(getCurrentCacheTenant())
+      return { result: { productId: 'prod-1' } }
+    })
     const { container } = buildContainer(execute)
 
     const observedTenants: Array<string | null> = []
@@ -191,6 +179,7 @@ describe('deleteCatalogProductsWithProgress', () => {
       },
     })
 
+    expect(observedCommandTenants).toEqual(['tenant-1'])
     expect(mockInvalidateCrudCache).toHaveBeenCalledTimes(1)
     expect(observedTenants).toEqual(['tenant-1'])
   })
@@ -219,7 +208,14 @@ describe('deleteCatalogProductsWithProgress', () => {
       'job-retry', { errorMessage: transientError.message, resultSummary: { affectedCount: 2 } }, progressScope,
     )
 
-    expect(mockInvalidateCrudCache.mock.calls.map(([, , identifiers]) => identifiers.id)).toEqual(ids.slice(0, 2))
+    expect(mockInvalidateCrudCache).toHaveBeenCalledWith(
+      container,
+      'catalog.product',
+      { organizationId: 'org-1', tenantId: 'tenant-1' },
+      'tenant-1',
+      'bulk-delete:catalog.products',
+      ['catalog.products', 'catalog.price'],
+    )
 
     execute.mockClear()
     progressService.updateProgress.mockClear()
@@ -235,7 +231,7 @@ describe('deleteCatalogProductsWithProgress', () => {
     expect(execute.mock.calls.map(([, { input }]) => input.body.id)).toEqual(['prod-3'])
     expect(Array.from(remainingIds)).toEqual([])
     expect(progressService.updateProgress.mock.calls.map(([, update]) => update.processedCount)).toEqual([2, 3])
-    expect(mockInvalidateCrudCache.mock.calls.map(([, , identifiers]) => identifiers.id)).toEqual(ids)
+    expect(mockInvalidateCrudCache.mock.calls.map(([, , identifiers]) => identifiers.id)).toEqual(ids.slice(0, 2))
     expect(progressService.completeJob).toHaveBeenCalledWith(
       'job-retry', { resultSummary: { affectedCount: 3 } }, progressScope,
     )
@@ -332,7 +328,14 @@ describe('deleteCatalogProductsWithProgress', () => {
 
     expect(execute).toHaveBeenCalledTimes(1)
     expect(progressService.isCancellationRequested).toHaveBeenCalledWith('job-cancel', 'tenant-1', 'org-1')
-    expect(mockInvalidateCrudCache.mock.calls.map(([, , identifiers]) => identifiers.id)).toEqual(['prod-1'])
+    expect(mockInvalidateCrudCache).toHaveBeenCalledWith(
+      container,
+      'catalog.product',
+      { organizationId: 'org-1', tenantId: 'tenant-1' },
+      'tenant-1',
+      'bulk-delete:catalog.products',
+      ['catalog.products', 'catalog.price'],
+    )
     expect(progressService.completeJob).not.toHaveBeenCalled()
     expect(progressService.markCancelled).toHaveBeenCalledWith('job-cancel', progressScope)
   })
@@ -427,7 +430,7 @@ describe('deleteCatalogProductsWithProgress', () => {
       1,
       container,
       'catalog.product',
-      { id: 'prod-parent', organizationId: 'org-parent', tenantId: 'tenant-1' },
+      { organizationId: 'org-parent', tenantId: 'tenant-1' },
       'tenant-1',
       'bulk-delete:catalog.products',
       ['catalog.products', 'catalog.price'],
@@ -436,7 +439,7 @@ describe('deleteCatalogProductsWithProgress', () => {
       2,
       container,
       'catalog.product',
-      { id: 'prod-child', organizationId: 'org-child', tenantId: 'tenant-1' },
+      { organizationId: 'org-child', tenantId: 'tenant-1' },
       'tenant-1',
       'bulk-delete:catalog.products',
       ['catalog.products', 'catalog.price'],
@@ -482,7 +485,7 @@ describe('deleteCatalogProductsWithProgress', () => {
     expect(mockInvalidateCrudCache).toHaveBeenCalledWith(
       container,
       'catalog.product',
-      { id: 'prod-a', organizationId: 'org-a', tenantId: 'tenant-1' },
+      { organizationId: 'org-a', tenantId: 'tenant-1' },
       'tenant-1',
       'bulk-delete:catalog.products',
       ['catalog.products', 'catalog.price'],
@@ -514,7 +517,7 @@ describe('deleteCatalogProductsWithProgress', () => {
       1,
       container,
       'catalog.product',
-      { id: 'prod-child', organizationId: 'org-parent', tenantId: 'tenant-1' },
+      { organizationId: 'org-parent', tenantId: 'tenant-1' },
       'tenant-1',
       'bulk-delete:catalog.products',
       ['catalog.products', 'catalog.price'],
