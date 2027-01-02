@@ -102,7 +102,8 @@ export function isUnrestrictedAllOrganizationsScope(
   scope: OrganizationScope | null | undefined,
 ): boolean {
   if (!scope) return false
-  return scope.selectedId === null
+  return scope.selectionRejected !== true
+    && scope.selectedId === null
     && scope.filterIds === null
     && scope.allowedIds === null
     && normalizeScopeId(scope.tenantId) !== null
@@ -440,36 +441,39 @@ export function createScopedFeatureChecker(input: {
   resolved: AuthorizedMultiOrgScope
 }): (features: string[]) => Promise<boolean> {
   const { rbacService, userId, resolved } = input
+  const memo = new Map<string, Promise<boolean>>()
+  const checkOrg = (organizationId: string | null, features: string[]): Promise<boolean> => {
+    const sortedKey = JSON.stringify([organizationId, [...new Set(features)].sort()])
+    let pending = memo.get(sortedKey)
+    if (!pending) {
+      pending = rbacService.userHasAllFeatures(userId, features, {
+        tenantId: resolved.tenantId,
+        organizationId,
+      }).catch((err) => {
+        memo.delete(sortedKey)
+        throw err
+      })
+      memo.set(sortedKey, pending)
+    }
+    return pending
+  }
+
   return async (features: string[]): Promise<boolean> => {
     if (features.length === 0) return true
     if (resolved.isEmpty) return false
     if (resolved.selectedOrganizationId !== null) {
-      return rbacService.userHasAllFeatures(userId, features, {
-        tenantId: resolved.tenantId,
-        organizationId: resolved.selectedOrganizationId,
-      })
+      return checkOrg(resolved.selectedOrganizationId, features)
     }
     if (resolved.organizationIds === null) {
-      return rbacService.userHasAllFeatures(userId, features, {
-        tenantId: resolved.tenantId,
-        organizationId: null,
-      })
+      return checkOrg(null, features)
     }
     if (resolved.organizationIds.length === 1) {
-      return rbacService.userHasAllFeatures(userId, features, {
-        tenantId: resolved.tenantId,
-        organizationId: resolved.organizationIds[0],
-      })
+      return checkOrg(resolved.organizationIds[0], features)
     }
-    for (const orgId of resolved.organizationIds) {
-      if (await rbacService.userHasAllFeatures(userId, features, {
-        tenantId: resolved.tenantId,
-        organizationId: orgId,
-      })) {
-        return true
-      }
-    }
-    return false
+    const results = await Promise.all(
+      resolved.organizationIds.map((orgId) => checkOrg(orgId, features)),
+    )
+    return results.some(Boolean)
   }
 }
 

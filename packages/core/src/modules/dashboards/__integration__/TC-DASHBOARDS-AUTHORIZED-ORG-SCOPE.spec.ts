@@ -375,7 +375,7 @@ test.describe('TC-DASHBOARDS-AUTHORIZED-ORG-SCOPE: fail-closed authorized organi
           }
         }
 
-        // 4. Empty organization scope (`organizations: []`): must fail closed (403) and never leak Org A data.
+        // 4. Empty organization scope (`organizations: []`): must fail closed with 403 across all routes.
         for (const [name, method, path, data] of [
           ['GET analytics/catalog', 'GET', API.analyticsCatalog, undefined],
           ['POST custom-metric/ai', 'POST', API.customMetricAi, { prompt: 'Total deal value' }],
@@ -387,16 +387,34 @@ test.describe('TC-DASHBOARDS-AUTHORIZED-ORG-SCOPE: fail-closed authorized organi
           ['POST widgets/data/batch', 'POST', API.widgetDataBatch, { requests: [{ id: 'd', request: dealSumRequest }] }],
         ] as const) {
           const res = await apiRequest(iso, method, path, { token: actorEmptyToken, data })
-          expect(
-            [403, 200].includes(res.status()),
-            `${name} with empty scope returned unexpected status ${res.status()}`,
-          ).toBe(true)
-          if (res.status() === 200) {
-            const body = JSON.stringify(await readJsonSafe(res))
-            expect(body, `${name} with empty scope must never leak Org A data`).not.toContain(statusOrgA)
-            expect(body, `${name} with empty scope must never leak Org A amount`).not.toContain('111')
-          }
+          expect(res.status(), `${name} with empty scope must return 403`).toBe(403)
         }
+
+        // 5. Superadmin positive control: scoped org selection isolates Org A (111) vs Org B (222),
+        // and __all__ aggregates both (>= 333).
+        const superOrgARes = await apiRequest(iso, 'POST', API.widgetData, {
+          token: superToken,
+          headers: orgAHeaders,
+          data: dealSumRequest,
+        })
+        expect(superOrgARes.status(), 'superadmin widgets/data in Org A').toBe(200)
+        expect((await readJsonSafe<{ value?: number }>(superOrgARes))?.value).toBe(111)
+
+        const superOrgBRes = await apiRequest(iso, 'POST', API.widgetData, {
+          token: superToken,
+          headers: orgBHeaders,
+          data: dealSumRequest,
+        })
+        expect(superOrgBRes.status(), 'superadmin widgets/data in Org B').toBe(200)
+        expect((await readJsonSafe<{ value?: number }>(superOrgBRes))?.value).toBe(222)
+
+        const superAllRes = await apiRequest(iso, 'POST', API.widgetData, {
+          token: superToken,
+          headers: { cookie: 'om_selected_org=__all__' },
+          data: dealSumRequest,
+        })
+        expect(superAllRes.status(), 'superadmin widgets/data under __all__').toBe(200)
+        expect((await readJsonSafe<{ value?: number }>(superAllRes))?.value ?? 0).toBeGreaterThanOrEqual(333)
       })
     } finally {
       for (const cleanup of cleanups.reverse()) {

@@ -9,7 +9,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { buildCrudErrorResponse, resolveAuthorizedMultiOrgScope } from '../../../../lib/authorizedOrgScope'
+import { buildCrudErrorResponse, isUnresolvedScopeSentinel, resolveAuthorizedMultiOrgScope } from '../../../../lib/authorizedOrgScope'
 import {
   buildWidgetDataCachePartitionKey,
   createWidgetDataService,
@@ -112,7 +112,9 @@ export async function POST(req: Request) {
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   let resolved
   try {
-    const translate = scope?.selectionRejected ? (await resolveTranslations()).translate : undefined
+    const translate = (!scope || scope.selectionRejected || isUnresolvedScopeSentinel(scope))
+      ? (await resolveTranslations()).translate
+      : undefined
     resolved = resolveAuthorizedMultiOrgScope({
       scope,
       auth,
@@ -125,6 +127,7 @@ export async function POST(req: Request) {
     throw err
   }
   const resolvedTenantId = resolved.tenantId
+  const scopedAuth = resolved.scopedAuth
   const organizationIds = resolved.organizationIds ?? undefined
   const rbacOrganizationId = resolved.selectedOrganizationId
 
@@ -177,7 +180,7 @@ export async function POST(req: Request) {
   const cache = container.resolve<CacheStrategy>('cache')
   const weekStartsOnScope = await resolveWeekStartsOnScope(container, resolvedTenantId)
   const baseCurrencyResolver = resolveOptionalBaseCurrencyResolver(container)
-  const recordReadGuard = resolveRouteRecordReadGuard(container, { request: req, auth })
+  const recordReadGuard = resolveRouteRecordReadGuard(container, { request: req, auth: scopedAuth })
   const servicesByOrgScope = new Map<string, ReturnType<typeof createWidgetDataService>>()
   const getServiceForOrgScope = (entityOrganizationIds: string[] | undefined) => {
     const key = entityOrganizationIds === undefined ? '__all__' : entityOrganizationIds.join('\u0000')
@@ -254,11 +257,11 @@ export async function POST(req: Request) {
           tenantId: resolvedTenantId,
           organizationId: effectiveInterceptorOrgId,
           organizationIds: entityOrganizationIds ?? null,
-          auth,
+          auth: scopedAuth,
           userFeatures,
           metadata: {
             authenticatedScope: {
-              auth,
+              auth: scopedAuth,
               organizationScope: { ...resolved.organizationScope, filterIds: entityOrganizationIds ?? null },
               selectedOrganizationId: entityOrganizationIds?.length === 1 ? entityOrganizationIds[0] : null,
               organizationIds: entityOrganizationIds,

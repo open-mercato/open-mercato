@@ -14,7 +14,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { DashboardAttentionState } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
 import { evaluateAttention } from '../../lib/attention'
-import { buildCrudErrorResponse, resolveAuthorizedMultiOrgScope } from '../../lib/authorizedOrgScope'
+import { buildCrudErrorResponse, isUnresolvedScopeSentinel, resolveAuthorizedMultiOrgScope } from '../../lib/authorizedOrgScope'
 import { createDashboardDataReader } from '../../lib/dashboardDataReader'
 import { dashboardsErrorResponse, reportDashboardsError } from '../../lib/apiErrors'
 
@@ -51,7 +51,9 @@ export async function GET(req: Request) {
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   let resolved
   try {
-    const translate = orgScope?.selectionRejected ? (await resolveTranslations()).translate : undefined
+    const translate = (!orgScope || orgScope.selectionRejected || isUnresolvedScopeSentinel(orgScope))
+      ? (await resolveTranslations()).translate
+      : undefined
     resolved = resolveAuthorizedMultiOrgScope({
       scope: orgScope,
       auth,
@@ -72,7 +74,7 @@ export async function GET(req: Request) {
   }
 
   try {
-    const reader = await createDashboardDataReader(req, container, em, auth, resolvedTenantId, resolved.organizationScope)
+    const reader = await createDashboardDataReader(req, container, em, resolved.scopedAuth, resolvedTenantId, resolved.organizationScope)
     const states = await findWithDecryption(
       em,
       DashboardAttentionState,

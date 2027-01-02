@@ -98,13 +98,38 @@ export async function resolveWidgetScope(
     }
   }
 
-  const organizationIds = resolveAuthorizedMultiOrgScope({
+  const resolvedMulti = resolveAuthorizedMultiOrgScope({
     scope,
     auth,
     request: req,
     translate,
     emptyScopeBehavior: 'empty',
-  }).organizationIds
+  })
+  let organizationIds: string[] | null = resolvedMulti.selectedOrganizationId
+    ? [resolvedMulti.selectedOrganizationId]
+    : resolvedMulti.organizationIds
+
+  if (routeFeatures.length > 0 && !isSuperAdmin && auth.sub && Array.isArray(organizationIds) && organizationIds.length > 0) {
+    let rbac: Partial<RbacService> | null = null
+    try {
+      rbac = container.resolve<Partial<RbacService>>('rbacService')
+    } catch {
+      rbac = null
+    }
+    if (rbac && typeof rbac.userHasAllFeatures === 'function') {
+      const checks = await Promise.all(
+        organizationIds.map(async (orgId) => (
+          (await rbac!.userHasAllFeatures!(auth.sub, routeFeatures, { tenantId, organizationId: orgId }))
+            ? orgId
+            : null
+        )),
+      )
+      organizationIds = checks.filter((orgId): orgId is string => orgId !== null)
+      if (organizationIds.length === 0) {
+        throw forbiddenScope()
+      }
+    }
+  }
 
   if (organizationIds !== null && organizationIds.length === 0) {
     throw new CrudHttpError(400, { error: translate('dashboards.errors.organization_required', 'Organization context is required') })

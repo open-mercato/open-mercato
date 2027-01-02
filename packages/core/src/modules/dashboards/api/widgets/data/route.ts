@@ -8,7 +8,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { buildCrudErrorResponse, resolveAuthorizedMultiOrgScope } from '../../../lib/authorizedOrgScope'
+import { buildCrudErrorResponse, isUnresolvedScopeSentinel, resolveAuthorizedMultiOrgScope } from '../../../lib/authorizedOrgScope'
 import { resolveEntityApprovedOrganizationScope } from '../../../lib/widgetDataBatch'
 import {
   buildWidgetDataCachePartitionKey,
@@ -67,7 +67,9 @@ export async function POST(req: Request) {
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   let resolved
   try {
-    const translate = scope?.selectionRejected ? (await resolveTranslations()).translate : undefined
+    const translate = (!scope || scope.selectionRejected || isUnresolvedScopeSentinel(scope))
+      ? (await resolveTranslations()).translate
+      : undefined
     resolved = resolveAuthorizedMultiOrgScope({
       scope,
       auth,
@@ -80,6 +82,7 @@ export async function POST(req: Request) {
     throw err
   }
   const resolvedTenantId = resolved.tenantId
+  const scopedAuth = resolved.scopedAuth
   const organizationIds = resolved.organizationIds ?? undefined
   const rbacOrganizationId = resolved.selectedOrganizationId
 
@@ -120,11 +123,11 @@ export async function POST(req: Request) {
     tenantId: resolvedTenantId,
     organizationId: effectiveRbacOrganizationId ?? '',
     organizationIds: scopedOrganizationIds ?? null,
-    auth,
+    auth: scopedAuth,
     userFeatures,
     metadata: {
       authenticatedScope: {
-        auth,
+        auth: scopedAuth,
         organizationScope: { ...resolved.organizationScope, filterIds: scopedOrganizationIds ?? null },
         selectedOrganizationId: scopedOrganizationIds?.length === 1 ? scopedOrganizationIds[0] : null,
         organizationIds: scopedOrganizationIds,
@@ -151,7 +154,7 @@ export async function POST(req: Request) {
       analyticsRegistry,
       cache,
       resolveOptionalBaseCurrencyResolver(container),
-      resolveRouteRecordReadGuard(container, { request: req, auth }),
+      resolveRouteRecordReadGuard(container, { request: req, auth: scopedAuth }),
       {
         rbacService,
         subject: auth.sub,

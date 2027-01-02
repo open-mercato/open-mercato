@@ -252,4 +252,55 @@ describe('resolveWidgetScope scope authorization', () => {
     expect(caught.body).toMatchObject({ code: 'organization_selection_invalid' })
     expect(caught.headers?.['set-cookie']).toContain('om_selected_org=;')
   })
+
+  it('does not widen a selected parent organization to descendants lacking the route feature', async () => {
+    enableUserHasAllFeatures = true
+    const parentOrgRow = ORG_TABLE.find((row) => row.id === ORG_A1)
+    if (!parentOrgRow) throw new Error('Expected ORG_A1 fixture')
+    const originalDescendants = [...parentOrgRow.descendantIds]
+    parentOrgRow.descendantIds = [ORG_A2]
+    try {
+      loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: [ORG_A1] })
+      userHasAllFeatures.mockImplementation(
+        async (_sub: string, _features: string[], scope: { organizationId?: string | null }) => scope.organizationId === ORG_A1,
+      )
+      const req = new Request('http://localhost/api/customers/dashboard/widgets/new-deals?limit=5', {
+        method: 'GET',
+        headers: { cookie: `om_selected_org=${ORG_A1}` },
+      })
+      bindRouteFeatureContext(req, {
+        requireFeatures: ['dashboards.view', 'customers.widgets.new-deals'],
+        effectiveOrganizationId: ORG_A1,
+      })
+
+      const scope = await resolveWidgetScope(req, translate, { tenantId: null, organizationId: ORG_A1 })
+
+      expect(scope.organizationIds).toEqual([ORG_A1])
+    } finally {
+      parentOrgRow.descendantIds = originalDescendants
+    }
+  })
+
+  it('filters multi-organization widget scope to only organizations with the route feature', async () => {
+    enableUserHasAllFeatures = true
+    getAuthFromRequest.mockResolvedValue({
+      sub: USER_A,
+      tenantId: TENANT_A,
+      orgId: null,
+      isSuperAdmin: false,
+    })
+    loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: [ORG_A1, ORG_A2] })
+    userHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId?: string | null }) => scope.organizationId === ORG_A2,
+    )
+    const req = request()
+    bindRouteFeatureContext(req, {
+      requireFeatures: ['dashboards.view', 'customers.widgets.new-deals'],
+      effectiveOrganizationId: ORG_A2,
+    })
+
+    const scope = await resolveWidgetScope(req, translate)
+
+    expect(scope.organizationIds).toEqual([ORG_A2])
+  })
 })

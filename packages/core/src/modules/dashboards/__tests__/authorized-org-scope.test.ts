@@ -151,6 +151,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   buildCrudErrorResponse,
   createScopedFeatureChecker,
+  isUnrestrictedAllOrganizationsScope,
   resolveAuthorizedMultiOrgScope,
   resolveAuthorizedSingleOrgScope,
   throwIfSelectionRejected,
@@ -325,6 +326,108 @@ describe('dashboards authorizedOrgScope helpers', () => {
     expect(check).toHaveBeenCalledWith(userId, ['sales.orders.view'], { tenantId, organizationId: orgB })
     expect(check).toHaveBeenCalledWith(userId, ['sales.orders.view'], { tenantId, organizationId: orgC })
     expect(check).not.toHaveBeenCalledWith(userId, ['sales.orders.view'], { tenantId, organizationId: orgA })
+
+    // Repeated check for the same feature set reuses the memoized result without re-calling RBAC.
+    const callsBefore = check.mock.calls.length
+    expect(await featureChecker(['sales.orders.view'])).toBe(false)
+    expect(check).toHaveBeenCalledTimes(callsBefore)
+  })
+
+  it('supports superadmin unrestricted all-orgs, cross-tenant, and selected single-org scopes', async () => {
+    const superAuth = { sub: userId, tenantId, orgId: null, isSuperAdmin: true }
+
+    const allOrgs = resolveAuthorizedMultiOrgScope({
+      scope: { tenantId: otherTenantId, selectedId: null, filterIds: null, allowedIds: null },
+      auth: superAuth,
+      request: new Request('http://localhost/api/dashboards/analytics/catalog'),
+      translate,
+    })
+    expect(allOrgs.tenantId).toBe(otherTenantId)
+    expect(allOrgs.selectedOrganizationId).toBeNull()
+    expect(allOrgs.organizationIds).toBeNull()
+    expect(allOrgs.isEmpty).toBe(false)
+    expect(allOrgs.scopedAuth.tenantId).toBe(otherTenantId)
+
+    const single = await resolveAuthorizedSingleOrgScope({
+      scope: { tenantId: otherTenantId, selectedId: orgB, filterIds: [orgB], allowedIds: null },
+      auth: superAuth,
+      request: new Request('http://localhost/api/dashboards/layout', { method: 'PUT' }),
+      translate,
+    })
+    expect(single.tenantId).toBe(otherTenantId)
+    expect(single.organizationId).toBe(orgB)
+    expect(single.organizationIds).toEqual([orgB])
+    expect(single.scopedAuth.orgId).toBe(orgB)
+  })
+
+  it('enforces resolveAuthorizedSingleOrgScope rejection, empty scope, __all__ cookie, and requestedOrganizationId guards', async () => {
+    const regularAuth = { sub: userId, tenantId, orgId: orgA, isSuperAdmin: false }
+
+    await expect(
+      resolveAuthorizedSingleOrgScope({
+        scope: { tenantId, selectedId: orgA, filterIds: [orgA], allowedIds: [orgA], selectionRejected: true },
+        auth: regularAuth,
+        request: new Request('http://localhost/api/dashboards/layout', { method: 'GET' }),
+        translate,
+      }),
+    ).rejects.toMatchObject({ status: 422, body: expect.objectContaining({ code: 'organization_selection_invalid' }) })
+
+    await expect(
+      resolveAuthorizedSingleOrgScope({
+        scope: { tenantId, selectedId: null, filterIds: [], allowedIds: [] },
+        auth: regularAuth,
+        request: new Request('http://localhost/api/dashboards/layout', { method: 'PUT' }),
+        translate,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      resolveAuthorizedSingleOrgScope({
+        scope: { tenantId, selectedId: null, filterIds: [orgA, orgB], allowedIds: [orgA, orgB] },
+        auth: regularAuth,
+        request: new Request('http://localhost/api/dashboards/layout', {
+          method: 'PUT',
+          headers: { cookie: 'om_selected_org=__all__' },
+        }),
+        translate,
+      }),
+    ).rejects.toMatchObject({ status: 400 })
+
+    await expect(
+      resolveAuthorizedSingleOrgScope({
+        scope: { tenantId, selectedId: orgB, filterIds: [orgB], allowedIds: [orgB] },
+        auth: regularAuth,
+        request: new Request('http://localhost/api/dashboards/layout', { method: 'PUT' }),
+        requestedOrganizationId: orgA,
+        translate,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    const ok = await resolveAuthorizedSingleOrgScope({
+      scope: { tenantId, selectedId: orgB, filterIds: [orgB], allowedIds: [orgB] },
+      auth: regularAuth,
+      request: new Request('http://localhost/api/dashboards/layout', { method: 'PUT' }),
+      requestedOrganizationId: orgB,
+      translate,
+    })
+    expect(ok.organizationId).toBe(orgB)
+    expect(ok.scopedAuth.orgId).toBe(orgB)
+  })
+
+  it('isUnrestrictedAllOrganizationsScope returns false when selectionRejected is true', () => {
+    expect(isUnrestrictedAllOrganizationsScope({
+      tenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })).toBe(true)
+    expect(isUnrestrictedAllOrganizationsScope({
+      tenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      selectionRejected: true,
+    })).toBe(false)
   })
 })
 
@@ -649,5 +752,19 @@ describe('dashboards API routes fail-closed organization scope', () => {
     expect(putRes.status).toBe(422)
     expect(await putRes.json()).toMatchObject({ code: 'organization_selection_invalid' })
     expect(putRes.headers.get('set-cookie')).toBeNull()
+  })
+
+  it('GET /api/dashboards/users/widgets fails closed when filterIds is explicitly empty even if allowedIds is null', async () => {
+    mockScope.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [],
+      allowedIds: null,
+    })
+    em.findOne.mockResolvedValueOnce({ id: targetUserId, tenantId, organizationId: orgB })
+
+    const res = await userWidgetsGet(new Request(`http://localhost/api/dashboards/users/widgets?userId=${targetUserId}`))
+
+    expect(res.status).toBe(403)
   })
 })

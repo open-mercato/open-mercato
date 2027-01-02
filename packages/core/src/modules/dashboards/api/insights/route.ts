@@ -151,7 +151,7 @@ export async function GET(req: Request) {
   const organizationIds = resolved.organizationIds ?? undefined
 
   try {
-    const reader = await createDashboardDataReader(req, container, em, auth, resolvedTenantId, resolved.organizationScope)
+    const reader = await createDashboardDataReader(req, container, em, resolved.scopedAuth, resolvedTenantId, resolved.organizationScope)
     const types = [...new Set(KPI_KEYS.map(kpiEntityType))]
     const entities = new Map(await Promise.all(types.map(async (type) => [type, await reader.forEntity(type)] as const)))
     const requireEntity = (type: string) => {

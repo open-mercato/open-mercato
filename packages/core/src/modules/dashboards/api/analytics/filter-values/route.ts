@@ -20,7 +20,7 @@ import {
 import { collectFilterValues } from '../../../lib/filterValues'
 import { createDashboardDataReader } from '../../../lib/dashboardDataReader'
 import { dashboardsErrorResponse, reportDashboardsError } from '../../../lib/apiErrors'
-import { buildCrudErrorResponse, resolveAuthorizedMultiOrgScope } from '../../../lib/authorizedOrgScope'
+import { buildCrudErrorResponse, isUnresolvedScopeSentinel, resolveAuthorizedMultiOrgScope } from '../../../lib/authorizedOrgScope'
 
 const logger = createLogger('dashboards').child({ component: 'analytics-filter-values' })
 
@@ -80,7 +80,9 @@ export async function POST(req: Request) {
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   let resolved
   try {
-    const translate = scope?.selectionRejected ? (await resolveTranslations()).translate : undefined
+    const translate = (!scope || scope.selectionRejected || isUnresolvedScopeSentinel(scope))
+      ? (await resolveTranslations()).translate
+      : undefined
     resolved = resolveAuthorizedMultiOrgScope({
       scope,
       auth,
@@ -104,7 +106,7 @@ export async function POST(req: Request) {
   })
 
   try {
-    const reader = await createDashboardDataReader(req, container, em, auth, resolved.tenantId, resolved.organizationScope)
+    const reader = await createDashboardDataReader(req, container, em, resolved.scopedAuth, resolved.tenantId, resolved.organizationScope)
     const known = [...new Set(parsed.data.entityTypes)].filter((type) => analyticsRegistry.isValidEntityType(type))
     const readable = await Promise.all(known.map(async (type) => (await reader.forEntity(type)) ? type : null))
     const readableEntityTypes = readable.filter((type): type is string => type !== null)

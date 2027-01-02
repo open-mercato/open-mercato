@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { DashboardUserWidgets } from '@open-mercato/core/modules/dashboards/data/entities'
@@ -59,6 +60,9 @@ async function resolveAllowedOrganizationIds(
       if (isCrudHttpError(err)) return buildCrudErrorResponse(err)
       throw err
     }
+  }
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    return []
   }
   return organizationScope.allowedIds
 }

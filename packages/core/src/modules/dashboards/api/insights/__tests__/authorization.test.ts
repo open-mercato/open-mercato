@@ -60,14 +60,15 @@ test('applies widget scope metadata to every KPI and trend read with the selecte
 
   expect(response.status).toBe(200)
   expect(getGrantedFeatures).toHaveBeenCalledWith(auth.sub, { tenantId: auth.tenantId, organizationId: 'org-b' })
+  const scopedAuth = { ...auth, orgId: 'org-b' }
   expect(runner).toHaveBeenCalledWith({
     routePath: 'dashboards/widgets/data', method: 'POST',
     request: expect.objectContaining({ url, headers: { 'x-request-id': 'insights-test' } }),
     context: {
-      auth, container, em, userId: auth.sub, tenantId: auth.tenantId,
+      auth: scopedAuth, container, em, userId: auth.sub, tenantId: auth.tenantId,
       organizationId: 'org-b', organizationIds: ['org-b'], userFeatures: features,
       metadata: { authenticatedScope: {
-        auth, organizationScope: { selectedId: 'org-b', filterIds: ['org-b'] },
+        auth: scopedAuth, organizationScope: { selectedId: 'org-b', filterIds: ['org-b'] },
         selectedOrganizationId: 'org-b', organizationIds: ['org-b'],
       } },
     },
