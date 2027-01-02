@@ -23,6 +23,15 @@ export function CheckoutTransactionCompletedRenderer({
 
   const amount = notification.bodyVariables?.amount ?? ''
   const currency = notification.bodyVariables?.currency ?? ''
+  const rawBodyText = notification.body?.trim() ?? ''
+  const bodyText = rawBodyText.includes('{customerName}')
+    ? (amount
+      ? t('checkout.notifications.transaction.completed.bodyAnonymous', 'A customer paid {amount} {currency}.', {
+        amount,
+        currency,
+      })
+      : '')
+    : rawBodyText
   const viewAction = actions.find((action) => action.id === 'view') ?? actions[0] ?? null
 
   const handleView = async () => {
@@ -73,7 +82,11 @@ export function CheckoutTransactionCompletedRenderer({
               {formatRelativeTime(notification.createdAt, { locale, translate: t }) ?? ''}
             </span>
           </div>
-          {amount ? (
+          {bodyText ? (
+            <p className="mt-1 text-xs text-muted-foreground break-words">
+              {bodyText}
+            </p>
+          ) : amount ? (
             <div className="mt-1 text-xs text-muted-foreground">
               <span className="font-medium text-foreground">{amount} {currency}</span>
             </div>

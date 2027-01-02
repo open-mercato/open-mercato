@@ -403,6 +403,7 @@
   "checkout.notifications.renderer.viewLink": "Zobacz link płatności",
   "checkout.notifications.renderer.viewTransaction": "Zobacz transakcję",
   "checkout.notifications.transaction.completed.body": "{customerName} zapłacił(a) {amount} {currency}.",
+  "checkout.notifications.transaction.completed.bodyAnonymous": "Klient zapłacił(a) {amount} {currency}.",
   "checkout.notifications.transaction.completed.title": "Płatność zakończona",
   "checkout.notifications.transaction.failed.body": "Płatność na kwotę {amount} {currency} nie powiodła się.",
   "checkout.notifications.transaction.failed.title": "Płatność nieudana",

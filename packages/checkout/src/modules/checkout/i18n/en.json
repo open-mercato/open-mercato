@@ -403,6 +403,7 @@
   "checkout.notifications.renderer.viewLink": "View pay link",
   "checkout.notifications.renderer.viewTransaction": "View transaction",
   "checkout.notifications.transaction.completed.body": "{customerName} paid {amount} {currency}.",
+  "checkout.notifications.transaction.completed.bodyAnonymous": "A customer paid {amount} {currency}.",
   "checkout.notifications.transaction.completed.title": "Payment completed",
   "checkout.notifications.transaction.failed.body": "A payment for {amount} {currency} failed.",
   "checkout.notifications.transaction.failed.title": "Payment failed",

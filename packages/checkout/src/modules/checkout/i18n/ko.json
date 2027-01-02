@@ -403,6 +403,7 @@
   "checkout.notifications.renderer.viewLink": "결제 링크 보기",
   "checkout.notifications.renderer.viewTransaction": "거래 보기",
   "checkout.notifications.transaction.completed.body": "{customerName}님이 {amount} {currency}를 결제했습니다.",
+  "checkout.notifications.transaction.completed.bodyAnonymous": "고객이 {amount} {currency}를 결제했습니다.",
   "checkout.notifications.transaction.completed.title": "결제 완료됨",
   "checkout.notifications.transaction.failed.body": "{amount} {currency} 결제가 실패했습니다.",
   "checkout.notifications.transaction.failed.title": "결제 실패",
