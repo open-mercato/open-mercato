@@ -96,7 +96,19 @@ describe('webhooks data-exit GDPR return declaration', () => {
     expect(validated.includeTenantSharedRowsInOrgScope).toBeUndefined()
     expect(validated.gdprReturn?.externalObjects).toBeUndefined()
     expect(validated.denyFields).toEqual({
-      'webhooks:webhook_entity': ['secret', 'previous_secret'],
+      'webhooks:webhook_entity': [
+        'secret',
+        'previous_secret',
+        'url',
+        'custom_headers',
+        'strategy_config',
+      ],
+      'webhooks:webhook_delivery_entity': [
+        'target_url',
+        'response_body',
+        'response_headers',
+        'error_message',
+      ],
       'webhooks:webhook_inbound_receipt_entity': ['delivery_claim_token'],
       'webhooks:webhook_ingestion_entity': ['claim_token'],
     })
@@ -190,6 +202,86 @@ describe('webhooks data-exit GDPR return declaration', () => {
       }
 
       expect(policy.allowNestedPaths).toBeUndefined()
+    }
+  })
+
+  it('denies secret-gated webhook and delivery fields in standard Data Exit exports while keeping non-sensitive columns exportable', () => {
+    const { entities } = loadWebhooksOrmAndSnapshot()
+    const entityById = new Map(entities.map((entry) => [entry.entityId, entry]))
+    const denyFields = webhooksDataExit.denyFields ?? {}
+
+    for (const [entityId, deniedColumns] of Object.entries(denyFields)) {
+      const entry = entityById.get(entityId)
+      expect(entry).toBeDefined()
+      const physicalColumns = new Set(Object.keys(entry!.table.columns))
+      for (const column of deniedColumns) {
+        expect(physicalColumns.has(column)).toBe(true)
+      }
+    }
+
+    const webhookColumns = Object.keys(entityById.get('webhooks:webhook_entity')!.table.columns)
+    const webhookDenied = new Set(denyFields['webhooks:webhook_entity'] ?? [])
+    const webhookExported = webhookColumns.filter((column) => !webhookDenied.has(column))
+
+    for (const sensitive of ['secret', 'previous_secret', 'url', 'custom_headers', 'strategy_config']) {
+      expect(webhookDenied.has(sensitive)).toBe(true)
+      expect(webhookExported).not.toContain(sensitive)
+    }
+    for (const nonSensitive of [
+      'id',
+      'name',
+      'description',
+      'previous_secret_set_at',
+      'subscribed_events',
+      'http_method',
+      'is_active',
+      'delivery_strategy',
+      'max_retries',
+      'timeout_ms',
+      'rate_limit_per_minute',
+      'consecutive_failures',
+      'auto_disable_threshold',
+      'last_success_at',
+      'last_failure_at',
+      'integration_id',
+      'organization_id',
+      'tenant_id',
+      'created_at',
+      'updated_at',
+      'deleted_at',
+    ]) {
+      expect(webhookExported).toContain(nonSensitive)
+    }
+
+    const deliveryColumns = Object.keys(entityById.get('webhooks:webhook_delivery_entity')!.table.columns)
+    const deliveryDenied = new Set(denyFields['webhooks:webhook_delivery_entity'] ?? [])
+    const deliveryExported = deliveryColumns.filter((column) => !deliveryDenied.has(column))
+
+    for (const sensitive of ['target_url', 'response_body', 'response_headers', 'error_message']) {
+      expect(deliveryDenied.has(sensitive)).toBe(true)
+      expect(deliveryExported).not.toContain(sensitive)
+    }
+    for (const nonSensitive of [
+      'id',
+      'webhook_id',
+      'event_type',
+      'message_id',
+      'payload',
+      'status',
+      'response_status',
+      'attempt_number',
+      'max_attempts',
+      'next_retry_at',
+      'duration_ms',
+      'enqueued_at',
+      'last_attempt_at',
+      'delivered_at',
+      'organization_id',
+      'tenant_id',
+      'created_at',
+      'updated_at',
+    ]) {
+      expect(deliveryExported).toContain(nonSensitive)
     }
   })
 
