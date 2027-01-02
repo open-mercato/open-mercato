@@ -10,6 +10,9 @@ import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Card, CardContent } from '@open-mercato/ui/primitives/card'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
+import { isTerminalCheckoutStatus } from '../lib/transaction-status-machine'
+
+const STATUS_POLL_INTERVAL_MS = 3000
 
 type TransactionStatusPageProps = {
   variant: 'success' | 'cancel'
@@ -119,30 +122,37 @@ export function TransactionStatusPage({
 
   React.useEffect(() => {
     if (!slug || !transactionId) return
-    let active = true
+    const controller = new AbortController()
+    let timer: number | null = null
+    setPayload(null)
+    setIsChecking(true)
 
     const loadStatus = async () => {
+      let reachedTerminalStatus = false
       try {
         const result = await readApiResultOrThrow<StatusResponse>(
           `/api/checkout/pay/${encodeURIComponent(slug)}/status/${encodeURIComponent(transactionId)}`,
+          { signal: controller.signal },
         )
-        if (!active) return
+        if (controller.signal.aborted) return
         setPayload(result)
+        reachedTerminalStatus = isTerminalCheckoutStatus(result.status)
       } catch {
-        if (!active) return
-      } finally {
-        if (active) setIsChecking(false)
+        if (controller.signal.aborted) return
+      }
+      setIsChecking(false)
+      if (!reachedTerminalStatus) {
+        timer = window.setTimeout(() => {
+          void loadStatus()
+        }, STATUS_POLL_INTERVAL_MS)
       }
     }
 
     void loadStatus()
-    const timer = window.setInterval(() => {
-      void loadStatus()
-    }, 3000)
 
     return () => {
-      active = false
-      window.clearInterval(timer)
+      controller.abort()
+      if (timer !== null) window.clearTimeout(timer)
     }
   }, [slug, transactionId])
 

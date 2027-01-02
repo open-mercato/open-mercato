@@ -3,6 +3,7 @@
 import {
   VALID_CHECKOUT_TRANSITIONS,
   assertValidCheckoutStatusTransition,
+  isTerminalCheckoutStatus,
   isValidCheckoutStatusTransition,
 } from '../transaction-status-machine'
 
@@ -149,4 +150,17 @@ describe('assertValidCheckoutStatusTransition', () => {
   it('does not throw for same-state transition (processing -> processing)', () => {
     expect(() => assertValidCheckoutStatusTransition('processing', 'processing')).not.toThrow()
   })
+})
+
+describe('isTerminalCheckoutStatus', () => {
+  it.each(['completed', 'failed', 'cancelled', 'expired'])('treats %s as terminal', (status) => {
+    expect(isTerminalCheckoutStatus(status)).toBe(true)
+  })
+
+  it.each(['pending', 'processing', 'unknown', 'toString', '', null, undefined])(
+    'does not treat %p as terminal',
+    (status) => {
+      expect(isTerminalCheckoutStatus(status)).toBe(false)
+    },
+  )
 })
