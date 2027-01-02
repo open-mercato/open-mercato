@@ -270,6 +270,10 @@ async function throwDateRangeError(key: string, fallback: string): Promise<never
   })
 }
 
+async function throwInvalidDateRange(): Promise<never> {
+  return throwDateRangeError('staff.leaveRequests.errors.invalidDateRange', 'End date must be after start date.')
+}
+
 async function ensureDateRangeWithinMaximum(request: StaffLeaveRequest): Promise<void> {
   if (!exceedsStaffLeaveRequestMaxDays(request.startDate, request.endDate)) return
   await throwDateRangeError('staff.leaveRequests.errors.dateRangeTooLong', 'Leave request cannot span more than 366 days.')
@@ -277,9 +281,16 @@ async function ensureDateRangeWithinMaximum(request: StaffLeaveRequest): Promise
 
 async function ensureValidDateRange(request: StaffLeaveRequest): Promise<void> {
   if (request.endDate.getTime() < request.startDate.getTime()) {
-    await throwDateRangeError('staff.leaveRequests.errors.invalidDateRange', 'End date must be after start date.')
+    await throwInvalidDateRange()
   }
   await ensureDateRangeWithinMaximum(request)
+}
+
+async function resolveLeaveDateKeys(request: StaffLeaveRequest): Promise<string[]> {
+  await ensureValidDateRange(request)
+  const dates = listDateKeysInRange(request.startDate, request.endDate)
+  if (dates.length) return dates
+  return throwInvalidDateRange()
 }
 
 async function ensureUndoablePending(request: StaffLeaveRequest): Promise<void> {
@@ -883,11 +894,10 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
         request: ctx.request,
       })
       await ensurePendingStatus(lockedRequest)
-      await ensureDateRangeWithinMaximum(lockedRequest)
+      const dates = await resolveLeaveDateKeys(lockedRequest)
 
       const memberId = typeof lockedRequest.member === 'string' ? lockedRequest.member : lockedRequest.member.id
       const now = new Date()
-      const dates = listDateKeysInRange(lockedRequest.startDate, lockedRequest.endDate)
 
       lockedRequest.status = 'approved'
       lockedRequest.decisionComment = parsed.decisionComment ?? null
