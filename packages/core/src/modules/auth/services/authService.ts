@@ -37,13 +37,18 @@ export class AuthService {
 
   async findUsersByEmail(email: string) {
     const emailHashes = emailHashLookupValues(email)
-    return runWithSealedReadsKept(() => findWithDecryption(this.em, User, {
-      deletedAt: null,
-      $or: [
-        { email },
-        { emailHash: { $in: emailHashes } },
-      ],
-    } as any))
+    return runWithSealedReadsKept(() => findWithDecryption(
+      this.em,
+      User,
+      {
+        deletedAt: null,
+        $or: [
+          { email },
+          { emailHash: { $in: emailHashes } },
+        ],
+      } as any,
+      { orderBy: { createdAt: 'asc', id: 'asc' } },
+    ))
   }
 
   async findUserByEmailAndTenant(email: string, tenantId: string) {
@@ -249,10 +254,26 @@ export class AuthService {
       user = users.length === 1 ? users[0] : null
     }
     if (!user) return null
+    return this.issuePasswordResetForUser(user)
+  }
+
+  async requestPasswordResetForUser(user: User) {
+    return this.issuePasswordResetForUser(user)
+  }
+
+  private async issuePasswordResetForUser(user: User) {
+    if (user.isConfirmed === false || user.kind === 'agent' || user.kind === 'service') return null
     const requestedEmail = user.email
     return this.em.transactional(async (txEm) => {
       const currentUser = await this.findLockedSessionUser(txEm, user)
-      if (!currentUser || currentUser.email !== requestedEmail) return null
+      if (
+        !currentUser
+        || currentUser.email !== requestedEmail
+        || currentUser.isConfirmed === false
+        || currentUser.kind === 'agent'
+        || currentUser.kind === 'service'
+        || !(await isStaffTenantActive(txEm, currentUser.tenantId))
+      ) return null
       const rawToken = generateAuthToken()
       const tokenHash = hashAuthToken(rawToken)
       const now = new Date()

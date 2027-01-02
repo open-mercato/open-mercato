@@ -1,5 +1,6 @@
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { LoginToken, PasswordReset, Session, User } from '@open-mercato/core/modules/auth/data/entities'
+import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { AuthSessionRejectedError, capturePasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { LockMode } from '@mikro-orm/core'
@@ -208,9 +209,10 @@ describe('AuthService', () => {
       const { em } = makeEm()
       const auth = new AuthService(em)
       const unscopedLookup = jest.spyOn(auth, 'findUsersByEmail')
-      em.findOne.mockImplementation(async (_entity: typeof User, filter: { tenantId: string; id?: string }) =>
-        staff.find((user) => user.tenantId === filter.tenantId && (!filter.id || user.id === filter.id)) ?? null,
-      )
+      em.findOne.mockImplementation(async (entity: unknown, filter: { tenantId?: string; id?: string }) => {
+        if (entity === Tenant) return { id: filter.id }
+        return staff.find((user) => user.tenantId === filter.tenantId && (!filter.id || user.id === filter.id)) ?? null
+      })
 
       await expect(auth.requestPasswordReset(email, selectedUser.tenantId)).resolves.toMatchObject({ user: selectedUser })
 
@@ -242,6 +244,49 @@ describe('AuthService', () => {
 
       expect(unscopedLookup).not.toHaveBeenCalled()
       expect(em.transactional).not.toHaveBeenCalled()
+    })
+
+    it('declines password reset issuance for a deactivated account (#14643)', async () => {
+      const { em } = makeEm()
+      const deactivated = { id: 'staff-off', email, tenantId: 'tenant-1', organizationId: 'org-1', isConfirmed: false }
+      em.findOne.mockResolvedValueOnce(deactivated)
+
+      await expect(new AuthService(em).requestPasswordReset(email, 'tenant-1')).resolves.toBeNull()
+      expect(em.transactional).not.toHaveBeenCalled()
+    })
+
+    it('declines password reset issuance when the user tenant is inactive or deleted (#14643)', async () => {
+      const { em } = makeEm()
+      const activeUser = { id: 'staff-1', email, tenantId: 'tenant-inactive', organizationId: 'org-1', isConfirmed: true }
+      em.findOne.mockImplementation(async (entity: unknown) => (entity === Tenant ? null : activeUser))
+
+      await expect(new AuthService(em).requestPasswordReset(email, 'tenant-inactive')).resolves.toBeNull()
+      expect(em.persist).not.toHaveBeenCalled()
+    })
+
+    it('issues a password reset directly via requestPasswordResetForUser for an active user and declines deactivated ones', async () => {
+      const { em } = makeEm()
+      const activeUser = { id: 'staff-null-tenant', email, tenantId: null, organizationId: null, isConfirmed: true } as unknown as User
+      em.findOne.mockResolvedValueOnce(activeUser)
+
+      await expect(new AuthService(em).requestPasswordResetForUser(activeUser)).resolves.toMatchObject({ user: activeUser })
+
+      const inactiveUser = { id: 'staff-off', email, tenantId: null, organizationId: null, isConfirmed: false } as unknown as User
+      await expect(new AuthService(em).requestPasswordResetForUser(inactiveUser)).resolves.toBeNull()
+    })
+
+    it('orders findUsersByEmail deterministically oldest-first', async () => {
+      const { em } = makeEm()
+      mockFindWithDecryption.mockResolvedValueOnce([])
+
+      await new AuthService(em).findUsersByEmail(email)
+
+      expect(mockFindWithDecryption).toHaveBeenCalledWith(
+        em,
+        User,
+        expect.objectContaining({ deletedAt: null }),
+        { orderBy: { createdAt: 'asc', id: 'asc' } },
+      )
     })
   })
 

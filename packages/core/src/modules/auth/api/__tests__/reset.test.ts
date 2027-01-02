@@ -1,4 +1,5 @@
 import { POST } from '@open-mercato/core/modules/auth/api/reset'
+import { MAX_UNHINTED_STAFF_RESET_TARGETS } from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
 import { after, NextResponse } from 'next/server'
@@ -11,12 +12,15 @@ import { sendSystemEmail } from '@open-mercato/core/modules/communication_channe
 import { registerSystemEmailProviderConfigResolver } from '@open-mercato/core/modules/communication_channels/lib/system-email-provider-config'
 
 const mockRequestPasswordReset = jest.fn()
+const mockRequestPasswordResetForUser = jest.fn()
 const mockFindUsersByEmail = jest.fn()
 const mockFindUserByEmailAndTenant = jest.fn()
+let mockEm: Record<string, unknown> | null = null
 const mockSendEmail = jest.fn()
 const mockCheckAuthRateLimit = jest.fn()
 const mockIsUserEffectivelySuperAdmin = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
+const mockFindWithDecryption = jest.fn()
 const mockResetPasswordEmail = jest.fn<unknown, [{ resetUrl: string }]>((props) => props)
 const mockEmitAuthEvent = jest.fn(async (_eventId: string, _payload: Record<string, unknown>, _options?: Record<string, unknown>) => undefined)
 
@@ -29,10 +33,12 @@ const mockContainer = {
     if (name === 'authService') {
       return {
         requestPasswordReset: mockRequestPasswordReset,
+        requestPasswordResetForUser: mockRequestPasswordResetForUser,
         findUsersByEmail: mockFindUsersByEmail,
         findUserByEmailAndTenant: mockFindUserByEmailAndTenant,
       }
     }
+    if (name === 'em') return mockEm
     return null
   }),
 }
@@ -63,6 +69,7 @@ jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/auth/emails/ResetPasswordEmail', () => ({
@@ -156,6 +163,14 @@ describe('POST /api/auth/reset', () => {
     mockIsUserEffectivelySuperAdmin.mockResolvedValue(false)
     mockFindUsersByEmail.mockReset()
     mockFindUserByEmailAndTenant.mockReset()
+    mockRequestPasswordResetForUser.mockReset()
+    mockFindWithDecryption.mockReset()
+    mockFindWithDecryption.mockImplementation(
+      async (_em: unknown, _entity: unknown, where?: { id?: { $in?: string[] } }) => (
+        (where?.id?.$in ?? []).map((id) => ({ id }))
+      ),
+    )
+    mockEm = null
     mockFindUsersByEmail.mockResolvedValue([tenantUser])
     mockFindUserByEmailAndTenant.mockResolvedValue(tenantUser)
     mockRequestPasswordReset.mockResolvedValue({
@@ -577,6 +592,164 @@ describe('POST /api/auth/reset', () => {
       expect(mockSendEmail).not.toHaveBeenCalled()
       expect(mockEmitAuthEvent).not.toHaveBeenCalled()
       expect(mockCreateNotification).not.toHaveBeenCalled()
+    })
+
+    test('issues one reset per active account with its own tenant link when multiple tenants share an email (#14643)', async () => {
+      const userA = { id: 'user-a', email: 'staff@example.com', tenantId: 'tenant-a', organizationId: 'org-a', isConfirmed: true }
+      const userB = { id: 'user-b', email: 'staff@example.com', tenantId: 'tenant-b', organizationId: 'org-b', isConfirmed: true }
+      mockFindUsersByEmail.mockResolvedValueOnce([userA, userB])
+      mockRequestPasswordReset
+        .mockResolvedValueOnce({ user: userA, token: 'token-a' })
+        .mockResolvedValueOnce({ user: userB, token: 'token-b' })
+
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ ok: true })
+      expect(mockConsumeStaffResetEmailBudget).toHaveBeenCalledTimes(2)
+      expect(mockRequestPasswordReset).toHaveBeenCalledTimes(2)
+      expect(mockRequestPasswordReset).toHaveBeenNthCalledWith(1, 'staff@example.com', 'tenant-a')
+      expect(mockRequestPasswordReset).toHaveBeenNthCalledWith(2, 'staff@example.com', 'tenant-b')
+      expect(mockResetPasswordEmail).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        resetUrl: 'https://app.example.com/reset/token-a?tenant=tenant-a',
+      }))
+      expect(mockResetPasswordEmail).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        resetUrl: 'https://app.example.com/reset/token-b?tenant=tenant-b',
+      }))
+      expect(mockSendEmail).toHaveBeenCalledTimes(2)
+      expect(mockEmitAuthEvent).toHaveBeenCalledTimes(2)
+      expect(mockEmitAuthEvent).toHaveBeenNthCalledWith(
+        1,
+        'auth.password.reset.requested',
+        expect.objectContaining({ id: 'user-a', tenantId: 'tenant-a', organizationId: 'org-a' }),
+        { persistent: true, tenantId: 'tenant-a', organizationId: 'org-a' },
+      )
+      expect(mockEmitAuthEvent).toHaveBeenNthCalledWith(
+        2,
+        'auth.password.reset.requested',
+        expect.objectContaining({ id: 'user-b', tenantId: 'tenant-b', organizationId: 'org-b' }),
+        { persistent: true, tenantId: 'tenant-b', organizationId: 'org-b' },
+      )
+      expect(mockCreateNotification).toHaveBeenCalledTimes(2)
+    })
+
+    test('leaves out deactivated accounts when issuing unhinted multi-tenant password resets (#14643)', async () => {
+      const active = { id: 'user-a', email: 'staff@example.com', tenantId: 'tenant-a', organizationId: 'org-a', isConfirmed: true }
+      const deactivated = { id: 'user-b', email: 'staff@example.com', tenantId: 'tenant-b', organizationId: 'org-b', isConfirmed: false }
+      mockFindUsersByEmail.mockResolvedValueOnce([active, deactivated])
+      mockRequestPasswordReset.mockResolvedValueOnce({ user: active, token: 'token-a' })
+
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+      expect(res.status).toBe(200)
+      expect(mockRequestPasswordReset).toHaveBeenCalledTimes(1)
+      expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', 'tenant-a')
+      expect(mockResetPasswordEmail).toHaveBeenCalledTimes(1)
+      expect(mockResetPasswordEmail).toHaveBeenCalledWith(expect.objectContaining({
+        resetUrl: 'https://app.example.com/reset/token-a?tenant=tenant-a',
+      }))
+      expect(mockSendEmail).toHaveBeenCalledTimes(1)
+    })
+
+    test('bounds unhinted multi-tenant resets oldest-first and isolates per-tenant failures (#14643)', async () => {
+      const oldest = {
+        id: 'user-oldest',
+        email: 'staff@example.com',
+        tenantId: 'tenant-oldest',
+        organizationId: 'org-oldest',
+        isConfirmed: true,
+        createdAt: new Date('2025-01-01T00:00:00.000Z'),
+      }
+      const extras = Array.from({ length: MAX_UNHINTED_STAFF_RESET_TARGETS + 2 }, (_, idx) => ({
+        id: `user-${idx}`,
+        email: 'staff@example.com',
+        tenantId: `tenant-${idx}`,
+        organizationId: `org-${idx}`,
+        isConfirmed: true,
+        createdAt: new Date(Date.UTC(2026, 0, idx + 1)),
+      }))
+      mockFindUsersByEmail.mockResolvedValueOnce([...extras, oldest])
+      mockRequestPasswordReset.mockImplementation(async (_email: string, tid?: string) => {
+        if (tid === 'tenant-0') throw new Error('tenant-0 failure')
+        const found = [oldest, ...extras].find((u) => u.tenantId === tid)
+        return found ? { user: found, token: `tok-${tid}` } : null
+      })
+
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+      expect(res.status).toBe(200)
+      expect(mockRequestPasswordReset).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_RESET_TARGETS)
+      expect(mockRequestPasswordReset).toHaveBeenNthCalledWith(1, 'staff@example.com', 'tenant-oldest')
+      // tenant-0 failed, remaining MAX - 1 tenants still succeeded
+      expect(mockSendEmail).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_RESET_TARGETS - 1)
+    })
+
+    test('stops issuing multi-tenant resets as soon as per-recipient email budget exhausts (#14643)', async () => {
+      const userA = { id: 'user-a', email: 'staff@example.com', tenantId: 'tenant-a', organizationId: 'org-a', isConfirmed: true, createdAt: new Date('2025-01-01T00:00:00.000Z') }
+      const userB = { id: 'user-b', email: 'staff@example.com', tenantId: 'tenant-b', organizationId: 'org-b', isConfirmed: true, createdAt: new Date('2026-01-01T00:00:00.000Z') }
+      mockFindUsersByEmail.mockResolvedValueOnce([userB, userA])
+      mockConsumeStaffResetEmailBudget.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+      mockRequestPasswordReset.mockResolvedValueOnce({ user: userA, token: 'token-a' })
+
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+      expect(res.status).toBe(200)
+      expect(mockConsumeStaffResetEmailBudget).toHaveBeenCalledTimes(2)
+      expect(mockRequestPasswordReset).toHaveBeenCalledTimes(1)
+      expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', 'tenant-a')
+      expect(mockSendEmail).toHaveBeenCalledTimes(1)
+    })
+
+    test('bulk-resolves inactive tenants in one query before applying the unhinted reset cap (#14643)', async () => {
+      mockEm = {}
+      const inactiveUsers = Array.from({ length: 50 }, (_, idx) => ({
+        id: `user-inactive-${idx}`,
+        email: 'staff@example.com',
+        tenantId: `tenant-inactive-${idx}`,
+        organizationId: `org-inactive-${idx}`,
+        isConfirmed: true,
+        createdAt: new Date(Date.UTC(2024, 0, idx + 1)),
+      }))
+      const activeUser = {
+        id: 'user-active',
+        email: 'staff@example.com',
+        tenantId: 'tenant-active',
+        organizationId: 'org-active',
+        isConfirmed: true,
+        createdAt: new Date('2026-06-01T00:00:00.000Z'),
+      }
+      mockFindUsersByEmail.mockResolvedValueOnce([...inactiveUsers, activeUser])
+      mockFindWithDecryption.mockImplementationOnce(async (_em: unknown, _entity: unknown, where?: { id?: { $in?: string[] } }) => (
+        (where?.id?.$in ?? []).includes('tenant-active') ? [{ id: 'tenant-active' }] : []
+      ))
+      mockRequestPasswordReset.mockResolvedValueOnce({ user: activeUser, token: 'token-active' })
+
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+      expect(res.status).toBe(200)
+      expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      expect(mockRequestPasswordReset).toHaveBeenCalledTimes(1)
+      expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', 'tenant-active')
+      expect(mockSendEmail).toHaveBeenCalledTimes(1)
+      expect(mockResetPasswordEmail).toHaveBeenCalledWith(expect.objectContaining({
+        resetUrl: 'https://app.example.com/reset/token-active?tenant=tenant-active',
+      }))
+    })
+
+    test('uses requestPasswordResetForUser for a tenantless user colliding with a tenant-bound account (#14643)', async () => {
+      const tenantlessUser = { id: 'user-null', email: 'staff@example.com', tenantId: null, organizationId: null, isConfirmed: true }
+      const tenantBoundUser = { id: 'user-t1', email: 'staff@example.com', tenantId: 'tenant-1', organizationId: 'org-1', isConfirmed: true }
+      mockFindUsersByEmail.mockResolvedValueOnce([tenantlessUser, tenantBoundUser])
+      mockRequestPasswordResetForUser.mockResolvedValueOnce({ user: tenantlessUser, token: 'tok-null' })
+      mockRequestPasswordReset.mockResolvedValueOnce({ user: tenantBoundUser, token: 'tok-t1' })
+
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+      expect(res.status).toBe(200)
+      expect(mockRequestPasswordResetForUser).toHaveBeenCalledWith(tenantlessUser)
+      expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', 'tenant-1')
+      expect(mockSendEmail).toHaveBeenCalledTimes(2)
     })
   })
 })

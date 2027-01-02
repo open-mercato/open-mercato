@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { RATE_LIMIT_FALLBACK_KEY, setRateLimiterResolver } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { POST } from '@open-mercato/core/modules/auth/api/login'
@@ -15,6 +15,7 @@ import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { AuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
+import { MAX_UNHINTED_STAFF_PASSWORD_CHECKS } from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
 import { compare as bcryptCompare, hash as bcryptHash } from 'bcryptjs'
 import {
   PasswordHasherBusyError,
@@ -43,9 +44,15 @@ import { NextResponse } from 'next/server'
 const tenantId = randomUUID()
 const orgId = randomUUID()
 const mockTenantLookup = jest.fn(async () => ({ id: tenantId }))
+const mockTenantBulkLookup = jest.fn(
+  async (_em: unknown, _entity: unknown, where?: { id?: { $in?: string[] } }) => (
+    (where?.id?.$in ?? []).map((id) => ({ id }))
+  ),
+)
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockTenantLookup(...args as []),
+  findWithDecryption: (...args: unknown[]) => mockTenantBulkLookup(...args as [unknown, unknown, { id?: { $in?: string[] } }?]),
 }))
 
 const authServiceMock = {
@@ -90,6 +97,7 @@ let mockSharedService: RateLimiterService | null = null
 jest.mock('@open-mercato/core/bootstrap', () => ({
   getCachedRateLimiterService: () => mockSharedService,
 }))
+setRateLimiterResolver(() => mockSharedService)
 
 const mockReportError = jest.fn()
 
@@ -1027,20 +1035,24 @@ describe('account enumeration hardening (issue #2242)', () => {
     })
   }
 
-  test('an email registered in multiple tenants returns a uniform 401, never a 400 tenant oracle', async () => {
-    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
-      { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
-      { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId },
-    ])
+  test('an email registered in multiple tenants with colliding passwords returns a uniform 401, never a 400 tenant oracle', async () => {
+    const userA = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId }
+    const userB = { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([userA, userB])
 
     const res = await POST(loginRequest())
     expect(res.status).toBe(401)
     const body = await res.json()
     expect(body).toEqual({ ok: false, error: 'Invalid email or password' })
 
-    // The ambiguous match must not resolve a single user; the password check
-    // still runs (against a null user) so latency matches the other failures.
-    expect(authServiceMock.verifyPassword).toHaveBeenCalledWith(null, 'secret')
+    // Both active candidates are verified plus fixed padding slots so timing
+    // cannot reveal account count; because both matched the same password,
+    // sign-in stays ambiguous and returns the uniform 401.
+    expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    expect(authServiceMock.verifyPassword).toHaveBeenNthCalledWith(1, userA, 'secret')
+    expect(authServiceMock.verifyPassword).toHaveBeenNthCalledWith(2, userB, 'secret')
+    expect(authServiceMock.verifyPassword).toHaveBeenNthCalledWith(3, null, 'secret')
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
   })
 
   test('unknown email, wrong password, and multi-tenant cases return byte-identical 401 bodies', async () => {
@@ -1057,7 +1069,16 @@ describe('account enumeration hardening (issue #2242)', () => {
     const wrongPasswordRes = await POST(loginRequest())
     const wrongPasswordBody = await wrongPasswordRes.json()
 
-    // Multi-tenant ambiguous match
+    // Multi-tenant wrong password
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+      { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
+      { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId },
+    ])
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+    const multiTenantWrongRes = await POST(loginRequest())
+    const multiTenantWrongBody = await multiTenantWrongRes.json()
+
+    // Multi-tenant ambiguous same-password match
     authServiceMock.findUsersByEmail.mockResolvedValueOnce([
       { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
       { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId },
@@ -1067,17 +1088,188 @@ describe('account enumeration hardening (issue #2242)', () => {
 
     expect(unknownRes.status).toBe(401)
     expect(wrongPasswordRes.status).toBe(401)
+    expect(multiTenantWrongRes.status).toBe(401)
     expect(multiTenantRes.status).toBe(401)
     expect(unknownBody).toEqual({ ok: false, error: 'Invalid email or password' })
     expect(wrongPasswordBody).toEqual(unknownBody)
+    expect(multiTenantWrongBody).toEqual(unknownBody)
     expect(multiTenantBody).toEqual(unknownBody)
   })
 
-  test('always runs the password comparison even for an unknown email (timing equalizer)', async () => {
+  test('always runs the fixed unhinted password comparisons even for an unknown email (timing equalizer)', async () => {
     authServiceMock.findUsersByEmail.mockResolvedValueOnce([])
     const res = await POST(loginRequest())
     expect(res.status).toBe(401)
-    expect(authServiceMock.verifyPassword).toHaveBeenCalledWith(null, 'secret')
+    expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    for (let i = 1; i <= MAX_UNHINTED_STAFF_PASSWORD_CHECKS; i += 1) {
+      expect(authServiceMock.verifyPassword).toHaveBeenNthCalledWith(i, null, 'secret')
+    }
+  })
+
+  test('signs in the matching account when two tenants share an email with distinct passwords (#14643)', async () => {
+    const otherTenantId = randomUUID()
+    const victim = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const other = { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: otherTenantId, organizationId: randomUUID(), isConfirmed: true }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([victim, other])
+    authServiceMock.verifyPassword.mockImplementationOnce(async () => true).mockImplementationOnce(async () => false)
+
+    const res = await POST(loginRequest())
+
+    expect(res.status).toBe(200)
+    expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    expect(authServiceMock.createSession).toHaveBeenCalledWith(
+      victim,
+      expect.any(Date),
+      expect.objectContaining({ email: 'user@example.com', passwordHash: 'h1' }),
+    )
+    expect(signJwt).toHaveBeenCalledWith(expect.objectContaining({ sub: '1', tenantId }))
+  })
+
+  test('ignores a passwordless colliding account (open invitation or SCIM user) during unhinted sign-in (#14643)', async () => {
+    const victim = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const invited = { id: 2, email: 'user@example.com', passwordHash: null, tenantId: randomUUID(), organizationId: randomUUID(), isConfirmed: true }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([victim, invited])
+    authServiceMock.verifyPassword.mockImplementationOnce(async () => true)
+
+    const res = await POST(loginRequest())
+
+    expect(res.status).toBe(200)
+    expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalledWith(invited, expect.anything())
+    expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+  })
+
+  test('ignores a deactivated colliding account with a password (SCIM delete state) during unhinted sign-in (#14643)', async () => {
+    const victim = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const deactivated = { id: 2, email: 'user@example.com', passwordHash: 'h1', tenantId: randomUUID(), organizationId: randomUUID(), isConfirmed: false }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([victim, deactivated])
+    authServiceMock.verifyPassword.mockImplementationOnce(async () => true)
+
+    const res = await POST(loginRequest())
+
+    expect(res.status).toBe(200)
+    expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalledWith(deactivated, expect.anything())
+    expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+  })
+
+  test('signs in the active tenant when a second colliding account belongs to an inactive tenant (#14643)', async () => {
+    const inactiveTenantId = randomUUID()
+    const victim = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const stale = { id: 2, email: 'user@example.com', passwordHash: 'h1', tenantId: inactiveTenantId, organizationId: randomUUID(), isConfirmed: true }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([victim, stale])
+    authServiceMock.verifyPassword.mockImplementation(async (candidate: unknown) => candidate !== null)
+    mockTenantLookup.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: string }) => (
+      where?.id === tenantId ? { id: tenantId } : null
+    ) as never)
+    mockTenantBulkLookup.mockImplementationOnce(async (_em: unknown, _entity: unknown, where?: { id?: { $in?: string[] } }) => (
+      (where?.id?.$in ?? []).includes(tenantId) ? [{ id: tenantId }] : []
+    ))
+
+    try {
+      const res = await POST(loginRequest())
+
+      expect(res.status).toBe(200)
+      expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+      expect(mockTenantBulkLookup).toHaveBeenCalledTimes(1)
+    } finally {
+      authServiceMock.verifyPassword.mockImplementation(async () => true)
+      mockTenantLookup.mockResolvedValue({ id: tenantId })
+    }
+  })
+
+  test('bulk-resolves tenant activity in one query when many inactive-tenant collisions precede an active account (#14643)', async () => {
+    const inactiveUsers = Array.from({ length: 50 }, (_, idx) => ({
+      id: `u-inactive-${idx}`,
+      email: 'user@example.com',
+      passwordHash: `h-inactive-${idx}`,
+      tenantId: randomUUID(),
+      organizationId: randomUUID(),
+      isConfirmed: true,
+      createdAt: new Date(Date.UTC(2024, 0, idx + 1)),
+    }))
+    const victim = {
+      id: 'u-active-victim',
+      email: 'user@example.com',
+      passwordHash: 'h-victim',
+      tenantId,
+      organizationId: orgId,
+      isConfirmed: true,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([...inactiveUsers, victim])
+    authServiceMock.verifyPassword.mockImplementation(async (candidate: { id?: string } | null) => candidate?.id === victim.id)
+    mockTenantBulkLookup.mockImplementationOnce(async (_em: unknown, _entity: unknown, where?: { id?: { $in?: string[] } }) => (
+      (where?.id?.$in ?? []).includes(tenantId) ? [{ id: tenantId }] : []
+    ))
+
+    try {
+      const res = await POST(loginRequest())
+
+      expect(res.status).toBe(200)
+      expect(mockTenantBulkLookup).toHaveBeenCalledTimes(1)
+      expect(mockTenantLookup).not.toHaveBeenCalled()
+      expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+      expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+    } finally {
+      authServiceMock.verifyPassword.mockImplementation(async () => true)
+    }
+  })
+
+  test('keeps the oldest account reachable and bounds verification count when colliding rows exceed the cap (#14643)', async () => {
+    const victim = {
+      id: 'u-victim',
+      email: 'user@example.com',
+      passwordHash: 'h-victim',
+      tenantId,
+      organizationId: orgId,
+      isConfirmed: true,
+      createdAt: new Date('2025-01-01T00:00:00.000Z'),
+    }
+    const extraUsers = Array.from({ length: MAX_UNHINTED_STAFF_PASSWORD_CHECKS + 2 }, (_, idx) => ({
+      id: `u-attacker-${idx}`,
+      email: 'user@example.com',
+      passwordHash: `h-attacker-${idx}`,
+      tenantId: randomUUID(),
+      organizationId: randomUUID(),
+      isConfirmed: true,
+      createdAt: new Date(Date.UTC(2026, 5, idx + 1)),
+    }))
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([...extraUsers, victim])
+    authServiceMock.verifyPassword.mockImplementation(async (candidate: { id?: string } | null) => candidate?.id === victim.id)
+
+    try {
+      const res = await POST(loginRequest())
+
+      expect(res.status).toBe(200)
+      expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+      expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+    } finally {
+      authServiceMock.verifyPassword.mockImplementation(async () => true)
+    }
+  })
+
+  test('does not attribute failed unhinted login events to tenant A when a deactivated or invited colliding row exists in tenant B', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, OM_AUTH_SIGN_IN_DURABLE_EVENTS: 'true' })
+    const userA = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const deactivatedB = { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: randomUUID(), isConfirmed: false }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([userA, deactivatedB])
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+
+    const res = await POST(loginRequest())
+
+    expect(res.status).toBe(401)
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.failed',
+      expect.objectContaining({
+        email: 'user@example.com',
+        userId: null,
+        tenantId: null,
+        organizationId: null,
+        reason: 'invalid_credentials',
+      }),
+      expect.objectContaining({ tenantId: null, organizationId: null, persistent: true }),
+    )
   })
 
   test('runs the same tenant eligibility query across unknown, multi-tenant, deactivated, inactive-tenant, tenantless, and wrong-password failures (#13969)', async () => {
@@ -1086,28 +1278,33 @@ describe('account enumeration hardening (issue #2242)', () => {
       name: string
       setup: () => void
       request: () => Request
-      expectedTenantLookupId: string
+      expectedVerifyCalls: number
+      expectedTenantLookupMode: 'single' | 'bulk'
+      expectedTenantLookupId?: string
     }> = [
       {
         name: 'existing user wrong password',
         setup: () => {
-          mockTenantLookup.mockResolvedValueOnce({ id: tenantId })
+          mockTenantLookup.mockResolvedValueOnce(null as never)
           authServiceMock.findUsersByEmail.mockResolvedValueOnce([
             { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
           ])
           authServiceMock.verifyPassword.mockResolvedValueOnce(false)
         },
         request: () => loginRequest(),
-        expectedTenantLookupId: tenantId,
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
+        expectedTenantLookupId: sentinelTenantId,
       },
       {
         name: 'unknown email without tenantId',
         setup: () => {
           mockTenantLookup.mockResolvedValueOnce(null as never)
           authServiceMock.findUsersByEmail.mockResolvedValueOnce([])
-          authServiceMock.verifyPassword.mockResolvedValueOnce(false)
         },
         request: () => loginRequest(),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
         expectedTenantLookupId: sentinelTenantId,
       },
       {
@@ -1118,32 +1315,49 @@ describe('account enumeration hardening (issue #2242)', () => {
           authServiceMock.verifyPassword.mockResolvedValueOnce(false)
         },
         request: () => loginRequest({ tenantId }),
+        expectedVerifyCalls: 1,
+        expectedTenantLookupMode: 'single',
         expectedTenantLookupId: tenantId,
       },
       {
-        name: 'multi-tenant ambiguous email',
+        name: 'multi-tenant ambiguous email (wrong password)',
         setup: () => {
           mockTenantLookup.mockResolvedValueOnce(null as never)
           authServiceMock.findUsersByEmail.mockResolvedValueOnce([
             { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
             { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId },
           ])
-          authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+          authServiceMock.verifyPassword.mockResolvedValueOnce(false).mockResolvedValueOnce(false)
         },
         request: () => loginRequest(),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
         expectedTenantLookupId: sentinelTenantId,
+      },
+      {
+        name: 'multi-tenant ambiguous email (both match password)',
+        setup: () => {
+          authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+            { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
+            { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId },
+          ])
+        },
+        request: () => loginRequest(),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'bulk',
       },
       {
         name: 'deactivated user',
         setup: () => {
-          mockTenantLookup.mockResolvedValueOnce({ id: tenantId })
+          mockTenantLookup.mockResolvedValueOnce(null as never)
           authServiceMock.findUsersByEmail.mockResolvedValueOnce([
             { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: false } as never,
           ])
-          authServiceMock.verifyPassword.mockResolvedValueOnce(true)
         },
         request: () => loginRequest(),
-        expectedTenantLookupId: tenantId,
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
+        expectedTenantLookupId: sentinelTenantId,
       },
       {
         name: 'inactive tenant',
@@ -1155,6 +1369,8 @@ describe('account enumeration hardening (issue #2242)', () => {
           authServiceMock.verifyPassword.mockResolvedValueOnce(true)
         },
         request: () => loginRequest(),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
         expectedTenantLookupId: tenantId,
       },
       {
@@ -1167,12 +1383,15 @@ describe('account enumeration hardening (issue #2242)', () => {
           authServiceMock.verifyPassword.mockResolvedValueOnce(false)
         },
         request: () => loginRequest({ email: 'root@example.com' }),
+        expectedVerifyCalls: MAX_UNHINTED_STAFF_PASSWORD_CHECKS,
+        expectedTenantLookupMode: 'single',
         expectedTenantLookupId: sentinelTenantId,
       },
     ]
 
     for (const testCase of cases) {
       mockTenantLookup.mockClear()
+      mockTenantBulkLookup.mockClear()
       authServiceMock.verifyPassword.mockClear()
       authServiceMock.createSession.mockClear()
       testCase.setup()
@@ -1180,14 +1399,18 @@ describe('account enumeration hardening (issue #2242)', () => {
       const res = await POST(testCase.request())
       expect(res.status).toBe(401)
       expect(await res.json()).toEqual({ ok: false, error: 'Invalid email or password' })
-      expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(1)
-      expect(mockTenantLookup).toHaveBeenCalledTimes(1)
-      expect(mockTenantLookup).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.anything(),
-        { id: testCase.expectedTenantLookupId, isActive: true, deletedAt: null },
-        { fields: ['id'], refresh: true },
-      )
+      expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(testCase.expectedVerifyCalls)
+      expect(mockTenantLookup.mock.calls.length + mockTenantBulkLookup.mock.calls.length).toBe(1)
+      if (testCase.expectedTenantLookupMode === 'single') {
+        expect(mockTenantLookup).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.anything(),
+          { id: testCase.expectedTenantLookupId, isActive: true, deletedAt: null },
+          { fields: ['id'], refresh: true },
+        )
+      } else {
+        expect(mockTenantBulkLookup).toHaveBeenCalledTimes(1)
+      }
       expect(authServiceMock.createSession).not.toHaveBeenCalled()
     }
   })
@@ -1271,7 +1494,7 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
 
   const activeUser = () => ({ id: 1, email: 'user@example.com', passwordHash: storedHash, tenantId, organizationId: orgId })
 
-  test('a correct password on a deactivated or inactive-tenant account costs the same as a wrong password', async () => {
+  test('a correct password on a deactivated, inactive-tenant, or multi-tenant account costs the same as a wrong password', async () => {
     const wrongPassword = await profileOf(() => {
       authServiceMock.findUsersByEmail.mockResolvedValueOnce([activeUser()])
     }, 'wrong-password')
@@ -1285,11 +1508,43 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
       authServiceMock.findUsersByEmail.mockResolvedValueOnce([activeUser()])
       mockTenantLookup.mockResolvedValueOnce(null as never)
     }, 'secret')
+    const multiTenantWrongPassword = await profileOf(() => {
+      authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+        activeUser(),
+        { ...activeUser(), id: 2, tenantId: randomUUID() },
+      ])
+    }, 'wrong-password')
+    const multiTenantSamePassword = await profileOf(() => {
+      authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+        activeUser(),
+        { ...activeUser(), id: 2, tenantId: randomUUID() },
+      ])
+    }, 'secret')
+    const overCapAccounts = await profileOf(() => {
+      authServiceMock.findUsersByEmail.mockResolvedValueOnce(
+        Array.from({ length: MAX_UNHINTED_STAFF_PASSWORD_CHECKS + 2 }, (_, idx) => ({
+          ...activeUser(),
+          id: idx + 1,
+          tenantId: randomUUID(),
+        })),
+      )
+    }, 'wrong-password')
 
-    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: scheduleMode === 'padding' ? 1 : 2, argon2Verify: scheduleMode === 'padding' ? 1 : 2, bcrypt: 1 } })
+    const checksPerAttempt = MAX_UNHINTED_STAFF_PASSWORD_CHECKS
+    expect(wrongPassword).toEqual({
+      status: 401,
+      work: {
+        argon2Hash: scheduleMode === 'padding' ? 1 : 2,
+        argon2Verify: (scheduleMode === 'padding' ? 1 : 2) * checksPerAttempt,
+        bcrypt: checksPerAttempt,
+      },
+    })
     expect(unknownAccount).toEqual(wrongPassword)
     expect(deactivated).toEqual(wrongPassword)
     expect(inactiveTenant).toEqual(wrongPassword)
+    expect(multiTenantWrongPassword).toEqual(wrongPassword)
+    expect(multiTenantSamePassword).toEqual(wrongPassword)
+    expect(overCapAccounts).toEqual(wrongPassword)
   })
 
   test('answers a full password-hashing queue with a generic 503 and Retry-After', async () => {
@@ -1305,6 +1560,7 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
 
   test('answers a saturated default bcrypt queue with 503 and Retry-After for both existing and unknown accounts', async () => {
     const releases: Array<() => void> = []
+    let saturated = true
     setPasswordHasher(createPasswordHasher(
       {
         algorithm: 'bcrypt',
@@ -1316,7 +1572,8 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
         bcrypt: {
           hash: async () => storedHash,
           compare: () => new Promise<boolean>((resolve) => {
-            releases.push(() => resolve(false))
+            if (saturated) releases.push(() => resolve(false))
+            else resolve(false)
           }),
         },
       },
@@ -1348,6 +1605,7 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
     expect(overflowUnknown.headers.get('retry-after')).toBe('1')
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
 
+    saturated = false
     releases.splice(0).forEach((release) => release())
     expect((await active).status).toBe(401)
   })
@@ -1426,7 +1684,7 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
           mockSharedService.delete(RATE_LIMIT_FALLBACK_KEY, { ...ipConfig, requireShared: true }),
           mockSharedService.delete(`${proxyIp}:${accountHash}`, { ...compoundConfig, requireShared: true }),
           mockSharedService.delete(`${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...compoundConfig, requireShared: true }),
-          mockSharedService.delete(accountHash, {
+          mockSharedService.delete('1', {
             ...readEndpointRateLimitConfig('LOGIN_ACCOUNT', { points: 15, duration: 300, keyPrefix: 'login-account' }),
             requireShared: true,
           }),
@@ -1591,8 +1849,8 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
       expect((await submitLogin(`wrong-${attempt}`)).status).toBe(401)
     }
 
-    const forgedCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=v1.${'1'.repeat(32)}.${'2'.repeat(64)}`
-    const otherEmailCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${createAuthRateLimitClientToken('attacker@example.test')}`
+    const forgedCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=v2.${'1'.repeat(32)}.1.${'2'.repeat(64)}`
+    const otherEmailCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${createAuthRateLimitClientToken('attacker@example.test', '1')}`
 
     authServiceMock.verifyPassword.mockClear()
     expect((await submitLogin('correct-password', { cookie: forgedCookie })).status).toBe(429)
@@ -1675,24 +1933,26 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
       expect(res.status).toBe(401)
     }
 
-    // Attempt #16 from a brand-new /64 prefix hits the per-account slowdown limit (429) pre-auth
-    authServiceMock.verifyPassword.mockClear()
-    const distributedBlocked = await submitLogin('wrong-16', {
+    // Attempt #16 from a brand-new /64 prefix is refused even with the right password,
+    // and looks exactly like a wrong password
+    const distributedBlocked = await submitLogin('correct-password', {
       'x-forwarded-for': '2001:db8:a:10::1',
     })
-    expect(distributedBlocked.status).toBe(429)
-    expect(distributedBlocked.headers.get('X-RateLimit-Limit')).toBe('15')
-    // Must stay blocked for the remainder of the 300s window rather than shortening TTL via blockDuration < duration
-    expect(Number(distributedBlocked.headers.get('Retry-After'))).toBeGreaterThan(60)
-    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+    expect(distributedBlocked.status).toBe(401)
+    expect(await distributedBlocked.json()).toEqual({ ok: false, error: 'Invalid email or password' })
+    expect(distributedBlocked.headers.get('X-RateLimit-Limit')).toBeNull()
 
     // A different staff account from that same new /64 prefix is unaffected
+    const otherEmail = `other-${randomUUID()}@example.test`
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+      { id: 2, email: otherEmail, passwordHash: 'hash', tenantId, organizationId: orgId },
+    ])
     const otherRes = await POST(new Request('http://localhost/api/auth/login', {
       method: 'POST',
       headers: { 'x-forwarded-for': '2001:db8:a:10::2' },
-      body: makeFormData({ email: `other-${randomUUID()}@example.test`, password: 'wrong-password' }),
+      body: makeFormData({ email: otherEmail, password: 'correct-password' }),
     }))
-    expect(otherRes.status).toBe(401)
+    expect(otherRes.status).toBe(200)
 
     // Legitimate returning staff browser (carrying valid om_rl_client cookie) is NOT locked out and clears the account counter on success
     const returningRes = await submitLogin('correct-password', {
@@ -1706,6 +1966,162 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
       'x-forwarded-for': '2001:db8:b:1::1',
     })
     expect(freshDevice.status).toBe(200)
+  })
+
+  describe('accounts that share an address across tenants (issue #14643)', () => {
+    const ACCOUNT_LIMIT = 15
+    let accountA: { id: string; email: string; passwordHash: string; tenantId: string; organizationId: string }
+    let accountB: typeof accountA
+    let passwords: Record<string, string>
+    let nextAddress: number
+
+    beforeEach(() => {
+      nextAddress = 0
+      accountA = { id: randomUUID(), email, passwordHash: 'hash-a', tenantId: randomUUID(), organizationId: orgId }
+      accountB = { id: randomUUID(), email, passwordHash: 'hash-b', tenantId: randomUUID(), organizationId: orgId }
+      passwords = { [accountA.id]: 'password-a', [accountB.id]: 'password-b' }
+      const accounts = [accountA, accountB]
+      authServiceMock.findUsersByEmail.mockImplementation((async () => accounts) as never)
+      authServiceMock.findUserByEmailAndTenant.mockImplementation((
+        async (_email: string, requestedTenantId: string) => accounts.find((account) => account.tenantId === requestedTenantId) ?? null
+      ) as never)
+      authServiceMock.verifyPassword.mockImplementation((
+        async (user: { id: string } | null, password: string) => user !== null && passwords[user.id] === password
+      ) as never)
+      installRealRateLimiter(1)
+    })
+
+    afterEach(() => {
+      authServiceMock.findUsersByEmail.mockImplementation(async (address: string) => (
+        [{ id: 1, email: address, passwordHash: 'hash', tenantId, organizationId: orgId }]
+      ))
+      authServiceMock.findUserByEmailAndTenant.mockImplementation(async (address: string) => (
+        { id: 1, email: address, passwordHash: 'hash', tenantId, organizationId: orgId }
+      ))
+    })
+
+    function signIn(password: string, options: { tenant?: string; cookie?: string | null } = {}) {
+      nextAddress += 1
+      return POST(new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'x-forwarded-for': `198.51.${Math.floor(nextAddress / 250)}.${(nextAddress % 250) + 1}`,
+          ...(options.cookie ? { cookie: options.cookie } : {}),
+        },
+        body: makeFormData({ email, password, ...(options.tenant ? { tenantId: options.tenant } : {}) }),
+      }))
+    }
+
+    async function guessAccountB(count: number, options: { tenant?: string; cookie?: string | null } = {}) {
+      for (let attempt = 0; attempt < count; attempt += 1) {
+        expect((await signIn(`wrong-${attempt}`, options)).status).toBe(401)
+      }
+    }
+
+    test.each([
+      { withTenant: true, withCookie: true },
+      { withTenant: true, withCookie: false },
+      { withTenant: false, withCookie: true },
+      { withTenant: false, withCookie: false },
+    ])('sign-ins to one account do not extend guessing on the other (tenant ID: $withTenant, cookie: $withCookie)', async ({ withTenant, withCookie }) => {
+      const tenant = withTenant ? accountB.tenantId : undefined
+      const signInToA = async () => {
+        const response = await signIn('password-a', { tenant: accountA.tenantId })
+        expect(response.status).toBe(200)
+        return extractRateLimitCookie(response)
+      }
+      let cookie = await signInToA()
+      for (let attempt = 0; attempt < ACCOUNT_LIMIT; attempt += 1) {
+        expect((await signIn(`wrong-${attempt}`, { tenant, cookie: withCookie ? cookie : null })).status).toBe(401)
+        cookie = await signInToA()
+      }
+
+      const refusedCookie = withCookie ? cookie : null
+      expect((await signIn('password-b', { tenant: accountB.tenantId, cookie: refusedCookie })).status).toBe(401)
+      expect((await signIn('password-b', { cookie: refusedCookie })).status).toBe(401)
+      expect((await signIn('password-a')).status).toBe(200)
+    })
+
+    test('an account that did not match loses its attempt when another account signs in', async () => {
+      for (let attempt = 0; attempt < ACCOUNT_LIMIT; attempt += 1) {
+        expect((await signIn('password-a')).status).toBe(200)
+      }
+      expect((await signIn('password-b', { tenant: accountB.tenantId })).status).toBe(401)
+    })
+
+    test('a matching password gives the attempt back', async () => {
+      await guessAccountB(ACCOUNT_LIMIT - 1, { tenant: accountB.tenantId })
+      authServiceMock.createSession.mockRejectedValueOnce(new AuthSessionRejectedError() as never)
+      expect((await signIn('password-b', { tenant: accountB.tenantId })).status).toBe(401)
+      expect((await signIn('password-b', { tenant: accountB.tenantId })).status).toBe(200)
+    })
+
+    test('parallel requests cannot check more passwords than the limit allows', async () => {
+      const requestCount = ACCOUNT_LIMIT * 2
+      let release: () => void = () => undefined
+      const allArrived = new Promise<void>((resolve) => { release = resolve })
+      let arrived = 0
+      authServiceMock.verifyPassword.mockImplementation((async () => {
+        arrived += 1
+        if (arrived === requestCount) release()
+        await allArrived
+        return true
+      }) as never)
+
+      const responses = await Promise.all(
+        Array.from({ length: requestCount }, () => signIn('password-b', { tenant: accountB.tenantId })),
+      )
+      expect(responses.filter((response) => response.status === 200)).toHaveLength(ACCOUNT_LIMIT)
+      expect(responses.filter((response) => response.status === 401)).toHaveLength(requestCount - ACCOUNT_LIMIT)
+    })
+
+    test('a limited account does not reveal that a password also matches it', async () => {
+      await guessAccountB(ACCOUNT_LIMIT, { tenant: accountB.tenantId })
+      passwords[accountB.id] = 'password-a'
+      expect((await signIn('password-a')).status).toBe(200)
+    })
+
+    test('a browser that signed in to an account keeps access while that account is limited', async () => {
+      const cookie = extractRateLimitCookie(await signIn('password-b', { tenant: accountB.tenantId }))
+      await guessAccountB(ACCOUNT_LIMIT, { tenant: accountB.tenantId })
+      expect((await signIn('password-b', { tenant: accountB.tenantId })).status).toBe(401)
+      expect((await signIn('password-b', { cookie })).status).toBe(200)
+    })
+
+    test('a browser that signed in to both accounts keeps access to both while they are limited', async () => {
+      const first = extractRateLimitCookie(await signIn('password-a', { tenant: accountA.tenantId }))
+      const both = extractRateLimitCookie(await signIn('password-b', { tenant: accountB.tenantId, cookie: first }))
+      for (let attempt = 0; attempt < ACCOUNT_LIMIT; attempt += 1) await signIn(`wrong-${attempt}`)
+
+      expect((await signIn('password-a')).status).toBe(401)
+      expect((await signIn('password-b')).status).toBe(401)
+      expect((await signIn('password-a', { cookie: both })).status).toBe(200)
+      expect((await signIn('password-b', { cookie: both })).status).toBe(200)
+    })
+
+    test('a returning browser has a limit of its own, which a successful sign-in clears', async () => {
+      const tenant = accountB.tenantId
+      const cookie = extractRateLimitCookie(await signIn('password-b', { tenant }))
+      await guessAccountB(ACCOUNT_LIMIT - 1, { tenant, cookie })
+      expect((await signIn('password-b', { tenant, cookie })).status).toBe(200)
+      await guessAccountB(ACCOUNT_LIMIT, { tenant, cookie })
+      expect((await signIn('password-b', { tenant, cookie })).status).toBe(401)
+      expect((await signIn('password-b', { tenant })).status).toBe(200)
+    })
+
+    test.each([true, false])('answers 503 without a session when only the account counter is unavailable (tenant ID: %s)', async (withTenant) => {
+      process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = 'true'
+      const service = mockSharedService!
+      const consume = service.consume.bind(service)
+      jest.spyOn(service, 'consume').mockImplementation(async (key, config, points) => {
+        const result = await consume(key, { ...config, requireShared: false }, points)
+        return config.keyPrefix === 'login-account' ? { ...result, degraded: true } : { ...result, degraded: false }
+      })
+      const response = await signIn('password-b', { tenant: withTenant ? accountB.tenantId : undefined })
+      expect(response.status).toBe(503)
+      expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+      expect(authServiceMock.createSession).not.toHaveBeenCalled()
+    })
   })
 })
 

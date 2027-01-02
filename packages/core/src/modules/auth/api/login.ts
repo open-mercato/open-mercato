@@ -29,7 +29,14 @@ import {
   AUTH_RATE_LIMIT_CLIENT_COOKIE,
   AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
   createAuthRateLimitClientToken,
+  resolveVerifiedRateLimitClient,
 } from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
+import {
+  AccountAttemptLimitUnavailableError,
+  resolveAccountAttemptKey,
+  verifyWithinAccountAttemptLimit,
+} from '@open-mercato/core/modules/auth/lib/accountAttemptLimit'
+import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import {
   AUTH_DEVICE_COOKIE,
   buildAuthDeviceCookieOptions,
@@ -41,8 +48,15 @@ import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/c
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { getAppBaseUrl, isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { handleAuthRouteError } from '@open-mercato/core/modules/auth/api/routeError'
-import { capturePasswordSessionProof, isAuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
-import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import { capturePasswordSessionProof, isAuthSessionRejectedError, type PasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
+import { findActiveStaffTenantIds, isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import {
+  isInteractiveStaffUser,
+  resolveUnhintedStaffLoginCandidate,
+  type StaffLoginFailureReason,
+} from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { User } from '@open-mercato/core/modules/auth/data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   getTelemetryRuntime,
@@ -196,6 +210,7 @@ export async function POST(req: Request) {
       if (error instanceof WebhookBodyTooLargeError) {
         return { response: NextResponse.json({ ok: false, error: await resolveGenericLoginError() }, { status: 413 }) }
       }
+      if (error instanceof AccountAttemptLimitUnavailableError) return { response: error.response }
       return {
         response: handleAuthRouteError(error, {
           scope: 'auth.login',
@@ -218,24 +233,16 @@ async function handleLoginRequest(req: Request) {
   })
   if (ipRateLimitError) return ipRateLimitError
   const { email, password, remember, tenantIdRaw, requiredRoles, redirectTo } = await parseLoginForm(req)
-  // Rate limit — enforce all layers pre-auth before validation and DB work.
+  // Rate limit — enforce the client layers pre-auth before validation and DB work.
   // Without a trusted client IP (e.g., RATE_LIMIT_TRUST_PROXY_DEPTH=0), returning browsers
   // presenting a valid HMAC-signed `om_rl_client` cookie bound to this email get an isolated
   // bucket while anonymous callers stay strictly pre-auth limited on `global:<emailHash>` (#10695).
-  // Across distinct IPs / IPv6 prefixes, `LOGIN_ACCOUNT` slows distributed guessing without
-  // permanently locking out accounts, while returning browsers with a valid `om_rl_client`
-  // cookie bypass the shared anonymous per-account bucket (#13907).
   const compoundConfig = requireShared ? { ...loginRateLimitConfig, requireShared } : loginRateLimitConfig
   const accountConfig = requireShared ? { ...loginAccountRateLimitConfig, requireShared } : loginAccountRateLimitConfig
-  const {
-    error: rateLimitError,
-    compoundKey: rateLimitCompoundKey,
-    accountKey: rateLimitAccountKey,
-  } = await checkAuthRateLimit({
-    req, requireShared, ipConfig: loginIpRateLimitConfig, compoundConfig, accountConfig, compoundIdentifier: email,
+  const { error: rateLimitError, compoundKey: rateLimitCompoundKey } = await checkAuthRateLimit({
+    req, requireShared, ipConfig: loginIpRateLimitConfig, compoundConfig, compoundIdentifier: email,
     isolateByIdentifierWithoutTrustedIp: true, ipCheck: 'untrusted-only',
     useSignedClientCookieWithoutTrustedIp: true,
-    bypassAccountLimitWithSignedClientCookie: true,
   })
   if (rateLimitError) return rateLimitError
   const parsed = userLoginSchema.pick({ email: true, password: true, tenantId: true }).safeParse({
@@ -249,22 +256,89 @@ async function handleLoginRequest(req: Request) {
   const container = await createRequestContainer()
   const auth = (container.resolve('authService') as AuthService)
   const tenantId = parsed.data.tenantId ?? null
-  let user = null
+  let user: User | null = null
+  let proof: PasswordSessionProof | null = null
+  let failureAuditUser: User | null = null
+  let failureReason: StaffLoginFailureReason = 'invalid_credentials'
+  let accountLimited = false
+  const emailHash = computeEmailHash(parsed.data.email)
+  const returningClient = resolveVerifiedRateLimitClient(req, emailHash)
+
+  // Across distinct IPs / IPv6 prefixes, `LOGIN_ACCOUNT` slows distributed guessing without
+  // permanently locking out accounts (#13907). It counts per user ID, because one address can
+  // belong to accounts in several tenants (#14643).
+  const verifyPassword = (candidate: User | null, candidatePassword: string) => verifyWithinAccountAttemptLimit({
+    req,
+    emailHash,
+    returningClient,
+    accountId: candidate ? String(candidate.id) : null,
+    accountConfig,
+    requireShared,
+    verify: () => auth.verifyPassword(candidate, candidatePassword),
+    onLimited: () => { accountLimited = true },
+  })
+
+  const em = container.resolve<EntityManager>('em')
   if (tenantId) {
-    user = await auth.findUserByEmailAndTenant(parsed.data.email, tenantId)
+    const hintedUser = await auth.findUserByEmailAndTenant(parsed.data.email, tenantId)
+    // Always verify the password and check tenant eligibility — verifyPassword
+    // runs a password-hash verification even when the user is missing or has no
+    // hash, and isStaffTenantActive always executes a tenant lookup (falling
+    // back to the request tenantId or a nil-UUID sentinel) — so unknown-email,
+    // wrong-password, deactivated, and inactive-tenant cases execute the same
+    // DB queries and return an identical 401 with uniform latency (#13969).
+    const hintedProof = hintedUser ? capturePasswordSessionProof(hintedUser) : null
+    const ok = await verifyPassword(hintedUser, parsed.data.password)
+    const tenantLookupId = hintedUser?.tenantId?.trim() || tenantId || TIMING_EQUALIZATION_TENANT_ID
+    const tenantLookupActive = await isStaffTenantActive(em, tenantLookupId)
+    const tenantActive = hintedUser ? (hintedUser.tenantId == null ? true : tenantLookupActive) : false
+    if (
+      hintedUser
+      && hintedProof
+      && ok
+      && isInteractiveStaffUser(hintedUser)
+      && hintedUser.isConfirmed !== false
+      && tenantActive
+    ) {
+      user = hintedUser
+      proof = hintedProof
+    } else {
+      failureAuditUser = hintedUser
+      if (hintedUser && isInteractiveStaffUser(hintedUser) && hintedUser.isConfirmed === false) failureReason = 'account_deactivated'
+      else if (hintedUser && !tenantActive) failureReason = 'tenant_unavailable'
+      else if (hintedUser && isInteractiveStaffUser(hintedUser) && hintedUser.passwordHash) failureReason = 'invalid_password'
+      else failureReason = 'invalid_credentials'
+    }
   } else {
     const users = await auth.findUsersByEmail(parsed.data.email)
-    // Never disclose that an email is registered across multiple tenants — a
-    // password-independent 400-vs-401 response is an account/topology oracle
-    // (issue #2242). Treat an ambiguous match as no resolvable user and fall
-    // through to the uniform invalid-credentials path; tenant-selection
-    // guidance is delivered out-of-band via the activation/login link.
-    user = users.length === 1 ? users[0] : null
+    // Unhinted sign-in verifies the password across a fixed bounded number of
+    // active local-password candidates (padded with dummy verifications) and
+    // equalizes the tenant eligibility lookup when no candidate triggered one,
+    // so a colliding row in another tenant cannot block sign-in while DB work,
+    // response time, and 401 bodies stay uniform across zero, one, and multiple
+    // accounts (issues #2242, #13969, #14643).
+    const resolution = await resolveUnhintedStaffLoginCandidate({
+      users,
+      password: parsed.data.password,
+      verifyPassword,
+      isTenantActive: (candidateTenantId) => isStaffTenantActive(em, candidateTenantId),
+      resolveActiveTenantIds: (candidateTenantIds) => findActiveStaffTenantIds(em, candidateTenantIds),
+      equalizeTenantLookupId: TIMING_EQUALIZATION_TENANT_ID,
+    })
+    if (resolution.ok) {
+      user = resolution.user
+      proof = resolution.proof
+    } else {
+      failureAuditUser = resolution.auditUser
+      failureReason = resolution.reason
+    }
   }
+
+  const auditUser = user ?? failureAuditUser
   const signInEventsEnabled = parseBooleanToken(process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS) === true
   const loginEventScope = {
-    tenantId: user?.tenantId ? String(user.tenantId) : null,
-    organizationId: user?.organizationId ? String(user.organizationId) : null,
+    tenantId: auditUser?.tenantId ? String(auditUser.tenantId) : null,
+    organizationId: auditUser?.organizationId ? String(auditUser.organizationId) : null,
   }
   const loginEventOptions = {
     ...loginEventScope,
@@ -289,7 +363,7 @@ async function handleLoginRequest(req: Request) {
     }
   }
   const loginEmail = parsed.data.email
-  const loginUserId = user ? String(user.id) : null
+  const loginUserId = auditUser ? String(auditUser.id) : null
   function emitLoginFailure(reason: string): void {
     if (signInEventsEnabled) {
       void emitLoginEvent('auth.login.failed', { email: loginEmail, userId: loginUserId, reason }, randomUUID())
@@ -297,29 +371,13 @@ async function handleLoginRequest(req: Request) {
       void emitAuthEvent('auth.login.failed', { email: loginEmail, reason }).catch(() => undefined)
     }
   }
-  // Always verify the password and check tenant eligibility — verifyPassword runs a
-  // password-hash verification even when the user is missing or has no hash, and
-  // isStaffTenantActive always executes a tenant lookup (falling back to the request
-  // tenantId or a nil-UUID sentinel when no user tenant is resolved) — so unknown-email,
-  // wrong-password, deactivated, inactive-tenant, and multi-tenant cases execute the
-  // same DB queries and return an identical 401 with uniform latency.
-  const proof = user ? capturePasswordSessionProof(user) : null
-  const ok = await auth.verifyPassword(user, parsed.data.password)
-  const tenantLookupId = user?.tenantId ?? tenantId ?? TIMING_EQUALIZATION_TENANT_ID
-  const tenantLookupActive = await isStaffTenantActive(container.resolve('em'), tenantLookupId)
-  const tenantActive = user ? (user.tenantId == null ? true : tenantLookupActive) : false
-  if (!user || !proof || !ok || user.isConfirmed === false || !tenantActive) {
+  if (!user || !proof) {
     // The 401 body stays identical for every branch so the response never reveals
     // which one fired. `reason` goes to the audit stream instead, where separating a
     // deactivated account from a mistyped password is the whole point — otherwise
     // repeated attempts against a disabled account look like ordinary fat-fingering.
-    let reason: string
-    if (user && user.isConfirmed === false) reason = 'account_deactivated'
-    else if (user && !tenantActive) reason = 'tenant_unavailable'
-    else if (user?.passwordHash) reason = 'invalid_password'
-    else reason = 'invalid_credentials'
-    logger.warn('Staff sign-in failed', { reason })
-    emitLoginFailure(reason)
+    logger.warn('Staff sign-in failed', { reason: failureReason, accountLimited })
+    emitLoginFailure(failureReason)
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
   }
   // Optional role requirement
@@ -364,8 +422,9 @@ async function handleLoginRequest(req: Request) {
     if (rateLimitCompoundKey) {
       await resetAuthRateLimit(rateLimitCompoundKey, compoundConfig)
     }
-    if (rateLimitAccountKey) {
-      await resetAuthRateLimit(rateLimitAccountKey, accountConfig)
+    const accountId = String(user.id)
+    for (const attemptKey of new Set([accountId, resolveAccountAttemptKey(accountId, returningClient)])) {
+      await resetAuthRateLimit(attemptKey, accountConfig)
     }
   } catch (error) {
     await revokeProvisionalSession(auth, String(loginSession.id))
@@ -392,7 +451,6 @@ async function handleLoginRequest(req: Request) {
   if (remember) {
     responseData.refreshToken = sessionRefreshToken
   }
-  const em = container.resolve('em')
   const interceptedResponse = await runCustomRouteAfterInterceptors({
     routePath: 'auth/login',
     method: 'POST',
@@ -470,7 +528,7 @@ async function handleLoginRequest(req: Request) {
     authTokenForCookie,
     buildSessionCookieOptions({ maxAge: accessTokenMaxAgeSeconds }),
   )
-  const rateLimitClientToken = createAuthRateLimitClientToken(parsed.data.email)
+  const rateLimitClientToken = createAuthRateLimitClientToken(parsed.data.email, String(user.id), returningClient)
   if (rateLimitClientToken) {
     res.cookies.set(AUTH_RATE_LIMIT_CLIENT_COOKIE, rateLimitClientToken, {
       httpOnly: true,

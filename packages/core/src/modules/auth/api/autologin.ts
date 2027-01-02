@@ -9,8 +9,15 @@ import { buildSafeRedirectResponse, resolveTrustedRedirectBase } from '@open-mer
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { resolveAutoLoginCredentials } from '@open-mercato/core/modules/auth/lib/autologin'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
-import { capturePasswordSessionProof, isAuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
-import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import { capturePasswordSessionProof, isAuthSessionRejectedError, type PasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
+import { findActiveStaffTenantIds, isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import {
+  isInteractiveStaffUser,
+  resolveUnhintedStaffLoginCandidate,
+} from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
+import { isPasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { User } from '@open-mercato/core/modules/auth/data/entities'
 
 export const metadata = { requireAuth: false }
 
@@ -41,21 +48,56 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const auth = container.resolve<AuthService>('authService')
+  const em = container.resolve<EntityManager>('em')
 
-  let user = null
-  if (credentials.tenantId) {
-    user = await auth.findUserByEmailAndTenant(credentials.email, credentials.tenantId)
-  } else {
-    const users = await auth.findUsersByEmail(credentials.email)
-    user = users.length === 1 ? users[0] : null
+  let user: User | null = null
+  let proof: PasswordSessionProof | null = null
+  try {
+    if (credentials.tenantId) {
+      const hintedUser = await auth.findUserByEmailAndTenant(credentials.email, credentials.tenantId)
+      const hintedProof = hintedUser ? capturePasswordSessionProof(hintedUser) : null
+      const ok = await auth.verifyPassword(hintedUser, credentials.password)
+      const tenantLookupId = hintedUser?.tenantId?.trim() || credentials.tenantId || TIMING_EQUALIZATION_TENANT_ID
+      const tenantLookupActive = await isStaffTenantActive(em, tenantLookupId)
+      const tenantActive = hintedUser ? (hintedUser.tenantId == null ? true : tenantLookupActive) : false
+      if (
+        hintedUser
+        && hintedProof
+        && ok
+        && isInteractiveStaffUser(hintedUser)
+        && hintedUser.isConfirmed !== false
+        && tenantActive
+      ) {
+        user = hintedUser
+        proof = hintedProof
+      }
+    } else {
+      const users = await auth.findUsersByEmail(credentials.email)
+      const resolution = await resolveUnhintedStaffLoginCandidate({
+        users,
+        password: credentials.password,
+        verifyPassword: (candidate, pwd) => auth.verifyPassword(candidate, pwd),
+        isTenantActive: (candidateTenantId) => isStaffTenantActive(em, candidateTenantId),
+        resolveActiveTenantIds: (candidateTenantIds) => findActiveStaffTenantIds(em, candidateTenantIds),
+        equalizeTenantLookupId: TIMING_EQUALIZATION_TENANT_ID,
+        // Autologin reads server-side env credentials, not caller input, so
+        // dummy timing-equalizer padding is unnecessary and avoids extra load.
+        padToMaxChecks: false,
+      })
+      if (resolution.ok) {
+        user = resolution.user
+        proof = resolution.proof
+      }
+    }
+  } catch (error) {
+    if (isPasswordHasherBusyError(error)) {
+      logger.warn('OM_AUTOLOGIN password verification capacity exhausted; falling back to login')
+      return buildSafeRedirectResponse(req, '/login')
+    }
+    throw error
   }
 
-  const proof = user ? capturePasswordSessionProof(user) : null
-  const ok = await auth.verifyPassword(user, credentials.password)
-  const tenantLookupId = user?.tenantId ?? credentials.tenantId ?? TIMING_EQUALIZATION_TENANT_ID
-  const tenantLookupActive = await isStaffTenantActive(container.resolve('em'), tenantLookupId)
-  const tenantActive = user ? (user.tenantId == null ? true : tenantLookupActive) : false
-  if (!user || !proof || !ok || !tenantActive) {
+  if (!user || !proof) {
     // Misconfigured demo credentials — never loop; drop to the manual form.
     logger.warn('OM_AUTOLOGIN credentials did not resolve to a single valid user; falling back to login')
     return buildSafeRedirectResponse(req, '/login')
