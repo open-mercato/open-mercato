@@ -445,6 +445,7 @@ export async function computeProcessKpiSnapshot(
   scope: ProcessScope,
   definition: { id: string; goal?: string | null; kpis?: unknown; valueModel?: unknown; milestones?: unknown },
   window: KpiWindow,
+  access: { correctionReasons: boolean },
   now = new Date(),
 ): Promise<ProcessKpiSnapshot> {
   const bounds = windowBounds(window, now)
@@ -454,7 +455,7 @@ export async function computeProcessKpiSnapshot(
   const [caseFacts, agents, correctionReasons] = await Promise.all([
     loadCaseFacts(em, scope, definition.id, bounds),
     loadAgentFacts(em, scope, definition.id, from, to),
-    loadCorrectionReasons(em, scope, definition.id, from, to),
+    access.correctionReasons ? loadCorrectionReasons(em, scope, definition.id, from, to) : [],
   ])
   const current = caseFacts.current.facts
   const previous = caseFacts.previous.facts

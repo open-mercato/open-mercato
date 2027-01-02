@@ -181,6 +181,11 @@ function matchesAudience(conn: PortalSseConnection, audience: PortalAudience): b
 const portalConnections = new Set<PortalSseConnection>()
 const reportedUnaddressedEvents = new Set<string>()
 
+/** An empty list is an answer: the emitter looked for recipients and found none. */
+function listsRecipients(data: Record<string, unknown>): boolean {
+  return Array.isArray(data.recipientUserIds) || Array.isArray(data.portalRecipientUserIds)
+}
+
 function warnUnaddressedEvent(eventName: string): void {
   if (reportedUnaddressedEvents.has(eventName)) return
   reportedUnaddressedEvents.add(eventName)
@@ -214,7 +219,7 @@ async function broadcastPortalEvent(
   if (!audience) return
   const requiredFeature = PORTAL_EVENT_REQUIRED_FEATURES.get(eventName)
   if (audience.recipientUserScopes.length === 0 && (requiredFeature || !isOrganizationWidePortalEvent(eventName))) {
-    if (!isBroadcastEvent(eventName)) warnUnaddressedEvent(eventName)
+    if (!isBroadcastEvent(eventName) && !listsRecipients(data)) warnUnaddressedEvent(eventName)
     return
   }
   const organizationId = audience.organizationScopes[0] ?? ''

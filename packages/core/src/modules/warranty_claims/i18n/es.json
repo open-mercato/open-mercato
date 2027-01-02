@@ -746,6 +746,7 @@
   "warranty_claims.portal.tracker.titleWithReason": "{reason}, reclamación de {type}",
   "warranty_claims.portal.unverifiedWarranty.heading": "Declarado por el cliente, sin verificar:",
   "warranty_claims.portal.unverifiedWarranty.line": "Línea {line}: fecha de compra {purchaseDate}, meses de garantía {warrantyMonths}",
+  "warranty_claims.portal.unverifiedWarranty.product": "Línea {line}: producto {productName}, SKU {sku}",
   "warranty_claims.portal.validation.faultDescriptionRequired": "La descripción de la falla es obligatoria para cada línea.",
   "warranty_claims.portal.validation.lineRequired": "Agrega al menos una línea de reclamo.",
   "warranty_claims.portal.validation.qtyPositive": "La cantidad reclamada debe ser mayor que cero.",

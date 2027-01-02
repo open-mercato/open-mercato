@@ -54,7 +54,7 @@ The module is Pre-GA. The [upgrade note](../../../../upgrade-notes/unreleased/20
 | The input of a run appears in a search query | Medium | Web search | The documentation asks authors to put only shareable data into the input, and the company research example follows it | The author of a workflow or page decides what it passes |
 | A result returned to a workflow becomes data of that run | Low | Workflow runs | Documented: it follows `workflows.instances.view` | Workflow viewers can read that result |
 
-Integration coverage: `TC-AGENT-TRACE-012` (content by viewer, downloads, exports) and the identity specs that mint tokens through `agentIdentityFixtures`.
+Integration coverage: `TC-AGENT-TRACE-012` (content of a run and its file list, by viewer) and the identity specs that mint tokens through `agentIdentityFixtures`.
 
 ## Final Compliance Report
 

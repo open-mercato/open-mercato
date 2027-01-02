@@ -292,6 +292,18 @@ describe('search_get tool', () => {
       expect(result).not.toHaveProperty('title')
     })
 
+    it('returns no title when the module only has an ID to show', async () => {
+      const result = await readRecord(
+        { id: 'rec-1', name: 'Quote' },
+        {
+          fieldPolicy: { searchable: ['name'] },
+          formatResult: () => ({ title: '6f1c1f0a-6a53-4c55-9a55-3b0f4f6f7c10', subtitle: 'Retail' }),
+        },
+      )
+      expect(result).toMatchObject({ found: true, subtitle: 'Retail' })
+      expect(result.title).toBeUndefined()
+    })
+
     it('matches the field policy in both spellings and drops secret-looking fields', async () => {
       const result = await readRecord(
         { id: 'rec-1', name: 'Quote', gateway_settings: { mode: 'live' }, password_hash: 'digest', cf_portal_token: 'value', cf_region: 'EU' },

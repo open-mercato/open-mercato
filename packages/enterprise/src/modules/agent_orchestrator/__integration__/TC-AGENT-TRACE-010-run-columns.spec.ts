@@ -84,7 +84,11 @@ test.describe('TC-AGENT-TRACE-010: promoted run columns', () => {
       roleId = await createRoleFixture(request, superadminToken, { name: `tc-trace-010-${stamp}`, tenantId })
       await setRoleAclFeatures(request, superadminToken, {
         roleId,
-        features: ['agent_orchestrator.trace.view', 'agent_orchestrator.agents.view'],
+        features: [
+          'agent_orchestrator.trace.view',
+          'agent_orchestrator.trace.view_content',
+          'agent_orchestrator.agents.view',
+        ],
         organizations: [orgId],
       })
       userId = await createUserFixture(request, superadminToken, {

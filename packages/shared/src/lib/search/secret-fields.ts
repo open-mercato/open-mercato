@@ -1,5 +1,6 @@
-const SECRET_WORD = /^(?:pwd|passcode|passphrase|secrets?|digests?|hash(?:es)?|credentials?|otp|cvv|cvc|.*(?:passwords?|passwd|tokens?|hash|apikey|accesskey|privatekey|signingkey))$/
-const SECRET_KEY_OWNERS = new Set(['api', 'access', 'private', 'signing', 'encryption'])
+const SECRET_WORD = /^(?:pwd|passcode|passphrase|secrets?|digests?|hash(?:es)?|credentials?|otp|totp|cvv|cvc|jwt|.*(?:passwords?|passwd|tokens?|hash|apikey|accesskey|privatekey|signingkey))$/
+const SECRET_KEY_OWNERS = new Set(['api', 'access', 'private', 'signing', 'encryption', 'license', 'licence', 'auth'])
+const ONE_TIME_CODE_OWNERS = new Set(['recovery', 'backup', 'verification'])
 
 function splitFieldName(name: string): string[] {
   return name
@@ -18,7 +19,8 @@ export function isSecretFieldName(name: string): boolean {
   return words.some((word, index) =>
     SECRET_WORD.test(word)
     || (word === 'salt' && index === words.length - 1)
-    || (/^keys?$/.test(word) && index > 0 && SECRET_KEY_OWNERS.has(words[index - 1])))
+    || (/^keys?$/.test(word) && index > 0 && SECRET_KEY_OWNERS.has(words[index - 1]))
+    || (/^codes?$/.test(word) && index > 0 && ONE_TIME_CODE_OWNERS.has(words[index - 1])))
 }
 
 export function withoutSecretFields(fields: Record<string, unknown>): Record<string, unknown> {

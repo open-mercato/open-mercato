@@ -1099,7 +1099,7 @@ describe('Activity Executor (Unit Tests)', () => {
 
           expect(result.success).toBe(false)
           expect(result.retryCount).toBe(1)
-          expect(result.error).toContain('is no longer active')
+          expect(result.error).toContain('has no active staff account')
           expect(mockCommandBus.execute).not.toHaveBeenCalled()
         } finally {
           mockInactiveActorIds.clear()

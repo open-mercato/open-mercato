@@ -50,6 +50,7 @@ const eventDefinitionSchema = z.object({
   clientPayloadFields: z.array(z.string()).optional(),
   crossProcessBroadcast: z.boolean().optional(),
   portalBroadcast: z.boolean().optional(),
+  portalAudience: z.enum(['recipients', 'organization']).optional(),
   broadcastCoalescing: z.boolean().optional(),
   payloadSchema: eventPayloadSchemaSchema.optional(),
 })

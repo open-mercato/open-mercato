@@ -3,7 +3,7 @@ import type { AttachmentAccessInput } from '@open-mercato/core/modules/attachmen
 import { ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type RowAccessDecision } from '@open-mercato/shared/lib/access/types'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { attachmentAccessResolvers } from '../attachment-access'
-import { CustomerDeal, CustomerEntity, CustomerInteraction } from '../entities'
+import { CustomerActivity, CustomerDeal, CustomerEntity, CustomerInteraction } from '../entities'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
 
@@ -120,6 +120,9 @@ it.each([
     .resolves.toMatchObject({ ok: false, status: 404 })
   await expect(resolver.resolve({ ...makeInput(resolver.targetEntity, features), container: closed.container, action: 'delete' }))
     .resolves.toMatchObject({ ok: false, status: 403 })
+  expect(closed.decide).toHaveBeenLastCalledWith(
+    resolver.targetEntity, expect.objectContaining({ requiredFeatures: [`${feature}.manage`] }),
+  )
 })
 
 describe('prefetch', () => {
@@ -214,8 +217,10 @@ describe('interaction attachments', () => {
     })
   }
 
-  function useRows(rows: { interactions?: Row[]; shares?: Row[]; channels?: Row[] }) {
-    findOwner.mockImplementation(async (_em, _entity, where) => (rows.interactions ?? []).filter((row) => matches(row, where as Row)) as never)
+  function useRows(rows: { interactions?: Row[]; activities?: Row[]; shares?: Row[]; channels?: Row[] }) {
+    findOwner.mockImplementation(async (_em, entity, where) => (
+      ((entity as unknown) === CustomerActivity ? rows.activities : rows.interactions) ?? []
+    ).filter((row) => matches(row, where as Row)) as never)
     return {
       find: jest.fn(async (entity: unknown, where: Row) => (
         (entity === 'CommunicationChannel' ? rows.channels : rows.shares) ?? []
@@ -349,6 +354,7 @@ describe('interaction attachments', () => {
     const activityResolver = attachmentAccessResolvers[3]
     const viewActivities = 'customers.activities.view'
     const manageActivities = 'customers.activities.manage'
+    const activity = { id: recordId, tenantId, organizationId }
     const activityInput = (
       em: NonNullable<AttachmentAccessInput['em']>,
       overrides: Partial<AttachmentAccessInput> = {},
@@ -380,24 +386,33 @@ describe('interaction attachments', () => {
       ['deleted', { deletedAt: new Date('2026-01-01T00:00:00Z') }],
       ['in another organization', { organizationId: '55555555-5555-4555-8555-555555555555' }],
     ])('stay hidden when the interaction is %s', async (_label, overrides) => {
-      const em = useRows({ interactions: [{ ...privateEmail, interactionType: 'call', ...overrides }] })
+      const em = useRows({ interactions: [{ ...privateEmail, interactionType: 'call', ...overrides }], activities: [activity] })
       await expect(activityResolver.resolve(activityInput(em))).resolves.toMatchObject({ ok: false, status: 404 })
     })
 
     it.each([
-      ['a record that is not an interaction', recordId],
+      ['no longer exists', []],
+      ['belongs to another organization', [{ ...activity, organizationId: '55555555-5555-4555-8555-555555555555' }]],
+    ])('stay hidden when the record %s', async (_label, activities) => {
+      const em = useRows({ activities })
+      await expect(activityResolver.resolve(activityInput(em))).resolves.toMatchObject({ ok: false, status: 404 })
+      await expect(activityResolver.resolve(activityInput(em, { action: 'create' }))).resolves.toMatchObject({ ok: false, status: 403 })
+    })
+
+    it.each([
+      ['an activity that is not an interaction', recordId],
       ['an id that is not a UUID', 'activity-7'],
     ])('need only the activity permission for %s', async (_label, id) => {
-      const em = useRows({ interactions: [{ ...privateEmail, id: '44444444-4444-4444-8444-444444444444' }] })
+      const em = useRows({ interactions: [{ ...privateEmail, id: '44444444-4444-4444-8444-444444444444' }], activities: [activity] })
       await expect(activityResolver.resolve(activityInput(em, {}, id))).resolves.toEqual({ ok: true })
       await expect(activityResolver.resolve(activityInput(em, { action: 'delete' }, id))).resolves.toEqual({ ok: true })
       await expect(activityResolver.resolve({ ...makeInput(activityResolver.targetEntity, [view, manage], id), em }))
         .resolves.toMatchObject({ ok: false, status: 404 })
     })
 
-    it('recognize interactions of the whole tenant in one query per batch', async () => {
+    it('recognize activities and their interactions in one query each per batch', async () => {
       const otherId = '44444444-4444-4444-8444-444444444444'
-      const em = useRows({ interactions: [privateEmail] })
+      const em = useRows({ interactions: [privateEmail], activities: [activity] })
       const base = activityInput(em)
       await activityResolver.prefetch?.({
         ...base,
@@ -406,12 +421,15 @@ describe('interaction attachments', () => {
           entityId: activityResolver.targetEntity, recordId: id, origin: 'primary' as const,
         })),
       })
-      expect(findOwner).toHaveBeenCalledTimes(2)
+      expect(findOwner).toHaveBeenCalledTimes(3)
+      expect(findOwner).toHaveBeenNthCalledWith(
+        2, em, CustomerActivity, { tenantId, organizationId, id: { $in: [recordId, otherId] } }, { fields: ['id'] }, { tenantId, organizationId },
+      )
       expect(findOwner).toHaveBeenLastCalledWith(
-        em, CustomerInteraction, { tenantId, id: { $in: [recordId, otherId] } }, { fields: ['id'] }, { tenantId, organizationId },
+        em, CustomerInteraction, { tenantId, id: { $in: [recordId] } }, { fields: ['id'] }, { tenantId, organizationId },
       )
       await expect(activityResolver.resolve(base)).resolves.toMatchObject({ ok: false, status: 404 })
-      expect(findOwner).toHaveBeenCalledTimes(2)
+      expect(findOwner).toHaveBeenCalledTimes(3)
     })
   })
 })

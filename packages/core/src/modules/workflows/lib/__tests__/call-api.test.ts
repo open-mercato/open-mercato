@@ -911,7 +911,7 @@ describe('executeCallApi', () => {
         const result = await executeWithRetries('/api/sales/orders')
 
         expect(result.success).toBe(false)
-        expect(result.error).toContain('is no longer active')
+        expect(result.error).toContain('has no active staff account')
         expect(result.retryCount).toBe(1)
         expect(mockFetch).not.toHaveBeenCalled()
         expect(createdApiKeys).toHaveLength(0)

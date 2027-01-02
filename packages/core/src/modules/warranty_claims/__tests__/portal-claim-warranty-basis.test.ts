@@ -177,6 +177,7 @@ describe('warranty basis of portal claim lines', () => {
     ])('come from %s', async (_source, orderLine, productName, sku) => {
       const input = await submitPortalClaim({ orderLineId: ORDER_LINE_ID, ...typed }, { placedAt: RECENT_ORDER_DATE, orderLine })
       expect(input.lines![0]).toMatchObject({ productName, sku })
+      expect(input.notes).toContain('Line 1: product Typed name, SKU TYPED-1')
     })
 
     it('are the stated ones for a line without an order line', async () => {
@@ -205,6 +206,19 @@ describe('unverified warranty statements', () => {
     expect(notes).toBe(
       'Please call me\n\nStated by the customer, not verified:\nLine 2: purchase date 2026-06-01, warranty months -',
     )
+  })
+
+  it('keeps a stated product only where it differs from the claim line', () => {
+    const notes = appendUnverifiedWarrantyStatements(
+      null,
+      [
+        { faultDescription: 'Same', productName: ' Pump ', sku: 'P-1' },
+        { faultDescription: 'No name on the order line', productName: 'Valve', sku: 'V-1' },
+      ],
+      [{ ...stored, productName: 'Pump', sku: 'P-1' }, { ...stored, productName: null, sku: 'V-1' }],
+      translate,
+    )
+    expect(notes).toBe('Stated by the customer, not verified:\nLine 2: product Valve, SKU -')
   })
 
   it('shortens the text of the customer at the length limit and keeps the statement complete', () => {

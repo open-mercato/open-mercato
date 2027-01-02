@@ -746,6 +746,7 @@
   "warranty_claims.portal.tracker.titleWithReason": "{reason}, {type} claim",
   "warranty_claims.portal.unverifiedWarranty.heading": "Stated by the customer, not verified:",
   "warranty_claims.portal.unverifiedWarranty.line": "Line {line}: purchase date {purchaseDate}, warranty months {warrantyMonths}",
+  "warranty_claims.portal.unverifiedWarranty.product": "Line {line}: product {productName}, SKU {sku}",
   "warranty_claims.portal.validation.faultDescriptionRequired": "Fault description is required for every line.",
   "warranty_claims.portal.validation.lineRequired": "Add at least one claim line.",
   "warranty_claims.portal.validation.qtyPositive": "Quantity claimed must be greater than zero.",

@@ -321,6 +321,7 @@ describe('buildEvalReport', () => {
     const reader: RunContentViewer = {
       tenantId: SCOPE.tenantId,
       userId: null,
+      subject: 'viewer-1',
       holdsContentFeature: async () => false,
       mayReviewProposals: async () => false,
       isStarterOf: () => false,

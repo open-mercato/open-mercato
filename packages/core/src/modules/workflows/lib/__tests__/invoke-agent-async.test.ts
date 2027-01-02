@@ -247,7 +247,7 @@ describe('executeInvokeAgent (enqueue + park)', () => {
     expect(result).toMatchObject({
       success: false,
       retryCount: 1,
-      error: expect.stringContaining('is no longer active'),
+      error: expect.stringContaining('has no active staff account'),
     })
     expect(enqueueMock).not.toHaveBeenCalled()
   })
@@ -401,7 +401,7 @@ describe('handleInvokeAgentJob (run agent off-transaction + resume)', () => {
     expect(sendSignalMock).not.toHaveBeenCalled()
     expect(completeWorkflowMock).toHaveBeenCalledWith(
       em, container, 'instance-1', 'FAILED',
-      expect.objectContaining({ error: expect.stringContaining('is no longer active') }),
+      expect.objectContaining({ error: expect.stringContaining('has no active staff account') }),
     )
   })
 

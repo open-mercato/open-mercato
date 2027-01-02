@@ -675,7 +675,7 @@
   "workflows.errors.definitionNotFound": "Workflow-Definition nicht gefunden",
   "workflows.errors.executionAuthorRequired": "Nur der ursprüngliche Autor kann die Ausführung dieses Workflows ohne autorisierte Berechtigung ändern.",
   "workflows.errors.executionPrivilegeRequired": "Dieser Workflow hat keinen Autor. Um zu ändern, was er ausführt, benötigen Sie die Berechtigung, Workflow-Definitionen Ausführungsrechte zu erteilen.",
-  "workflows.errors.executionUserInactive": "Dieser Schritt wurde abgelehnt, weil das Konto, unter dem der Workflow läuft, nicht mehr aktiv ist.",
+  "workflows.errors.executionUserInactive": "Dieser Schritt wurde abgelehnt, weil kein aktives Mitarbeiterkonto vorhanden ist, unter dem der Workflow laufen kann.",
   "workflows.errors.fetchFailed": "Workflow konnte nicht abgerufen werden",
   "workflows.errors.invokeAgent.triggerGrantRequired": "Weisen Sie diesem Workflow die vom Agenten benötigten Berechtigungen zu, bevor Sie ihn über einen Ereignisauslöser ausführen.",
   "workflows.errors.invokeAgent.unresolvedInput": "INVOKE_AGENT konnte die Eingabereferenz \"{reference}\" nicht auflösen. Prüfen Sie den Workflow-Kontext und die Eingabezuordnung.",

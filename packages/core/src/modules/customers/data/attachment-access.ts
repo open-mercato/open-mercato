@@ -13,7 +13,7 @@ import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { listGrantsForViewer, listSharedChannelIds } from '../lib/conversationShares'
 import { CUSTOMER_INTERACTION_ENTITY_ID } from '../lib/interactionCompatibility'
 import { buildEmailVisibilityMikroFilter } from '../lib/visibilityFilter'
-import { CustomerDeal, CustomerEntity, CustomerInteraction } from './entities'
+import { CustomerActivity, CustomerDeal, CustomerEntity, CustomerInteraction } from './entities'
 
 type OwnerScope = { tenantId: string; organizationId: string }
 type CustomerAttachmentResolver = AttachmentAccessResolver & { targetEntity: string }
@@ -66,13 +66,14 @@ async function filterReadableOwners(
   owners: Map<string, string>,
 ): Promise<Map<string, string>> {
   const readable = new Map<string, string>()
-  for (const [name, { view, recordEntity }] of kinds) {
+  const feature = WRITE_ACTIONS.has(input.action) ? 'manage' : 'view'
+  for (const [name, { recordEntity, ...features }] of kinds) {
     const ids = [...owners].filter(([, kind]) => kind === name).map(([id]) => id)
     if (ids.length === 0) continue
     const readableIds = recordEntity
       ? await createRecordReadGuard(input.container, () => buildAccessSubject({
         auth: input.subject.auth,
-        requiredFeatures: [view],
+        requiredFeatures: [features[feature]],
         effectiveOrganizationId: scope.organizationId,
       })).filterIds(recordEntity, ids)
       : ids
@@ -83,7 +84,7 @@ async function filterReadableOwners(
 
 function ownerResolver(rule: OwnerRule): CustomerAttachmentResolver {
   const keyFor = (input: AttachmentAccessPrefetchInput, scope: OwnerScope, id: string) => (
-    JSON.stringify(['owner', input.subject.auth.sub, scope.tenantId, scope.organizationId, id])
+    JSON.stringify(['owner', WRITE_ACTIONS.has(input.action), input.subject.auth.sub, scope.tenantId, scope.organizationId, id])
   )
   const isOwnerId = (id: string) => rule.acceptsAnyId === true || isGuidShape(id)
   const ownerIds = (input: AttachmentAccessPrefetchInput) => [...new Set(
@@ -179,22 +180,28 @@ async function readListedInteractions(lookup: OwnerLookup): Promise<Map<string, 
   return new Map(interactions.map(({ id }) => [id, 'interaction']))
 }
 
-/** Activities became interactions that keep their files under the former entity id. */
+/**
+ * Activities became interactions that keep their files under the former entity id. A record id needs a listed
+ * interaction or a stored activity, so the files of a removed record stay hidden.
+ */
 async function readActivityOwners(lookup: OwnerLookup): Promise<Map<string, string>> {
   const { em, scope, ids } = lookup
   const recordIds = ids.filter(isGuidShape)
   const owners = recordIds.length > 0 ? await readListedInteractions({ ...lookup, ids: recordIds }) : new Map<string, string>()
   const unlistedIds = recordIds.filter((id) => !owners.has(id))
-  // Deleted interactions and those of other organizations count, so their files stay hidden.
-  const unlisted = unlistedIds.length > 0
+  const activities = unlistedIds.length > 0
+    ? await findWithDecryption(em, CustomerActivity, { ...scope, id: { $in: unlistedIds } }, { fields: ['id'] }, scope)
+    : []
+  const activityIds = activities.map(({ id }) => id)
+  // An activity that became an interaction follows that interaction, also when it is deleted or moved.
+  const migrated = activityIds.length > 0
     ? await findWithDecryption(
-      em, CustomerInteraction, { tenantId: scope.tenantId, id: { $in: unlistedIds } }, { fields: ['id'] }, scope,
+      em, CustomerInteraction, { tenantId: scope.tenantId, id: { $in: activityIds } }, { fields: ['id'] }, scope,
     )
     : []
-  const unlistedInteractionIds = new Set(unlisted.map(({ id }) => id))
-  for (const id of ids) {
-    if (!owners.has(id) && !unlistedInteractionIds.has(id)) owners.set(id, 'activity')
-  }
+  const migratedIds = new Set(migrated.map(({ id }) => id))
+  const plainIds = [...ids.filter((id) => !isGuidShape(id)), ...activityIds.filter((id) => !migratedIds.has(id))]
+  for (const id of plainIds) owners.set(id, 'activity')
   return owners
 }
 

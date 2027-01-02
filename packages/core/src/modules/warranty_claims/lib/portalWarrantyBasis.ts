@@ -53,14 +53,21 @@ function dateOnly(value: Date | null | undefined): string | null {
   return value ? value.toISOString().slice(0, 10) : null
 }
 
+type StoredPortalLine = PortalWarrantyBasis & Partial<PortalOrderLineProduct>
+
+function differingText(stated: string | null | undefined, stored: string | null | undefined): string | null {
+  const text = stated?.trim()
+  return text && text !== stored?.trim() ? text : null
+}
+
 /**
- * Keeps what the customer stated about the warranty, where it differs from the stored basis, in the staff-only notes.
+ * Keeps what the customer stated about the product and the warranty, where it differs from the stored line, in the staff-only notes.
  * At the length limit the customer's own text is shortened, and a statement is kept only as a whole line.
  */
 export function appendUnverifiedWarrantyStatements(
   notes: string | null,
   stated: PortalIntakeInput['lines'],
-  stored: PortalWarrantyBasis[],
+  stored: StoredPortalLine[],
   translate: TranslateWithFallbackFn,
 ): string | null {
   const statements = stated.flatMap((line, index) => {
@@ -68,12 +75,24 @@ export function appendUnverifiedWarrantyStatements(
     const warrantyMonths = line.warrantyMonths ?? null
     const differs = (purchaseDate !== null && purchaseDate !== dateOnly(stored[index]?.purchaseDate))
       || (warrantyMonths !== null && warrantyMonths !== stored[index]?.warrantyMonths)
-    if (!differs) return []
-    return [translate(
-      'warranty_claims.portal.unverifiedWarranty.line',
-      'Line {line}: purchase date {purchaseDate}, warranty months {warrantyMonths}',
-      { line: index + 1, purchaseDate: purchaseDate ?? NOT_STATED, warrantyMonths: warrantyMonths ?? NOT_STATED },
-    )]
+    const productName = differingText(line.productName, stored[index]?.productName)
+    const sku = differingText(line.sku, stored[index]?.sku)
+    return [
+      ...(productName || sku
+        ? [translate(
+            'warranty_claims.portal.unverifiedWarranty.product',
+            'Line {line}: product {productName}, SKU {sku}',
+            { line: index + 1, productName: productName ?? NOT_STATED, sku: sku ?? NOT_STATED },
+          )]
+        : []),
+      ...(differs
+        ? [translate(
+            'warranty_claims.portal.unverifiedWarranty.line',
+            'Line {line}: purchase date {purchaseDate}, warranty months {warrantyMonths}',
+            { line: index + 1, purchaseDate: purchaseDate ?? NOT_STATED, warrantyMonths: warrantyMonths ?? NOT_STATED },
+          )]
+        : []),
+    ]
   })
   if (!statements.length) return notes
   const heading = translate('warranty_claims.portal.unverifiedWarranty.heading', 'Stated by the customer, not verified:')

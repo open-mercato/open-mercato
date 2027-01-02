@@ -34,6 +34,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (em: { findOne: (...args: unknown[]) => unknown }, entity: unknown, where: unknown) =>
     em.findOne(entity, where),
 }))
+jest.mock('@open-mercato/shared/lib/encryption/readGate', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/encryption/readGate'),
+  isEncryptedReadEnabled: () => false,
+}))
 jest.mock('../lib/trace/runHierarchy', () => ({
   ...jest.requireActual('../lib/trace/runHierarchy'),
   loadChildRunCountMap: jest.fn(async () => new Map()),
@@ -80,6 +84,8 @@ const CASE_RUN_ID = '88888888-8888-4888-8888-888888888888'
 const ARTIFACT_ID = '99999999-9999-4999-8999-999999999999'
 const EXECUTION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const ASSERTION_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const PROCESS_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+const CORRECTION_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 
 const MODULE_ROOT = join(__dirname, '..')
 const API_ROOT = join(MODULE_ROOT, 'api')
@@ -300,7 +306,39 @@ const ROWS: Record<string, Row[]> = {
     plantedRow('agent_eval_suite_runs', { id: SUITE_RUN_ID, repeat_count: 1, case_count: 1, error_count: 1 }),
   ],
   process_instances: [plantedRow('process_instances', { id: EXECUTION_ID, process_definition_id: null })],
+  process_definitions: [
+    {
+      id: PROCESS_ID,
+      tenant_id: TENANT,
+      organization_id: ORG,
+      goal: 'Resolve cases',
+      kpis: [{ id: 'kpi-1', indicator: 'ai_resolution_rate', label: null, statistic: null, target: 0.8, warn_at: 0.7, warnAt: 0.7 }],
+      value_model: null,
+      milestones: null,
+    },
+  ],
+  agent_corrections: [plantedRow('agent_corrections', { id: CORRECTION_ID, agent_run_id: RUN_ID })],
 }
+
+/** Cases of one process whose agents were always corrected, which puts its KPI off track. */
+const CORRECTED_CASES: Row[] = Array.from({ length: 5 }, (_entry, index) => ({
+  process_definition_id: PROCESS_ID,
+  bucket: 'current',
+  rn: index + 1,
+  id: `case-${index}`,
+  workflow_instance_id: `flow-${index}`,
+  status: 'completed',
+  created_at: new Date(),
+  opened_at: new Date(),
+  completed_at: new Date(),
+  proposals: 1,
+  approved_human: 0,
+  auto_approved: 0,
+  edited: 1,
+  rejected: 0,
+  pending: 0,
+  corrections: 1,
+}))
 
 const TABLE_BY_ENTITY: Record<string, string> = {
   AgentRun: 'agent_runs',
@@ -316,6 +354,8 @@ const TABLE_BY_ENTITY: Record<string, string> = {
   AgentEvalCaseRun: 'agent_eval_case_runs',
   AgentEvalSuiteRun: 'agent_eval_suite_runs',
   ProcessInstance: 'process_instances',
+  ProcessDefinition: 'process_definitions',
+  AgentCorrection: 'agent_corrections',
 }
 
 const TABLE_BY_QUERY_ENTITY: Record<string, string> = {
@@ -348,6 +388,12 @@ const em = {
   fork: () => em,
   find: async (entity: { name?: string }, where: Row) => findRows(entity, where),
   findOne: async (entity: { name?: string }, where: Row) => findRows(entity, where)[0] ?? null,
+  getConnection: () => ({
+    execute: async (sql: string) => {
+      if (sql.includes('with ranked as')) return CORRECTED_CASES
+      return sql.includes('from agent_corrections ac') && !sql.includes('with cases as') ? [{ id: CORRECTION_ID }] : []
+    },
+  }),
 }
 
 const queryEngine = {
@@ -363,16 +409,21 @@ const queryEngine = {
   },
 }
 
+type RouteParams = Record<string, string>
 type RouteModule = {
-  GET: (req: Request, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>
+  GET: (req: Request, ctx: { params: RouteParams | Promise<RouteParams>; auth: unknown }) => Promise<Response>
   metadata: { GET?: { requireFeatures?: string[] } }
 }
 type GuardedRoute = {
   load: () => Promise<unknown>
-  params?: Record<string, string>
+  params?: RouteParams
+  /** The route reads its params without awaiting them, as the dispatcher passes them. */
+  syncParams?: boolean
   queries?: string[]
   /** The route returns no content column to anybody, so there is nothing to show the starter. */
   contentFreeForAll?: boolean
+  /** The route mixes the content of many runs, so starting one of them does not open it. */
+  contentViewersOnly?: boolean
 }
 
 const OUTPUT_KEYS = ['output', 'raw_output', 'tool_request', 'tool_response'].map(
@@ -400,6 +451,12 @@ const RUN_CONTENT_ROUTES: Record<string, GuardedRoute> = {
   'context-bundles/route.ts': { load: () => import('../api/context-bundles/route') },
   'guardrail-checks/route.ts': { load: () => import('../api/guardrail-checks/route') },
   'proposals/route.ts': { load: () => import('../api/proposals/route') },
+  'processes/[id]/kpis/route.ts': {
+    load: () => import('../api/processes/[id]/kpis/route'),
+    params: { id: PROCESS_ID },
+    syncParams: true,
+    contentViewersOnly: true,
+  },
   'executions/route.ts': { load: () => import('../api/executions/route') },
   'executions/[id]/route.ts': { load: () => import('../api/executions/[id]/route'), params: { id: EXECUTION_ID } },
   'eval-cases/route.ts': { load: () => import('../api/eval-cases/route'), contentFreeForAll: true },
@@ -448,7 +505,6 @@ const CONTENT_FREE_ROUTES: Record<string, string> = {
   'pricing/models/route.ts': 'model prices',
   'processes/route.ts': 'process definitions',
   'processes/[id]/route.ts': 'process definitions',
-  'processes/[id]/kpis/route.ts': 'aggregates',
   'runs/[id]/actions/route.ts': 'audit entries: who, what command, which record id',
   'trace-capture/settings/route.ts': 'settings',
   'web-search/health/route.ts': 'provider status',
@@ -491,9 +547,11 @@ async function callRoute(route: GuardedRoute, query: string, caller: Caller): Pr
     },
     hasRegistration: (name: string) => name in services,
   })
-  mockGetAuth.mockResolvedValue({ sub: caller.userId, userId: caller.userId, tenantId: TENANT, orgId: ORG, roles: [] })
+  const auth = { sub: caller.userId, userId: caller.userId, tenantId: TENANT, orgId: ORG, roles: [] }
+  mockGetAuth.mockResolvedValue(auth)
   const response = await routeModule.GET(new Request(`http://localhost/api/agent_orchestrator/guard${query}`), {
-    params: Promise.resolve(route.params ?? {}),
+    params: route.syncParams ? (route.params ?? {}) : Promise.resolve(route.params ?? {}),
+    auth,
   })
   return { status: response.status, body: await response.text() }
 }
@@ -502,6 +560,7 @@ const requests = Object.entries(RUN_CONTENT_ROUTES).flatMap(([path, route]) =>
   (route.queries ?? ['']).map((query) => ({ name: `${path}${query}`, route, query })),
 )
 const contentRequests = requests.filter((request) => !request.route.contentFreeForAll)
+const starterRequests = contentRequests.filter((request) => !request.route.contentViewersOnly)
 
 describe('run content on GET routes', () => {
   it('knows every GET route of the module', () => {
@@ -519,7 +578,7 @@ describe('run content on GET routes', () => {
     if (status === 403) expect(JSON.parse(body)).toMatchObject({ code: 'run_content_forbidden' })
   })
 
-  it.each(contentRequests)('$name shows it to the person who started the run', async ({ route, query }) => {
+  it.each(starterRequests)('$name shows it to the person who started the run', async ({ route, query }) => {
     const { status, body } = await callRoute(route, query, {
       userId: STARTER,
       features: ['agent_orchestrator.trace.view'],

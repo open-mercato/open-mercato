@@ -98,6 +98,8 @@ export type RunContentViewer = {
   mayReviewProposals(organizationId: string | null): Promise<boolean>
   /** The signed-in user, or null for an API key. */
   readonly userId: string | null
+  /** The subject a manual start records: the user, or the API key itself. */
+  readonly subject: string
   isStarterOf(run: RunOwnershipFacts): boolean
 }
 
@@ -122,6 +124,7 @@ export function createRunContentViewer(container: AwilixContainer, auth: Auth, t
   return {
     tenantId,
     userId: !isApiKey && invoker.kind === 'user' ? invoker.userId : null,
+    subject: auth.sub,
     holdsContentFeature: (organizationId) => holds(TRACE_VIEW_CONTENT_FEATURE, organizationId),
     mayReviewProposals: (organizationId) => holds(PROPOSAL_REVIEW_FEATURE, organizationId),
     isStarterOf(run) {
@@ -416,12 +419,12 @@ export async function resolveEvalCaseRunContentAccess(
 
 /**
  * A process execution has the same rule: its input is handed to the agents it
- * runs. Only an execution a person started by hand has a starter.
+ * runs. Only an execution that a person or an API key started by hand has a starter.
  */
 export async function canViewExecutionContent(viewer: RunContentViewer, execution: object): Promise<boolean> {
   const record = execution as Record<string, unknown>
   const triggeredBy = (record.triggered_by ?? record.triggeredBy) as { kind?: unknown; ref?: unknown } | null | undefined
-  if (viewer.userId !== null && triggeredBy?.kind === 'manual' && triggeredBy.ref === viewer.userId) return true
+  if (triggeredBy?.kind === 'manual' && triggeredBy.ref === viewer.subject) return true
   return viewer.holdsContentFeature(readText(record, 'organization_id', 'organizationId'))
 }
 

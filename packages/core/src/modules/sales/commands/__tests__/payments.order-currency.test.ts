@@ -269,6 +269,21 @@ describe('sales.payments.update keeps the payment in the currency of its order',
     expect(world.payments[0]).toMatchObject({ refundedAmount: '25', currencyCode: 'JPY' })
   })
 
+  it('changes the amount of a payment that differs from its order and keeps the currency of its allocation', async () => {
+    const world = buildWorld({ order: 'USD', currencyCode: 'JPY' })
+    world.allocations[0].currencyCode = 'USD'
+    await run('sales.payments.update', world, { id: PAYMENT_ID, amount: 40, currencyCode: 'JPY' })
+    expect(world.payments[0]).toMatchObject({ amount: '40', currencyCode: 'JPY' })
+    expect(world.allocations[0]).toMatchObject({ amount: '40', currencyCode: 'USD' })
+  })
+
+  it('brings a differing allocation back to the currency that the payment and its order share', async () => {
+    const world = buildWorld({ order: 'USD' })
+    world.allocations[0].currencyCode = 'JPY'
+    await run('sales.payments.update', world, { id: PAYMENT_ID, amount: 40 })
+    expect(world.allocations[0]).toMatchObject({ amount: '40', currencyCode: 'USD' })
+  })
+
   it.each([
     ['another currency', { currencyCode: 'GBP' }],
     ['another order', { orderId: EUR_ORDER_ID }],

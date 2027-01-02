@@ -21,6 +21,7 @@ import {
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildAiToolAccessSubject } from '@open-mercato/shared/lib/access/aiTool'
+import { isUuid } from '@open-mercato/shared/lib/crud/ids'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { isReturnableSearchField, isWithheldSearchField, pickReturnableSearchFields } from '../../lib/returnable-fields'
 
@@ -233,7 +234,7 @@ async function resolveRecordPresenter(
   record: Record<string, unknown>,
   config: SearchEntityConfig,
   ctx: ToolContext,
-): Promise<Pick<SearchResultPresenter, 'title' | 'subtitle'> | null> {
+): Promise<Partial<Pick<SearchResultPresenter, 'title' | 'subtitle'>> | null> {
   if (!config.formatResult) return null
   const customFields = Object.fromEntries(
     Object.entries(record)
@@ -247,7 +248,9 @@ async function resolveRecordPresenter(
       tenantId: ctx.tenantId,
       organizationId: typeof record.organization_id === 'string' ? record.organization_id : ctx.organizationId,
     })
-    return presenter ? { title: presenter.title, subtitle: presenter.subtitle } : null
+    if (!presenter) return null
+    // Without its related records a module may fall back to an ID, which names nothing.
+    return { title: isUuid(presenter.title) ? undefined : presenter.title, subtitle: presenter.subtitle }
   } catch (error) {
     searchToolsLogger.warn('Record presenter failed; returning the record without it', {
       entityType,
@@ -521,6 +524,7 @@ const searchSchemaTool: AiToolDefinition = {
         strategies?: string[]
         fieldPolicy?: {
           searchable?: string[]
+          returnable?: string[]
           hashOnly?: string[]
           excluded?: string[]
         }
@@ -534,6 +538,7 @@ const searchSchemaTool: AiToolDefinition = {
       priority: number
       strategies?: string[]
       searchableFields?: string[]
+      returnableFields?: string[]
       hashOnlyFields?: string[]
       excludedFields?: string[]
     }> = []
@@ -549,6 +554,7 @@ const searchSchemaTool: AiToolDefinition = {
         priority: entityConfig.priority ?? 5,
         strategies: entityConfig.strategies,
         searchableFields: entityConfig.fieldPolicy?.searchable,
+        returnableFields: entityConfig.fieldPolicy?.returnable,
         hashOnlyFields: entityConfig.fieldPolicy?.hashOnly,
         excludedFields: entityConfig.fieldPolicy?.excluded,
       })

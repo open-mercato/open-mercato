@@ -1388,6 +1388,7 @@
   "agent_orchestrator.evalSets.import.browse": "Datei auswählen",
   "agent_orchestrator.evalSets.import.cancel": "Abbrechen",
   "agent_orchestrator.evalSets.import.conflict": "Fälle wurden seit dem Export geändert: {caseKeys}. Exportieren Sie vor dem Import eine aktuelle Kopie und gleichen Sie die Änderungen ab.",
+  "agent_orchestrator.evalSets.import.contentForbidden": "Die Datei enthält Fälle aus Agentenläufen, deren Inhalt Sie nicht ansehen dürfen. Es wurde nichts importiert.",
   "agent_orchestrator.evalSets.import.description": "Laden Sie eine Evaluationsdatei (JSON oder YAML) für diesen Agenten hoch oder fügen Sie sie ein. Fälle und Assertions werden anhand ihrer Schlüssel zugeordnet. Ein versionierter Import stoppt, wenn ein Fall seit dem Export bearbeitet wurde. Dateien ohne Fallversionen überschreiben passende Fälle. Ein unveränderter erneuter Import ändert nichts und lässt sich im Audit-Protokoll rückgängig machen.",
   "agent_orchestrator.evalSets.import.dropDescription": "JSON oder YAML (.json, .yaml, .yml).",
   "agent_orchestrator.evalSets.import.dropHeading": "Wählen Sie eine Eval-Set-Datei oder ziehen Sie sie hierher.",

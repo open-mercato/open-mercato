@@ -746,6 +746,7 @@
   "warranty_claims.portal.tracker.titleWithReason": "{reason}, reklamacja ({type})",
   "warranty_claims.portal.unverifiedWarranty.heading": "Podane przez klienta, niezweryfikowane:",
   "warranty_claims.portal.unverifiedWarranty.line": "Pozycja {line}: data zakupu {purchaseDate}, miesiące gwarancji {warrantyMonths}",
+  "warranty_claims.portal.unverifiedWarranty.product": "Pozycja {line}: produkt {productName}, SKU {sku}",
   "warranty_claims.portal.validation.faultDescriptionRequired": "Opis usterki jest wymagany dla każdej pozycji.",
   "warranty_claims.portal.validation.lineRequired": "Dodaj co najmniej jedną pozycję reklamacji.",
   "warranty_claims.portal.validation.qtyPositive": "Ilość reklamowana musi być większa od zera.",

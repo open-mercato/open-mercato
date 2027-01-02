@@ -212,6 +212,13 @@ describe('process executions', () => {
     const execution = { organizationId: ORG, triggeredBy: { kind, ref } }
     await expect(canViewExecutionContent(viewerWith([]), execution)).resolves.toBe(expected)
   })
+
+  it('a start by an API key belongs to that key, not to its owner', async () => {
+    const startedBy = (ref: string) => ({ organizationId: ORG, triggeredBy: { kind: 'manual', ref } })
+    await expect(canViewExecutionContent(viewerWith([], KEY_SESSION), startedBy(KEY_SESSION.sub))).resolves.toBe(true)
+    await expect(canViewExecutionContent(viewerWith([], KEY_SESSION), startedBy(USER))).resolves.toBe(false)
+    await expect(canViewExecutionContent(viewerWith([]), startedBy(KEY_SESSION.sub))).resolves.toBe(false)
+  })
 })
 
 describe('the serializer', () => {

@@ -282,7 +282,8 @@ const events = [
   // excludeFromTriggers: it is a transient per-step echo, not a domain
   // fact — like process.updated it must never drive workflow triggers.
   // The browser gets the listed metadata only, whatever else an external runtime
-  // adds to its progress reports.
+  // adds to its progress reports. `label` is free text of that runtime, so it stays
+  // on the server.
   {
     id: 'agent_orchestrator.run.progress',
     label: 'Agent Run Progress',

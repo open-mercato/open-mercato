@@ -15,6 +15,7 @@ import path from 'node:path'
 import { NextRequest } from 'next/server'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { WorkflowDefinition } from '../../../data/entities'
+import { workflowDefinitionDataSchema } from '../../../data/validators'
 import { clearCodeWorkflowRegistry, registerCodeWorkflows } from '../../../lib/code-registry'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -53,6 +54,7 @@ const EDITOR = '44444444-4444-4444-8444-444444444442'
 const ADMIN = '44444444-4444-4444-8444-444444444443'
 const SHIPPED_ID = 'sales.order-approval'
 const SHIPPED_DISABLED_ID = 'sales.order-archive'
+const SHIPPED_TRIGGERED_ID = 'sales.order-import'
 const GRANTED_FEATURE = 'sales.orders.manage'
 
 const DEFINITION_FEATURES = ['view', 'create', 'edit', 'delete', 'publish', 'test_run']
@@ -69,6 +71,10 @@ const shippedDefinition = {
     { stepId: 'end', stepName: 'End', stepType: 'END' as const },
   ],
   transitions: [{ transitionId: 't1', fromStepId: 'start', toStepId: 'end', trigger: 'auto' as const }],
+}
+const triggeredDefinition = {
+  ...shippedDefinition,
+  triggers: [{ triggerId: 'on-create', name: 'On create', eventPattern: 'sales.order.created', enabled: true, priority: 0 }],
 }
 const rearrangedDefinition = {
   ...shippedDefinition,
@@ -256,15 +262,15 @@ beforeEach(() => {
   onLockedRead = null
   jest.clearAllMocks()
   clearCodeWorkflowRegistry()
-  registerCodeWorkflows([SHIPPED_ID, SHIPPED_DISABLED_ID].map((workflowId) => ({
+  registerCodeWorkflows([SHIPPED_ID, SHIPPED_DISABLED_ID, SHIPPED_TRIGGERED_ID].map((workflowId) => ({
     workflowId,
     workflowName: 'Order approval',
     description: null,
     version: 1,
-    enabled: workflowId === SHIPPED_ID,
+    enabled: workflowId !== SHIPPED_DISABLED_ID,
     metadata: null,
     moduleId: 'sales',
-    definition: shippedDefinition,
+    definition: workflowId === SHIPPED_TRIGGERED_ID ? triggeredDefinition : shippedDefinition,
   })))
 })
 
@@ -485,6 +491,14 @@ describe('making a stored or shipped workflow run without changing it', () => {
 
   const disable = (caller: string) => call(UPDATE, { caller, id: DEFINITION_ID, body: { enabled: false } })
   const remove = (caller: string) => call(REMOVE, { caller, id: DEFINITION_ID })
+  const reset = (caller: string) => call(RESET, { caller, id: DEFINITION_ID })
+  const disableByCodeId = (caller: string) => call(UPDATE, {
+    caller, id: `code:${SHIPPED_ID}`, body: { definition: normalizedChange, enabled: false },
+  })
+  const normalizedChange = workflowDefinitionDataSchema.parse(changedDefinition)
+  const silencing = () => shippedOverride({
+    workflowId: SHIPPED_TRIGGERED_ID, codeWorkflowId: SHIPPED_TRIGGERED_ID, definition: triggeredDefinition, enabled: false,
+  })
   const latest = (overrides: Row = {}) => storedRow({ version: 2, ...overrides })
   const older = (overrides: Row = {}) => storedRow({ id: 'older-version', version: 1, ...overrides })
 
@@ -493,6 +507,12 @@ describe('making a stored or shipped workflow run without changing it', () => {
     ['deleting the version in front of an older one', remove, () => [latest(), older()]],
     ['disabling an override of a shipped workflow', disable, () => [shippedOverride({ definition: changedDefinition })]],
     ['deleting an override of a shipped workflow', remove, () => [shippedOverride({ definition: changedDefinition })]],
+    ['disabling an override by the id of the shipped workflow', disableByCodeId, () => [shippedOverride({ definition: normalizedChange })]],
+    ['deleting a disabled override that silences shipped triggers', remove, () => [silencing()]],
+    ['resetting an override that runs as shipped in front of an older version', reset, () => [
+      shippedOverride({ version: 2 }),
+      shippedOverride({ id: 'older-version', definition: changedDefinition }),
+    ]],
   ])('needs the author or the grant feature for %s', async (_action, act, seed) => {
     rows = seed()
     const refused = await act(EDITOR)
@@ -504,6 +524,30 @@ describe('making a stored or shipped workflow run without changing it', () => {
       rows = seed()
       expect((await act(caller)).status).toBe(200)
     }
+  })
+
+  it('lets the author switch off or drop a workflow with a declared grant without the grant feature', async () => {
+    for (const act of [disable, remove, reset]) {
+      rows = [shippedOverride({ definition: changedDefinition, grantedFeatures: [GRANTED_FEATURE] })]
+      expect((await act(AUTHOR)).status).toBe(200)
+    }
+  })
+
+  it('judges an override by the version in use, not by a removed newer one', async () => {
+    const seed = () => [
+      shippedOverride({ version: 2, definition: changedDefinition }),
+      shippedOverride({ id: 'removed-version', version: 3, createdBy: EDITOR, deletedAt: new Date('2026-06-03T10:00:00.000Z') }),
+    ]
+    rows = seed()
+    const refused = await call(CUSTOMIZE, { caller: EDITOR, id: `code:${SHIPPED_ID}` })
+
+    expect(refused.status).toBe(403)
+    await expect(refused.json()).resolves.toMatchObject({ code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED' })
+    expect(rows).toEqual(seed())
+
+    expect((await call(CUSTOMIZE, { caller: AUTHOR, id: `code:${SHIPPED_ID}` })).status).toBe(200)
+    expect(rows[0]).toMatchObject({ version: 1, definition: shippedDefinition })
+    expect(rows[1].deletedAt).not.toBeNull()
   })
 
   it.each([

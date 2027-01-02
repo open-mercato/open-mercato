@@ -94,6 +94,19 @@ async function findDefinitionForWrite(em: EntityManager, id: string, scope: Defi
   return definition
 }
 
+async function assertMayUncoverAnotherWorkflow(
+  trx: EntityManager,
+  rbac: RbacService,
+  record: WorkflowDefinition,
+  change: 'disable' | 'remove',
+  userId: string,
+  scope: DefinitionScope,
+): Promise<void> {
+  if (!(await hidesAnotherWorkflow(trx, record, change))) return
+  const failure = await authorizeStoredWorkflowSwitch(rbac, { userId, scope, current: record, requested: [] })
+  if (failure) throw new CrudHttpError(failure.status, failure.body)
+}
+
 async function removeDefinition(
   ctx: CommandRuntimeContext,
   trx: EntityManager,
@@ -219,16 +232,21 @@ async function writeCodeOverride(
   const enabled = input.enabled ?? codeDefinition.enabled
   await assertNoRecursiveSubWorkflow(updatedDefinition, codeDefinition.workflowId)
 
-  const existing = await findOneWithDecryption(
+  const findLatest = (filter: { deletedAt?: null }) => findOneWithDecryption(
     trx,
     WorkflowDefinition,
-    { workflowId, ...scope },
+    { workflowId, ...scope, ...filter },
     { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { version: 'DESC' } },
     scope,
   )
+  const latest = await findLatest({})
+  const existing = latest?.deletedAt ? await findLatest({ deletedAt: null }) ?? latest : latest
   const createdBy = await authorizeCodeOverride(rbac, {
     userId, scope, codeDefinition, existing, definition: updatedDefinition, enabled,
   })
+  if (existing && !existing.deletedAt && !enabled) {
+    await assertMayUncoverAnotherWorkflow(trx, rbac, existing, 'disable', userId, scope)
+  }
   if (existing) {
     await assertWorkflowEditSafe(trx, existing, updatedDefinition)
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
@@ -316,9 +334,8 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
         userId, scope, current: record, requested: requestedGrant, executionChanged,
       })
       if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
-      if (input.enabled === false && !executionChanged && await hidesAnotherWorkflow(trx, record)) {
-        const switchFailure = await authorizeStoredWorkflowSwitch(rbac, { userId, scope, current: record, requested: [] })
-        if (switchFailure) throw new CrudHttpError(switchFailure.status, switchFailure.body)
+      if (input.enabled === false) {
+        await assertMayUncoverAnotherWorkflow(trx, rbac, record, 'disable', userId, scope)
       }
       if (input.grantedFeatures !== undefined) {
         record.grantedFeatures = requestedGrant.length ? requestedGrant : null
@@ -359,10 +376,7 @@ const deleteDefinition: CommandHandler<DefinitionTarget, WorkflowDefinition> = {
     const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
       await ctx.beforeTransactionalWrite?.(trx, { id })
       const record = await findDefinitionForWrite(trx, id, scope, ctx)
-      if (await hidesAnotherWorkflow(trx, record)) {
-        const failure = await authorizeStoredWorkflowSwitch(rbac, { userId, scope, current: record, requested: [] })
-        if (failure) throw new CrudHttpError(failure.status, failure.body)
-      }
+      await assertMayUncoverAnotherWorkflow(trx, rbac, record, 'remove', userId, scope)
       const activeInstances = await activeRunCount(trx, record)
       if (activeInstances > 0) {
         throw new CrudHttpError(409, { error: `Cannot delete workflow definition with ${activeInstances} active instance(s)` })
@@ -387,6 +401,8 @@ const resetDefinition: CommandHandler<DefinitionTarget, WorkflowDefinition> = {
       if (!codeDefinition || !runsAsShipped(codeDefinition, record)) {
         const failure = await authorizeStoredWorkflowSwitch(rbac, { userId, scope, current: record, requested: [] })
         if (failure) throw new CrudHttpError(failure.status, failure.body)
+      } else {
+        await assertMayUncoverAnotherWorkflow(trx, rbac, record, 'remove', userId, scope)
       }
       if (await activeRunCount(trx, record) > 0) {
         throw new CrudHttpError(409, { error: 'Cannot reset workflow definition with active instances' })

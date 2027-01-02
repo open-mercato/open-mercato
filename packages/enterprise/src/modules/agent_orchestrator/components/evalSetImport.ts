@@ -24,6 +24,7 @@ export type EvalSetImportOutcome =
   | { kind: 'conflict'; caseKeys: string[] }
   | { kind: 'tooLarge' }
   | { kind: 'forbidden' }
+  | { kind: 'contentForbidden' }
   | { kind: 'error' }
 
 export const EVAL_SET_DOWNGRADED_HEADER = 'x-om-eval-set-downgraded'
@@ -113,7 +114,7 @@ export function readEvalSetImportResponse(status: number, body: unknown): EvalSe
   }
   if (status === 422) return { kind: 'invalid', issues: readIssues(record?.issues) }
   if (status === 413) return { kind: 'tooLarge' }
-  if (status === 403) return { kind: 'forbidden' }
+  if (status === 403) return { kind: record?.code === 'run_content_forbidden' ? 'contentForbidden' : 'forbidden' }
   return { kind: 'error' }
 }
 

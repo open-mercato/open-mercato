@@ -55,6 +55,10 @@ jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
 jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
   isStaffTenantActive: jest.fn(async () => true),
 }))
+const mockActiveActor = jest.fn(async (_em: unknown, actorId: string): Promise<string | null> => actorId)
+jest.mock('@open-mercato/core/modules/auth/lib/activeStaffUser', () => ({
+  resolveActiveStaffActorId: (em: unknown, actorId: string) => mockActiveActor(em, actorId),
+}))
 jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({
   assertActorCanAccessUserTarget: jest.fn(async () => undefined),
   assertActorCanManageUserTarget: jest.fn(async () => undefined),
@@ -280,7 +284,7 @@ describe('login token exchange', () => {
     process.env = { ...ORIGINAL_ENV, OM_LOGIN_TOKENS_ENABLED: 'true' }
     mockFindOne.mockResolvedValue(targetUser)
     tenantActiveMock.mockResolvedValue(true)
-    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false })
+    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['auth.login_tokens.issue'] })
     isSuperAdminTargetMock.mockResolvedValue(false)
     mfaAdmissionMock = null
     consumeMock.mockResolvedValue({ ...sessionRecord } as never)
@@ -365,16 +369,35 @@ describe('login token exchange', () => {
     expect(authServiceMock.createSession).toHaveBeenCalled()
   })
 
-  test.each([
-    ['api_key:key-1', 'api_key:key-1'],
-    ['user:admin-1', 'admin-1'],
-  ])('refuses the exchange when the issuer %s may no longer manage the user', async (issuedBy, actorUserId) => {
-    consumeMock.mockResolvedValue({ ...sessionRecord, issuedBy } as never)
+  test('refuses the exchange when the issuing key may no longer manage the user', async () => {
     manageTargetMock.mockRejectedValueOnce(new CrudHttpError(403, { error: 'Cannot grant feature sales.orders.manage.' }))
     const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
     expect(res.headers.get('location')).toContain('/login')
-    expect(manageTargetMock).toHaveBeenCalledWith(expect.objectContaining({ actorUserId, targetUser }))
+    expect(manageTargetMock).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: 'api_key:key-1', targetUser }))
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['was deleted or lost the feature', []],
+    ['holds only a wildcard', ['auth.*']],
+  ])('refuses the exchange when the issuing key %s, also for a user without permissions', async (_state, features) => {
+    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false, features })
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.headers.get('location')).toContain('/login')
+    expect(rbacMock.loadAcl).toHaveBeenLastCalledWith('api_key:key-1', { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['is still an active super administrator', true, 'admin-1', true],
+    ['is no longer a super administrator', false, 'admin-1', false],
+    ['is no longer active', true, null, false],
+  ])('checks that the issuing person %s', async (_state, isSuperAdmin, activeActor, signedIn) => {
+    consumeMock.mockResolvedValue({ ...sessionRecord, issuedBy: 'user:admin-1' } as never)
+    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin, features: ['*'] })
+    mockActiveActor.mockResolvedValue(activeActor)
+    await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(authServiceMock.createSession).toHaveBeenCalledTimes(signedIn ? 1 : 0)
   })
 
   test.each([null, '', 'key-1', 'service:key-1'])('refuses the exchange when the issuer is not known (%s)', async (issuedBy) => {

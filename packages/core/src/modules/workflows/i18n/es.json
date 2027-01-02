@@ -675,7 +675,7 @@
   "workflows.errors.definitionNotFound": "Definición de flujo de trabajo no encontrada",
   "workflows.errors.executionAuthorRequired": "Solo el autor original puede cambiar la ejecución de este flujo de trabajo sin permisos autorizados.",
   "workflows.errors.executionPrivilegeRequired": "Este flujo de trabajo no tiene autor, por lo que cambiar lo que ejecuta requiere permiso para conceder permisos de ejecución a las definiciones de flujos de trabajo.",
-  "workflows.errors.executionUserInactive": "Este paso se rechazó porque la cuenta con la que se ejecuta el flujo de trabajo ya no está activa.",
+  "workflows.errors.executionUserInactive": "Este paso se rechazó porque el flujo de trabajo no tiene una cuenta de empleado activa con la que ejecutarse.",
   "workflows.errors.fetchFailed": "No se pudo obtener el flujo de trabajo",
   "workflows.errors.invokeAgent.triggerGrantRequired": "Asigna a este flujo de trabajo los permisos que necesita el agente antes de ejecutarlo mediante un evento.",
   "workflows.errors.invokeAgent.unresolvedInput": "INVOKE_AGENT no pudo resolver la referencia de entrada \"{reference}\". Revisa el contexto del flujo de trabajo y la asignación de entradas.",

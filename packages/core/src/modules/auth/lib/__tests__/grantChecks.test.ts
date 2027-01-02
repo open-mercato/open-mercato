@@ -683,6 +683,37 @@ describe('assertActorCanManageUserTarget', () => {
     })).resolves.toBeUndefined()
   })
 
+  test.each([
+    ['an actor bound to the organization', [orgA], null, 403],
+    ['an actor bound to the organization', [orgA], [orgA], null],
+    ['a tenant-wide actor', null, null, null],
+  ])('%s with the same features (%j) and a target role limited to %j', async (_name, actorOrganizations, roleOrganizations, refusal) => {
+    const db = emptyDb()
+    const role = { id: targetRoleId, tenantId, name: 'staff', deletedAt: null }
+    db.users.push({ id: targetUserId, tenantId, organizationId: orgA, deletedAt: null })
+    db.roles.push(role)
+    db.userRoles.push({ id: 'link-1', user: targetUserId, role, deletedAt: null })
+    db.roleAcls.push({
+      id: 'racl-1', role: role.id, tenantId, isSuperAdmin: false,
+      featuresJson: ['customers.people.view'], organizationsJson: roleOrganizations, deletedAt: null,
+    })
+    const rbacService = {
+      loadAclWithEntityManager: jest.fn().mockResolvedValue({
+        isSuperAdmin: false, features: ['customers.people.view'], organizations: actorOrganizations,
+      }),
+    }
+
+    const check = assertActorCanManageUserTarget({
+      em: makeEm(db) as never,
+      rbacService: rbacService as never,
+      requireBoundRbac: true,
+      actorUserId: 'api_key:88888888-8888-8888-8888-888888888888',
+      targetUserId,
+    })
+    if (refusal) await expect(check).rejects.toMatchObject({ status: refusal })
+    else await expect(check).resolves.toBeUndefined()
+  })
+
   test('allows self-target without loading target roles or ACLs', async () => {
     const db = emptyDb()
     db.users.push({ id: actorId, tenantId, organizationId: orgA, deletedAt: null })

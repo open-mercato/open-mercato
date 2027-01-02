@@ -128,6 +128,14 @@ describe('search configuration of every module', () => {
     expect((config.fieldPolicy?.returnable ?? []).filter((field) => !columns.includes(field))).toEqual([])
   })
 
+  it('leaves only the text of notes and addresses of sales records without a declaration', () => {
+    const undeclared = entities
+      .filter(({ entityId, config }) => entityId.startsWith('sales:')
+        && !config.fieldPolicy?.searchable?.length && !config.fieldPolicy?.returnable?.length)
+      .map(({ entityId }) => entityId)
+    expect(undeclared.sort()).toEqual(['sales:sales_document_address', 'sales:sales_note'])
+  })
+
   it('keeps notes, addresses, contact data and metadata of sales records out of the returnable fields', () => {
     const returnable = entities
       .filter(({ entityId }) => entityId.startsWith('sales:'))

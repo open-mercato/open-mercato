@@ -12,7 +12,11 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { deleteAgentRunsWithTraceByIds, insertAgentRunFixtures } from './helpers/agentPerfFixtures'
+import {
+  deleteAgentRunsWithTraceByIds,
+  insertAgentRunFixtures,
+  stampAgentRunColumns,
+} from './helpers/agentPerfFixtures'
 import {
   createExternalAgentClient,
   deleteExternalAgentClient,
@@ -174,6 +178,7 @@ test.describe('TC-AGENT-RUN-CALLSETTINGS-001: call-time model settings on AO run
       userId = await createUserFixture(request, superadminToken, { email, password, organizationId, roles: [roleId] })
       token = await getAuthToken(request, email, password)
       const [sourceRunId] = await insertAgentRunFixtures([{ tenantId, organizationId, agentId, createdAt: new Date() }])
+      await stampAgentRunColumns(sourceRunId, { invokerKind: 'user', invokerUserId: userId })
 
       const run = await apiRequest(request, 'POST', runPath(agentId), { token, data })
       expect(run.status(), await run.text()).toBe(400)

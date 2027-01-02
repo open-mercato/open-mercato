@@ -49,6 +49,7 @@ import {
   CustomerTagAssignment,
   CustomerTodoLink,
 } from '../data/entities'
+import { CUSTOMER_INTERACTION_ENTITY_ID } from './interactionCompatibility'
 import { normalizePhoneLookupDigits, personPhoneHashCandidates } from './personPhoneLookup'
 import { applyRelationshipHealth } from './relationshipHealth'
 
@@ -59,6 +60,17 @@ const DEFAULT_SCAN_BUDGET_MS = 30_000
 function toIso(value: Date | string | null | undefined): string | null {
   if (!value) return null
   return value instanceof Date ? value.toISOString() : String(value)
+}
+
+/** Files of an interaction are stored under its own entity id or under the former activity entity id. */
+function timelineAttachmentRefs(
+  activities: ReadonlyArray<{ id: string }>,
+  interactions: ReadonlyArray<{ id: string }>,
+): Array<{ entityType: string; recordId: string }> {
+  return [
+    ...[...activities, ...interactions].map(({ id }) => ({ entityType: 'customers:customer_activity', recordId: id })),
+    ...interactions.map(({ id }) => ({ entityType: CUSTOMER_INTERACTION_ENTITY_ID, recordId: id })),
+  ]
 }
 
 function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
@@ -437,17 +449,19 @@ export function createCustomersPrivacyHandler(
       let bytes = 0
       if (attachmentService?.listByRecordRefs) {
         const attachmentRefs = [{ entityType: 'customers:customer_entity', recordId: person.id }]
-        if (profiles > 0 && typeof em.find === 'function') {
-          const profileRows = await em.find(
-            CustomerPersonProfile,
-            { entity: person.id, ...base },
-            { fields: ['id'] },
-          )
+        if (typeof em.find === 'function') {
+          const owned = { entity: person.id, ...base }
+          const [profileRows, activityRows, interactionRows] = await Promise.all([
+            profiles > 0 ? em.find(CustomerPersonProfile, owned, { fields: ['id'] }) : [],
+            activities > 0 ? em.find(CustomerActivity, owned, { fields: ['id'] }) : [],
+            interactions > 0 ? em.find(CustomerInteraction, owned, { fields: ['id'] }) : [],
+          ])
           for (const profileRow of profileRows) {
             if (profileRow.id) {
               attachmentRefs.push({ entityType: 'customers:customer_person_profile', recordId: profileRow.id })
             }
           }
+          attachmentRefs.push(...timelineAttachmentRefs(activityRows, interactionRows))
         }
         const attachments = await attachmentService.listByRecordRefs(request.scope, attachmentRefs)
         files = attachments.length
@@ -769,6 +783,7 @@ export function createCustomersPrivacyHandler(
           ...profiles
             .filter((profile) => Boolean(profile.id))
             .map((profile) => ({ entityType: 'customers:customer_person_profile', recordId: profile.id })),
+          ...timelineAttachmentRefs(activities, interactions),
         ]
         const attachments = await attachmentService.listByRecordRefs(request.scope, attachmentRefs)
         for (const item of attachments) {
@@ -869,6 +884,7 @@ export function createCustomersPrivacyHandler(
             { entityType: 'customers:customer_entity', recordId: person.id },
             ...profiles.map((profile) => ({ entityType: 'customers:customer_person_profile', recordId: profile.id })),
             ...soleDealIds.map((dealId) => ({ entityType: 'customers:customer_deal', recordId: dealId })),
+            ...timelineAttachmentRefs(activities, interactions),
           ]
           const attachments = await attachmentService.listByRecordRefs(request.scope, attachmentRefs)
           for (const item of attachments) {

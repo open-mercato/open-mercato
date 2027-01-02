@@ -171,14 +171,16 @@ export async function authorizeWorkflowDefinitionEdit(
  * Authorizes a change that makes another stored workflow run: publishing a
  * draft, or removing or switching off the version that is in front of it. The
  * caller adds no steps, so the privileged grant feature is enough here, where
- * {@link authorizeWorkflowDefinitionEdit} needs the author.
+ * {@link authorizeWorkflowDefinitionEdit} needs the author. The author may also
+ * give up a declared grant this way without being allowed to grant features.
  */
 export async function authorizeStoredWorkflowSwitch(
   rbac: RbacServiceLike,
   params: Omit<Parameters<typeof authorizeWorkflowDefinitionEdit>[1], 'executionChanged'>,
 ): ReturnType<typeof authorizeWorkflowDefinitionEdit> {
   if (params.requested.length === 0
-    && await rbac.userHasAllFeatures(params.userId, [WORKFLOW_GRANT_FEATURE], params.scope)) {
+    && (params.current.createdBy === params.userId
+      || await rbac.userHasAllFeatures(params.userId, [WORKFLOW_GRANT_FEATURE], params.scope))) {
     return null
   }
   return authorizeWorkflowDefinitionEdit(rbac, { ...params, executionChanged: true })

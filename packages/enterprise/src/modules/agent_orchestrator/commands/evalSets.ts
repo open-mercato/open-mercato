@@ -38,6 +38,12 @@ import { deterministicCaseId, EvalSetTooLargeError } from '../lib/eval/manifest'
 import { getScorerDefinition } from '../lib/eval/registry'
 import { ensureRubricLibrary } from '../lib/eval/rubrics'
 import { invalidateAgentEvalSetCaches } from '../lib/crudCache'
+import {
+  createRunContentViewer,
+  readEvalCaseSourceFacts,
+  resolveEvalCaseContentAccess,
+  RunContentForbiddenError,
+} from '../lib/access/runContentAccess'
 
 export const IMPORT_EVAL_SET_COMMAND_ID = 'agent_orchestrator.evalSets.import'
 export const EVAL_SET_RESOURCE_KIND = 'agent_orchestrator.eval_set'
@@ -291,6 +297,22 @@ function assertScopeMatchesActor(ctx: CommandRuntimeContext, scope: { tenantId: 
 }
 
 /**
+ * An import compares the file with the cases it matches and overwrites them, so a
+ * signed-in caller must be allowed to read every one of them. The CLI has no caller.
+ */
+async function assertMatchedCasesReadable(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  tenantId: string,
+  rows: readonly AgentEvalCase[],
+): Promise<void> {
+  if (!ctx.auth || rows.length === 0) return
+  const viewer = createRunContentViewer(ctx.container, ctx.auth, tenantId)
+  const readable = await resolveEvalCaseContentAccess(em, viewer, rows.map(readEvalCaseSourceFacts))
+  if (rows.some((row) => !readable.has(row.id))) throw new RunContentForbiddenError()
+}
+
+/**
  * Materializes an eval-set file into rows so its cases become editable in the
  * UI. Assertions are upserted by (organization, appliesTo = agentId, key) — a
  * soft-deleted row with that key is revived, because the unique key spans
@@ -364,6 +386,7 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
           scope,
         )
       : []
+    await assertMatchedCasesReadable(em, ctx, scope.tenantId, [...fileCaseRows, ...keyedCaseRows])
     const casesByExternalKey = groupBy(
       fileCaseRows.filter((row) => row.externalKey),
       (row) => row.externalKey,

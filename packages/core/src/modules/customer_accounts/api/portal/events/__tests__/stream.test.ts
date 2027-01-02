@@ -239,7 +239,7 @@ describe('Portal SSE event stream — recipient routing', () => {
     }
   })
 
-  it('warns about a portal-only event without a recipient, but not about one that is also meant for staff', async () => {
+  it('warns about a portal-only event without a recipient field, but not about an empty list or an event for staff', async () => {
     const response = await GET(makeTrackedRequest().req)
     const reader = response.body!.getReader()
     try {
@@ -248,6 +248,7 @@ describe('Portal SSE event stream — recipient routing', () => {
       const pendingRead = reader.read()
 
       await broadcast('forms.submission.submitted', { tenantId: 't1', organizationId: 'o1', submissionId: 'submission-1' })
+      await broadcast('customer_accounts.email.verified', { tenantId: 't1', organizationId: 'o1', id: 'user-1', recipientUserIds: [] })
       expect(mockLoggerWarn).not.toHaveBeenCalled()
 
       await broadcast('customer_accounts.email.verified', { tenantId: 't1', organizationId: 'o1', id: 'user-1' })

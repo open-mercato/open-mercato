@@ -164,6 +164,10 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
         setErrorMessage(t('agent_orchestrator.evalSets.import.invalid'))
         return
       }
+      if (outcome.kind === 'contentForbidden') {
+        setErrorMessage(t('agent_orchestrator.evalSets.import.contentForbidden'))
+        return
+      }
       setErrorMessage(
         outcome.kind === 'tooLarge'
           ? t('agent_orchestrator.evalSets.import.tooLarge')

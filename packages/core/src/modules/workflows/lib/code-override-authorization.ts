@@ -48,21 +48,34 @@ export function runsAsShipped(
     && !changesShippedExecution(codeDefinition, override)
 }
 
-/** Whether unpinned starts would run another stored or shipped workflow if `record` stopped counting. */
-export async function hidesAnotherWorkflow(em: EntityManager, record: WorkflowDefinition): Promise<boolean> {
-  if (!record.enabled || record.lifecycle !== 'published') return false
+const answersUnpinnedStarts = (row: Pick<WorkflowDefinition, 'enabled' | 'lifecycle'>): boolean =>
+  row.enabled && row.lifecycle === 'published'
+
+/** Whether another stored or shipped workflow would run if `record` were disabled or removed. */
+export async function hidesAnotherWorkflow(
+  em: EntityManager,
+  record: WorkflowDefinition,
+  change: 'disable' | 'remove',
+): Promise<boolean> {
   const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
-  const published = await findWithDecryption(
+  const stored = await findWithDecryption(
     em,
     WorkflowDefinition,
-    { workflowId: record.workflowId, ...scope, enabled: true, lifecycle: 'published', deletedAt: null },
-    { fields: ['id', 'version'] },
+    { workflowId: record.workflowId, ...scope, deletedAt: null },
+    { fields: ['id', 'version', 'enabled', 'lifecycle'] },
     scope,
   )
-  const others = published.filter((row) => row.id !== record.id)
-  if (others.length > 0) return others.every((row) => row.version < record.version)
+  const others = stored.filter((row) => row.id !== record.id)
   const codeDefinition = getCodeWorkflow(record.workflowId)
-  return !!codeDefinition?.enabled && !runsAsShipped(codeDefinition, record)
+  const shippedDiffers = !!codeDefinition?.enabled && !runsAsShipped(codeDefinition, record)
+
+  if (!answersUnpinnedStarts(record)) {
+    // Any stored row silences the triggers of the shipped workflow, also one that does not run.
+    return change === 'remove' && others.length === 0 && shippedDiffers
+      && !!codeDefinition?.definition.triggers?.some((trigger) => trigger.enabled)
+  }
+  const running = others.filter(answersUnpinnedStarts)
+  return running.length > 0 ? running.every((row) => row.version < record.version) : shippedDiffers
 }
 
 /**

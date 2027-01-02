@@ -177,7 +177,7 @@ test.describe('TC-AGENT-ACC-011: audit entry → agent run links', () => {
       roleId = await createRoleFixture(request, superadminToken, { tenantId, name: `qa-audit-operator-${stamp}` })
       await setRoleAclFeatures(request, superadminToken, {
         roleId,
-        features: ['agent_orchestrator.agents.view', 'agent_orchestrator.proposals.view', 'agent_orchestrator.trace.view', 'agent_orchestrator.identity.read', 'auth.users.list'],
+        features: ['agent_orchestrator.agents.view', 'agent_orchestrator.proposals.view', 'agent_orchestrator.trace.view', 'agent_orchestrator.trace.view_content', 'agent_orchestrator.identity.read', 'auth.users.list'],
         organizations: null,
       })
       userId = await createUserFixture(request, superadminToken, { email, password, name: operatorName, organizationId, roles: [roleId] })

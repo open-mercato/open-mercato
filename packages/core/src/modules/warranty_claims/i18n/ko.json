@@ -746,6 +746,7 @@
   "warranty_claims.portal.tracker.titleWithReason": "{reason}, {type} 클레임",
   "warranty_claims.portal.unverifiedWarranty.heading": "고객 진술, 확인되지 않음:",
   "warranty_claims.portal.unverifiedWarranty.line": "라인 {line}: 구매일 {purchaseDate}, 보증 개월 수 {warrantyMonths}",
+  "warranty_claims.portal.unverifiedWarranty.product": "라인 {line}: 제품 {productName}, SKU {sku}",
   "warranty_claims.portal.validation.faultDescriptionRequired": "모든 라인에 결함 설명이 필요합니다.",
   "warranty_claims.portal.validation.lineRequired": "클레임 라인을 하나 이상 추가하세요.",
   "warranty_claims.portal.validation.qtyPositive": "청구 수량은 0보다 커야 합니다.",

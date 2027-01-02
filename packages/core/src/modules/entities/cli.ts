@@ -29,6 +29,7 @@ import { createKmsService, resolveReadDeks, type KmsService, type TenantDek } fr
 import {
   decryptWithAesGcm,
   decryptWithAesGcmStrict,
+  encryptWithAesGcm,
   isEncryptedPayloadShape,
   isRotationCiphertextShape,
   hashForLookup,
@@ -40,7 +41,7 @@ import {
   parseDecryptedFieldValue,
   resolveEncryptionKeyId,
 } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { clearDisallowedHashRules, getDeclaredHashRules, isEncryptionSettingsLocked, normalizeEncryptionName } from '@open-mercato/shared/lib/encryption/mapSettings'
+import { isEncryptionSettingsLocked } from '@open-mercato/shared/lib/encryption/mapSettings'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { rotateCustomEntityDocuments } from './lib/rotate-custom-entity-documents'
@@ -53,7 +54,14 @@ import { z } from 'zod'
 import type { RotationProtectionService, RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { rotationNotice, protectKeyRotation, UNPROTECTED_ROTATION_ACKNOWLEDGMENT } from './lib/rotation-protection'
 import { readMaintenanceBatches, writeMaintenanceRow, verifyMaintenanceBatch, quoteMaintenanceIdentifier, type MaintenanceConnection, type MaintenanceScope } from './lib/rotation-maintenance'
-import { accessLogRotationEntityId, isStaleSalesRotationField, resolveAccessLogOrganizationAggregate, rotationMapExclusion } from './lib/rotation-stock-maps'
+import {
+  accessLogRotationEntityId,
+  isStaleSalesRotationField,
+  listStoredOnlyLockedFields,
+  resolveAccessLogOrganizationAggregate,
+  rotationMapExclusion,
+  withDeclaredLockedFields,
+} from './lib/rotation-stock-maps'
 import { rotateIntegrationCredentialEnvelope } from './lib/rotate-integration-credentials'
 import { rotateUnmappedStores } from './lib/rotate-unmapped-stores'
 import {
@@ -478,26 +486,6 @@ interface EncryptionMapMeta {
   tenantId: string
 }
 
-/**
- * Writes to an entity with locked settings follow its module's declaration. Maintenance therefore
- * covers the declared fields next to the stored ones, and only the hash columns the module declares.
- */
-function withDeclaredLockedFields(map: EncryptionMap, declaredMaps: readonly ModuleEncryptionMap[]): EncryptionMap {
-  if (!isEncryptionSettingsLocked(map.entityId)) return map
-  const stored = clearDisallowedHashRules(
-    Array.isArray(map.fieldsJson) ? map.fieldsJson : [],
-    getDeclaredHashRules(map.entityId, declaredMaps),
-  )
-  const declared = declaredMaps.filter(({ entityId }) => entityId === map.entityId).flatMap(({ fields }) => fields)
-  const rules = new Map<string, EncryptedFieldRule>()
-  for (const { field, hashField } of [...stored, ...declared]) {
-    const name = normalizeEncryptionName(field)
-    const existing = rules.get(name)
-    rules.set(name, { field: existing?.field ?? field, hashField: existing?.hashField ?? hashField ?? null })
-  }
-  return { ...map, fieldsJson: [...rules.values()] }
-}
-
 // A map is only safe to act on when every mapped field resolves to a real column. The
 // distinction that matters for the exit code is whether skipping it could leave ciphertext
 // behind: a map that declares no fields, or that this command does not own, cannot — while a map
@@ -776,7 +764,7 @@ const rotateEncryptionKey: ModuleCli = {
         exitMaintenance: parseBooleanToken(String(args[EXIT_MAINTENANCE_FLAG] ?? '')) === true,
       },
       async (maintenance) => protectKeyRotation(
-      { tenantId: tenantIdArg, organizationId: organizationIdArg, dryRun, entityManager: em, previousKey: oldKey, systemScopedEntityIds: [...systemScopedEntityIds], systemRotationMaps },
+      { tenantId: tenantIdArg, organizationId: organizationIdArg, dryRun, entityManager: em, previousKey: oldKey, declaredMaps, systemScopedEntityIds: [...systemScopedEntityIds], systemRotationMaps },
       args[UNPROTECTED_ROTATION_ACKNOWLEDGMENT],
       protection,
       async (providers?: RotationKeyProviders) => {
@@ -988,6 +976,7 @@ const rotateEncryptionKey: ModuleCli = {
         ? meta.primaryKeys.map((key: string) => resolveProperty(meta, key).columnName ?? key)
         : ['id']
       const columns = resolveEncryptionColumns(meta, primaryKeys, fields)
+      const storedOnlyFields = listStoredOnlyLockedFields(entityId, fields, declaredMaps)
       const tableName = meta?.tableName
       if (!tableName) return 0
       const schema = meta?.schema ?? (providers ? 'public' : undefined)
@@ -1011,6 +1000,7 @@ const rotateEncryptionKey: ModuleCli = {
         const payload: Record<string, unknown> = {}
         const updates: Record<string, unknown> = {}
         const lookupOverrides = new Map<string, string>()
+        const resealed = new Map<string, string>()
         let wouldRotateCredentials = false
         for (const rule of fields) {
           const resolved = resolveProperty(meta, rule.field)
@@ -1065,6 +1055,11 @@ const rotateEncryptionKey: ModuleCli = {
             const value = payload[rule.field]
             if (typeof value !== 'string' || !isCiphertext(value)) continue
             const decrypted = decryptWithOldKey(value, oldDek)
+            if (decrypted !== null && storedOnlyFields.has(rule.field)) {
+              resealed.set(rule.field, decrypted)
+              delete payload[rule.field]
+              continue
+            }
             if (decrypted !== null) {
               payload[rule.field] = providers ? parseRotationFieldValue(decrypted) : decrypted
               if (providers && rule.hashField) {
@@ -1106,6 +1101,11 @@ const rotateEncryptionKey: ModuleCli = {
           scope.organizationId,
           { createMissingDek: !dryRun },
         )
+        if (resealed.size) {
+          const writeDek = await encryptionService.requireWriteDek(keyId, { createIfMissing: !dryRun })
+          if (!writeDek?.key) failCli('[internal] No target key available for rotation.')
+          for (const [field, plaintext] of resealed) encrypted[field] = encryptWithAesGcm(plaintext, writeDek.key).value
+        }
         for (const rule of fields) {
           const resolved = resolveProperty(meta, rule.field)
           const col = resolved?.columnName

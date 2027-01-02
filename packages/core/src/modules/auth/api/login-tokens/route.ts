@@ -3,7 +3,6 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest, isSuperAdminAuth, type AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -27,7 +26,11 @@ import {
   resolveLoginTokenSessionExpiresAt,
   resolveLoginTokenTtlSeconds,
 } from '@open-mercato/core/modules/auth/lib/loginTokens'
-import { canIssueLoginTokenForUser } from '@open-mercato/core/modules/auth/lib/loginTokenAuthority'
+import {
+  apiKeyHasExplicitIssueGrant,
+  canIssueLoginTokenForUser,
+  loginTokenTargetScope,
+} from '@open-mercato/core/modules/auth/lib/loginTokenAuthority'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
@@ -51,17 +54,6 @@ const noStoreHeaders = { 'Cache-Control': 'no-store' }
 
 function jsonError(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: noStoreHeaders })
-}
-
-async function apiKeyHasExplicitIssueGrant(
-  auth: NonNullable<AuthContext>,
-  rbac: RbacService,
-  scope: { tenantId: string | null; organizationId: string | null; tenantWide?: boolean },
-): Promise<boolean> {
-  if (!auth.sub) return false
-  const acl = await rbac.loadAcl(auth.sub, scope)
-  const explicitGrants = (acl?.features ?? []).filter((grant) => grant !== '*' && !grant.endsWith('.*'))
-  return authorizeFeatures([LOGIN_TOKEN_ISSUE_FEATURE], { grantedFeatures: explicitGrants })
 }
 
 async function resolveCallerIsSuperAdmin(auth: NonNullable<AuthContext>, rbac: RbacService): Promise<boolean> {
@@ -116,7 +108,7 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   if (
     auth.isApiKey
     && !callerIsSuperAdmin
-    && !(await apiKeyHasExplicitIssueGrant(auth, rbac, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }))
+    && !(await apiKeyHasExplicitIssueGrant(rbac, auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }))
   ) {
     return jsonError(translate('auth.loginTokens.errors.explicitGrantRequired', 'This API key needs an explicit auth.login_tokens.issue grant'), 403)
   }
@@ -139,11 +131,7 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   if (
     auth.isApiKey
     && !callerIsSuperAdmin
-    && !(await apiKeyHasExplicitIssueGrant(auth, rbac, {
-      tenantId: targetTenantId,
-      organizationId: targetOrganizationId,
-      ...(targetOrganizationId === null ? { tenantWide: true } : {}),
-    }))
+    && !(await apiKeyHasExplicitIssueGrant(rbac, auth.sub, loginTokenTargetScope(user)))
   ) {
     return jsonError(translate('auth.loginTokens.errors.explicitGrantRequired', 'This API key needs an explicit auth.login_tokens.issue grant'), 403)
   }

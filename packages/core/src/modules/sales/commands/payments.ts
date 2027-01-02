@@ -491,12 +491,19 @@ function isSameCurrency(left: string, right: string): boolean {
   return left.trim().toUpperCase() === right.trim().toUpperCase()
 }
 
+function paymentCurrencyMatchesOrder(
+  paymentCurrencyCode: string | null | undefined,
+  orderCurrencyCode: string | null | undefined,
+): boolean {
+  return !paymentCurrencyCode || !orderCurrencyCode || isSameCurrency(paymentCurrencyCode, orderCurrencyCode)
+}
+
 function assertPaymentCurrencyMatchesOrder(
   paymentCurrencyCode: string | null | undefined,
   orderCurrencyCode: string | null | undefined,
   translate: Translate,
 ): void {
-  if (!paymentCurrencyCode || !orderCurrencyCode || isSameCurrency(paymentCurrencyCode, orderCurrencyCode)) return
+  if (paymentCurrencyMatchesOrder(paymentCurrencyCode, orderCurrencyCode)) return
   throw new CrudHttpError(400, {
     error: translate('sales.payments.currency_mismatch', 'Payment currency must match the order currency.'),
   })
@@ -1363,11 +1370,17 @@ const updatePaymentCommand: CommandHandler<
         [storedEntry.orderId, nextEntry.orderId].includes(storedAllocationEntries[0].orderId)
           ? existingAllocations[0]
           : null
+      // An amount edit of a payment that already differs from its order leaves the currency of the allocation alone.
+      const keepsAllocationCurrency =
+        orderCurrencyKey(nextEntry) === orderCurrencyKey(storedEntry) &&
+        !paymentCurrencyMatchesOrder(nextEntry.currencyCode, lockedPreviousOrder?.currencyCode)
       const nextAllocationEntries = allocationInputs.length
         ? allocationInputs.map(({ orderId, currencyCode }) => ({ orderId: orderId ?? nextEntry.orderId, currencyCode }))
-        : defaultAllocation || input.allocations
-          ? [nextEntry]
-          : []
+        : defaultAllocation && keepsAllocationCurrency
+          ? storedAllocationEntries
+          : defaultAllocation || input.allocations
+            ? [nextEntry]
+            : []
       assertChangedCurrenciesMatchOrders([nextEntry], [storedEntry], lockedOrders, translate)
       assertChangedCurrenciesMatchOrders(nextAllocationEntries, storedAllocationEntries, lockedOrders, translate)
       if (input.paymentMethodId !== undefined) {
@@ -1560,7 +1573,7 @@ const updatePaymentCommand: CommandHandler<
       } else if (defaultAllocation) {
         defaultAllocation.order = currentOrder ?? null
         defaultAllocation.amount = toNumericString(payment.amount) ?? '0'
-        defaultAllocation.currencyCode = payment.currencyCode
+        if (!keepsAllocationCurrency) defaultAllocation.currencyCode = payment.currencyCode
         tx.persist(defaultAllocation)
       }
       const orderTotals = await recomputeLockedOrders(tx, lockedOrders)

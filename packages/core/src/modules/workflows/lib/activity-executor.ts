@@ -2782,7 +2782,7 @@ export async function isWorkflowActorActive(
 
 const EXECUTION_USER_INACTIVE_MESSAGE_KEY = 'workflows.errors.executionUserInactive'
 const EXECUTION_USER_INACTIVE_FALLBACK =
-  'This step was refused because the account the workflow runs as is no longer active.'
+  'This step was refused because the workflow has no active staff account to run as.'
 
 export async function createExecutionUserInactiveError(): Promise<Error> {
   const { translate } = await resolveTranslations()

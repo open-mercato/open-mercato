@@ -678,6 +678,9 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.channels.manage'],
       enabled: true,
       priority: 7,
+      fieldPolicy: {
+        returnable: ['name', 'code', 'description', 'status', 'website_url', 'is_active'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -960,6 +963,9 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 5,
+      fieldPolicy: {
+        returnable: ['quantity'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -1214,6 +1220,7 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 4,
       fieldPolicy: {
+        returnable: ['name', 'code', 'description', 'carrier_code', 'provider_key', 'service_level', 'estimated_transit_days', 'base_rate_net', 'base_rate_gross', 'currency_code', 'is_active'],
         excluded: ['metadata'],
         tokenExcluded: ['metadata'],
       },
@@ -1238,6 +1245,9 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.settings.manage'],
       enabled: true,
       priority: 4,
+      fieldPolicy: {
+        returnable: ['name', 'code', 'description', 'lead_time_days', 'cutoff_time', 'timezone', 'is_active'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -1260,6 +1270,7 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 4,
       fieldPolicy: {
+        returnable: ['name', 'code', 'description', 'provider_key', 'terms', 'is_active'],
         excluded: ['metadata'],
         tokenExcluded: ['metadata'],
       },
@@ -1284,6 +1295,9 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.settings.manage'],
       enabled: true,
       priority: 4,
+      fieldPolicy: {
+        returnable: ['name', 'code', 'rate', 'country_code', 'region_code', 'postal_code', 'city', 'priority', 'is_compound', 'is_default', 'starts_at', 'ends_at'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -1305,6 +1319,9 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 3,
+      fieldPolicy: {
+        returnable: ['label', 'slug', 'description', 'color'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record

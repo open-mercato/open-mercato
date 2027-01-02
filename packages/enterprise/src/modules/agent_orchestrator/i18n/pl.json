@@ -1388,6 +1388,7 @@
   "agent_orchestrator.evalSets.import.browse": "Wybierz plik",
   "agent_orchestrator.evalSets.import.cancel": "Anuluj",
   "agent_orchestrator.evalSets.import.conflict": "Przypadki zmieniły się od eksportu: {caseKeys}. Wyeksportuj aktualną kopię i uzgodnij zmiany przed importem.",
+  "agent_orchestrator.evalSets.import.contentForbidden": "Plik zawiera przypadki utworzone z uruchomień agentów, których treści nie możesz zobaczyć. Niczego nie zaimportowano.",
   "agent_orchestrator.evalSets.import.description": "Prześlij lub wklej plik zestawu ewaluacyjnego (JSON lub YAML) tego agenta. Przypadki i asercje są dopasowywane według klucza. Import z wersjami jest wstrzymywany, gdy przypadek zmienił się po eksporcie. Pliki bez wersji nadpisują pasujące przypadki. Ponowny import tego samego pliku niczego nie zmienia, a import można cofnąć w dzienniku audytu.",
   "agent_orchestrator.evalSets.import.dropDescription": "JSON lub YAML (.json, .yaml, .yml).",
   "agent_orchestrator.evalSets.import.dropHeading": "Wybierz plik zestawu ewaluacyjnego lub przeciągnij go tutaj.",
