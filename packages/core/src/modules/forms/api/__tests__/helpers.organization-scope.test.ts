@@ -92,14 +92,12 @@ describe('forms route organization scope (#13898 / authorized org scope)', () =>
       new Request(`http://localhost/api/forms/distributions/${DISTRIBUTION_IN_HOME_ORG}/invitations`),
     ).catch((err: unknown) => err)
     expect(isCrudHttpError(ctxError)).toBe(true)
-    expect((ctxError as { status: number }).status).toBe(400)
-    expect((ctxError as { body: { code?: string } }).body.code).toBe('organization_scope_required')
+    expect((ctxError as { status: number }).status).toBe(403)
 
     const response = await GET(
       new Request(`http://localhost/api/forms/distributions/${DISTRIBUTION_IN_HOME_ORG}/invitations`),
     )
-    expect(response.status).toBe(400)
-    await expect(response.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+    expect(response.status).toBe(403)
     expect(mockEmFindOne).not.toHaveBeenCalled()
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })

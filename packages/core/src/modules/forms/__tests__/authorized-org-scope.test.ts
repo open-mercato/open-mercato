@@ -213,6 +213,26 @@ describe('forms/lib/authorizedOrgScope unit helpers', () => {
         translate,
       }),
     ).rejects.toMatchObject({ status: 400, body: expect.objectContaining({ code: 'organization_scope_required' }) })
+
+    // Home org A outside allowedIds [ORG_B] with no org cookie -> 403 Forbidden (#13898)
+    await expect(
+      resolveAuthorizedSingleOrgScope({
+        scope: { tenantId: TENANT_ID, selectedId: null, filterIds: [ORG_B], allowedIds: [ORG_B] },
+        auth,
+        request: new Request('http://localhost/api/forms'),
+        translate,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    // Missing home org with no selection -> 400 organization_scope_required
+    await expect(
+      resolveAuthorizedSingleOrgScope({
+        scope: { tenantId: TENANT_ID, selectedId: null, filterIds: [ORG_B], allowedIds: [ORG_B] },
+        auth: { ...auth, orgId: null },
+        request: new Request('http://localhost/api/forms'),
+        translate,
+      }),
+    ).rejects.toMatchObject({ status: 400, body: expect.objectContaining({ code: 'organization_scope_required' }) })
   })
 
   it('resolveAuthorizedSingleOrgScope narrows auth and buildScopedCommandContext narrows scope + organizationIds', async () => {
