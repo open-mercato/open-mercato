@@ -35,16 +35,16 @@ function lockfileVersions(packageName) {
   return versions
 }
 
-test('Dependabot #666-#670 and #676: resolved tar is 8.2.1 or later', () => {
+test('Dependabot #666-#670, #676, and #790: resolved tar is 8.2.2 or later', () => {
   assert.ok(
-    compareSemver(tarPackage.version, '8.2.1') >= 0,
-    `tar ${tarPackage.version} is still below the 8.2.1 patch required by GHSA-qm2x-gh7j-rqqf, GHSA-5mp5-f8vr-fwgg, GHSA-p4w4-63wp-74wq, GHSA-844h-fxvq-x544, GHSA-8282-h5g3-523j, and GHSA-q375-c72j-q2hj`
+    compareSemver(tarPackage.version, '8.2.2') >= 0,
+    `tar ${tarPackage.version} is still below the 8.2.2 patch required by GHSA-qm2x-gh7j-rqqf, GHSA-5mp5-f8vr-fwgg, GHSA-p4w4-63wp-74wq, GHSA-844h-fxvq-x544, GHSA-8282-h5g3-523j, GHSA-q375-c72j-q2hj, and GHSA-h4px-73qx-fmc4`
   )
   const versions = lockfileVersions('tar')
   assert.ok(versions.length > 0, 'yarn.lock must resolve tar')
   for (const version of versions) {
     assert.ok(
-      compareSemver(version, '8.2.1') >= 0,
+      compareSemver(version, '8.2.2') >= 0,
       `yarn.lock still resolves tar@${version}`
     )
   }
@@ -71,7 +71,7 @@ test('node-gyp 13.2.0 or later extracts Node headers through tar 8 input', () =>
   )
 })
 
-test('tar 8.2.1 create and extract round-trip a regular file', async () => {
+test('tar 8.2.2 create and extract round-trip a regular file', async () => {
   const fixtureDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'tar-roundtrip-'))
   try {
     const sourceDirectory = path.join(fixtureDirectory, 'src')
