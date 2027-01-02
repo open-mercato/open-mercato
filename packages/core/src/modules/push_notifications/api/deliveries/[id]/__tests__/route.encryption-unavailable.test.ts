@@ -12,10 +12,14 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => null),
-}))
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScopeGuard', () => ({
-  isOrganizationReadAccessAllowed: jest.fn(() => true),
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => null),
+  resolveOrganizationScopeForRequest: jest.fn(async () => ({
+    tenantId: '11111111-1111-4111-8111-111111111111',
+    selectedId: null,
+    filterIds: null,
+    allowedIds: null,
+  })),
 }))
 
 const TENANT = '11111111-1111-4111-8111-111111111111'

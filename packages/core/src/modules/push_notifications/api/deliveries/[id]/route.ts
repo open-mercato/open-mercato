@@ -4,17 +4,22 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { PushNotificationDelivery } from '../../../data/entities'
+import { deliveryDetailItemSchema } from '../../../data/validators'
+import {
+  buildCrudErrorResponse,
+  isOrganizationRecordReadable,
+  normalizeScopeId,
+  resolveAuthorizedMultiOrgScope,
+} from '../../../lib/authorizedOrgScope'
 
 const logger = createLogger('push_notifications')
-import { deliveryDetailItemSchema } from '../../../data/validators'
 
 // Read-only detail for a single push delivery row (admin observability).
 export const metadata = {
@@ -53,28 +58,31 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   try {
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(req)
-    if (!auth || !auth.tenantId) {
+    if (!auth || !normalizeScopeId(auth.sub) || (!isSuperAdminAuth(auth) && !normalizeScopeId(auth.tenantId))) {
       return NextResponse.json({ error: translate('push_notifications.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const resolved = resolveAuthorizedMultiOrgScope({
+      scope,
+      auth,
+      request: req,
+      translate,
+      emptyScopeBehavior: 'forbid',
+    })
     const parsedParams = paramsSchema.safeParse({ id: params.id })
     if (!parsedParams.success) {
       return NextResponse.json({ error: translate('push_notifications.errors.invalid_id', 'Invalid delivery id') }, { status: 400 })
     }
     const em = container.resolve('em') as EntityManager
-    const delivery = await em.findOne(PushNotificationDelivery, { id: parsedParams.data.id, tenantId: auth.tenantId })
+    const delivery = await em.findOne(PushNotificationDelivery, { id: parsedParams.data.id, tenantId: resolved.tenantId })
     if (!delivery) {
       return NextResponse.json({ error: translate('push_notifications.errors.not_found', 'Delivery not found') }, { status: 404 })
     }
-    // Standard org read scoping (matches the list route + devices): an unrestricted admin reads any
-    // row in the tenant, including tenant-level (NULL-org) ones; an org-restricted admin may read only
-    // rows in an allowed org — a NULL-org target is denied (fail-closed).
-    if (
-      !isOrganizationReadAccessAllowed({
-        scope: await resolveOrganizationScopeForRequest({ container, auth, request: req }),
-        auth,
-        organizationId: delivery.organizationId ?? null,
-      })
-    ) {
+    // Fail-closed org read scoping: enforce strictly authorized organization scope, never falling
+    // back to home auth.orgId. Unrestricted admins without an explicit single-org selection may
+    // still read tenant-level (NULL-org) rows; restricted principals and explicit org selections
+    // deny NULL-org and out-of-scope rows.
+    if (!isOrganizationRecordReadable(resolved, delivery.organizationId ?? null, req)) {
       return NextResponse.json({ error: translate('push_notifications.errors.forbidden', 'Access denied') }, { status: 403 })
     }
     const item = serializeDelivery(delivery)
@@ -83,18 +91,18 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     // other hand-rolled core read routes (directory tenants/orgs, auth roles/users, feature_toggles).
     await logCrudAccess({
       container,
-      auth,
+      auth: resolved.scopedAuth,
       request: req,
       items: [item],
       idField: 'id',
       resourceKind: 'push_notifications.push_notification_delivery',
       organizationId: delivery.organizationId ?? null,
-      tenantId: auth.tenantId ?? null,
+      tenantId: resolved.tenantId,
       accessType: 'read:item',
     })
     return NextResponse.json({ item })
   } catch (err) {
-    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, undefined, translate)
     logger.error('push_notifications.deliveries.GET failed', { err })
     return NextResponse.json({ error: translate('push_notifications.errors.server_error', 'Something went wrong') }, { status: 500 })
   }
@@ -113,10 +121,11 @@ export const openApi: OpenApiRouteDoc = {
       description: 'Admin: fetch a single push delivery row (payload + provider response; no full push token).',
       responses: [{ status: 200, description: 'Push delivery', schema: detailResponseSchema }],
       errors: [
-        { status: 400, description: 'Invalid id', schema: errorResponseSchema },
+        { status: 400, description: 'Invalid id or organization scope required', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 403, description: 'Missing push_notifications.view_deliveries', schema: errorResponseSchema },
+        { status: 403, description: 'Missing push_notifications.view_deliveries or out-of-scope organization', schema: errorResponseSchema },
         { status: 404, description: 'Delivery not found', schema: errorResponseSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorResponseSchema },
       ],
     },
   },
