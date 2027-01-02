@@ -109,7 +109,7 @@ New optional field `webhookSecret`. New optional env `RESEND_WEBHOOK_SECRET` (do
 ## Integration Coverage
 
 - Unit: signature verification (valid, other secret, tampered body, stale timestamp, missing secret, missing headers), scope tags (other tenant, other organization, tenant-wide channel), event mapping, route dispatch and scope, shared-secret ambiguity (untagged event verifying for two tenants, two organizations, or a tenant-wide and an organization channel is never recorded; tagged event goes to its tenant), tenant-wide credential resolution, 500 on emit failure, `sendEmailWithResult` results, `sendEmail` still `void`, queued worker `sent` event.
-- Integration (Playwright) coverage is not added: exercising the route end to end needs a connected Resend channel with stored credentials and a signed provider payload. The route, adapter and worker paths are covered by the unit tests above; the existing webhook route integration tests keep covering the unchanged `message` path.
+- Integration (Playwright): `TC-CHANNEL-RESEND-WEBHOOK-001` saves disposable Resend credentials through the integrations API, connects a shared test-seed channel labelled `resend`, and posts to the real route: signed `email.bounced` (`svix-*` headers) and `email.delivered` (`webhook-*` headers) are queued, signed `email.opened` is acknowledged and not queued, and an unsigned request, another secret, a stale timestamp and another tenant's tag return 401. Recording the emitted event and the worker paths stay covered by the unit tests above.
 
 ## Risks & Impact Review
 
@@ -140,3 +140,4 @@ New optional field `webhookSecret`. New optional env `RESEND_WEBHOOK_SECRET` (do
 
 - 2026-12-17: Initial spec and implementation.
 - 2026-12-27: Merged with `main` (#14011 multi-recipient `EmailSendResult` contract): extended `EmailSendResult` additively instead of adding a parallel result type, dropped synthetic `resend:<timestamp>` fallback in `ResendChannelAdapter`, and reported webhook emit failures via telemetry.
+- 2026-12-31: Added Playwright coverage of the Resend delivery webhook route (`TC-CHANNEL-RESEND-WEBHOOK-001`).
