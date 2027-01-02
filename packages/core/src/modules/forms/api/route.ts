@@ -17,12 +17,13 @@ import {
 } from '../data/validators'
 import {
   attachOperationMetadata,
+  buildFormsMultiOrgRouteContext,
   buildFormsRouteContext,
   handleRouteError,
-  jsonError,
   withMutationGuard,
   withScopedPayload,
 } from './helpers'
+import { assertExplicitBodyScopeMatches } from '../lib/authorizedOrgScope'
 import { FORM_RESOURCE_KIND } from '../commands/shared'
 
 export const metadata = {
@@ -32,6 +33,7 @@ export const metadata = {
 
 const listItemSchema = z.object({
   id: z.string().uuid(),
+  organizationId: z.string().uuid(),
   key: z.string(),
   name: z.string(),
   description: z.string().nullable(),
@@ -51,6 +53,7 @@ const listResponseSchema = z.object({
   page: z.number().int(),
   pageSize: z.number().int(),
   totalPages: z.number().int(),
+  selectedOrganizationId: z.string().uuid().nullable(),
 })
 
 const createResponseSchema = z.object({
@@ -72,10 +75,10 @@ function pickStatuses(raw: string | null): Array<'draft' | 'active' | 'archived'
 
 export async function GET(req: Request) {
   try {
-    const { ctx, organizationId, tenantId } = await buildFormsRouteContext(req)
-    if (!organizationId || !tenantId) {
-      return jsonError(400, 'forms.errors.organization_required')
-    }
+    const { container, resolved } = await buildFormsMultiOrgRouteContext(req, {
+      emptyScopeBehavior: 'empty',
+    })
+    const { tenantId, selectedOrganizationId, organizationIds, isEmpty } = resolved
     const url = new URL(req.url)
     const queryRaw: Record<string, unknown> = {}
     const statusParam = url.searchParams.get('status')
@@ -91,10 +94,21 @@ export async function GET(req: Request) {
     const page = parsed.page ?? 1
     const pageSize = Math.min(parsed.pageSize ?? 20, 100)
 
-    const em = ctx.container.resolve('em') as EntityManager
+    if (isEmpty) {
+      return NextResponse.json({
+        items: [],
+        total: 0,
+        page,
+        pageSize,
+        totalPages: 0,
+        selectedOrganizationId,
+      })
+    }
+
+    const em = container.resolve('em') as EntityManager
     const where: Record<string, unknown> = {
       tenantId,
-      organizationId,
+      ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}),
       deletedAt: null,
     }
     const statuses = Array.isArray(parsed.status)
@@ -124,7 +138,7 @@ export async function GET(req: Request) {
       ? await em.find(FormVersion, {
           formId: { $in: formIds },
           tenantId,
-          organizationId,
+          ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}),
         })
       : []
     const draftByForm = new Map<string, string>()
@@ -145,6 +159,7 @@ export async function GET(req: Request) {
 
     const items = forms.map((form) => ({
       id: form.id,
+      organizationId: form.organizationId,
       key: form.key,
       name: form.name,
       description: form.description ?? null,
@@ -164,6 +179,7 @@ export async function GET(req: Request) {
       page,
       pageSize,
       totalPages: Math.ceil(total / pageSize),
+      selectedOrganizationId,
     })
   } catch (error) {
     return handleRouteError('forms.GET', error)
@@ -173,10 +189,8 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const { ctx, organizationId, tenantId, translate } = await buildFormsRouteContext(req)
-    if (!organizationId || !tenantId) {
-      return jsonError(400, 'forms.errors.organization_required')
-    }
     const body = (await readJsonSafe<Record<string, unknown>>(req, {})) ?? {}
+    assertExplicitBodyScopeMatches(body, { organizationId, tenantId }, translate)
     const parsedBody = formCreateRequestSchema.parse(body) satisfies FormCreateRequestInput
     const scoped = withScopedPayload(parsedBody as Record<string, unknown>, ctx, translate)
 

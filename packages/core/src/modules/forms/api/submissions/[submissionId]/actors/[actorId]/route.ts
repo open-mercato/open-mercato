@@ -38,7 +38,12 @@ export async function DELETE(
   const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
   if (!resolvedScope.ok) return resolvedScope.response
   const scope = { organizationId: resolvedScope.organizationId, tenantId: resolvedScope.tenantId }
-  const ctx = submissionContext(container, req, { ...scope, auth })
+  const ctx = submissionContext(container, req, {
+    ...scope,
+    auth: resolvedScope.scopedAuth,
+    organizationScope: resolvedScope.organizationScope,
+    organizationIds: resolvedScope.organizationIds,
+  })
 
   try {
     return await withMutationGuard({

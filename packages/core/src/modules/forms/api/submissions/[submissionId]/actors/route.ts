@@ -9,10 +9,11 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveAuthorizedFormsScope } from '../../../authorized-scope'
+import { assertExplicitBodyScopeMatches, buildCrudErrorResponse } from '../../../../lib/authorizedOrgScope'
 import { executeSubmissionCommand, submissionContext } from '../../../../lib/submission-commands'
 import { withMutationGuard } from '../../../helpers'
 import { assignActorInputSchema } from '../../../../data/validators'
@@ -36,10 +37,17 @@ export async function POST(
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.submissionId)
 
+  const container = await createRequestContainer()
+  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
+  const scope = { organizationId: resolvedScope.organizationId, tenantId: resolvedScope.tenantId }
+
   let raw: unknown
   try {
     raw = await readJsonBody(req)
+    assertExplicitBodyScopeMatches(raw, scope)
   } catch (error) {
+    if (isCrudHttpError(error)) return buildCrudErrorResponse(error)
     return mapSubmissionError(error)
   }
   const parsed = assignActorInputSchema.safeParse(raw)
@@ -50,11 +58,12 @@ export async function POST(
     )
   }
 
-  const container = await createRequestContainer()
-  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
-  if (!resolvedScope.ok) return resolvedScope.response
-  const scope = { organizationId: resolvedScope.organizationId, tenantId: resolvedScope.tenantId }
-  const ctx = submissionContext(container, req, { ...scope, auth })
+  const ctx = submissionContext(container, req, {
+    ...scope,
+    auth: resolvedScope.scopedAuth,
+    organizationScope: resolvedScope.organizationScope,
+    organizationIds: resolvedScope.organizationIds,
+  })
 
   try {
     return await withMutationGuard({

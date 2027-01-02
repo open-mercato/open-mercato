@@ -27,17 +27,24 @@ export type SubmissionCommandContext = CommandRuntimeContext & {
 export function submissionContext(
   container: CommandRuntimeContext['container'],
   request: Request,
-  scope: SubmissionScope & ({ auth: NonNullable<CommandRuntimeContext['auth']> } | Respondent),
+  scope: SubmissionScope
+    & {
+      organizationScope?: CommandRuntimeContext['organizationScope']
+      organizationIds?: string[]
+    }
+    & ({ auth: NonNullable<CommandRuntimeContext['auth']> } | Respondent),
 ): SubmissionCommandContext {
   return {
     container,
     request,
-    auth: 'auth' in scope ? scope.auth : null,
+    auth: 'auth' in scope
+      ? { ...scope.auth, tenantId: scope.tenantId, orgId: scope.organizationId }
+      : null,
     respondent: 'auth' in scope ? undefined : { source: scope.source, principal: scope.principal },
     tenantId: scope.tenantId,
-    organizationScope: null,
+    organizationScope: scope.organizationScope ?? null,
     selectedOrganizationId: scope.organizationId,
-    organizationIds: [scope.organizationId],
+    organizationIds: scope.organizationIds ? [...scope.organizationIds] : [scope.organizationId],
   }
 }
 

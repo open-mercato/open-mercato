@@ -23,6 +23,7 @@ import {
   withMutationGuard,
   withScopedPayload,
 } from '../../../helpers'
+import { assertExplicitBodyScopeMatches } from '../../../../lib/authorizedOrgScope'
 import { FORM_VERSION_RESOURCE_KIND } from '../../../../commands/shared'
 
 export const metadata = {
@@ -138,6 +139,7 @@ export async function PATCH(req: Request) {
     if (!formId || !versionId) return jsonError(400, 'forms.errors.invalid_id')
 
     const body = (await readJsonSafe<Record<string, unknown>>(req, {})) ?? {}
+    assertExplicitBodyScopeMatches(body, { organizationId, tenantId }, translate)
     const parsed = formVersionPatchRequestSchema.parse(body)
     const scoped = withScopedPayload({ ...parsed, formId, versionId }, ctx, translate)
     const input = formVersionUpdateDraftCommandSchema.parse(scoped) satisfies FormVersionUpdateDraftCommandInput

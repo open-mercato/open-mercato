@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import {
   invitationSendCommandSchema,
   type FormInvitationSendCommandInput,
@@ -15,6 +16,7 @@ import {
   withMutationGuard,
   withScopedPayload,
 } from '../../../../../helpers'
+import { assertExplicitBodyScopeMatches } from '../../../../../../lib/authorizedOrgScope'
 import { FORM_INVITATION_RESOURCE_KIND } from '../../../../../../commands/invitation'
 
 export const metadata = {
@@ -39,6 +41,11 @@ export async function POST(req: Request) {
     }
     const invitationId = extractInvitationId(req)
     if (!invitationId) return jsonError(400, 'forms.errors.invalid_id')
+
+    const rawBody = await readJsonSafe<unknown>(req, null)
+    if (rawBody !== null) {
+      assertExplicitBodyScopeMatches(rawBody, { organizationId, tenantId }, translate)
+    }
 
     const scoped = withScopedPayload({ invitationId }, ctx, translate)
     const input = invitationSendCommandSchema.parse(scoped) satisfies FormInvitationSendCommandInput

@@ -11,7 +11,14 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => null,
+  resolveOrganizationScopeForRequest: async () => ({
+    tenantId,
+    selectedId: organizationId,
+    filterIds: [organizationId],
+    allowedIds: [organizationId],
+  }),
+  isSelectionRejectedByFeatureScope: () => false,
+  resolveAuthorizedOrganizationIdForRequest: async () => organizationId,
 }))
 
 const mockExecute = jest.fn()
