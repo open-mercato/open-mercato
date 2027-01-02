@@ -1083,6 +1083,133 @@ describe('Action Executor', () => {
           registerApiRouteManifests([])
         }
       })
+
+      it('interpolates JSON string bodies with quoted and unquoted tokens and handles adversarial open-brace and open-quote payloads in linear time', async () => {
+        mockSuccessfulResponse()
+        const { context } = createOpenMercatoContext({
+          data: {
+            ...baseContext.data,
+            quantity: 7,
+          },
+        })
+
+        const normalResult = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: '{"message":"Hello \\"{{user.email}}\\"","quantity":{{data.quantity}}}',
+          },
+        }, context)
+
+        expect(normalResult.success).toBe(true)
+        expect(mockFetch).toHaveBeenCalledWith(
+          'http://localhost:3000/api/business_rules/rules',
+          expect.objectContaining({
+            body: JSON.stringify({
+              message: 'Hello "test@example.com"',
+              quantity: 7,
+            }),
+          }),
+        )
+
+        mockFetch.mockClear()
+        const adversarialBraces = '{'.repeat(80_000)
+        const braceStart = performance.now()
+        const braceResult = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: adversarialBraces,
+          },
+        }, context)
+        expect(performance.now() - braceStart).toBeLessThan(1_000)
+        expect(braceResult.success).toBe(true)
+        expect(mockFetch).toHaveBeenCalledWith(
+          'http://localhost:3000/api/business_rules/rules',
+          expect.objectContaining({
+            body: JSON.stringify(adversarialBraces),
+          }),
+        )
+
+        mockFetch.mockClear()
+        const adversarialQuotes = '"' + '\\"'.repeat(40_000)
+        const quoteStart = performance.now()
+        const quoteResult = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: adversarialQuotes,
+          },
+        }, context)
+        expect(performance.now() - quoteStart).toBeLessThan(1_000)
+        expect(quoteResult.success).toBe(true)
+        expect(mockFetch).toHaveBeenCalledWith(
+          'http://localhost:3000/api/business_rules/rules',
+          expect.objectContaining({
+            body: JSON.stringify(adversarialQuotes),
+          }),
+        )
+
+        mockFetch.mockClear()
+        const escapedBackslashResult = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: '{"path":"C:\\\\","quantity":{{data.quantity}}}',
+          },
+        }, context)
+        expect(escapedBackslashResult.success).toBe(true)
+        expect(mockFetch).toHaveBeenCalledWith(
+          'http://localhost:3000/api/business_rules/rules',
+          expect.objectContaining({
+            body: JSON.stringify({ path: 'C:\\', quantity: 7 }),
+          }),
+        )
+
+        mockFetch.mockClear()
+        const trailingBackslashResult = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: '"abc\\',
+          },
+        }, context)
+        expect(trailingBackslashResult.success).toBe(true)
+        expect(mockFetch).toHaveBeenCalledWith(
+          'http://localhost:3000/api/business_rules/rules',
+          expect.objectContaining({
+            body: JSON.stringify('"abc\\'),
+          }),
+        )
+
+        mockFetch.mockClear()
+        const unresolvedTokenResult = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: '{"quantity":{{data.missing}}}',
+          },
+        }, context)
+        expect(unresolvedTokenResult.success).toBe(true)
+        expect(mockFetch).toHaveBeenCalledWith(
+          'http://localhost:3000/api/business_rules/rules',
+          expect.objectContaining({
+            body: JSON.stringify('{"quantity":{{data.missing}}}'),
+          }),
+        )
+      })
     })
 
     describe('EMIT_EVENT', () => {
@@ -1328,6 +1455,23 @@ describe('Action Executor', () => {
 
       const result2 = interpolateMessage('Value: {{data.undefinedValue}}', contextWithNulls)
       expect(result2).toBe('Value: {{data.undefinedValue}}')
+    })
+
+    it('should preserve braced-token edge cases', () => {
+      expect(interpolateMessage('{{{user.email}}}', baseContext)).toBe('{{{user.email}}}')
+      expect(interpolateMessage('{{}}', baseContext)).toBe('{{}}')
+      expect(interpolateMessage('{{user.email}x}}', baseContext)).toBe('{{user.email}x}}')
+      expect(interpolateMessage('{{x}{{user.email}}', baseContext)).toBe('{{x}test@example.com')
+    })
+
+    it('should handle large open-brace payloads in linear time without blocking', () => {
+      const adversarial = '{'.repeat(80_000)
+      const start = performance.now()
+      const result = interpolateMessage(adversarial, baseContext)
+      const elapsedMs = performance.now() - start
+
+      expect(result).toBe(adversarial)
+      expect(elapsedMs).toBeLessThan(1_000)
     })
   })
 })

@@ -26,6 +26,11 @@ import {
   type HostLookup,
 } from '@open-mercato/shared/lib/url-safety'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import {
+  extractSingleBracedToken,
+  hasBracedToken,
+  replaceBracedTokens,
+} from '@open-mercato/shared/lib/string/bracedTokens'
 import { getDeclaredEvents, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import {
   INVOKE_AGENT_INPUT_UNRESOLVED,
@@ -1296,11 +1301,9 @@ export async function executeEmitEvent(
   return { emitted: true, eventName, payload: enrichedPayload }
 }
 
-const UNRESOLVED_TEMPLATE_PATTERN = /\{\{[^}]+\}\}/
-
 function findUnresolvedTemplateKeys(value: unknown, path = ''): string[] {
   if (typeof value === 'string') {
-    return UNRESOLVED_TEMPLATE_PATTERN.test(value) ? [path] : []
+    return hasBracedToken(value) ? [path] : []
   }
   if (Array.isArray(value)) {
     return value.flatMap((item, index) => findUnresolvedTemplateKeys(item, `${path}[${index}]`))
@@ -3089,15 +3092,15 @@ export function interpolateVariables(
   if (typeof config === 'string') {
     // Check if this is a single variable reference (e.g., "{{context.cart.items}}")
     // This preserves the original type (array, object, number, boolean)
-    const singleVarMatch = config.match(/^\{\{([^}]+)\}\}$/)
+    const singleToken = extractSingleBracedToken(config)
 
-    if (singleVarMatch) {
-      const outcome = interpolateToken(singleVarMatch[1], context, workflowInstance, strict)
+    if (singleToken !== null) {
+      const outcome = interpolateToken(singleToken, context, workflowInstance, strict)
       return outcome.resolved ? outcome.value : config
     }
 
     // Multiple interpolations or mixed text - return string
-    return config.replace(/\{\{([^}]+)\}\}/g, (match, token) => {
+    return replaceBracedTokens(config, (match, token) => {
       const outcome = interpolateToken(token, context, workflowInstance, strict)
       return outcome.resolved ? String(outcome.value) : match
     })

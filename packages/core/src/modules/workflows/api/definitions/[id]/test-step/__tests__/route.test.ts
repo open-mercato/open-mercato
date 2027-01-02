@@ -3,6 +3,7 @@
 import { z } from 'zod'
 import { POST } from '../route'
 import { WorkflowDefinition } from '../../../../../data/entities'
+import { testWorkflowStepInputSchema, testWorkflowStepWriteSchema } from '../../../../../data/validators'
 import { getActivityType, registerActivityType } from '../../../../../lib/activity-registry'
 
 const TENANT_A = '123e4567-e89b-12d3-a456-426614174001'
@@ -15,6 +16,7 @@ const NO_MOCK_ACTIVITY_TYPE = 'TEST_STEP_NO_MOCK'
 
 const mockGetAuthFromRequest = jest.fn()
 const mockResolveScope = jest.fn()
+let mockTranslations: Record<string, string> = {}
 
 let definitionRecords: Array<Record<string, unknown>> = []
 
@@ -50,6 +52,12 @@ const mockContainer = {
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn((req: Request) => mockGetAuthFromRequest(req)),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (key: string, fallback: string) => mockTranslations[key] ?? fallback,
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -106,6 +114,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockTranslations = {}
   definitionRecords = [
     {
       id: DEFINITION_ID,
@@ -489,5 +498,96 @@ describe('POST /api/workflows/definitions/[id]/test-step', () => {
       to: 'jane@example.com',
       subject: 'Order ORD-42 via instance test',
     })
+  })
+
+  it('handles adversarial open-brace configs in linear time', async () => {
+    const adversarialSubject = '{'.repeat(80_000)
+    const start = performance.now()
+    const response = await POST(
+      makeRequest({
+        stepId: 'notify',
+        activityType: 'SEND_EMAIL',
+        config: {
+          to: 'jane@example.com',
+          subject: adversarialSubject,
+        },
+        context: {},
+      }) as never,
+      makeContext(),
+    )
+    const elapsedMs = performance.now() - start
+
+    expect(response.status).toBe(200)
+    expect(elapsedMs).toBeLessThan(1_000)
+    const payload = await response.json()
+    expect(payload.simulated).toBe(true)
+    expect(payload.interpolatedConfig).toEqual({
+      to: 'jane@example.com',
+      subject: adversarialSubject,
+    })
+  })
+
+  it('rejects oversized test-step payloads exceeding 1 MiB with 400', async () => {
+    const response = await POST(
+      makeRequest({
+        stepId: 'notify',
+        activityType: 'SEND_EMAIL',
+        config: {
+          to: 'jane@example.com',
+          subject: 'a'.repeat(1_100_000),
+        },
+        context: {},
+      }) as never,
+      makeContext(),
+    )
+
+    expect(response.status).toBe(400)
+    const payload = await response.json()
+    expect(payload.error).toBe('Validation failed')
+  })
+
+  it('localizes the payload-limit issue in the response locale', async () => {
+    const message = 'Dane testu kroku przekraczają 1 MiB'
+    mockTranslations['workflows.testStep.payloadTooLarge'] = message
+    const response = await POST(
+      makeRequest({
+        activityType: 'SEND_EMAIL',
+        config: { subject: 'a'.repeat(1_100_000) },
+      }) as never,
+      makeContext(),
+    )
+
+    expect(response.status).toBe(400)
+    const payload = await response.json()
+    expect(payload.details).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'custom', message }),
+    ]))
+  })
+
+  it('preserves legacy in-process validation while bounding HTTP writes', () => {
+    const input = {
+      stepId: 'step'.repeat(100),
+      activityType: 'activity'.repeat(20),
+      config: { subject: 'a'.repeat(1_100_000) },
+    }
+
+    expect(testWorkflowStepInputSchema.safeParse(input).success).toBe(true)
+    expect(testWorkflowStepWriteSchema.safeParse(input).success).toBe(false)
+  })
+
+  it('rejects multi-byte UTF-8 payloads exceeding 1 MiB and non-serializable values safely', () => {
+    const multiByteResult = testWorkflowStepWriteSchema.safeParse({
+      activityType: 'SEND_EMAIL',
+      config: { subject: 'é'.repeat(550_000) },
+      context: {},
+    })
+    expect(multiByteResult.success).toBe(false)
+
+    const nonSerializableResult = testWorkflowStepWriteSchema.safeParse({
+      activityType: 'SEND_EMAIL',
+      config: { amount: BigInt(1) },
+      context: {},
+    })
+    expect(nonSerializableResult.success).toBe(false)
   })
 })

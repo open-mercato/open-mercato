@@ -14,6 +14,7 @@
  */
 
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { hasBracedToken } from '@open-mercato/shared/lib/string/bracedTokens'
 import { safeGetNestedValue, safeSetNestedValue } from './safe-mapping-path'
 
 const logger = createLogger('workflows').child({ component: 'agent-result-mapping' })
@@ -29,7 +30,7 @@ export type AgentResultEnvelope = {
 }
 
 function warnOnTemplateMapping(sourcePath: string): void {
-  if (/\{\{.*\}\}/.test(sourcePath)) {
+  if (hasBracedToken(sourcePath)) {
     logger.warn(
       'INVOKE_AGENT outputMapping value looks like a {{ }} template, but mapping values are plain ' +
         'dot-paths into the agent result envelope (e.g. "proposalPayload.riskScore"). This entry ' +

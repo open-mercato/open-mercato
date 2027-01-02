@@ -41,7 +41,9 @@ import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationI
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowDefinition, type WorkflowInstance } from '../../../../data/entities'
-import { testWorkflowStepInputSchema } from '../../../../data/validators'
+import { testWorkflowStepWriteSchema } from '../../../../data/validators'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveIssueMessage } from '../../../../lib/definition-error-body'
 import { getActivityType } from '../../../../lib/activity-registry'
 import {
   CallApiRefusalError,
@@ -135,10 +137,15 @@ export async function POST(
     }
 
     const body = await readJsonSafe(request)
-    const validation = testWorkflowStepInputSchema.safeParse(body)
+    const validation = testWorkflowStepWriteSchema.safeParse(body)
     if (!validation.success) {
+      const { translate } = await resolveTranslations()
+      const details = validation.error.issues.map((issue) => ({
+        ...issue,
+        message: resolveIssueMessage(issue, translate),
+      }))
       return NextResponse.json(
-        { error: 'Validation failed', details: validation.error.issues },
+        { error: 'Validation failed', details },
         { status: 400 },
       )
     }

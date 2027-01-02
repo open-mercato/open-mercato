@@ -1231,8 +1231,12 @@ export const WORKFLOW_EDITOR_EXTENSIONS_MAX_BYTES = 65_536
 export const WORKFLOW_DRAFT_MAX_BYTES = 1_048_576
 
 function fitsJsonByteLimit(value: object, maxBytes: number): boolean {
-  const json = JSON.stringify(value)
-  return json.length <= maxBytes && new TextEncoder().encode(json).byteLength <= maxBytes
+  try {
+    const json = JSON.stringify(value)
+    return typeof json === 'string' && json.length <= maxBytes && new TextEncoder().encode(json).byteLength <= maxBytes
+  } catch {
+    return false
+  }
 }
 
 // Keep the independent limits for samples, annotations and fixtures. Only the
@@ -1445,6 +1449,8 @@ export const upsertWorkflowDefinitionDraftWriteSchema = upsertWorkflowDefinition
  * config validation is the registry's concern (warnings, not gates), and a
  * sample context is arbitrary user data.
  */
+export const WORKFLOW_TEST_STEP_MAX_BYTES = 1_048_576
+
 export const testWorkflowStepInputSchema = z.object({
   stepId: z.string().min(1).optional(),
   activityId: z.string().min(1).optional(),
@@ -1453,6 +1459,17 @@ export const testWorkflowStepInputSchema = z.object({
   context: z.record(z.string(), z.unknown()).default({}),
   apiMocks: workflowApiMocksInputSchema.optional(),
 }).strict()
+
+export const testWorkflowStepWriteSchema = testWorkflowStepInputSchema.extend({
+  stepId: z.string().min(1).max(255).optional(),
+  activityType: z.string().min(1).max(100),
+}).refine(
+  (value) => fitsJsonByteLimit(value, WORKFLOW_TEST_STEP_MAX_BYTES),
+  {
+    message: 'Test-step payload exceeds 1 MiB',
+    params: { i18nKey: 'workflows.testStep.payloadTooLarge' },
+  },
+)
 
 export type TestWorkflowStepApiInput = z.infer<typeof testWorkflowStepInputSchema>
 

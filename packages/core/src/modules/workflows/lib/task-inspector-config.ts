@@ -13,6 +13,7 @@
  * the draft alone.
  */
 
+import { hasBracedToken } from '@open-mercato/shared/lib/string/bracedTokens'
 import { flattenTaskText } from './task-resolution'
 import type {
   TaskDeadline,
@@ -154,8 +155,6 @@ export interface TaskDecisionDraft {
   style: '' | NonNullable<TaskDecision['style']>
 }
 
-const TEMPLATE_TOKEN_PATTERN = /\{\{[^}]+\}\}/
-
 let draftKeyCounter = 0
 
 function nextDraftKey(prefix: string): string {
@@ -202,7 +201,7 @@ export function deriveTaskAssignmentMode(
   if (typeof config.assignmentRule === 'string' && config.assignmentRule.length > 0) return 'rule'
   const assignedTo = config.assignedTo
   if (typeof assignedTo === 'string' && assignedTo.length > 0) {
-    return TEMPLATE_TOKEN_PATTERN.test(assignedTo) ? 'dynamic' : 'user'
+    return hasBracedToken(assignedTo) ? 'dynamic' : 'user'
   }
   return 'role'
 }

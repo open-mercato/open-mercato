@@ -981,13 +981,13 @@ export const workflowContextSchemaResponseSchema = z.object({
 // ---------------------------------------------------------------------------
 
 export const workflowTestStepRequestSchema = z.object({
-  stepId: z.string().optional().describe('Editor step the test targets; used as the synthetic currentStepId during interpolation'),
+  stepId: z.string().min(1).max(255).optional().describe('Editor step the test targets; used as the synthetic currentStepId during interpolation'),
   activityId: z.string().optional().describe('Optional activity id used when matching scoped CALL_API mocks'),
-  activityType: z.string().describe('Registered activity type id (e.g. SEND_EMAIL)'),
+  activityType: z.string().min(1).max(100).describe('Registered activity type id (e.g. SEND_EMAIL)'),
   config: z.record(z.string(), z.unknown()).describe('Raw activity config, possibly containing {{...}} templates'),
   context: z.record(z.string(), z.unknown()).optional().describe('Caller-supplied sample workflow context interpolated into the config'),
   apiMocks: workflowApiMocksInputSchema.optional().describe('Optional inline HTTP mock rules used when testing a CALL_API activity without live network calls'),
-})
+}).describe('Workflow test-step dry-run request body (total serialized JSON payload limited to 1 MiB)')
 
 export const workflowTestStepSimulatedResponseSchema = z.object({
   simulated: z.literal(true),

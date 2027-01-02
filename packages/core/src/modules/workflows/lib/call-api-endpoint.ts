@@ -16,6 +16,7 @@
  *   `APP_URL`'s `/api/` prefix and preserve the authored fixed route prefix.
  */
 
+import { findBracedTokens } from '@open-mercato/shared/lib/string/bracedTokens'
 import { parseInterpolationToken } from './interpolation-pipeline'
 
 export type CallApiEndpointTokenResolver = (rawToken: string) => {
@@ -38,22 +39,19 @@ type TemplatePart =
   | { kind: 'literal'; text: string }
   | { kind: 'placeholder'; rawMatch: string; token: string }
 
-const TEMPLATE_TOKEN_PATTERN = /\{\{([^}]+)\}\}/g
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/
 const MAX_DECODE_PASSES = 5
 
 function tokenizeEndpointTemplate(template: string): TemplatePart[] {
   const parts: TemplatePart[] = []
   let lastIndex = 0
-  TEMPLATE_TOKEN_PATTERN.lastIndex = 0
 
-  let match: RegExpExecArray | null
-  while ((match = TEMPLATE_TOKEN_PATTERN.exec(template)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push({ kind: 'literal', text: template.slice(lastIndex, match.index) })
+  for (const found of findBracedTokens(template)) {
+    if (found.start > lastIndex) {
+      parts.push({ kind: 'literal', text: template.slice(lastIndex, found.start) })
     }
-    parts.push({ kind: 'placeholder', rawMatch: match[0], token: match[1] })
-    lastIndex = match.index + match[0].length
+    parts.push({ kind: 'placeholder', rawMatch: found.match, token: found.token })
+    lastIndex = found.end
   }
 
   if (lastIndex < template.length) {

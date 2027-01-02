@@ -1968,6 +1968,7 @@
   "workflows.testStep.noRedactionWarning": "Beispiele werden unmaskiert mit der Definition gespeichert — keine personenbezogenen Produktionsdaten anheften.",
   "workflows.testStep.notAllowed": "Sie haben keine Berechtigung, Schritttests auszuführen",
   "workflows.testStep.outputTitle": "Ausgabevorschau",
+  "workflows.testStep.payloadTooLarge": "Die Nutzlast des Schritttests überschreitet 1 MiB",
   "workflows.testStep.pin": "Als Beispiel anheften",
   "workflows.testStep.pinnedAt": "Beispiel angeheftet {time}",
   "workflows.testStep.pinnedFlash": "Beispiel angeheftet — es wird beim Speichern mit der Definition gespeichert",

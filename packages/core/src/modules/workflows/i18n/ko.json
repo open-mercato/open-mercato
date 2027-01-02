@@ -1968,6 +1968,7 @@
   "workflows.testStep.noRedactionWarning": "Samples are stored with the definition and are not redacted — do not pin production personal data.",
   "workflows.testStep.notAllowed": "You do not have permission to run test steps",
   "workflows.testStep.outputTitle": "Output preview",
+  "workflows.testStep.payloadTooLarge": "단계 테스트 데이터가 1 MiB를 초과합니다",
   "workflows.testStep.pin": "Pin as sample",
   "workflows.testStep.pinnedAt": "Sample pinned {time}",
   "workflows.testStep.pinnedFlash": "Sample pinned — it is stored with the definition on save",

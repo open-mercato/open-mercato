@@ -1968,6 +1968,7 @@
   "workflows.testStep.noRedactionWarning": "Przykłady są zapisywane z definicją bez redakcji — nie przypinaj produkcyjnych danych osobowych.",
   "workflows.testStep.notAllowed": "Nie masz uprawnień do uruchamiania testów kroków",
   "workflows.testStep.outputTitle": "Podgląd wyniku",
+  "workflows.testStep.payloadTooLarge": "Dane testu kroku przekraczają 1 MiB",
   "workflows.testStep.pin": "Przypnij jako przykład",
   "workflows.testStep.pinnedAt": "Przykład przypięty {time}",
   "workflows.testStep.pinnedFlash": "Przykład przypięty — zostanie zapisany z definicją przy zapisie",

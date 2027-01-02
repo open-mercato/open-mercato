@@ -1968,6 +1968,7 @@
   "workflows.testStep.noRedactionWarning": "Los ejemplos se guardan con la definición sin redactar — no fijes datos personales de producción.",
   "workflows.testStep.notAllowed": "No tienes permiso para ejecutar pruebas de pasos",
   "workflows.testStep.outputTitle": "Vista previa de la salida",
+  "workflows.testStep.payloadTooLarge": "Los datos de la prueba del paso superan 1 MiB",
   "workflows.testStep.pin": "Fijar como ejemplo",
   "workflows.testStep.pinnedAt": "Ejemplo fijado {time}",
   "workflows.testStep.pinnedFlash": "Ejemplo fijado — se guarda con la definición al guardar",

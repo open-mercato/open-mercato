@@ -233,6 +233,10 @@
       "types": "./src/lib/search/tokenProvider.ts",
       "default": "./dist/lib/search/tokenProvider.js"
     },
+    "./lib/string/bracedTokens": {
+      "types": "./src/lib/string/bracedTokens.ts",
+      "default": "./dist/lib/string/bracedTokens.js"
+    },
     "./modules/search": {
       "types": "./src/modules/search.ts",
       "default": "./dist/modules/search.js"

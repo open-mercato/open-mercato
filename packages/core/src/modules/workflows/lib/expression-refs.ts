@@ -53,6 +53,7 @@
  *   entry under `customer.` exists (the ref names a known ancestor).
  */
 
+import { findBracedTokens } from '@open-mercato/shared/lib/string/bracedTokens'
 import type { ContextLedger, LedgerEntry } from './context-ledger'
 import { parseInterpolationToken } from './interpolation-pipeline'
 
@@ -91,7 +92,6 @@ export interface ExpressionRefDefinition {
   triggers?: unknown
 }
 
-const TEMPLATE_PATTERN = /\{\{([^}]+)\}\}/g
 const CONTEXT_PREFIX = 'context.'
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -111,8 +111,8 @@ function normalizeContextPath(token: string): string | null {
 
 function contextPathsInTemplate(value: string): string[] {
   const paths: string[] = []
-  for (const match of value.matchAll(TEMPLATE_PATTERN)) {
-    const path = normalizeContextPath(match[1])
+  for (const found of findBracedTokens(value)) {
+    const path = normalizeContextPath(found.token)
     if (path !== null) paths.push(path)
   }
   return paths
