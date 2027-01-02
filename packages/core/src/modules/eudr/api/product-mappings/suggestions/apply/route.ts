@@ -3,7 +3,10 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  resolveAuthorizedSingleOrgScope,
+} from '../../../../lib/authorizedOrgScope'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -126,27 +129,28 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
 
-  if (!auth || !auth.tenantId) {
+  if (!auth) {
     throw new CrudHttpError(401, { error: translate('eudr.errors.unauthorized', 'Unauthorized') })
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, {
-      error: translate('eudr.errors.organization_required', 'Organization context is required'),
-    })
-  }
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+  })
 
   return {
-    tenantId: auth.tenantId,
-    organizationId,
+    tenantId: resolved.tenantId,
+    organizationId: resolved.organizationId,
     ctx: {
       container,
-      auth,
-      organizationScope: scope,
-      selectedOrganizationId: organizationId,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      auth: resolved.scopedAuth,
+      organizationScope: resolved.organizationScope,
+      selectedOrganizationId: resolved.organizationId,
+      organizationIds: resolved.organizationIds,
       request: req,
     },
   }
@@ -265,7 +269,17 @@ export async function POST(req: Request) {
   try {
     const requestContext = await resolveRequestContext(req)
     const { translate } = await resolveTranslations()
-    const payload = await req.json().catch(() => ({}))
+    const rawPayload = await req.json().catch(() => ({}))
+    const resolvedScope = {
+      tenantId: requestContext.tenantId,
+      organizationId: requestContext.organizationId,
+    }
+    const payload = assertExplicitBodyScopeMatches(rawPayload, resolvedScope, translate)
+    if (payload && typeof payload === 'object' && Array.isArray((payload as { items?: unknown }).items)) {
+      for (const item of (payload as { items: unknown[] }).items) {
+        assertExplicitBodyScopeMatches(item, resolvedScope, translate)
+      }
+    }
     const input = applySchema.parse(payload)
     const catalogInfo = await loadCatalogProductInfo(
       requestContext,
@@ -336,7 +350,10 @@ export async function POST(req: Request) {
     return Response.json({ created: createdIds.length, failed })
   } catch (error) {
     if (isCrudHttpError(error)) {
-      return Response.json(error.body, { status: error.status })
+      return Response.json(error.body, {
+        status: error.status,
+        ...(error.headers ? { headers: error.headers } : {}),
+      })
     }
     // No command-interceptor mapping here (issue #5097): every `commandBus.execute`
     // in this route runs inside the per-item loop above, whose catch records the
@@ -380,9 +397,10 @@ export const openApi: OpenApiRouteDoc = {
       },
       responses: [
         { status: 200, description: 'Apply result', schema: applyResponseSchema },
-        { status: 400, description: 'Invalid apply payload', schema: z.object({ error: z.string() }) },
+        { status: 400, description: 'Invalid apply payload', schema: z.object({ error: z.string(), code: z.string().optional() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
+        { status: 422, description: 'Invalid organization selection or operation blocked by guard', schema: z.object({ error: z.string().optional(), code: z.string().optional() }).passthrough() },
         { status: 500, description: 'Mapping suggestion apply failed', schema: z.object({ error: z.string() }) },
       ],
     },

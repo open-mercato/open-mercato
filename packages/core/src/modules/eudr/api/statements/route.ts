@@ -26,6 +26,7 @@ import {
   createPagedListResponseSchema,
   defaultOkResponseSchema,
 } from '../openapi'
+import { normalizeScopeId, resolveAuthorizedCrudReadScope } from '../../lib/authorizedOrgScope'
 
 type TranslateFn = (key: string, fallback?: string) => string
 
@@ -126,48 +127,15 @@ type StatementRiskScope = {
 }
 
 function resolveStatementRiskScope(ctx: CrudCtx): StatementRiskScope | null {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const userId = ctx.auth?.sub ?? null
-  if (!tenantId || !userId) return null
-
-  const organizationScope = ctx.organizationScope
-  if (organizationScope && (
-    organizationScope.tenantId !== tenantId
-    || organizationScope.selectionRejected
-    || organizationScope.allowedIds?.length === 0
-    || organizationScope.filterIds?.length === 0
-  )) {
-    return null
+  const userId = normalizeScopeId(ctx.auth?.sub)
+  if (!userId) return null
+  const readScope = resolveAuthorizedCrudReadScope(ctx)
+  if (!readScope) return null
+  return {
+    tenantId: readScope.tenantId,
+    userId,
+    organizationIds: readScope.organizationIds,
   }
-
-  if (Array.isArray(ctx.organizationIds)) {
-    const unique = Array.from(new Set(
-      ctx.organizationIds.filter((id): id is string => typeof id === 'string' && id.length > 0),
-    ))
-    if (!unique.length) return null
-    return { tenantId, userId, organizationIds: unique }
-  }
-
-  if (typeof ctx.selectedOrganizationId === 'string' && ctx.selectedOrganizationId.length > 0) {
-    return { tenantId, userId, organizationIds: [ctx.selectedOrganizationId] }
-  }
-
-  if (
-    organizationScope
-    && ctx.organizationIds === null
-    && ctx.selectedOrganizationId === null
-    && organizationScope.selectedId === null
-    && organizationScope.allowedIds === null
-    && organizationScope.filterIds === null
-  ) {
-    return { tenantId, userId, organizationIds: null }
-  }
-
-  if (typeof ctx.auth?.orgId === 'string' && ctx.auth.orgId.length > 0) {
-    return { tenantId, userId, organizationIds: [ctx.auth.orgId] }
-  }
-
-  return null
 }
 
 async function resolveRiskPermittedOrganizationIds(
@@ -335,8 +303,25 @@ const crud = makeCrudRoute({
       const em = ctx.container.resolve('em') as EntityManager
       const orgIdByStatementId = new Map<string, string>()
 
-      if (scope.organizationIds !== null && scope.organizationIds.length === 1) {
-        const [singleOrganizationId] = scope.organizationIds
+      const isSingleOrgListQuery =
+        scope.organizationIds !== null
+        && scope.organizationIds.length === 1
+        && (
+          ctx.selectedOrganizationId === scope.organizationIds[0]
+          || (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 1 && ctx.organizationIds[0] === scope.organizationIds[0])
+        )
+        && (
+          ctx.organizationIds === null
+          || ctx.organizationIds === undefined
+          || (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 1 && ctx.organizationIds[0] === scope.organizationIds[0])
+        )
+        && (
+          !Array.isArray(ctx.organizationScope?.filterIds)
+          || (ctx.organizationScope.filterIds.length === 1 && ctx.organizationScope.filterIds[0] === scope.organizationIds[0])
+        )
+
+      if (isSingleOrgListQuery) {
+        const [singleOrganizationId] = scope.organizationIds!
         for (const id of statementIds) {
           orgIdByStatementId.set(id, singleOrganizationId)
         }
