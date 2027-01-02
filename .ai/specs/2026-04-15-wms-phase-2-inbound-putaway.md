@@ -284,6 +284,7 @@ Member routes:
   "qcStatus": "passed"
 }
 ```
+- A QC-failed receipt requires a non-blank `rejectionReason`; without one the route returns 400 `Validation failed` with a `rejectionReason` issue (`rejection_reason_required`).
 - Both QC outcomes require absolute `targetReceivedQty`. Clients may identify a batch with `idempotencyKey` and reuse that ID if a response is lost. Each line retains its last 32 committed IDs. A recorded ID always replays the original attempt, even if a retry sends a higher target. Use a new ID for a new batch.
 - Response:
 ```json
@@ -351,7 +352,7 @@ Phase 2 standardizes action endpoints that accept scanned values without requiri
 - Errors: `404 not_found`
 
 #### `POST /api/wms/scan/receive`
-- Request: ASN receive fields plus scanned codes resolved server-side (`asnId`, `lineId`, `locationCode`, `lotNumber`, `receivedQty`, absolute `targetReceivedQty` for QC-pass and QC-fail, optional `idempotencyKey`, `qcStatus`)
+- Request: ASN receive fields plus scanned codes resolved server-side (`asnId`, `lineId`, `locationCode`, `lotNumber`, `receivedQty`, absolute `targetReceivedQty` for QC-pass and QC-fail, optional `idempotencyKey`, `qcStatus`, `rejectionReason` required when `qcStatus` is `failed`)
 - Behavior: resolve → same command path as `POST /api/wms/asns/:id/receive`; organization from auth/session scope (body `organizationId` ignored for ASN/location resolve, same as resolve-location/lot); both QC outcomes require client absolute `targetReceivedQty` (scan resolve must not derive `prior + delta` — that doubles stock/audit qty on identical retry after success); optional `idempotencyKey` is stabilizer only and is always combined with absolute target in the attempt key
 - Response: same as ASN receive (`movementIds`, `putawayTaskIds`, `receivedQty`, `asnUpdatedAt`)
 
@@ -455,6 +456,7 @@ UX expectations:
 - Search/indexer: register ASN (and putaway tasks as needed) in `search.ts` with `checksumSource`.
 - Custom write routes follow existing WMS pattern (`executeWmsCustomPostRoute` / command bus + mutation guards).
 - `Migration20261203150000_wms` adds a nullable receipt attempt history column. Downgrading drops the history and preserves receiving lines and their recorded quantities. See the [WMS receipt retry upgrade note](../../upgrade-notes/unreleased/2026-12-18-wms-receipt-retry-and-variant-labels.md).
+- QC-failed receipts on `POST /api/wms/asns/:id/receive` and `POST /api/wms/scan/receive` require a non-blank `rejectionReason`. Existing lines are not changed. See the [QC-fail rejection reason upgrade note](../../upgrade-notes/unreleased/2026-12-20-wms-qc-fail-rejection-reason.md).
 - **create-app template:** `{ id: 'wms', from: '@open-mercato/core' }` is already present in both `apps/mercato/src/modules.ts` and `packages/create-app/template/src/modules.ts`. Do not treat residual `yarn template:sync` DIFF on `modules.ts` as WMS drift — remaining differences are intentional monorepo-only (`design_system`, enabled `channel_discord`, app `example` override probe).
 
 ## Implementation Plan
@@ -590,6 +592,10 @@ None.
 - See pre-implement analysis: `.ai/specs/analysis/ANALYSIS-2026-08-12-wms-phase-2-inbound-putaway.md`
 
 ## Changelog
+
+### 2026-12-20 (rev 51) — QC-fail rejection reason
+
+- ASN receive and scan receive require a non-blank `rejectionReason` for QC-failed receipts, matching the receive dialog. Covered by `TC-WMS-ASN-QCFAIL-002` and the validator unit tests.
 
 ### 2026-12-18 (rev 50) — ASN receiving and putaway QA corrections
 
