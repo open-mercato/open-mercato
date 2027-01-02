@@ -247,6 +247,8 @@
   "attachments.storageProviders.edition.enterprise": "Wersja Enterprise",
   "attachments.storageProviders.edition.oss": "Otwarte źródło",
   "attachments.storageProviders.errors.accessDenied": "Odmowa dostępu do żądanego klucza pamięci.",
+  "attachments.storageProviders.errors.attachmentCheckUnavailable": "Nie można sprawdzić, czy ten obiekt należy do załącznika. Spróbuj ponownie za chwilę.",
+  "attachments.storageProviders.errors.attachmentObjectDenied": "Odmowa dostępu: ten obiekt należy do załącznika. Użyj zamiast tego API załączników.",
   "attachments.storageProviders.errors.capabilityUnsupported": "Ten dostawca pamięci nie obsługuje żądanej operacji.",
   "attachments.storageProviders.errors.enterpriseRequired": "Ten dostawca pamięci wymaga modułów Enterprise (OM_ENABLE_ENTERPRISE_MODULES=true).",
   "attachments.storageProviders.errors.fileRequired": "Pole pliku jest wymagane.",

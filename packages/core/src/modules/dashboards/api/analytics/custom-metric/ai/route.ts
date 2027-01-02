@@ -8,6 +8,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveDashboardAiModel } from '../../../../lib/dashboardAiModel'
+import { checkDashboardAiRateLimit } from '../../../../lib/dashboardAiRateLimit'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsErrorSchema, dashboardsTag } from '../../../openapi'
 import { buildAnalyticsCatalogResponse, type AnalyticsCatalogResponse } from '../../catalog/route'
@@ -324,6 +325,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ config: buildHeuristicConfig(parsed.data.prompt, catalog), aiAvailable: false })
   }
 
+  const limited = await checkDashboardAiRateLimit(container, 'prompt', {
+    userId: String(auth.sub ?? ''),
+    tenantId: auth.tenantId ?? '',
+  })
+  if (limited) return limited
+
   try {
     const result = await withTimeout(
       generateObject({
@@ -366,6 +373,7 @@ const customMetricAiPostDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid payload', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Missing dashboards.catalog.view feature', schema: dashboardsErrorSchema },
+    { status: 429, description: 'Too many AI requests from this user', schema: dashboardsErrorSchema },
   ],
 }
 

@@ -38,6 +38,12 @@ import { getCliModules, type Module } from '@open-mercato/shared/modules/registr
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { lockUserRoleWriterAuthorizationState } from './lib/authorizationStateLocks'
 import type { ConsentLogService } from './lib/consentLogService'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import {
+  lockUserBoundApiKeys,
+  revokeUserBoundApiKeys,
+  type ApiKeyRevocationLog,
+} from '@open-mercato/core/modules/api_keys/lib/userBoundKeys'
 import { createInterface } from 'node:readline/promises'
 
 async function resolveTenantScopedRole(em: any, name: string, normalizedTenantId: string | null) {
@@ -875,7 +881,9 @@ const setPassword: ModuleCli = {
 
     const passwordHash = await getPasswordHasher().hash(password)
     const scope = { tenantId: user.tenantId ?? null, organizationId: user.organizationId ?? null }
+    const actionLog = tryResolve<ApiKeyRevocationLog>({ resolve }, 'actionLogService')
     const updated = await em.transactional(async (transaction) => {
+      await lockUserBoundApiKeys(transaction, user.id)
       const current = await findOneWithDecryption<User>(
         transaction,
         User,
@@ -890,6 +898,7 @@ const setPassword: ModuleCli = {
       await transaction.nativeDelete(PasswordReset, { user: current.id, usedAt: null })
       await transaction.nativeDelete(LoginToken, { user: current.id, usedAt: null })
       await transaction.nativeDelete(Session, { user: current.id })
+      await revokeUserBoundApiKeys(transaction, { userId: current.id, actorUserId: 'system:cli', actionLog })
       return true
     })
     if (!updated) {

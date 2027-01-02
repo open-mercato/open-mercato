@@ -85,6 +85,7 @@ OM_WEB_SEARCH_LAST_RESORT=model-native
 OM_WEB_SEARCH_ALLOW_DOMAINS=                    # empty = allow all
 OM_WEB_SEARCH_DENY_DOMAINS=
 OM_WEB_SEARCH_ALLOW_PRIVATE_HOSTS=              # empty = every private address refused
+OM_WEB_SEARCH_AFTER_PRIVATE_DATA=false          # true = allow searches after a run read workspace data
 ```
 
 ### Azure OpenAI and Foundry
@@ -124,6 +125,27 @@ a JavaScript shell.
 Both are read-only. `web_search` needs the `agent_orchestrator.web_search` ACL
 feature; `web_fetch` needs that **and** `agent_orchestrator.web_fetch`, so a tenant
 can be granted discovery without arbitrary URL retrieval.
+
+### Web access after a run read workspace data
+
+A search query and a URL leave the workspace. What a run may send therefore depends
+on what it has seen. Every tool counts as reading workspace data unless it is known
+not to. One state covers the whole run, including parallel calls and sub-agents.
+
+| Situation | `web_search` | `web_fetch` |
+| --- | --- | --- |
+| A signed-in person typed the input, and no workspace data was read | Allowed | Allowed |
+| The input came from a workflow, an API key, another agent, a chat, an evaluation or a re-run | Allowed | Exact links from the run's own searches, or hosts on the allowed domains list |
+| Workspace data was read, or the run has attachments | Refused | Exact links from earlier searches, or hosts on the allowed domains list |
+| The tool is called outside an agent run | Refused | Hosts on the allowed domains list |
+
+A refusal has the code `private_data_web_access`. Write agents so that they search
+first and read records afterwards, or split the work: one agent researches the web,
+another one works with the records.
+
+To allow searches after workspace data was read, set `searchAfterPrivateData` in the
+guardrails of a tenant, or `OM_WEB_SEARCH_AFTER_PRIVATE_DATA=true` for the deployment.
+Search queries can then contain workspace data, and they go to the search provider.
 
 ## Security
 

@@ -95,6 +95,7 @@ import {
 import { lockUserRoleWriterAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import { userTimeZoneSchema } from '@open-mercato/shared/lib/date-locale/validation'
 import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato/core/modules/auth/lib/profilePasswordProof'
+import { revokeUserBoundApiKeys, type ApiKeyRevocationLog } from '@open-mercato/core/modules/api_keys/lib/userBoundKeys'
 
 const logger = createLogger('auth').child({ component: 'users-commands' })
 const USER_REDO_LOG = Symbol('auth.users.redoLog')
@@ -1051,6 +1052,13 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         }
         if (hashed || emailChanged || parsed.isConfirmed === false) {
           await em.nativeDelete(LoginToken, { user: String(user.id), usedAt: null })
+        }
+        if (hashed) {
+          await revokeUserBoundApiKeys(em, {
+            userId: String(user.id),
+            actorUserId: ctx.auth?.sub ?? 'system:command',
+            actionLog: tryResolve<ApiKeyRevocationLog>(ctx.container, 'actionLogService'),
+          })
         }
 
         if (Array.isArray(parsed.roles)) {

@@ -5,6 +5,8 @@ import { z } from 'zod'
 import type { McpToolContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
 import { CONTRACT_VERSION, READY, type AdapterModule } from '@open-mercato/web-research'
 import { webFetchTool, webSearchTool } from '../tools'
+import { createRunWebAccess, markPrivateDataRead } from '../../runtime/runWebAccess'
+import { withinAgentRun } from './agentRunFixture'
 
 jest.mock('node:dns/promises', () => ({
   lookup: jest.fn(async () => [{ address: '127.0.0.1', family: 4 }]),
@@ -116,7 +118,7 @@ describe('agent web content redirect policy across registry, engine and tools', 
   })
 
   it('keeps the internal adapter reachable while refusing redirected agent egress and page text', async () => {
-    const result = await webSearchTool.handler({ query: 'policy', includeContent: true }, context)
+    const result = await withinAgentRun(() => webSearchTool.handler({ query: 'policy', includeContent: true }, context))
 
     expect(result).toMatchObject({ ok: true, results: [{ url: resultUrl, content: null }] })
     expect(JSON.stringify(result)).not.toContain('DENIED_PAGE_MARKER')
@@ -129,7 +131,7 @@ describe('agent web content redirect policy across registry, engine and tools', 
   it('never fetches a denied original search hit', async () => {
     resultUrl = `${internalOrigin}/admin`
 
-    const result = await webSearchTool.handler({ query: 'policy', includeContent: true }, context)
+    const result = await withinAgentRun(() => webSearchTool.handler({ query: 'policy', includeContent: true }, context))
 
     expect(result).toMatchObject({ ok: true, results: [] })
     expect(requests).toEqual([`${new URL(internalOrigin).host}/search`])
@@ -138,7 +140,7 @@ describe('agent web content redirect policy across registry, engine and tools', 
   it('returns permitted redirected content under the final URL', async () => {
     resultUrl = `${allowedOrigin}/permitted-redirect`
 
-    const result = await webSearchTool.handler({ query: 'policy', includeContent: true }, context)
+    const result = await withinAgentRun(() => webSearchTool.handler({ query: 'policy', includeContent: true }, context))
 
     expect(result).toMatchObject({
       ok: true,
@@ -151,7 +153,7 @@ describe('agent web content redirect policy across registry, engine and tools', 
     denyDomains = []
     allowDomains = ['allowed.example']
 
-    const result = await webSearchTool.handler({ query: 'policy', includeContent: true }, context)
+    const result = await withinAgentRun(() => webSearchTool.handler({ query: 'policy', includeContent: true }, context))
 
     expect(result).toMatchObject({ ok: true, results: [{ content: null }] })
     expect(requests).toHaveLength(2)
@@ -159,10 +161,53 @@ describe('agent web content redirect policy across registry, engine and tools', 
   })
 
   it('applies the same before-egress policy to direct web_fetch redirects', async () => {
-    const result = await webFetchTool.handler({ url: resultUrl }, context)
+    const result = await withinAgentRun(() => webFetchTool.handler({ url: resultUrl }, context))
 
     expect(result).toMatchObject({ ok: false, code: 'domain_blocked' })
     expect(requests).toEqual([`${new URL(allowedOrigin).host}/redirect`])
+  })
+
+  it('checks every redirect of an allowed host after the run has read private data', async () => {
+    allowDomains = ['allowed.example']
+    denyDomains = []
+    const webAccess = createRunWebAccess({ inputEnteredByPerson: true })
+    markPrivateDataRead(webAccess)
+
+    const left = await withinAgentRun(() => webFetchTool.handler({ url: resultUrl }, context), { webAccess })
+    expect(left).toMatchObject({ ok: false, code: 'domain_blocked' })
+    expect(requests).toEqual([`${new URL(allowedOrigin).host}/redirect`])
+
+    const stayed = await withinAgentRun(
+      () => webFetchTool.handler({ url: `${allowedOrigin}/permitted-redirect` }, context),
+      { webAccess },
+    )
+    expect(stayed).toMatchObject({ ok: true, url: `${allowedOrigin}/page` })
+  })
+
+  it('sends no request for an unlisted address after the run has read private data', async () => {
+    denyDomains = []
+    const webAccess = createRunWebAccess({ inputEnteredByPerson: true })
+    markPrivateDataRead(webAccess)
+
+    const result = await withinAgentRun(() => webFetchTool.handler({ url: `${allowedOrigin}/page` }, context), { webAccess })
+    expect(result).toMatchObject({ ok: false, code: 'private_data_web_access' })
+    expect(requests).toEqual([])
+  })
+
+  it('limits web access outside an agent run', async () => {
+    denyDomains = []
+    expect(await webFetchTool.handler({ url: `${allowedOrigin}/page` }, context)).toMatchObject({
+      ok: false,
+      code: 'private_data_web_access',
+    })
+    expect(await webSearchTool.handler({ query: 'policy' }, context)).toMatchObject({
+      ok: false,
+      code: 'private_data_web_access',
+    })
+    expect(requests).toEqual([])
+
+    allowDomains = ['allowed.example']
+    expect(await webFetchTool.handler({ url: `${allowedOrigin}/page` }, context)).toMatchObject({ ok: true })
   })
 
   it('ignores cached enriched content from before domain restrictions were configured', async () => {
@@ -172,7 +217,7 @@ describe('agent web content redirect policy across registry, engine and tools', 
       diagnostics: { adapters: [], degraded: false, cached: false, escalated: false, elapsedMs: 0, pagesRead: 1 },
     })
 
-    const result = await webSearchTool.handler({ query: 'policy', includeContent: true }, context)
+    const result = await withinAgentRun(() => webSearchTool.handler({ query: 'policy', includeContent: true }, context))
 
     expect(JSON.stringify(result)).not.toContain('DENIED_PAGE_MARKER')
     expect(cacheGet).not.toHaveBeenCalled()

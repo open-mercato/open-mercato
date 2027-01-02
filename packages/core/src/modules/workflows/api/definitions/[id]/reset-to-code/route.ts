@@ -19,6 +19,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { activeRunCount } from '../../../../lib/definition-write-safety'
 import { authorizeWorkflowDefinitionEdit, normalizeGrantedFeatures, syncWorkflowDefinitionPrincipal } from '../../../../lib/definition-grant'
+import { runsAsShipped } from '../../../../lib/code-override-authorization'
 import { WorkflowDefinition } from '../../../../data/entities'
 import { serializeCodeWorkflowDefinition } from '../../serialize'
 import { workflowDefinitionResetResponseSchema, workflowErrorSchema } from '../../../openapi'
@@ -144,8 +145,11 @@ export async function POST(
       if (!current || current.codeWorkflowId !== definition.codeWorkflowId) {
         throw new CrudHttpError(409, { error: 'Workflow definition changed' })
       }
+      // An override without an author that still runs the shipped workflow can be
+      // dropped by any editor: nothing that runs changes.
+      const executionChanged = !!current.createdBy || !codeDef || !runsAsShipped(codeDef, current)
       const denial = await authorizeWorkflowDefinitionEdit(rbacService, {
-        userId: auth.sub, scope: { tenantId, organizationId }, current, requested: [], executionChanged: true,
+        userId: auth.sub, scope: { tenantId, organizationId }, current, requested: [], executionChanged,
       })
       if (denial) throw new CrudHttpError(denial.status, denial.body)
       const activeInstances = await activeRunCount(tx, current)

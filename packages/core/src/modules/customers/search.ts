@@ -1378,6 +1378,7 @@ export const searchConfig: SearchModuleConfig = {
       entityId: 'customers:customer_entity',
       enabled: false,
       fieldPolicy: {
+        excluded: ['primary_email_hash', 'primary_phone_digits_hash', 'relationship_health_hash'],
         enumFields: ['kind', 'status', 'lifecycle_stage', 'source', 'temperature'],
         longTextFields: ['description'],
         nonSearchableMetadataFields: ['next_interaction_icon', 'next_interaction_color'],

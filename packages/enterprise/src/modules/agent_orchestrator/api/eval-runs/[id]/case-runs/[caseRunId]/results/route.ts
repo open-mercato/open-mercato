@@ -6,7 +6,9 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../../../../../lib/requestOrganization'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { AgentEvalCaseRun, AgentEvalResult } from '../../../../../../data/entities'
+import { AgentEvalCaseRun, AgentEvalResult, AgentEvalSuiteRun } from '../../../../../../data/entities'
+import { createRunContentViewer, resolveEvalCaseRunContentAccess } from '../../../../../../lib/access/runContentAccess'
+import { contentRedactedSchema, redactRunContent } from '../../../../../../lib/access/runContentRedaction'
 import { agentOrchestratorTag } from '../../../../../openapi'
 
 /**
@@ -41,6 +43,15 @@ export async function GET(req: Request, ctx: RouteContext) {
   const caseRun = await em.findOne(AgentEvalCaseRun, { id: caseRunId, suiteRunId: id, ...scope })
   if (!caseRun) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
+  const suiteRun = await em.findOne(AgentEvalSuiteRun, { id, ...scope }, { fields: ['id', 'triggeredBy'] })
+  const visibleCaseRuns = await resolveEvalCaseRunContentAccess(
+    em,
+    createRunContentViewer(container, auth, auth.tenantId),
+    [caseRun],
+    suiteRun?.triggeredBy ?? null,
+  )
+  const contentVisible = visibleCaseRuns.has(caseRun.id)
+
   // `evidence` is encrypted at rest (it carries output excerpts and judge
   // reasoning), so this read must decrypt rather than serve ciphertext.
   const results = await findWithDecryption(
@@ -52,7 +63,8 @@ export async function GET(req: Request, ctx: RouteContext) {
   )
 
   return NextResponse.json({
-    items: results.map((result) => ({
+    contentRedacted: !contentVisible,
+    items: results.map((result) => redactRunContent('evalResult', {
       id: result.id,
       assertion_id: result.assertionId,
       assertion_key: result.assertionKey,
@@ -62,9 +74,24 @@ export async function GET(req: Request, ctx: RouteContext) {
       severity: result.severity,
       evidence: result.evidence ?? null,
       evaluated_at: result.evaluatedAt.toISOString(),
-    })),
+    }, contentVisible)),
   })
 }
+
+const responseSchema = z.object({
+  contentRedacted: contentRedactedSchema,
+  items: z.array(
+    z
+      .object({
+        id: z.string().uuid(),
+        assertion_key: z.string(),
+        passed: z.boolean().nullable(),
+        evidence: z.unknown().nullable(),
+        contentRedacted: contentRedactedSchema,
+      })
+      .passthrough(),
+  ),
+})
 
 export const openApi: OpenApiRouteDoc = {
   tag: agentOrchestratorTag,
@@ -73,8 +100,8 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Per-assertion verdicts for a single case run',
       description:
-        '`passed: null` means the assertion was SKIPPED (no expected value, invalid config, or unknown scorer) — it is neither a pass nor a failure and is excluded from aggregation. The case run must belong to the suite run in the path. Gated by agent_orchestrator.eval.manage.',
-      responses: [{ status: 200, description: 'Assertion results' }],
+        '`passed: null` means the assertion was SKIPPED (no expected value, invalid config, or unknown scorer) — it is neither a pass nor a failure and is excluded from aggregation. The case run must belong to the suite run in the path. `evidence` is null and `contentRedacted` is true when the caller may not view the content of the replay. Gated by agent_orchestrator.eval.manage.',
+      responses: [{ status: 200, description: 'Assertion results', schema: responseSchema }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Missing agent_orchestrator.eval.manage', schema: errorSchema },

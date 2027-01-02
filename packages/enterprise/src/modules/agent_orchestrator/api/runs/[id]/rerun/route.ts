@@ -47,11 +47,13 @@ import {
   principalMissingBody,
   principalMissingErrorSchema,
 } from '../../../../lib/access/invokeDenial'
+import { canViewRunContent, createRunContentViewer, runContentForbiddenBody } from '../../../../lib/access/runContentAccess'
 
 /**
  * "Re-run" from the trace inspector: executes the run's agent again with the
  * SAME (decrypted) original input, through the exact playground execution path
- * (admission control, guardrails, disposition). The new run is linked back via
+ * (admission control, guardrails, disposition). The re-run belongs to the caller,
+ * so the caller must be allowed to read the original input. The new run is linked back via
  * `rerun_of_run_id`, stamped at creation through the rerun async context.
  */
 export const metadata = {
@@ -127,6 +129,10 @@ export async function POST(req: Request, ctx: RouteContext) {
       { error: 'Draft dry-runs cannot be rerun', code: 'agent_run_draft_cannot_rerun' },
       { status: 409 },
     )
+  }
+
+  if (!(await canViewRunContent(em, createRunContentViewer(container, auth, auth.tenantId), sourceRun))) {
+    return NextResponse.json(runContentForbiddenBody(), { status: 403 })
   }
 
   const rerunInput = reconstructRunInputWithFiles(sourceRun.input, sourceRun.inputAttachments)

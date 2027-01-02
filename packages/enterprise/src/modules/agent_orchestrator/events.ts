@@ -13,7 +13,16 @@ const events = [
   // clientBroadcast so the Traces list and an open "Running" trace detail
   // live-update on completion (UX consistency pass, Area 1). Org-scoped by the
   // DOM Event Bridge; every subscriber coalesces (5 s), bounding refetch rate.
-  { id: 'agent_orchestrator.run.completed', label: 'Agent Run Completed', entity: 'run', category: 'lifecycle', clientBroadcast: true },
+  // The browser gets ids and status only: `errorMessage` is run content and stays
+  // with server-side subscribers.
+  {
+    id: 'agent_orchestrator.run.completed',
+    label: 'Agent Run Completed',
+    entity: 'run',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: ['id', 'agentId', 'status', 'resultKind', 'tenantId', 'organizationId'],
+  },
   { id: 'agent_orchestrator.run.review_requested', label: 'Agent Run Review Requested', entity: 'run', category: 'lifecycle' },
   { id: 'agent_orchestrator.run.review_acknowledged', label: 'Agent Run Review Acknowledged', entity: 'run', category: 'lifecycle', clientBroadcast: true },
   { id: 'agent_orchestrator.run.failure_detected', label: 'Agent Run Failure Detected', entity: 'run', category: 'lifecycle' },
@@ -72,13 +81,43 @@ const events = [
   // stepIndex, maxSteps, toolNames? } to that user only.
   // excludeFromTriggers: it is a transient per-step echo, not a domain
   // fact — like process.updated it must never drive workflow triggers.
-  { id: 'agent_orchestrator.run.progress', label: 'Agent Run Progress', entity: 'run', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
+  // The browser gets the listed metadata only, whatever else an external runtime
+  // adds to its progress reports.
+  {
+    id: 'agent_orchestrator.run.progress',
+    label: 'Agent Run Progress',
+    entity: 'run',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    excludeFromTriggers: true,
+    clientPayloadFields: [
+      'id',
+      'runId',
+      'agentId',
+      'tenantId',
+      'organizationId',
+      'recipientUserId',
+      'clientRunId',
+      'sequence',
+      'stage',
+      'stepIndex',
+      'maxSteps',
+      'toolNames',
+      'callId',
+      'tool',
+      'phase',
+      'status',
+      'channel',
+      'external',
+    ],
+  },
   // Per-adapter web-search narration, one level below run.progress: which source
   // was queried, whether it answered, was blocked, or was cancelled, and why.
   // Emitted from the MCP process, which reaches the browser over pg NOTIFY -> SSE.
   // Payload is summary-only: the SSE route caps a frame at 4KB, so result lists
   // never travel here. excludeFromTriggers for the same reason as run.progress —
-  // a transient echo must never drive a workflow.
+  // a transient echo must never drive a workflow. The query is a tool argument, so
+  // it travels only in a frame addressed to the person who started the run.
   { id: 'agent_orchestrator.web_search.progress', label: 'Agent Web Search Progress', entity: 'run', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
   // File plane overlay (spec 2026-06-26). `artifact.captured` fires after a
   // run's artifact outputs are hashed + stored (clientBroadcast so

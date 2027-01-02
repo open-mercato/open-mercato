@@ -25,11 +25,13 @@ export type WebSearchProgressScope = {
   readonly agentId: string | null
   readonly tenantId: string | null
   readonly organizationId: string | null
+  /** The person who started the run; null when nobody did. */
+  readonly recipientUserId: string | null
   readonly query: string
 }
 
 export type WebSearchProgressPayload = {
-  readonly id: string
+  readonly id: string | null
   readonly runId: string | null
   readonly agentId: string | null
   readonly tenantId: string | null
@@ -41,13 +43,19 @@ export type WebSearchProgressPayload = {
   readonly detail: string | null
   readonly latencyMs: number | null
   readonly resultCount: number | null
-  readonly query: string
+  readonly query: string | null
+  readonly recipientUserId?: string
 }
 
+/**
+ * The query and the step detail are tool arguments and results, so they are
+ * included only when the frame can be addressed to the person who started the
+ * run. Without one the step goes out as metadata.
+ */
 export function toProgressPayload(step: SearchStep, scope: WebSearchProgressScope): WebSearchProgressPayload {
-  const detail = step.detail ?? null
+  const detail = scope.recipientUserId ? (step.detail ?? null) : null
   return {
-    id: scope.runId ?? scope.query,
+    id: scope.runId,
     runId: scope.runId,
     agentId: scope.agentId,
     tenantId: scope.tenantId,
@@ -59,7 +67,10 @@ export function toProgressPayload(step: SearchStep, scope: WebSearchProgressScop
     detail: detail && detail.length > MAX_DETAIL_CHARS ? `${detail.slice(0, MAX_DETAIL_CHARS - 1)}…` : detail,
     latencyMs: step.metrics?.latencyMs ?? null,
     resultCount: step.metrics?.resultCount ?? null,
-    query: scope.query.length > 120 ? `${scope.query.slice(0, 119)}…` : scope.query,
+    query: scope.recipientUserId
+      ? scope.query.length > 120 ? `${scope.query.slice(0, 119)}…` : scope.query
+      : null,
+    ...(scope.recipientUserId ? { recipientUserId: scope.recipientUserId } : {}),
   }
 }
 

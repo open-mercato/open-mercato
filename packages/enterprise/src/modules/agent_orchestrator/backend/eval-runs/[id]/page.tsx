@@ -45,6 +45,7 @@ import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-s
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useCoalescedReload } from '../../../components/useCoalescedReload'
+import { ContentHiddenNotice } from '../../../components/ContentHiddenNotice'
 import { EvalCaseLabel } from '../../../components/EvalCaseLabel'
 import { formatDateTime, formatDurationMs } from '../../../components/types'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
@@ -361,7 +362,9 @@ function GoldenCase({ state, evalCaseId }: { state: EvalCaseState; evalCaseId: s
           </Link>
         </Button>
       </div>
-      {evalCase.expected != null ? (
+      {evalCase.contentRedacted ? (
+        <ContentHiddenNotice />
+      ) : evalCase.expected != null ? (
         <JsonDisplay
           data={evalCase.expected}
           title={t('agent_orchestrator.evalRuns.detail.goldenExpected')}
@@ -471,6 +474,7 @@ function AssertionResults({ state }: { state: ResultsState }) {
             </div>
             <JudgeTelemetryRow evidence={result.evidence} />
             <MismatchTable evidence={result.evidence} />
+            {result.contentRedacted ? <ContentHiddenNotice className="mt-2" /> : null}
             {residual != null ? (
               <div className="mt-2">
                 <JsonDisplay
@@ -1032,6 +1036,8 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                                     <Alert status="warning" style="lighter" size="sm" className="mb-3">
                                       {caseRun.errorMessage}
                                     </Alert>
+                                  ) : caseRun.contentRedacted && caseRun.status === 'error' ? (
+                                    <ContentHiddenNotice className="mb-3" />
                                   ) : null}
                                   <AssertionResults
                                     state={results[caseRun.id] ?? { status: 'loading', items: [] }}

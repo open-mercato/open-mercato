@@ -39,7 +39,9 @@ const TRANSPORT_RETRY_MAX_DELAY_MS = 60_000
 const BRIDGE_CONNECTION_TIMEOUT_MS = 5_000
 const TRUNCATED_ENTITY_REF_KEYS = ['id', 'entityId', 'entityType'] as const
 const TRUNCATED_AUDIENCE_SCALAR_KEYS = ['tenantId', 'organizationId', 'recipientUserId', 'recipientRoleId'] as const
-const TRUNCATED_AUDIENCE_LIST_KEYS = ['organizationIds', 'recipientUserIds', 'recipientRoleIds'] as const
+const TRUNCATED_AUDIENCE_LIST_KEYS = [
+  'organizationIds', 'recipientUserIds', 'recipientRoleIds', 'portalRecipientUserIds',
+] as const
 const CROSS_PROCESS_EVENT_INSTANCE_ID_KEY = '__openMercatoCrossProcessEventInstanceId__'
 const CROSS_PROCESS_BRIDGE_STATE_KEY = Symbol.for('@open-mercato/events.bridgeState')
 const BRIDGE_SHUTDOWN_HOOK_ID = 'events:bridge-transport'

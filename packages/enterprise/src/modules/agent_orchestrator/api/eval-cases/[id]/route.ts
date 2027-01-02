@@ -7,6 +7,12 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalCase } from '../../../data/entities'
+import {
+  createRunContentViewer,
+  readEvalCaseSourceFacts,
+  resolveEvalCaseContentAccess,
+} from '../../../lib/access/runContentAccess'
+import { contentRedactedSchema, redactRunContent } from '../../../lib/access/runContentRedaction'
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
@@ -16,7 +22,7 @@ import { agentOrchestratorTag } from '../../openapi'
  * `input`/`expected` in bulk; those columns are encrypted at rest and are read
  * here through `findOneWithDecryption`, one record at a time, behind
  * `eval.manage`. Without this route the workbench could not show an author what a
- * case actually contains.
+ * case actually contains. A case drafted from a run keeps that run's content rule.
  */
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.eval.manage'] },
@@ -52,7 +58,13 @@ export async function GET(req: Request, ctx: RouteContext) {
   // Org-scoped 404: a cross-tenant id must not be distinguishable from a missing one.
   if (!evalCase) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  return NextResponse.json({
+  const visibleCases = await resolveEvalCaseContentAccess(
+    em,
+    createRunContentViewer(container, auth, auth.tenantId),
+    [readEvalCaseSourceFacts(evalCase)],
+  )
+
+  const body = {
     id: evalCase.id,
     name: evalCase.name ?? null,
     status: evalCase.status,
@@ -69,8 +81,20 @@ export async function GET(req: Request, ctx: RouteContext) {
     approved_by_user_id: evalCase.approvedByUserId ?? null,
     created_at: evalCase.createdAt.toISOString(),
     updated_at: evalCase.updatedAt.toISOString(),
-  })
+  }
+  return NextResponse.json(redactRunContent('evalCase', body, visibleCases.has(evalCase.id)))
 }
+
+const responseSchema = z
+  .object({
+    id: z.string().uuid(),
+    input: z.unknown().nullable(),
+    expected: z.unknown().nullable(),
+    assertions: z.unknown().nullable(),
+    mocks: z.unknown().nullable(),
+    contentRedacted: contentRedactedSchema,
+  })
+  .passthrough()
 
 export const openApi: OpenApiRouteDoc = {
   tag: agentOrchestratorTag,
@@ -79,8 +103,8 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Full eval case including the decrypted input, expected value and tool mocks',
       description:
-        'The only endpoint that returns a case payload. `input`, `expected` and `mocks` are encrypted at rest and decrypted per record here; the list route projects metadata only and never exposes them. Returns `updatedAt` for optimistic locking. Cross-tenant ids return 404. Gated by agent_orchestrator.eval.manage.',
-      responses: [{ status: 200, description: 'The eval case' }],
+        'The only endpoint that returns a case payload. `input`, `expected` and `mocks` are encrypted at rest and decrypted per record here; the list route projects metadata only and never exposes them. For a case drafted from a run the payload is null and `contentRedacted` is true unless the caller started that run or holds agent_orchestrator.trace.view_content. Returns `updatedAt` for optimistic locking. Cross-tenant ids return 404. Gated by agent_orchestrator.eval.manage.',
+      responses: [{ status: 200, description: 'The eval case', schema: responseSchema }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Missing agent_orchestrator.eval.manage', schema: errorSchema },

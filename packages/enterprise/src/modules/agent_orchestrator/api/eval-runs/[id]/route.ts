@@ -13,6 +13,8 @@ import {
   loadEvalSetSnapshotRef,
   type EvalSetSnapshotCaseLabel,
 } from '../../../lib/eval/manifest'
+import { createRunContentViewer, resolveEvalCaseRunContentAccess } from '../../../lib/access/runContentAccess'
+import { contentRedactedSchema, redactRunContent } from '../../../lib/access/runContentRedaction'
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
@@ -116,6 +118,13 @@ export async function GET(req: Request, ctx: RouteContext) {
     }
   }
 
+  const visibleCaseRuns = await resolveEvalCaseRunContentAccess(
+    em,
+    createRunContentViewer(container, auth, auth.tenantId),
+    caseRuns,
+    suiteRun.triggeredBy ?? null,
+  )
+
   return NextResponse.json({
     run: {
       id: suiteRun.id,
@@ -160,7 +169,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       created_at: suiteRun.createdAt.toISOString(),
       updated_at: suiteRun.updatedAt?.toISOString() ?? null,
     },
-    caseRuns: caseRuns.map((caseRun) => ({
+    caseRuns: caseRuns.map((caseRun) => redactRunContent('evalCaseRun', {
       id: caseRun.id,
       eval_case_id: caseRun.evalCaseId,
       eval_case_name: caseLabelById.get(caseRun.evalCaseId)?.name ?? null,
@@ -176,10 +185,20 @@ export async function GET(req: Request, ctx: RouteContext) {
       currency: caseRun.currency ?? null,
       error_message: caseRun.errorMessage ?? null,
       created_at: caseRun.createdAt.toISOString(),
-    })),
+    }, visibleCaseRuns.has(caseRun.id))),
     nextCursor: caseRuns.length === query.pageSize && last ? last.createdAt.toISOString() : null,
   })
 }
+
+const responseSchema = z.object({
+  run: z.object({ id: z.string().uuid() }).passthrough(),
+  caseRuns: z.array(
+    z
+      .object({ id: z.string().uuid(), error_message: z.string().nullable(), contentRedacted: contentRedactedSchema })
+      .passthrough(),
+  ),
+  nextCursor: z.string().nullable(),
+})
 
 export const openApi: OpenApiRouteDoc = {
   tag: agentOrchestratorTag,
@@ -188,8 +207,8 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Suite run detail plus a keyset page of its case runs',
       description:
-        'Returns the suite run and up to `pageSize` (max 100) case runs ordered by created_at, with `nextCursor` for the next page. `summary` holds only per-assertion metrics and judge deltas. `eval_set` is the frozen eval-set snapshot the run replayed (id, version, label, source, case_count, assertion_count; the manifest body is never returned), next to `manifest_hash`, `agent_version`, `call_settings`, `tool_summary`, `mock_summary` and `model_mode`. `eval_case_name` is the case name frozen when the run started, `eval_case_key` is the case key of an eval-set file run (null otherwise), and `eval_case_deleted` is true when neither the frozen set nor a case record remains. Assertion results are NOT inlined — fetch them per case run from /eval-runs/:id/case-runs/:caseRunId/results. Cross-tenant ids return 404. Gated by agent_orchestrator.eval.manage.',
-      responses: [{ status: 200, description: 'Suite run + paged case runs' }],
+        'Returns the suite run and up to `pageSize` (max 100) case runs ordered by created_at, with `nextCursor` for the next page. `summary` holds only per-assertion metrics and judge deltas. `eval_set` is the frozen eval-set snapshot the run replayed (id, version, label, source, case_count, assertion_count; the manifest body is never returned), next to `manifest_hash`, `agent_version`, `call_settings`, `tool_summary`, `mock_summary` and `model_mode`. `eval_case_name` is the case name frozen when the run started, `eval_case_key` is the case key of an eval-set file run (null otherwise), and `eval_case_deleted` is true when neither the frozen set nor a case record remains. Assertion results are NOT inlined — fetch them per case run from /eval-runs/:id/case-runs/:caseRunId/results. `error_message` is null and `contentRedacted` is true for replays whose content the caller may not view. Cross-tenant ids return 404. Gated by agent_orchestrator.eval.manage.',
+      responses: [{ status: 200, description: 'Suite run + paged case runs', schema: responseSchema }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Missing agent_orchestrator.eval.manage', schema: errorSchema },

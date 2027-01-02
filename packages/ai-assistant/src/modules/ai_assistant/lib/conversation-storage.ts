@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import { withAllowedChatFilePreviews } from './conversation-files'
 import {
   AiChatConversation,
   AiChatMessage,
@@ -105,7 +106,7 @@ export function serializeAiChatMessage(row: AiChatMessage): SerializedAiChatMess
     content: row.content,
     uiParts: Array.isArray(row.uiParts) ? row.uiParts : [],
     attachmentIds: Array.isArray(row.attachmentIds) ? row.attachmentIds : [],
-    files: Array.isArray(row.filesMetadata) ? row.filesMetadata : [],
+    files: Array.isArray(row.filesMetadata) ? row.filesMetadata.map(withAllowedChatFilePreviews) : [],
     model: row.model ?? null,
     metadata: row.metadata ?? null,
     createdAt: row.createdAt.toISOString(),

@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { AgentEvalCase } from '../../data/entities'
@@ -10,8 +11,15 @@ import {
   type EvalCaseUpdateInput,
 } from '../../data/validators'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { canonicalInputKey, canonicalJson } from '../../lib/eval/canonicalInputKey'
 import { toStoredCaseMocks } from '../../lib/eval/caseMocks'
+import {
+  createRunContentViewer,
+  readEvalCaseSourceFacts,
+  resolveEvalCaseContentAccess,
+  RunContentForbiddenError,
+} from '../../lib/access/runContentAccess'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -116,6 +124,27 @@ export function applyEvalCaseUpdate(row: AgentEvalCase, input: EvalCaseUpdateInp
   }
 }
 
+/**
+ * Editing the payload of a case needs the right to read it: the demotion to
+ * `draft` would otherwise tell the editor whether a guessed value equals the
+ * hidden one. Names and other metadata stay editable.
+ */
+export async function assertEvalCasePayloadEditable(
+  ctx: CrudCtx,
+  evalCase: AgentEvalCase,
+  input: EvalCaseUpdateInput,
+): Promise<void> {
+  const touchesPayload = [input.input, input.expected, input.assertions, input.mocks].some((value) => value !== undefined)
+  if (!touchesPayload) return
+  const tenantId = ctx.auth?.tenantId
+  if (!ctx.auth || !tenantId) throw new RunContentForbiddenError()
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const visible = await resolveEvalCaseContentAccess(em, createRunContentViewer(ctx.container, ctx.auth, tenantId), [
+    readEvalCaseSourceFacts(evalCase),
+  ])
+  if (!visible.has(evalCase.id)) throw new RunContentForbiddenError()
+}
+
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.eval.manage'] },
   POST: { requireAuth: true, requireFeatures: ['agent_orchestrator.eval.manage'] },
@@ -164,7 +193,10 @@ const crud = makeCrudRoute<EvalCaseCreateInput, EvalCaseUpdateInput, z.infer<typ
   update: {
     schema: evalCaseUpdateSchema,
     getId: (input) => input.id,
-    applyToEntity: (entity, input) => applyEvalCaseUpdate(entity as AgentEvalCase, input),
+    applyToEntity: async (entity, input, ctx) => {
+      await assertEvalCasePayloadEditable(ctx, entity as AgentEvalCase, input)
+      applyEvalCaseUpdate(entity as AgentEvalCase, input)
+    },
     response: (entity) => {
       const updatedAt = (entity as AgentEvalCase).updatedAt
       return { ok: true, updatedAt: updatedAt instanceof Date ? updatedAt.toISOString() : null }

@@ -12,13 +12,8 @@ import {
   resolveOpenMercatoApiKeyProfile,
 } from './openmercato-call-options'
 import type { RbacService } from '../../auth/services/rbacService'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { OpenMercatoEndpointOption } from './openmercato-call-options-types'
-import {
-  isSessionBoundApiKey,
-  resolveApiKeyRoleIds,
-  resolveVerifiedSessionKeyUserId,
-} from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
+import { resolveApiKeyRoleIds } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
 import {
   buildRuleTriggerHeaders,
   checkAndRecordOpenMercatoCallRateLimit,
@@ -551,9 +546,6 @@ async function handleCallWebhook(
   }
 }
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const API_KEY_ACTOR_PREFIX = 'api_key:'
-
 async function resolveFallbackRbacService(): Promise<{
   rbacService: RbacService
   dispose: () => Promise<void>
@@ -574,69 +566,6 @@ async function translatedOpenMercatoCallError(key: string, fallback: string): Pr
   const { resolveTranslations } = await import('@open-mercato/shared/lib/i18n/server')
   const { t } = await resolveTranslations()
   return new Error(t(key, fallback))
-}
-
-async function isActiveStaffUser(
-  em: PostgreSqlEntityManager,
-  userId: string,
-): Promise<{ user: { id: string; tenantId?: string | null; isConfirmed?: boolean; anonymizedAt?: Date | null } } | null> {
-  const { User } = await import('../../auth/data/entities')
-  const user = await findOneWithDecryption(
-    em,
-    User,
-    { id: userId, deletedAt: null },
-    {},
-    { tenantId: null, organizationId: null },
-  )
-  if (!user) return null
-  if (user.isConfirmed !== true) return null
-  if ((user as { anonymizedAt?: Date | null }).anonymizedAt != null) return null
-  return { user }
-}
-
-async function resolveActiveRuleAuthorId(
-  em: PostgreSqlEntityManager,
-  authorId: string | null | undefined,
-  tenantId: string,
-): Promise<string | null> {
-  const candidate = typeof authorId === 'string' ? authorId.trim() : ''
-  if (!candidate) return null
-
-  const { isStaffTenantActive } = await import('../../auth/lib/tenantEligibility')
-  if (!(await isStaffTenantActive(em, tenantId))) return null
-
-  if (candidate.startsWith(API_KEY_ACTOR_PREFIX)) {
-    const apiKeyId = candidate.slice(API_KEY_ACTOR_PREFIX.length)
-    if (!UUID_PATTERN.test(apiKeyId)) return null
-    const { ApiKey } = await import('../../api_keys/data/entities')
-    const key = await findOneWithDecryption(em, ApiKey, { id: apiKeyId, tenantId, deletedAt: null }, {}, { tenantId, organizationId: null })
-    if (!key) return null
-    if (key.expiresAt && key.expiresAt.getTime() <= Date.now()) return null
-    if (isSessionBoundApiKey(key) || Boolean(key.sessionToken)) {
-      const verifiedSessionUserId = await resolveVerifiedSessionKeyUserId(em, key)
-      if (!verifiedSessionUserId) return null
-      const activeSessionOwner = await isActiveStaffUser(em, verifiedSessionUserId)
-      if (!activeSessionOwner) return null
-      return candidate
-    }
-    if (key.createdBy && UUID_PATTERN.test(key.createdBy)) {
-      const activeCreator = await isActiveStaffUser(em, key.createdBy)
-      if (!activeCreator) return null
-      if (activeCreator.user.tenantId && !(await isStaffTenantActive(em, String(activeCreator.user.tenantId)))) {
-        return null
-      }
-    }
-    return candidate
-  }
-
-  if (!UUID_PATTERN.test(candidate)) return null
-  const activeAuthor = await isActiveStaffUser(em, candidate)
-  if (!activeAuthor) return null
-  const { user } = activeAuthor
-  if (user.tenantId && String(user.tenantId) === tenantId) return candidate
-  if (user.tenantId && !(await isStaffTenantActive(em, String(user.tenantId)))) return null
-  const { isUserEffectivelySuperAdmin } = await import('../../auth/lib/grantChecks')
-  return await isUserEffectivelySuperAdmin(em, candidate) ? candidate : null
 }
 
 /**
@@ -740,7 +669,8 @@ async function handleCallOpenMercato(
   }
 
   const rawRuleAuthorId = deps?.ruleAuthorId !== undefined ? deps.ruleAuthorId : context.ruleAuthorId
-  const ruleAuthorId = await resolveActiveRuleAuthorId(em, rawRuleAuthorId, tenantId)
+  const { resolveActiveStaffActorId } = await import('../../auth/lib/activeStaffUser')
+  const ruleAuthorId = await resolveActiveStaffActorId(em, rawRuleAuthorId, tenantId)
   if (!ruleAuthorId) {
     throw await translatedOpenMercatoCallError(
       'business_rules.errors.openMercatoCall.executionAuthorInactive',

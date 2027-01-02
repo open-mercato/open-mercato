@@ -164,6 +164,7 @@ import {
   type ShipmentSnapshot,
 } from "./shipments";
 import {
+  assertOrderCurrencyChangeAllowed,
   buildPaymentSnapshots,
   restorePaymentSnapshot,
   type PaymentSnapshot,
@@ -7745,6 +7746,9 @@ const updateOrderCommand = {
             isCancelledOrderStatus(requestedStatus)
           ) {
             await assertOrderCanBeCancelled(em, order);
+          }
+          if (parsed.currencyCode !== undefined) {
+            await assertOrderCurrencyChangeAllowed(em, order, parsed.currencyCode);
           }
           await applyDocumentUpdate({
             kind: "order",

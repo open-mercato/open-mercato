@@ -48,6 +48,7 @@ import { buildTimeEntryListFilters, isParseableDateFilter } from '../../../lib/t
 import { staffTimeEntryCommandIds, staffTimeEntryCrudEvents } from '../../../lib/crud'
 import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess, type ProjectAccess } from '../../../lib/time-tracking/access'
+import { resolveTimeEntryVisibility } from '../../../lib/time-tracking/timeEntryAccess'
 import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
 import { decorateTimeEntryRows } from '../../../lib/timesheets/timeEntryDecoration'
 import { parseWithLocalizedIssues } from '../../../lib/validationIssues'
@@ -351,14 +352,14 @@ export async function buildScopedTimeEntryListFilters(
   }
 
   const advancedFilter = takeAdvancedFilter(query as Record<string, unknown>)
-  const access = await resolveListProjectAccess(ctx)
-  if (access.canManageAll) return mergeAdvancedFilterTree(filters, advancedFilter)
+  const visibility = resolveTimeEntryVisibility(await resolveListProjectAccess(ctx))
+  if (visibility.all) return mergeAdvancedFilterTree(filters, advancedFilter)
 
   const branches: Record<string, unknown>[] = []
-  if (access.projectIds.length > 0) {
-    branches.push({ [F.time_project_id]: { $in: access.projectIds } })
+  if (visibility.projectIds.length > 0) {
+    branches.push({ [F.time_project_id]: { $in: visibility.projectIds } })
   }
-  const ownMemberIds = access.staffMemberIds ?? (access.staffMemberId ? [access.staffMemberId] : [])
+  const ownMemberIds = visibility.projectlessStaffMemberIds
   if (ownMemberIds.length > 0) {
     branches.push({
       [F.time_project_id]: { $eq: null },

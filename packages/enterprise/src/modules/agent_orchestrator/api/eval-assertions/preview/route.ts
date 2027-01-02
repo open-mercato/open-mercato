@@ -13,6 +13,7 @@ import { getScorerDefinition, parseScorerConfig, runScorer } from '../../../lib/
 import { createModelJudge, serializeJudgeVerdict } from '../../../lib/eval/llmJudge'
 import { collectRubricRefs, ensureRubricLibrary, resolveJudgeRubric } from '../../../lib/eval/rubrics'
 import type { Json } from '../../../lib/eval/types'
+import { canViewRunContent, createRunContentViewer, runContentForbiddenBody } from '../../../lib/access/runContentAccess'
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
@@ -23,6 +24,7 @@ import { agentOrchestratorTag } from '../../openapi'
  * ships the same idea): an author can see what a rubric or threshold actually does
  * to real output BEFORE saving it, instead of discovering it on the next
  * production run. Nothing here writes — no `AgentEvalResult`, no counters.
+ * A verdict describes the run's output, so the caller must be allowed to read it.
  */
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['agent_orchestrator.eval.manage'] },
@@ -72,6 +74,9 @@ export async function POST(req: Request) {
 
   const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
   if (!run) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (!(await canViewRunContent(em, createRunContentViewer(container, auth, auth.tenantId), run))) {
+    return NextResponse.json(runContentForbiddenBody(), { status: 403 })
+  }
 
   const toolCalls = await findWithDecryption(em, AgentToolCall, { agentRunId: run.id, ...scope }, undefined, scope)
   const spans = await em.find(AgentSpan, { agentRunId: run.id, ...scope })
@@ -125,12 +130,12 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Dry-run a scorer or judge rubric against a real historical run',
       description:
-        'Scores an existing AgentRun with the supplied scorerKey + config and returns the verdict WITHOUT persisting anything. `passed: null` means the assertion would be skipped. Config is validated with the same rules as saving, so a preview cannot green-light a config the form would reject. A judge `rubricRef` resolves against the agent of the run (agent rubric first, then built-in); an unknown ref is a 422 with `code: unknown_rubric`. Judge previews resolve a model and therefore cost a round-trip; they return 422 (not 500) when no provider is configured. Gated by agent_orchestrator.eval.manage.',
+        'Scores an existing AgentRun with the supplied scorerKey + config and returns the verdict WITHOUT persisting anything. `passed: null` means the assertion would be skipped. Config is validated with the same rules as saving, so a preview cannot green-light a config the form would reject. A judge `rubricRef` resolves against the agent of the run (agent rubric first, then built-in); an unknown ref is a 422 with `code: unknown_rubric`. Judge previews resolve a model and therefore cost a round-trip; they return 422 (not 500) when no provider is configured. The caller must have started the run or hold agent_orchestrator.trace.view_content. Gated by agent_orchestrator.eval.manage.',
       responses: [{ status: 200, description: 'The verdict this assertion would produce' }],
       errors: [
         { status: 400, description: 'Invalid body', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing agent_orchestrator.eval.manage', schema: errorSchema },
+        { status: 403, description: 'Missing agent_orchestrator.eval.manage, or the caller may not view the content of the run (`code: "run_content_forbidden"`)', schema: errorSchema },
         { status: 404, description: 'Run not found (or cross-tenant)', schema: errorSchema },
         { status: 422, description: 'Unknown scorer, invalid config, unknown rubric, or judge unavailable', schema: errorSchema },
       ],

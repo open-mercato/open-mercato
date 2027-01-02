@@ -22,6 +22,7 @@ import {
   traceContentActorFromAuth,
 } from '../../../../lib/trace/contentArtifactAccess'
 import { agentOrchestratorTag } from '../../../openapi'
+import { canViewRunContent, createRunContentViewer, runContentForbiddenBody } from '../../../../lib/access/runContentAccess'
 
 /**
  * On-demand fetch of a full offloaded trace artifact (F1). Large run outputs and
@@ -32,10 +33,12 @@ import { agentOrchestratorTag } from '../../../openapi'
  * `raw_output_key` for `raw_output`, the pre-repair model output) so no
  * arbitrary key can be read,
  * and the storage scope is the run's own tenant/org — matching the upload scope.
+ * Only the caller who started the run or a holder of
+ * `agent_orchestrator.trace.view_content` may fetch an artifact (403 otherwise).
  *
  * The content kinds (`llm_request`, `llm_response`, `context_payload`) carry
- * full prompts and additionally require `agent_orchestrator.trace.view_content`
- * (checked in-handler, 403). Their key must be referenced by an `llm` span of
+ * full prompts and require `agent_orchestrator.trace.view_content` even of the
+ * caller who started the run (checked in-handler, 403). Their key must be referenced by an `llm` span of
  * this run (`om.content.request.key` / `.response.key`) or by the run's context
  * bundle `payloadRef`. Expired (older than the tenant's `retentionDays`) or
  * missing objects return 410, and every successful read is access-logged.
@@ -158,6 +161,9 @@ export async function GET(req: Request, ctx: RouteContext) {
   if (isContentKind(kind)) {
     return serveContentArtifact({ container, em, auth, run, kind, key })
   }
+  if (!(await canViewRunContent(em, createRunContentViewer(container, auth, auth.tenantId), run))) {
+    return NextResponse.json(runContentForbiddenBody(), { status: 403 })
+  }
 
   // The key must belong to this run's own artifact columns — otherwise a caller
   // could read any tenant key by guessing. `ref` also selects the decryption map.
@@ -198,12 +204,12 @@ export const openApi = {
       summary:
         'Retrieve the full (decrypted) offloaded output, pre-repair raw model output, tool payload or captured LLM/context content for a run by storage key',
       description:
-        '`kind=raw_output` returns the model output before integrity repair; its key must equal the run\'s own `raw_output_key` column. `kind=llm_request|llm_response|context_payload` return full-fidelity captured content: they additionally require `agent_orchestrator.trace.view_content`, the key must be referenced by `om.content.request.key` / `om.content.response.key` on an `llm` span of this run or by its context bundle `payloadRef`, content older than the tenant retention window returns 410, and every successful read is recorded in the access log.',
+        'The caller must have started the run or hold `agent_orchestrator.trace.view_content`; otherwise 403 with `code: "run_content_forbidden"`. `kind=raw_output` returns the model output before integrity repair; its key must equal the run\'s own `raw_output_key` column. `kind=llm_request|llm_response|context_payload` return full-fidelity captured content: they require `agent_orchestrator.trace.view_content` even of the caller who started the run, the key must be referenced by `om.content.request.key` / `om.content.response.key` on an `llm` span of this run or by its context bundle `payloadRef`, content older than the tenant retention window returns 410, and every successful read is recorded in the access log.',
       query: querySchema,
       tags: [agentOrchestratorTag],
       responses: [
         { status: 200, description: 'Decrypted artifact payload' },
-        { status: 403, description: 'Content kind requested without agent_orchestrator.trace.view_content' },
+        { status: 403, description: 'The caller neither started the run nor holds agent_orchestrator.trace.view_content, or requested a content kind without that feature' },
         { status: 404, description: 'Run or artifact key not found for this scope' },
         { status: 410, description: 'Content expired under the retention policy or no longer stored' },
         { status: 422, description: 'Invalid artifact request' },

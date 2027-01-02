@@ -128,6 +128,11 @@ export async function provisionAgentPrincipal(
   })
 }
 
+/** An agent holds and uses tokens only while its principal is enabled and not deleted. */
+export function isAgentPrincipalActive(principal: Pick<AgentPrincipal, 'enabled' | 'deletedAt'>): boolean {
+  return principal.enabled === true && !principal.deletedAt
+}
+
 /**
  * Resolves the agent principal for `(organizationId, agentDefinitionId)` without
  * provisioning. Returns null when the agent has not been provisioned yet (or was

@@ -6,18 +6,20 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { ContentHiddenLabel, ContentHiddenNotice } from '../ContentHiddenNotice'
 import { formatDateTime } from '../types'
 import { InspectorCard } from './InspectorCard'
 import type { ArtifactCaptureFailure } from '../../lib/trace/artifactCaptureStatus'
 
 type RunArtifactRow = {
   id: string
-  fileName: string
+  fileName: string | null
   mimeType: string
   fileSize: number
   caption: string | null
   promotedAttachmentId: string | null
   createdAt: string
+  contentRedacted?: boolean
 }
 
 type RunArtifactsResponse = { items: RunArtifactRow[]; captureFailure?: ArtifactCaptureFailure | null }
@@ -84,6 +86,7 @@ export function RunFilesCard({ runId }: { runId: string }) {
               </AlertDescription>
             </Alert>
           ) : null}
+          {state.rows.some((row) => row.contentRedacted) ? <ContentHiddenNotice /> : null}
           {state.rows.length > 0 ? (
             <ul className="space-y-2">
               {state.rows.map((row) => (
@@ -93,7 +96,9 @@ export function RunFilesCard({ runId }: { runId: string }) {
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="truncate font-mono text-xs text-foreground">{row.fileName}</span>
+                      <span className="truncate font-mono text-xs text-foreground">
+                        {row.contentRedacted ? <ContentHiddenLabel /> : row.fileName}
+                      </span>
                       {row.promotedAttachmentId ? (
                         <span className="rounded-md border border-status-success-border bg-status-success-bg px-1.5 py-0.5 text-xs text-status-success-text">
                           {t('agent_orchestrator.artifacts.promoted')}
@@ -107,13 +112,15 @@ export function RunFilesCard({ runId }: { runId: string }) {
                       {formatArtifactSize(row.fileSize)} · {formatDateTime(row.createdAt, locale, dateLocaleSettings)}
                     </p>
                   </div>
-                  <a
-                    href={`/api/agent_orchestrator/artifacts/file/${encodeURIComponent(row.id)}`}
-                    className="shrink-0 rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
-                    aria-label={t('agent_orchestrator.artifacts.download')}
-                  >
-                    {t('agent_orchestrator.artifacts.download')}
-                  </a>
+                  {row.contentRedacted ? null : (
+                    <a
+                      href={`/api/agent_orchestrator/artifacts/file/${encodeURIComponent(row.id)}`}
+                      className="shrink-0 rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
+                      aria-label={t('agent_orchestrator.artifacts.download')}
+                    >
+                      {t('agent_orchestrator.artifacts.download')}
+                    </a>
+                  )}
                 </li>
               ))}
             </ul>

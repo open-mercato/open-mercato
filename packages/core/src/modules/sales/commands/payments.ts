@@ -483,6 +483,40 @@ export async function recomputeOrderPaymentTotals(
   return totals
 }
 
+type Translate = (key: string, fallback: string) => string
+
+function isSameCurrency(left: string, right: string): boolean {
+  return left.trim().toUpperCase() === right.trim().toUpperCase()
+}
+
+function assertPaymentCurrencyMatchesOrder(
+  paymentCurrencyCode: string | null | undefined,
+  orderCurrencyCode: string | null | undefined,
+  translate: Translate,
+): void {
+  if (!paymentCurrencyCode || !orderCurrencyCode || isSameCurrency(paymentCurrencyCode, orderCurrencyCode)) return
+  throw new CrudHttpError(400, {
+    error: translate('sales.payments.currency_mismatch', 'Payment currency must match the order currency.'),
+  })
+}
+
+/** An order keeps its currency while it has payments in another one. Call it with the order row locked. */
+export async function assertOrderCurrencyChangeAllowed(
+  em: EntityManager,
+  order: SalesOrder,
+  nextCurrencyCode: string,
+): Promise<void> {
+  if (!order.currencyCode || isSameCurrency(order.currencyCode, nextCurrencyCode)) return
+  const scope: PaymentScope = { tenantId: order.tenantId, organizationId: order.organizationId }
+  const payments = await findWithDecryption(em, SalesPayment, { order: order.id, deletedAt: null, ...scope }, {}, scope)
+  const allocations = await findWithDecryption(em, SalesPaymentAllocation, { order: order.id, ...scope }, {}, scope)
+  if ([...payments, ...allocations].every((entry) => isSameCurrency(entry.currencyCode, nextCurrencyCode))) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(400, {
+    error: translate('sales.documents.detail.currencyLocked', 'Currency cannot be changed after adding items or payments.'),
+  })
+}
+
 type PaymentScope = { tenantId: string; organizationId: string }
 type OrderIdSource = string | null | undefined | ReadonlyArray<string | null | undefined>
 
@@ -593,6 +627,11 @@ async function restorePaymentWithOrderProjections(
     const lockedOrders = live
       ? await lockPaymentOrders(tx, live, [resolveRefId(live.order), ...knownOrderIds], scope)
       : await lockOrdersForPaymentProjection(tx, collectAffectedOrderIds(...knownOrderIds), scope, new Map())
+    const primaryOrder = snapshot.orderId ? lockedOrders.get(snapshot.orderId.toLowerCase()) : undefined
+    if (primaryOrder) {
+      const { translate } = await resolveTranslations()
+      assertPaymentCurrencyMatchesOrder(snapshot.currencyCode, primaryOrder.currencyCode, translate)
+    }
     await restorePaymentSnapshot(tx, snapshot)
     await tx.flush()
     if (options.beforeRecompute) await options.beforeRecompute(tx, lockedOrders)
@@ -600,8 +639,6 @@ async function restorePaymentWithOrderProjections(
     return { lockedOrders, totals }
   })
 }
-
-type Translate = (key: string, fallback: string) => string
 
 type OperationKeyRequest = PaymentScope & { orderId: string; operationKey: string; amount: string; currencyCode: string }
 
@@ -751,15 +788,7 @@ const createPaymentCommand: CommandHandler<
           })
         }
       }
-      if (
-        order.currencyCode &&
-        input.currencyCode &&
-        order.currencyCode.toUpperCase() !== input.currencyCode.toUpperCase()
-      ) {
-        throw new CrudHttpError(400, {
-          error: translate('sales.payments.currency_mismatch', 'Payment currency must match the order currency.'),
-        })
-      }
+      assertPaymentCurrencyMatchesOrder(input.currencyCode, order.currencyCode, translate)
       const ledgerCurrency = operationKeyRequest ? assertOperationKeyCurrency(operationKeyCurrency, translate) : null
       let paymentMethod: SalesPaymentMethod | null = null
       if (input.paymentMethodId) {
@@ -1245,17 +1274,16 @@ const updatePaymentCommand: CommandHandler<
             'sales.payments.order_not_found'
           )
           ensureSameScope(order, resolvedOrganizationId, resolvedTenantId)
-          if (
-            order.currencyCode &&
-            input.currencyCode &&
-            order.currencyCode.toUpperCase() !== input.currencyCode.toUpperCase()
-          ) {
-            throw new CrudHttpError(400, {
-              error: translate('sales.payments.currency_mismatch', 'Payment currency must match the order currency.'),
-            })
-          }
           payment.order = order
         }
+      }
+      const nextOrderId = resolveRefId(payment.order)
+      if (nextOrderId) {
+        assertPaymentCurrencyMatchesOrder(
+          input.currencyCode ?? payment.currencyCode,
+          lockedOrders.get(nextOrderId)?.currencyCode,
+          translate,
+        )
       }
       if (input.paymentMethodId !== undefined) {
         if (!input.paymentMethodId) {

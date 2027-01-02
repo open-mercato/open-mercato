@@ -42,6 +42,8 @@ export type ProposalView = {
   autoDispositionBlock: string | null
   createdAt: string | null
   updatedAt: string | null
+  /** The server withheld the content fields of this record from the current viewer. */
+  contentRedacted?: boolean
 }
 
 export type GuardCheckView = {
@@ -104,6 +106,8 @@ export type RunView = {
   output: unknown
   /** storage-s3 key for the full offloaded output (F1); null when inline. */
   outputArtifactKey: string | null
+  /** The server withheld the content fields of this record from the current viewer. */
+  contentRedacted?: boolean
   createdAt: string | null
   updatedAt: string | null
   // Trace-eval overlay fields (present on the trace list + detail reads).
@@ -194,6 +198,8 @@ export type SpanView = {
   durationMs: number | null
   status: string | null
   attributes: unknown
+  /** The server withheld the content fields of this record from the current viewer. */
+  contentRedacted?: boolean
 }
 
 export type ToolCallView = {
@@ -208,6 +214,8 @@ export type ToolCallView = {
   /** storage-s3 keys for the full offloaded request/response (F1); null when inline. */
   requestArtifactKey: string | null
   responseArtifactKey: string | null
+  /** The server withheld the content fields of this record from the current viewer. */
+  contentRedacted?: boolean
 }
 
 export type EvalResultView = {
@@ -224,6 +232,8 @@ export type EvalResultView = {
   evidence: unknown
   /** Set when this verdict came from the online golden-match plane (scored against a matched golden case's `expected`). */
   matchedEvalCaseId: string | null
+  /** The server withheld the content fields of this record from the current viewer. */
+  contentRedacted?: boolean
 }
 
 export type ContextRoutedSourceView = {
@@ -246,6 +256,8 @@ export type ContextBundleView = {
   tokensUsed: number | null
   routedSources: ContextRoutedSourceView[]
   prunedSources: ContextPrunedSourceView[]
+  /** The server withheld the content fields of this record from the current viewer. */
+  contentRedacted?: boolean
 }
 
 export type GuardrailCheckView = {
@@ -267,6 +279,8 @@ export type GuardrailCheckView = {
   shadow: boolean
   /** Whether the pre-repair raw output was stored for this check's change; null when it changed nothing. */
   rawOutputStatus: RawOutputStatus | null
+  /** The server withheld the content fields of this record from the current viewer. */
+  contentRedacted?: boolean
 }
 
 export type IntegrityOutcomeView = 'clean' | 'repaired' | 'flagged' | 'not_applicable' | 'needs_review'
@@ -275,6 +289,8 @@ export type GoldenCaseView = {
   id: string
   /** The golden case's expected output (decrypted) — powers the actual-vs-expected diff. */
   expected: unknown
+  /** True when `expected` is null because the viewer may not read the case. */
+  contentRedacted?: boolean
 }
 
 export type RunOtelLinkView = {
@@ -631,6 +647,7 @@ export function mapProposal(item: Record<string, unknown>): ProposalView | null 
     autoDispositionBlock: asString(item.auto_disposition_block) ?? asString(item.autoDispositionBlock),
     createdAt: asString(item.created_at) ?? asString(item.createdAt),
     updatedAt: asString(item.updated_at) ?? asString(item.updatedAt),
+    contentRedacted: item.contentRedacted === true,
   }
 }
 
@@ -698,6 +715,7 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     input: item.input ?? null,
     output: item.output ?? null,
     outputArtifactKey: asString(item.output_artifact_key) ?? asString(item.outputArtifactKey),
+    contentRedacted: item.contentRedacted === true,
     createdAt: asString(item.created_at) ?? asString(item.createdAt),
     updatedAt: asString(item.updated_at) ?? asString(item.updatedAt),
     runtime: asString(item.runtime),
@@ -801,6 +819,7 @@ export function mapSpan(item: Record<string, unknown>): SpanView | null {
     durationMs: asNumber(item.duration_ms) ?? asNumber(item.durationMs),
     status: asString(item.status),
     attributes: item.attributes ?? null,
+    contentRedacted: item.contentRedacted === true,
   }
 }
 
@@ -818,6 +837,7 @@ export function mapToolCall(item: Record<string, unknown>): ToolCallView | null 
     responseSummary: item.response_summary ?? item.responseSummary ?? null,
     requestArtifactKey: asString(item.request_artifact_key) ?? asString(item.requestArtifactKey),
     responseArtifactKey: asString(item.response_artifact_key) ?? asString(item.responseArtifactKey),
+    contentRedacted: item.contentRedacted === true,
   }
 }
 
@@ -834,6 +854,7 @@ export function mapEvalResult(item: Record<string, unknown>): EvalResultView | n
     severity: asString(item.severity) ?? 'warn',
     evidence: item.evidence ?? null,
     matchedEvalCaseId: asString(item.matched_eval_case_id) ?? asString(item.matchedEvalCaseId),
+    contentRedacted: item.contentRedacted === true,
   }
 }
 
@@ -875,6 +896,7 @@ export function mapContextBundle(item: Record<string, unknown> | null | undefine
     tokensUsed: asNumber(item.tokens_used ?? item.tokensUsed),
     routedSources,
     prunedSources,
+    contentRedacted: item.contentRedacted === true,
   }
 }
 
@@ -902,6 +924,7 @@ export function mapGuardrailCheck(item: Record<string, unknown>): GuardrailCheck
     repaired: count(item.repairedCount ?? item.repaired_count),
     shadow: item.shadow === true,
     rawOutputStatus: flags.rawOutputStatus,
+    contentRedacted: item.contentRedacted === true,
   }
 }
 
@@ -966,7 +989,13 @@ export function mapRunDetail(payload: Record<string, unknown>): RunDetailView | 
   let goldenCase: GoldenCaseView | null = null
   if (goldenCaseRaw && typeof goldenCaseRaw === 'object' && !Array.isArray(goldenCaseRaw)) {
     const goldenId = asString((goldenCaseRaw as Record<string, unknown>).id)
-    if (goldenId) goldenCase = { id: goldenId, expected: (goldenCaseRaw as Record<string, unknown>).expected ?? null }
+    if (goldenId) {
+      goldenCase = {
+        id: goldenId,
+        expected: (goldenCaseRaw as Record<string, unknown>).expected ?? null,
+        contentRedacted: (goldenCaseRaw as Record<string, unknown>).contentRedacted === true,
+      }
+    }
   }
   return {
     run,

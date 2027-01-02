@@ -21,7 +21,8 @@ import { createScopedAgentUser, deleteScopedAgentUser, type ScopedAgentUser } fr
  *
  * - `GET /runs/:id/compare?with&step` with `trace.view` only: content is
  *   `forbidden`, both sides report `forbidden`, and only the manifest
- *   (`om.prompt.system.sha256`) and parameter diffs are returned. A run of
+ *   (`om.prompt.system.sha256`) and parameter diffs are returned; the output
+ *   diff is null with `contentRedacted`. A run of
  *   another organization or an unknown id on either side → 404.
  * - As admin (`trace.view_content`): the system-prompt line diff shows the
  *   removed and the added line; the identical messages are unchanged.
@@ -104,6 +105,7 @@ type CompareSide = {
 type CompareResponse = {
   step: number
   content: 'included' | 'forbidden'
+  contentRedacted: boolean
   left: CompareSide
   right: CompareSide
   metrics: {
@@ -114,7 +116,7 @@ type CompareResponse = {
   diff: {
     manifest: FieldDiff[]
     params: FieldDiff[]
-    output: JsonDiff
+    output: JsonDiff | null
     request?: {
       systemPrompt: TextDiff
       messages: JsonDiff
@@ -357,8 +359,10 @@ test.describe('TC-AGENT-TRACE-007: run compare and trace content tabs', () => {
       expect(compare.metrics.delta).not.toHaveProperty('costMicros')
       expect(compare.diff.request, 'no request content without view_content').toBeUndefined()
       expect(compare.diff.response, 'no response content without view_content').toBeUndefined()
-      expect(compare.diff.output.changed, 'final output diff is available under trace.view').toBe(true)
-      expect(compare.diff.output.entries.map((entry) => entry.path)).toContain('$.answer')
+      expect(compare.contentRedacted, 'the viewer started neither run').toBe(true)
+      expect(compare.diff.output, 'no output diff without view_content').toBeNull()
+      expect(compare.left.outputSource).toBe('none')
+      expect(compare.right.outputSource).toBe('none')
       const manifestKeys = compare.diff.manifest.map((entry) => entry.key)
       expect(manifestKeys, 'the system-prompt hash differs in the manifest').toContain(SYSTEM_PROMPT_SHA_KEY)
       const temperature = compare.diff.params.find((entry) => entry.key === TEMPERATURE_KEY)
@@ -424,7 +428,8 @@ test.describe('TC-AGENT-TRACE-007: run compare and trace content tabs', () => {
       expect(compare.diff.response?.text.changed).toBe(true)
       expect(linesWithOp(compare.diff.response?.text, 'removed')).toEqual([changedAnswer])
       expect(linesWithOp(compare.diff.response?.text, 'added')).toEqual([baselineAnswer])
-      expect(compare.diff.output.changed).toBe(true)
+      expect(compare.contentRedacted).toBe(false)
+      expect(compare.diff.output?.changed).toBe(true)
       expect(compare.diff.manifest.map((entry) => entry.key)).toContain(SYSTEM_PROMPT_SHA_KEY)
     } finally {
       await restorePolicy(request, adminToken, initial.policy ?? null)

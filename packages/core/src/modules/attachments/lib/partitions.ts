@@ -4,13 +4,9 @@ import { resolveDefaultAttachmentOcrEnabled } from './ocrConfig'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { E } from '#generated/entities.ids.generated'
 import { getDeclaredAttachmentAccessRequirements, getInitialLibraryExcludedEntities } from './access-protection'
+import { DEFAULT_ATTACHMENT_PARTITIONS } from './default-partitions'
 
-export type AttachmentPartitionSeed = {
-  code: string
-  title: string
-  description?: string | null
-  isPublic?: boolean
-}
+export { DEFAULT_ATTACHMENT_PARTITIONS, type AttachmentPartitionSeed } from './default-partitions'
 
 export {
   FORM_LOGO_PARTITION_CODE,
@@ -21,21 +17,6 @@ export {
   isReservedStoragePath,
   hasReservedStoragePartitionTarget,
 } from './reserved-partitions'
-
-export const DEFAULT_ATTACHMENT_PARTITIONS: AttachmentPartitionSeed[] = [
-  {
-    code: 'productsMedia',
-    title: 'Products media',
-    description: 'Public media uploaded for catalog products.',
-    isPublic: true,
-  },
-  {
-    code: 'privateAttachments',
-    title: 'Private attachments',
-    description: 'Internal attachments scoped to tenants and organizations.',
-    isPublic: false,
-  },
-]
 
 const PRODUCT_MEDIA_ENTITY_IDS = new Set<string>(
   [(E as any).catalog?.catalog_product].filter(Boolean) as string[]

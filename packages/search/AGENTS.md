@@ -6,7 +6,7 @@ When working on search functionality, use this guide. It covers indexing, queryi
 
 1. **MUST** resolve `SearchIndexer` from DI; direct `SearchIndexer` or `VectorIndexService` constructors pass `encryptedCustomFieldKeysResolver` and fail closed without it.
 2. **MUST** create a `search.ts` file for every module with searchable entities.
-3. **MUST** use `fieldPolicy.excluded` for sensitive fields in fulltext and vector field selection. To exclude a field from `search_tokens` (both plaintext and encrypted), declare `fieldPolicy.tokenExcluded` (or `OM_SEARCH_FIELD_BLOCKLIST` at runtime) and reindex; use `fieldPolicy.jsonTokenPaths` to allowlist sub-paths on JSON columns (raw JSON object keys are never tokenized).
+3. **MUST** use `fieldPolicy.excluded` for sensitive fields in fulltext and vector field selection, and `fieldPolicy.searchable` for what `search_get` may return: without it the tool answers with identity, title and subtitle only. Secret-looking names are always dropped (`lib/secret-fields.ts`). To exclude a field from `search_tokens` (both plaintext and encrypted), declare `fieldPolicy.tokenExcluded` (or `OM_SEARCH_FIELD_BLOCKLIST` at runtime) and reindex; use `fieldPolicy.jsonTokenPaths` to allowlist sub-paths on JSON columns (raw JSON object keys are never tokenized).
 4. **MUST** define `formatResult` for every entity that uses the tokens strategy -- without it, users see raw UUIDs instead of names.
 5. **MUST** include `checksumSource` in every `buildSource` return value so the indexer can detect changes and skip redundant re-embedding.
 6. **MUST** use the `entityId` format `module:entity_name` and ensure it matches the entity registry exactly.
@@ -716,13 +716,7 @@ buildSource: async (ctx) => {
     excluded: ['ssn', 'password', 'token'], // Omit from fulltext and vector field selection
   },
 
-  // In buildSource, skip sensitive fields
-  buildSource: async (ctx) => {
-    const lines: string[] = []
-    lines.push(`Name: ${ctx.record.name}`)
-    // Do NOT include: ctx.record.ssn, ctx.record.password
-    return { text: lines, presenter: {...} }
-  },
+  // Never put these fields in buildSource text
 }
 ```
 

@@ -72,3 +72,44 @@ it('propagates callback timeouts instead of reporting a misleading zero total', 
   await assertion
   expect(jest.getTimerCount()).toBe(0)
 })
+
+describe('batch prefetch', () => {
+  const resolve = jest.fn(async (input: { cache: Map<string, unknown>; attachment: { recordId: string } }) => (
+    input.cache.get(input.attachment.recordId) === true ? { ok: true } : { ok: false, status: 404, reason: 'not_found' }
+  ))
+  const registerWith = (prefetch: unknown, timeoutMs?: number) => registerAttachmentAccessResolvers([{ moduleId: 'documents', resolvers: [{
+    id: 'documents.files', targetPartition: '*', targetEntity: 'documents:document', resolve, prefetch, timeoutMs,
+  }] }])
+
+  it('hands a resolver all owners of a batch before it decides the rows', async () => {
+    const prefetch = jest.fn(async (input: { cache: Map<string, unknown>; targets: { recordId: string }[] }) => {
+      for (const target of input.targets) input.cache.set(target.recordId, target.recordId === 'visible')
+    })
+    registerWith(prefetch)
+    expect((await scan()).total).toBe(107)
+    expect(prefetch).toHaveBeenCalledTimes(3)
+    expect(prefetch.mock.calls.map(([input]) => input.targets.length)).toEqual([100, 100, 13])
+    expect(prefetch.mock.calls[0][0]).toMatchObject({ action: 'metadata', subject: { tenantId: 'tenant', organizationId: 'org' } })
+    expect(resolve).toHaveBeenCalledTimes(213)
+  })
+
+  it('never grants access on its own', async () => {
+    registerWith(async () => undefined)
+    expect((await scan()).total).toBe(0)
+  })
+
+  it.each([
+    ['fails', async () => { throw new Error('unavailable') }, undefined],
+    ['is too slow', () => new Promise<void>(() => undefined), 5],
+  ])('still decides every row when it %s', async (_label, prefetch, timeoutMs) => {
+    resolve.mockImplementation(async (input) => (
+      input.attachment.recordId === 'visible' ? { ok: true } : { ok: false, status: 404, reason: 'not_found' }
+    ))
+    registerWith(prefetch, timeoutMs)
+    expect((await scan()).total).toBe(107)
+  })
+
+  it('rejects a prefetch that is not a function', () => {
+    expect(() => registerWith('yes')).toThrow()
+  })
+})

@@ -13,11 +13,19 @@ import {
   type EvalCaseExport,
   type EvalCaseExportItem,
 } from '../../../data/validators'
+import {
+  createRunContentViewer,
+  readEvalCaseSourceFacts,
+  resolveEvalCaseContentAccess,
+  runContentForbiddenBody,
+} from '../../../lib/access/runContentAccess'
 
 /**
  * The agent_orchestrator eval-case export — the contract the lifecycle/eval
  * harness consumes as a regression gate. Only APPROVED cases are exported
  * (drafts/archived excluded); emitted in a versioned envelope (STABLE/ADDITIVE-ONLY).
+ * The export is all or nothing: blanked inputs would pass a gate without testing
+ * anything, so a caller who may not read every case gets a 403.
  */
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.eval.export'] },
@@ -58,6 +66,13 @@ export async function GET(req: Request) {
     { tenantId: auth.tenantId, organizationId },
   )
 
+  const visibleCases = await resolveEvalCaseContentAccess(
+    em,
+    createRunContentViewer(container, auth, auth.tenantId),
+    cases.map(readEvalCaseSourceFacts),
+  )
+  if (visibleCases.size < cases.length) return NextResponse.json(runContentForbiddenBody(), { status: 403 })
+
   const items: EvalCaseExportItem[] = cases.map((evalCase) => ({
     id: evalCase.id,
     sourceType: evalCase.sourceType,
@@ -87,11 +102,11 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Export approved eval cases in the versioned agent_orchestrator eval-case format',
       description:
-        'Returns a versioned envelope of APPROVED eval cases (drafts/archived excluded), org-scoped, optionally filtered by agentDefinitionId. Consumed by the lifecycle regression gate. Gated by agent_orchestrator.eval.export.',
+        'Returns a versioned envelope of APPROVED eval cases (drafts/archived excluded), org-scoped, optionally filtered by agentDefinitionId. Cases drafted from a run can be exported only by the caller who started that run or holds agent_orchestrator.trace.view_content. Consumed by the lifecycle regression gate. Gated by agent_orchestrator.eval.export.',
       responses: [{ status: 200, description: 'The versioned eval-case export envelope' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing agent_orchestrator.eval.export', schema: errorSchema },
+        { status: 403, description: 'Missing agent_orchestrator.eval.export, or the set holds a case drafted from a run whose content the caller may not view (`code: "run_content_forbidden"`)', schema: errorSchema },
       ],
     },
   },

@@ -27,6 +27,7 @@ import {
   resolveLoginTokenSessionExpiresAt,
   resolveLoginTokenTtlSeconds,
 } from '@open-mercato/core/modules/auth/lib/loginTokens'
+import { canIssueLoginTokenForUser } from '@open-mercato/core/modules/auth/lib/loginTokenAuthority'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
@@ -177,6 +178,10 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
     return jsonError(translate('auth.loginTokens.errors.superAdminTarget', 'Login tokens cannot be issued for super administrators'), 403)
   }
 
+  if (!callerIsSuperAdmin && !(await canIssueLoginTokenForUser({ em, rbacService: rbac, actorUserId: auth.sub, targetUser: user }))) {
+    return jsonError(translate('auth.loginTokens.errors.targetNotAllowed', 'Login tokens cannot be issued for this user'), 403)
+  }
+
   const callerFeatures = callerIsSuperAdmin
     ? ['*']
     : auth.sub
@@ -268,12 +273,12 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Issue a single-use login token for a staff user',
       description:
-        'Server-to-server endpoint. Requires `OM_LOGIN_TOKENS_ENABLED=true`, the `auth.login_tokens.issue` feature (non-super-admin API keys need it granted by name; wildcards such as `auth.*` do not count), and an API key or super-administrator caller. Non-super-admin callers may only target users of their own tenant and organization scope. Super-administrator targets are refused. The token expires after `ttlSeconds` (default 60, capped by `OM_LOGIN_TOKEN_MAX_TTL_SECONDS`) and can be exchanged exactly once.',
+        'Server-to-server endpoint. Requires `OM_LOGIN_TOKENS_ENABLED=true`, the `auth.login_tokens.issue` feature (non-super-admin API keys need it granted by name; wildcards such as `auth.*` do not count), and an API key or super-administrator caller. Non-super-admin callers may only target users of their own tenant and organization scope whose roles and permissions they could grant themselves, the same rule as for editing a user. Super-administrator targets are refused. The rule is checked again when the token is exchanged. The token expires after `ttlSeconds` (default 60, capped by `OM_LOGIN_TOKEN_MAX_TTL_SECONDS`) and can be exchanged exactly once.',
       requestBody: { contentType: 'application/json', schema: loginTokenIssueSchema },
       responses: [{ status: 201, description: 'Token issued', schema: issueResponseSchema }],
       errors: [
         { status: 401, description: 'Unauthenticated', schema: errorSchema },
-        { status: 403, description: 'Caller not allowed or super-administrator target', schema: errorSchema },
+        { status: 403, description: 'Caller not allowed, super-administrator target, or target user with rights the caller does not hold', schema: errorSchema },
         { status: 404, description: 'Feature disabled or user not found in caller scope', schema: errorSchema },
         { status: 422, description: 'Validation failed', schema: errorSchema },
         { status: 429, description: 'Rate limited', schema: rateLimitErrorSchema },

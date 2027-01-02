@@ -224,6 +224,7 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
     return new Request(`http://localhost/api/agent_orchestrator/runs/${RUN_ID}/rerun`, { method: 'POST' })
   }
   const params = Promise.resolve({ id: RUN_ID })
+  const STARTED_BY_USER = { invokerKind: 'user', invokerUserId: USER }
 
   async function setup(sourceRun: Record<string, unknown> | null) {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
@@ -263,6 +264,7 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
       organizationId: ORG,
       agentId: 'deals.health_check',
       input: SOURCE_INPUT,
+      ...STARTED_BY_USER,
     })
     const res = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(200)
@@ -286,7 +288,7 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
 
   it.each(['partition_missing', 'invalid_config'] as const)('maps typed storage %s to a redacted localized 503', async (reason) => {
     const { run, findOneWithDecryption } = await setup({
-      id: RUN_ID, tenantId: TENANT, organizationId: ORG, agentId: 'deals.health_check', input: SOURCE_INPUT,
+      id: RUN_ID, tenantId: TENANT, organizationId: ORG, agentId: 'deals.health_check', input: SOURCE_INPUT, ...STARTED_BY_USER,
     })
     run.mockRejectedValueOnce(new AttachmentStorageConfigurationError(reason))
     const response = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
@@ -304,6 +306,7 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
       organizationId: ORG,
       agentId: 'deals.health_check',
       input: SOURCE_INPUT,
+      ...STARTED_BY_USER,
     })
     const error = new Error('runtime override disabled')
     error.name = 'AgentPolicyError'
@@ -312,6 +315,22 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
     const res = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(400)
     expect(await res.json()).toMatchObject({ code: 'runtime_override_disabled' })
+  })
+
+  it('refuses a run somebody else started, because a re-run would show its input to the caller', async () => {
+    const { run } = await setup({
+      id: RUN_ID,
+      tenantId: TENANT,
+      organizationId: ORG,
+      agentId: 'deals.health_check',
+      input: SOURCE_INPUT,
+      invokerKind: 'user',
+      invokerUserId: '99999999-9999-4999-8999-999999999999',
+    })
+    const res = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
+    expect(res.status).toBe(403)
+    expect(await res.json()).toMatchObject({ code: 'run_content_forbidden' })
+    expect(run).not.toHaveBeenCalled()
   })
 
   it('404s an unknown or cross-org run without invoking the runtime', async () => {

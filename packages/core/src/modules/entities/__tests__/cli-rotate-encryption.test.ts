@@ -5,6 +5,7 @@ import { decryptWithAesGcm, hashForLookup } from '@open-mercato/shared/lib/encry
 import type { RotationProtectionService, RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { registerCliModules } from '@open-mercato/shared/modules/registry'
 
 const scopeTenantId = 'a0000000-0000-4000-8000-000000000001'
 const scopeOrganizationId = 'b0000000-0000-4000-8000-000000000001'
@@ -116,6 +117,7 @@ describe('entities rotate-encryption-key CLI', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    registerCliModules([])
     mockProtectionService = undefined
     execute.mockReset()
     execute.mockImplementation(async (sql: string) => sql.includes('RETURNING') ? [{ id: 'row-1' }] : [])
@@ -706,6 +708,7 @@ describe('entities rotate-encryption-key CLI', () => {
 
   it.each(['1.0000000000000000001','1.0','1e0'])('protected mapped JSON preserves numeric token %s while retaining legacy lookup normalization',async token=>{
     const plaintext=`{"n":${token}}`,ciphertext=shapeValidCiphertext('old-json')
+    registerCliModules([{id:'audit_logs',defaultEncryptionMaps:[{entityId:'audit_logs:access_log',fields:[{field:'contextJson',hashField:'contextHash'}]}]}])
     getAllMetadata.mockReturnValue([{...accessLogMetadata,properties:{...accessLogMetadata.properties,contextHash:{name:'contextHash',fieldNames:['context_hash'],columnTypes:['text'],type:'text'}}}])
     find.mockImplementation(async(entity:unknown)=>entity===EncryptionMap?[{id:'precision-map',entityId:'audit_logs:access_log',tenantId:scopeTenantId,organizationId:scopeOrganizationId,fieldsJson:[{field:'contextJson',hashField:'contextHash'}],deletedAt:null}]:[])
     const kms={isHealthy:()=>true,getTenantDek:async()=>({tenantId:scopeTenantId,key:'old-key',fetchedAt:0}),createTenantDek:async()=>null}
@@ -721,6 +724,7 @@ describe('entities rotate-encryption-key CLI', () => {
   })
   it('preserves the writer’s cleared digest during protected rotation', async () => {
     const ciphertext = shapeValidCiphertext('old-address')
+    registerCliModules([{ id: 'audit_logs', defaultEncryptionMaps: [{ entityId: 'audit_logs:access_log', fields: [{ field: 'resourceId', hashField: 'resourceHash' }] }] }])
     const field = { name: 'resourceHash', fieldNames: ['resource_hash'], columnTypes: ['text'], type: 'text' }
     getAllMetadata.mockReturnValue([{ ...accessLogMetadata, properties: { ...accessLogMetadata.properties, resourceHash: field } }])
     find.mockImplementation(async (entity: unknown) => entity === EncryptionMap ? [{
@@ -740,6 +744,28 @@ describe('entities rotate-encryption-key CLI', () => {
     const update = execute.mock.calls.find(([sql]) => String(sql).startsWith('UPDATE'))
     expect(update?.[1]).toContain(null)
     expect(update?.[1]).not.toContain(hashForLookup('user@example.com'))
+  })
+  it('rotates an audit value without writing a hash column the module does not declare', async () => {
+    const ciphertext = shapeValidCiphertext('old-address')
+    const field = { name: 'resourceHash', fieldNames: ['resource_hash'], columnTypes: ['text'], type: 'text' }
+    getAllMetadata.mockReturnValue([{ ...accessLogMetadata, properties: { ...accessLogMetadata.properties, resourceHash: field } }])
+    find.mockImplementation(async (entity: unknown) => entity === EncryptionMap ? [{
+      id: 'stored-map', entityId: 'audit_logs:access_log', tenantId: scopeTenantId, organizationId: scopeOrganizationId,
+      fieldsJson: [{ field: 'resourceId', hashField: 'resourceHash' }], deletedAt: null,
+    }] : [])
+    const kms = { isHealthy: () => true, getTenantDek: defaultGetDek, createTenantDek: async () => null }
+    mockProtectionService = { protect: async (_context, operation) => operation({ kms, previousKms: kms }) }
+    execute.mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'row-1', resource_id: ciphertext, resource_hash: 'kept' }])
+      .mockResolvedValueOnce([{ id: 'row-1' }]).mockResolvedValueOnce([{ verified: '1' }])
+    jest.mocked(decryptWithAesGcm).mockReturnValueOnce('user@example.com')
+    encryptEntityPayload.mockResolvedValueOnce({ resourceId: 'encrypted-value', resourceHash: 'replaced' })
+
+    await cli.find((entry) => entry.command === 'rotate-encryption-key')!.run(['--tenant', scopeTenantId, '--org', scopeOrganizationId])
+
+    const update = execute.mock.calls.find(([sql]) => String(sql).startsWith('UPDATE'))
+    expect(update?.[1]).toContain('encrypted-value')
+    expect(String(update?.[0])).not.toContain('resource_hash')
   })
   it.each(['{hello','[Street]foo','1.0',''])('protected mapped TEXT %s retains the existing plaintext heuristic',async plaintext=>{
     const ciphertext=plaintext === '' ? `${Buffer.alloc(12).toString('base64')}::${Buffer.alloc(16).toString('base64')}:v1` : shapeValidCiphertext('old-text')

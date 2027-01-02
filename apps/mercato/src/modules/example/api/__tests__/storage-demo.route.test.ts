@@ -31,6 +31,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
+import { DefaultAttachmentRawObjectGuard } from '@open-mercato/core/modules/attachments/lib/raw-object-guard'
 import { DELETE, EXAMPLE_STORAGE_NAMESPACE, GET, POST } from '../storage-demo/route'
 
 const AUTH = {
@@ -95,16 +96,19 @@ function makeStorageService(client: ScopedStorageClient): jest.Mocked<StoragePro
 describe('example storage-demo route', () => {
   let client: jest.Mocked<ScopedStorageClient>
   let storageService: jest.Mocked<StorageProviderService>
+  let attachmentGuard: unknown
 
   beforeEach(() => {
     jest.clearAllMocks()
     client = makeClient()
     storageService = makeStorageService(client)
+    attachmentGuard = new DefaultAttachmentRawObjectGuard(null)
     mockGetAuthFromRequest.mockResolvedValue(AUTH)
     mockResolveAuthorizedOrganizationIdForRequest.mockResolvedValue(AUTH.orgId)
     mockCreateRequestContainer.mockResolvedValue({
       resolve: (token: string) => {
         if (token === 'storageProviderService') return storageService
+        if (token === 'attachmentRawObjectGuard') return attachmentGuard
         throw new Error(`Unexpected DI token ${token}`)
       },
     })
@@ -261,10 +265,11 @@ describe('example storage-demo route', () => {
       new Request('http://localhost/api/example/storage-demo', {
         method: 'DELETE',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ key: 'example-demo/org_other/tenant_other/secret.txt' }),
+        body: JSON.stringify({ key: `${EXAMPLE_STORAGE_NAMESPACE}/org_${AUTH.orgId}/tenant_${AUTH.tenantId}/moved.txt` }),
       }),
     )
     expect(scopeRes.status).toBe(403)
+    expect(client.deleteObject).toHaveBeenCalledTimes(1)
   })
 
   it('returns 503 when storageProviderService is not registered in DI', async () => {
@@ -290,6 +295,96 @@ describe('example storage-demo route', () => {
     expect(client.deleteObject).toHaveBeenCalledWith({
       namespace: EXAMPLE_STORAGE_NAMESPACE,
       key,
+    })
+  })
+
+  describe('objects that belong to attachments', () => {
+    const scopePath = `org_${AUTH.orgId}/tenant_${AUTH.tenantId}`
+    const attachedKey = `${EXAMPLE_STORAGE_NAMESPACE}/${scopePath}/attached.txt`
+    const ownKey = `${EXAMPLE_STORAGE_NAMESPACE}/${scopePath}/own.txt`
+
+    function send(method: 'POST' | 'DELETE', body: unknown) {
+      return (method === 'POST' ? POST : DELETE)(
+        new Request('http://localhost/api/example/storage-demo', {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+      )
+    }
+    const preview = (key: string) =>
+      GET(new Request(`http://localhost/api/example/storage-demo?key=${encodeURIComponent(key)}`))
+    const list = () => GET(new Request('http://localhost/api/example/storage-demo'))
+
+    it('refuses their keys and leaves them out of the list', async () => {
+      attachmentGuard = {
+        findProtectedKeys: async (keys: string[]) => new Set(keys.filter((key) => key === attachedKey)),
+        isProtectedPrefix: async () => false,
+      }
+      const listedFile = (key: string) => ({ key, size: 3, lastModified: new Date('2026-12-14T12:00:00.000Z') })
+      client.listObjects.mockResolvedValue({ files: [listedFile(attachedKey), listedFile(ownKey)], truncated: false })
+
+      expect((await preview(attachedKey)).status).toBe(403)
+      expect((await send('DELETE', { key: attachedKey })).status).toBe(403)
+      expect((await send('POST', { action: 'public-url', key: attachedKey })).status).toBe(403)
+      expect(client.getObject).not.toHaveBeenCalled()
+      expect(client.deleteObject).not.toHaveBeenCalled()
+      expect(client.getPublicUrl).not.toHaveBeenCalled()
+
+      const payload = await (await list()).json()
+      expect(payload.files.map((file: { key: string }) => file.key)).toEqual([ownKey])
+    })
+
+    it('finds an attachment that a driver keeps below the namespace of a public file', async () => {
+      const publicKey = `public/${ownKey}`
+      attachmentGuard = {
+        findProtectedKeys: async (keys: string[]) =>
+          new Set(keys.filter((key) => key === `${EXAMPLE_STORAGE_NAMESPACE}/${publicKey}`)),
+        isProtectedPrefix: async () => false,
+      }
+      expect((await send('POST', { action: 'public-url', key: publicKey })).status).toBe(403)
+      expect(client.getPublicUrl).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      `marketing/${scopePath}/flyer.txt`,
+      `public/marketing/${scopePath}/flyer.txt`,
+      `${EXAMPLE_STORAGE_NAMESPACE}/org_other/tenant_other/secret.txt`,
+    ])('works with its own files only and refuses %s', async (key) => {
+      expect((await preview(key)).status).toBe(403)
+      expect((await send('DELETE', { key })).status).toBe(403)
+      expect((await send('POST', { action: 'public-url', key })).status).toBe(403)
+      expect(client.getObject).not.toHaveBeenCalled()
+      expect(client.deleteObject).not.toHaveBeenCalled()
+      expect(client.getPublicUrl).not.toHaveBeenCalled()
+    })
+
+    it('works without the attachments module', async () => {
+      attachmentGuard = undefined
+      client.deleteObject.mockResolvedValue(undefined)
+      expect((await send('DELETE', { key: ownKey })).status).toBe(200)
+    })
+
+    it('refuses to list or store when its namespace is an attachment partition', async () => {
+      attachmentGuard = { findProtectedKeys: async () => new Set(), isProtectedPrefix: async () => true }
+      expect((await list()).status).toBe(403)
+      expect((await send('POST', { fileName: 'demo.txt', content: 'Hello' })).status).toBe(403)
+      expect(client.listObjects).not.toHaveBeenCalled()
+      expect(client.putObject).not.toHaveBeenCalled()
+    })
+
+    it('refuses every object operation when ownership cannot be verified', async () => {
+      const fail = async () => { throw new Error('database down') }
+      attachmentGuard = { findProtectedKeys: fail, isProtectedPrefix: fail }
+      const responses = await Promise.all([
+        list(),
+        preview(ownKey),
+        send('DELETE', { key: ownKey }),
+        send('POST', { action: 'public-url', key: ownKey }),
+        send('POST', { fileName: 'demo.txt', content: 'Hello' }),
+      ])
+      expect(responses.map((response) => response.status)).toEqual([503, 503, 503, 503, 503])
+      expect(storageService.forDefault).not.toHaveBeenCalled()
     })
   })
 

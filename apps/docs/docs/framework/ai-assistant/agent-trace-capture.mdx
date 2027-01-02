@@ -133,10 +133,20 @@ Captured content counts against the tenant's attachment storage quota.
 
 | Feature | Grants |
 | --- | --- |
-| `agent_orchestrator.trace.view` | Reading traces, step metadata and the current capture policy. |
-| `agent_orchestrator.trace.view_content` | Changing the capture policy and reading captured content. It depends on `trace.view`, is held by admin and superadmin through the module wildcard, and is not part of any narrower default role. |
+| `agent_orchestrator.trace.view` | Reading traces, step metadata and the current capture policy. The input, output, tool payloads, errors and files of a run are included only for the caller who started it. |
+| `agent_orchestrator.trace.view_content` | Reading the content of runs that somebody else started, changing the capture policy and reading captured content. It depends on `trace.view`, is held by admin and superadmin through the module wildcard, and is not part of any narrower default role. |
 
 Saving the policy needs both `agent_orchestrator.agents.manage` and `agent_orchestrator.trace.view_content`.
+
+### Who can read the content of a run
+
+An agent works with the rights of the caller who started it, so its content can hold records that another reader may not open. Content is shown to:
+
+- the person who started the run, directly or through a workflow that acts for them;
+- the API key that started the run, but not the owner of that key;
+- holders of `agent_orchestrator.trace.view_content` in the organization of the run.
+
+Everybody else keeps the metadata: agent, status, timing, tokens, cost and tool names. Hidden fields are `null`, and the record carries `contentRedacted: true`. Downloads, re-runs, evaluation cases drafted from a run and exports that contain such a case return `403` with `run_content_forbidden`. Holders of `agent_orchestrator.proposals.dispose` still see the proposal they decide on.
 
 ## Environment variables
 

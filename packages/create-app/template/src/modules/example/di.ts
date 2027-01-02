@@ -2,6 +2,7 @@ import type { CalendarEventTypeRegistry } from './lib/calendarEventTypeContract'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import calendarVisitWidget from './widgets/injection/calendar-visit/widget'
 import { asFunction, asValue } from 'awilix'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { defineProcessDiRegistrar, registerCallerSetup, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import {
@@ -71,7 +72,18 @@ function registerServices(container: AppContainer) {
 
 }
 
-function registerProviders(): void {
+/**
+ * The mock gateways settle payments without moving money, so a production deployment gets them only
+ * when it asks for them, for example for a demo.
+ */
+export function areExamplePaymentProvidersEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBooleanWithDefault(
+    env.OM_ENABLE_EXAMPLE_PAYMENT_PROVIDERS,
+    env.NODE_ENV !== 'production' || parseBooleanWithDefault(env.OM_INTEGRATION_TEST, false),
+  )
+}
+
+function registerPaymentProviders(): void {
   // Register mock gateway adapter for payment testing (no real credentials needed)
   registerGatewayAdapter(mockGatewayAdapter)
   registerGatewayAdapter({
@@ -178,6 +190,11 @@ function registerProviders(): void {
       presentation: 'either',
     },
   })
+
+}
+
+function registerProviders(): void {
+  if (areExamplePaymentProvidersEnabled()) registerPaymentProviders()
 
   // Register mock shipping adapter for carrier testing (no real credentials needed)
   registerShippingAdapter(mockShippingAdapter)

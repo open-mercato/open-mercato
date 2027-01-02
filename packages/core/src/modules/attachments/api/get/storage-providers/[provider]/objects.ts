@@ -7,6 +7,7 @@ import {
   STORAGE_PROVIDER_SERVICE_DI_KEY,
   type StorageProviderService,
 } from '@open-mercato/shared/lib/storage/storage-service'
+import { omitAttachmentObjects, refuseAttachmentPrefix } from '../../../../lib/raw-object-http'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
   createReservedPartitionDeniedResponse,
@@ -68,6 +69,10 @@ export async function GET(req: Request, ctx: RouteContext) {
   if (!parsed.success) {
     return NextResponse.json({ error: t('attachments.storageProviders.errors.invalidRequest', 'Invalid list query parameters.') }, { status: 400 })
   }
+  const { tenantId, organizationId } = resolved.ctx.scope
+  const storedPrefix = `${parsed.data.namespace}/org_${organizationId}/tenant_${tenantId}/`
+  const attachmentDenial = await refuseAttachmentPrefix(resolved.ctx, storedPrefix, t)
+  if (attachmentDenial) return attachmentDenial
 
   try {
     const storage = resolved.ctx.container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
@@ -82,10 +87,12 @@ export async function GET(req: Request, ctx: RouteContext) {
       maxKeys: parsed.data.maxKeys,
       continuationToken: parsed.data.continuationToken,
     })
+    const visible = await omitAttachmentObjects(resolved.ctx, listed.files, t)
+    if (!visible.ok) return visible.response
     return NextResponse.json({
       providerKey: client.providerKey,
       namespace: parsed.data.namespace,
-      files: listed.files.map((file) => ({
+      files: visible.files.map((file) => ({
         key: file.key,
         size: file.size,
         lastModified: file.lastModified instanceof Date ? file.lastModified.toISOString() : String(file.lastModified),
@@ -106,13 +113,15 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List objects under caller tenant/org and namespace',
+      description: 'Objects that belong to attachments are omitted, so a page can hold fewer entries than requested.',
       query: listQuerySchema,
       responses: [{ status: 200, description: 'Scoped object list', schema: listResponseSchema }],
       errors: [
         { status: 400, description: 'Invalid query', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Access denied', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Access denied, or the namespace is reserved or an attachment partition', schema: z.object({ error: z.string() }) },
         { status: 501, description: 'Capability unsupported', schema: z.object({ error: z.string(), code: z.string() }) },
+        { status: 503, description: 'Attachment ownership could not be verified', schema: z.object({ error: z.string(), code: z.string() }) },
       ],
     },
   },

@@ -44,6 +44,7 @@ import {
   type ResolvedEncryptionPolicy,
 } from './policyMemo'
 import type { EncryptionKeyScope, ModuleEncryptionMap } from '../../modules/encryption'
+import { isEncryptionSettingsLocked, resolveLockedEntityWriteRules } from './mapSettings'
 
 const logger = createLogger('shared').child({ component: 'tenant-encryption' })
 
@@ -651,6 +652,7 @@ export class TenantDataEncryptionService {
   private readonly readDekLists: Map<string, ReadDekList>
   private readonly inflightReadDekLists: Map<string, PendingReadDekList>
   private readonly systemDefaultMaps: Map<string, ModuleEncryptionMap>
+  private readonly lockedEntityRules: Map<string, EncryptedFieldRule[]>
   private readonly strictProvider: boolean
   private readonly keyedHashFields = new Map<string, Set<string>>()
 
@@ -689,6 +691,11 @@ export class TenantDataEncryptionService {
       declaredMaps
         .filter((map) => map.keyScope === 'system')
         .map((map) => [map.entityId, map]),
+    )
+    this.lockedEntityRules = new Map(
+      declaredMaps
+        .filter((map) => isEncryptionSettingsLocked(map.entityId))
+        .map((map) => [map.entityId, map.fields]),
     )
   }
 
@@ -1551,7 +1558,24 @@ export class TenantDataEncryptionService {
     const fields = policy.organizationFields
       ? mergeEncryptedFieldRules([mapFields, policy.organizationFields])
       : mapFields
-    return { map, fields }
+    const lockedRules = map || fields.length ? this.lockedEntityRules.get(entityId) : undefined
+    return { map, fields: lockedRules ? mergeEncryptedFieldRules([fields, lockedRules]) : fields }
+  }
+
+  /**
+   * The policy a write follows. It equals the read policy except for entities whose settings a tenant
+   * cannot change: those write by their module's declaration, while reads keep every stored rule so
+   * values sealed under an older rule still open.
+   */
+  private async resolveWritePolicy(
+    key: MapCacheKey,
+    em?: EntityManager,
+    trx?: KyselyPolicyExecutor,
+  ): Promise<ResolvedEncryptionPolicy> {
+    const policy = await this.resolvePolicy(key, em, trx)
+    if (!isEncryptionSettingsLocked(key.entityId)) return policy
+    if (!policy.map && !policy.fields.length) return policy
+    return { map: policy.map, fields: resolveLockedEntityWriteRules(policy.fields, this.lockedEntityRules.get(key.entityId)) }
   }
 
   /**
@@ -1698,7 +1722,7 @@ export class TenantDataEncryptionService {
     organizationId: string | null,
     options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
   ): Promise<Array<{ field: string; hashField: string }>> {
-    const { fields } = await this.resolvePolicy({ entityId, tenantId, organizationId }, options?.em, options?.trx)
+    const { fields } = await this.resolveWritePolicy({ entityId, tenantId, organizationId }, options?.em, options?.trx)
     return fields.flatMap(({ field, hashField }) => hashField ? [{ field, hashField }] : [])
   }
 
@@ -1808,7 +1832,7 @@ export class TenantDataEncryptionService {
       debug('⚪️ encrypt.skip.disabled', { entityId, tenantId })
       return payload
     }
-    const { map, fields } = await this.resolvePolicy(
+    const { map, fields } = await this.resolveWritePolicy(
       { entityId, tenantId: tenantId ?? null, organizationId: organizationId ?? null },
       options?.em,
       options?.trx,
@@ -1842,7 +1866,7 @@ export class TenantDataEncryptionService {
     options?: { changeSet?: { payload?: Record<string, unknown> | null } | null; em?: EntityManager; trx?: KyselyPolicyExecutor },
   ): Promise<WriteDecision> {
     if (!isTenantDataEncryptionEnabled()) return { fields: [], keyId: null, writeDek: null }
-    const { map, fields } = await this.resolvePolicy(
+    const { map, fields } = await this.resolveWritePolicy(
       { entityId, tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
       options?.em,
       options?.trx,
@@ -1873,7 +1897,7 @@ export class TenantDataEncryptionService {
     options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
   ): Promise<Record<string, unknown>> {
     if (!decision.writeDek || !isTenantDataEncryptionEnabled()) return payload
-    const { fields } = await this.resolvePolicy(
+    const { fields } = await this.resolveWritePolicy(
       { entityId, tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
       options?.em,
       options?.trx,

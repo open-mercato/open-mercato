@@ -100,8 +100,17 @@ export const INVITATION_ACCESS_CLOSED_STATUSES: ReadonlySet<string> = new Set(['
 
 const INVITATION_TERMINAL_STATUSES: ReadonlySet<string> = new Set(['submitted', ...INVITATION_ACCESS_CLOSED_STATUSES])
 
+const INVITATION_UNOPENED_STATUSES: ReadonlySet<string> = new Set(['pending', 'sent'])
+
+/** Runs inside the transaction that creates the submission and ties the invitation to it. */
+export type LinkInvitation = (trx: EntityManager, submissionId: string) => Promise<void>
+
 export type BeginAnonymousArgs = {
-  startSubmission?: (input: StartArgs, persistInvitation: () => Promise<void>) => Promise<SubmissionViewModel>
+  startSubmission?: (
+    input: StartArgs,
+    persistInvitation: () => Promise<void>,
+    linkInvitation: LinkInvitation,
+  ) => Promise<SubmissionViewModel>
   distribution: FormDistribution
   invitation?: FormInvitation
   locale?: string | null
@@ -244,7 +253,7 @@ export class DistributionService {
     if (!located) {
       throw new DistributionServiceError('NOT_FOUND', 'Invitation not found.', 404)
     }
-    const invitation = await findOneWithDecryption(
+    let invitation = await findOneWithDecryption(
       em,
       FormInvitation,
       { id: located.id, organizationId: located.organizationId, tenantId: located.tenantId, deletedAt: null },
@@ -269,11 +278,20 @@ export class DistributionService {
     this.assertDistributionAvailable(distribution)
 
     // Mark opened on first resolve from a pre-fill status.
-    if (invitation.status === 'pending' || invitation.status === 'sent') {
-      invitation.status = 'opened'
-      invitation.openedAt = this.now()
-      await em.flush()
-      await this.safeEmit('forms.invitation.opened', { invitationId: invitation.id })
+    if (INVITATION_UNOPENED_STATUSES.has(invitation.status)) {
+      const seen = invitation
+      const { current, opened } = await em.transactional(async (trx) => {
+        const current = await this.lockUsableInvitation(trx, seen)
+        const opened = INVITATION_UNOPENED_STATUSES.has(current.status)
+        if (opened) {
+          current.status = 'opened'
+          current.openedAt = this.now()
+          await trx.flush()
+        }
+        return { current, opened }
+      }, { clear: true })
+      invitation = current
+      if (opened) await this.safeEmit('forms.invitation.opened', { invitationId: invitation.id })
     }
 
     return { invitation, distribution }
@@ -364,30 +382,64 @@ export class DistributionService {
       em.persist(invitation)
       await em.flush()
     }
+    const outcome: { linked?: FormInvitation; startedElsewhere?: FormInvitation } = {}
+    const linkInvitation: LinkInvitation = async (trx, submissionId) => {
+      const current = await this.lockUsableInvitation(trx, invitation)
+      if (current.submissionId) {
+        outcome.startedElsewhere = current
+        throw new DistributionServiceError('INVALID_STATUS', 'Invitation already has a submission.', 409)
+      }
+      current.submissionId = submissionId
+      current.status = 'started'
+      current.startedAt = this.now()
+      if (!current.locale) current.locale = args.locale ?? distribution.defaultLocale ?? null
+      await trx.flush()
+      outcome.linked = current
+    }
     const startSubmission = args.startSubmission ?? (async (input: StartArgs) => {
       await persistInvitation()
-      return this.submissionService.start(input)
+      return this.submissionService.start(input, { beforeCreate: linkInvitation })
     })
-    const view = await startSubmission({
-      organizationId: distribution.organizationId,
-      tenantId: distribution.tenantId,
-      formKey: form.key,
-      subjectType: 'forms_invitation',
-      subjectId: invitation.id,
-      startedBy: invitation.id,
-      initialRole: invitation.role ?? null,
-      pinnedVersionId: distribution.pinnedVersionId ?? undefined,
-    }, persistInvitation)
-
-    const now = this.now()
-    invitation.submissionId = view.submission.id
-    invitation.status = 'started'
-    invitation.startedAt = now
-    if (!invitation.locale) invitation.locale = args.locale ?? distribution.defaultLocale ?? null
-    await em.flush()
+    let view: SubmissionViewModel
+    try {
+      view = await startSubmission({
+        organizationId: distribution.organizationId,
+        tenantId: distribution.tenantId,
+        formKey: form.key,
+        subjectType: 'forms_invitation',
+        subjectId: invitation.id,
+        startedBy: invitation.id,
+        initialRole: invitation.role ?? null,
+        pinnedVersionId: distribution.pinnedVersionId ?? undefined,
+      }, persistInvitation, linkInvitation)
+    } catch (error) {
+      if (outcome.startedElsewhere) return this.resumeExisting(distribution, form.key, outcome.startedElsewhere)
+      throw error
+    }
+    if (!outcome.linked) throw new Error('[internal] The submission was started without linking its invitation')
 
     const role = view.actors[0]?.role ?? invitation.role ?? null
-    return this.issueAccess(view, invitation, role)
+    return this.issueAccess(view, outcome.linked, role)
+  }
+
+  /**
+   * Locks the invitation row and re-checks it against what is committed now, so
+   * a revoke, expiry, erasure or reissued link that landed first wins.
+   */
+  private async lockUsableInvitation(trx: EntityManager, seen: FormInvitation): Promise<FormInvitation> {
+    const scope = { organizationId: seen.organizationId, tenantId: seen.tenantId }
+    const invitation = await findOneWithDecryption(
+      trx,
+      FormInvitation,
+      { id: seen.id, ...scope, tokenHash: seen.tokenHash ?? null, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      scope,
+    )
+    if (!invitation) {
+      throw new DistributionServiceError('NOT_FOUND', 'Invitation not found.', 404)
+    }
+    this.assertInvitationUsable(invitation)
+    return invitation
   }
 
   // --------------------------------------------------------------------------
@@ -641,6 +693,42 @@ export class DistributionService {
     }
     const em = this.emFactory()
     await em.transactional(reserve, { clear: true })
+  }
+
+  // --------------------------------------------------------------------------
+  // Invitation check inside the submit transaction
+  // --------------------------------------------------------------------------
+
+  /**
+   * Locks the invitation after the submission row and before the distribution
+   * row. `submitted` is accepted because a staff reopen lets the same response
+   * be submitted again; only the submission linked to the invitation may be.
+   */
+  async assertInvitationAcceptsSubmit(
+    args: { invitationId: string; submissionId: string; organizationId: string; tenantId: string },
+    trx: EntityManager,
+  ): Promise<void> {
+    const invitation = await trx.findOne(
+      FormInvitation,
+      {
+        id: args.invitationId,
+        organizationId: args.organizationId,
+        tenantId: args.tenantId,
+        deletedAt: null,
+      },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    )
+    if (!invitation || invitation.submissionId !== args.submissionId) {
+      throw new DistributionServiceError('NOT_FOUND', 'Invitation not found.', 404)
+    }
+    if (INVITATION_ACCESS_CLOSED_STATUSES.has(invitation.status)) {
+      throw new DistributionServiceError('GONE', `Invitation is ${invitation.status}.`, 410, {
+        status: invitation.status,
+      })
+    }
+    if (invitation.expiresAt && this.now().getTime() >= invitation.expiresAt.getTime()) {
+      throw new DistributionServiceError('GONE', 'Invitation is expired.', 410)
+    }
   }
 
   // --------------------------------------------------------------------------

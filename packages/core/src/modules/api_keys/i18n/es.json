@@ -1,4 +1,6 @@
 {
+  "api_keys.audit.personalKeyCreated": "Clave API personal creada",
+  "api_keys.audit.revokedAfterPasswordChange": "Clave API revocada tras un cambio de contraseña",
   "api_keys.copy.prefix": "Prefijo: {prefix}",
   "api_keys.copy.subtitle": "Guarda este secreto de forma segura. No podrás verlo otra vez después de cerrar esta pantalla.",
   "api_keys.copy.title": "Copia tu clave API",
@@ -7,8 +9,10 @@
   "api_keys.errors.notFound": "No encontrado",
   "api_keys.errors.organizationMustMatchCreator": "Una clave API limitada a una organización debe usar la organización de tu cuenta. Selecciona esa organización para crear una clave utilizable.",
   "api_keys.errors.organizationOutOfScope": "Organización fuera del ámbito",
+  "api_keys.errors.reservedName": "Este nombre está reservado. Elige otro nombre.",
   "api_keys.errors.roleNotFound": "Rol {identifier} no encontrado",
   "api_keys.errors.roleWrongTenant": "El rol {role} pertenece a otro inquilino",
+  "api_keys.errors.sessionEnded": "Tu sesión ha terminado. Inicia sesión de nuevo.",
   "api_keys.errors.tenantMustMatchCreator": "Una clave API debe pertenecer al inquilino de tu cuenta. Cambia a una cuenta de ese inquilino para crear una clave utilizable.",
   "api_keys.errors.tenantRequired": "Se requiere contexto de inquilino",
   "api_keys.form.description": "Descripción",

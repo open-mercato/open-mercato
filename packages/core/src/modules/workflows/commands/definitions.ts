@@ -18,19 +18,32 @@ import {
   type CreateWorkflowDefinitionApiInput,
   type UpdateWorkflowDefinitionApiInput,
 } from '../data/validators'
-import { authorizeWorkflowDefinitionEdit, authorizeWorkflowGrantChange, normalizeGrantedFeatures, syncWorkflowDefinitionPrincipal } from '../lib/definition-grant'
+import {
+  authorizeWorkflowDefinitionEdit,
+  authorizeWorkflowGrantChange,
+  createExecutionPrivilegeFailure,
+  normalizeGrantedFeatures,
+  syncWorkflowDefinitionPrincipal,
+  WORKFLOW_GRANT_FEATURE,
+} from '../lib/definition-grant'
+import { authorizeCodeOverride } from '../lib/code-override-authorization'
 import { assertNoRecursiveSubWorkflow, parseDefinitionMutation } from '../lib/definition-mutation-validation'
 import { activeRunCount, assertWorkflowEditSafe } from '../lib/definition-write-safety'
 import { changesWorkflowExecution, changesWorkflowExecutionMetadata } from '../lib/definition-edit-safety'
 import { invalidateTriggerCache } from '../lib/event-trigger-service'
-import { getCodeWorkflow } from '../lib/code-registry'
+import { getCodeWorkflow, isCodeWorkflow } from '../lib/code-registry'
 
 export const CREATE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.create'
 export const UPDATE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.update'
 export const DELETE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.delete'
+export const PUBLISH_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.publish'
 
 type DefinitionTarget = { id: string }
 export type UpdateDefinitionCommandInput = DefinitionTarget & { changes: UpdateWorkflowDefinitionApiInput }
+export type PublishDefinitionCommandInput = DefinitionTarget & {
+  /** Revision the caller validated. Publishing any other revision is refused. */
+  expectedUpdatedAt: Date | null
+}
 type DefinitionScope = { tenantId: string; organizationId: string }
 
 const resourceKind = 'workflows.definition'
@@ -121,6 +134,11 @@ const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, Workflo
       if (existing) {
         throw new CrudHttpError(409, { error: `Workflow definition with ID "${input.workflowId}" already exists` })
       }
+      if (isCodeWorkflow(input.workflowId)
+        && !(await rbac.userHasAllFeatures(userId, [WORKFLOW_GRANT_FEATURE], scope))) {
+        const failure = await createExecutionPrivilegeFailure()
+        throw new CrudHttpError(failure.status, failure.body)
+      }
 
       const grantedFeatures = normalizeGrantedFeatures(input.grantedFeatures)
       const grantFailure = await authorizeWorkflowGrantChange(rbac, {
@@ -173,6 +191,7 @@ async function writeCodeOverride(
   if (!codeDefinition) throw new CrudHttpError(404, { error: 'Workflow definition not found' })
 
   const updatedDefinition = input.definition ?? (codeDefinition.definition as WorkflowDefinitionData)
+  const enabled = input.enabled ?? codeDefinition.enabled
   await assertNoRecursiveSubWorkflow(updatedDefinition, codeDefinition.workflowId)
 
   const existing = await findOneWithDecryption(
@@ -182,21 +201,10 @@ async function writeCodeOverride(
     { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { version: 'DESC' } },
     scope,
   )
+  const createdBy = await authorizeCodeOverride(rbac, {
+    userId, scope, codeDefinition, existing, definition: updatedDefinition, enabled,
+  })
   if (existing) {
-    const executionChanged = changesWorkflowExecution(existing.definition, updatedDefinition)
-      || changesWorkflowExecutionMetadata(existing.metadata, codeDefinition.metadata)
-      || existing.version !== codeDefinition.version
-      || (!existing.enabled && (input.enabled ?? codeDefinition.enabled))
-      || !!existing.deletedAt
-    const failure = await authorizeWorkflowDefinitionEdit(rbac, {
-      userId,
-      scope,
-      current: existing,
-      requested: normalizeGrantedFeatures(existing.grantedFeatures),
-      executionChanged,
-    })
-    if (failure) throw new CrudHttpError(failure.status, failure.body)
-
     await assertWorkflowEditSafe(trx, existing, updatedDefinition)
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
       resourceKind,
@@ -214,7 +222,8 @@ async function writeCodeOverride(
     version: codeDefinition.version,
     definition: updatedDefinition,
     metadata: codeDefinition.metadata ?? null,
-    enabled: input.enabled ?? codeDefinition.enabled,
+    enabled,
+    createdBy,
     updatedBy: userId,
     updatedAt: now,
     deletedAt: null,
@@ -223,7 +232,6 @@ async function writeCodeOverride(
     workflowId,
     ...scope,
     ...changes,
-    createdBy: userId,
     createdAt: now,
   })
 
@@ -339,6 +347,77 @@ const deleteDefinition: CommandHandler<DefinitionTarget, WorkflowDefinition> = {
   buildLog: logDefinition,
 }
 
+const publishDefinition: CommandHandler<PublishDefinitionCommandInput, WorkflowDefinition> = {
+  id: PUBLISH_WORKFLOW_DEFINITION_COMMAND,
+  async execute({ id: rawId, expectedUpdatedAt }, ctx) {
+    const id = definitionIdSchema.parse(rawId)
+    const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.publish')
+    const published = await runDefinitionTransaction(ctx, em, async (trx) => {
+      await ctx.beforeTransactionalWrite?.(trx, { id })
+      const source = await findOneWithDecryption(
+        trx,
+        WorkflowDefinition,
+        { id, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scope,
+      )
+      if (!source) throw new CrudHttpError(404, { error: 'Workflow definition not found' })
+      if (source.deletedAt || source.updatedAt?.getTime() !== expectedUpdatedAt?.getTime()) {
+        throw new CrudHttpError(409, { error: 'Workflow definition changed' })
+      }
+
+      // Publishing changes what new runs execute and mints a principal for the new
+      // version, so a grant is re-authorized against the publisher even when unchanged.
+      const grantedFeatures = normalizeGrantedFeatures(source.grantedFeatures)
+      const failure = await authorizeWorkflowDefinitionEdit(rbac, {
+        userId, scope, current: source, requested: grantedFeatures, executionChanged: true,
+      })
+      if (failure) throw new CrudHttpError(failure.status, failure.body)
+
+      const latest = await findOneWithDecryption(
+        trx,
+        WorkflowDefinition,
+        { workflowId: source.workflowId, ...scope },
+        { orderBy: { version: 'DESC' } },
+        scope,
+      )
+      const record = trx.create(WorkflowDefinition, {
+        id: randomUUID(),
+        workflowId: source.workflowId,
+        codeWorkflowId: source.codeWorkflowId ?? null,
+        workflowName: source.workflowName,
+        description: source.description ?? null,
+        version: (latest?.version ?? source.version) + 1,
+        definition: source.definition,
+        metadata: source.metadata ?? null,
+        enabled: true,
+        kind: source.kind,
+        lifecycle: 'published',
+        grantedFeatures: grantedFeatures.length ? grantedFeatures : null,
+        ...scope,
+        // Publishing somebody else's granted workflow must not make the publisher
+        // its author, who could then drop the grant.
+        createdBy: source.createdBy ?? userId,
+        updatedBy: userId,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      await syncWorkflowDefinitionPrincipal(ctx.container, record, { transactionalEm: trx })
+      await trx.persist(record).flush()
+      return record
+    })
+    // Unpinned starts and event triggers now resolve to the new version.
+    invalidateTriggerCache(scope.tenantId, scope.organizationId)
+    return published
+  },
+  buildLog: ({ input, result }) => ({
+    ...logDefinition({ result }),
+    relatedResourceKind: resourceKind,
+    relatedResourceId: input.id,
+  }),
+}
+
 registerCommand(createDefinition)
 registerCommand(updateDefinition)
 registerCommand(deleteDefinition)
+registerCommand(publishDefinition)

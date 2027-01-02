@@ -11,6 +11,7 @@ import {
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { ContentHiddenNotice } from './ContentHiddenNotice'
 import type { RunView } from './types'
 
 export type AgentIoDrawerProps = {
@@ -41,7 +42,9 @@ export function AgentIoDrawer({ open, onOpenChange, run, tools }: AgentIoDrawerP
         <DrawerBody className="space-y-6">
           <section className="space-y-2">
             <SectionHeader title={t('agent_orchestrator.proposal.io.input')} />
-            {run?.input != null ? (
+            {run?.contentRedacted ? (
+              <ContentHiddenNotice />
+            ) : run?.input != null ? (
               <JsonDisplay data={run.input} />
             ) : (
               <p className="text-sm text-muted-foreground">
@@ -52,7 +55,9 @@ export function AgentIoDrawer({ open, onOpenChange, run, tools }: AgentIoDrawerP
 
           <section className="space-y-2">
             <SectionHeader title={t('agent_orchestrator.proposal.io.output')} />
-            {run?.output != null ? (
+            {run?.contentRedacted ? (
+              <ContentHiddenNotice />
+            ) : run?.output != null ? (
               <JsonDisplay data={run.output} />
             ) : (
               <p className="text-sm text-muted-foreground">

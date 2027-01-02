@@ -17,7 +17,7 @@ import {
 } from './access-registry'
 import type {
   AttachmentAccessAction, AttachmentAccessDecision, AttachmentAccessPartition,
-  AttachmentAccessRecord, AttachmentAccessRequirement, AttachmentAccessSubject,
+  AttachmentAccessRecord, AttachmentAccessRequirement, AttachmentAccessSubject, AttachmentAccessTarget,
 } from './access-types'
 import {
   evaluateAttachmentParentEntityAccess,
@@ -187,6 +187,61 @@ async function isCurrentOrganizationLogo(
   }
 }
 
+function resolverCache(context: AttachmentAccessContext, resolverId: string): Map<string, unknown> {
+  let cache = context.resolverCaches.get(resolverId)
+  if (!cache) {
+    cache = new Map()
+    context.resolverCaches.set(resolverId, cache)
+  }
+  return cache
+}
+
+/**
+ * Lets resolvers load the owners of a whole batch at once before the per-row
+ * evaluation. It never decides anything: a failure is reported and the following
+ * `evaluateAttachmentAccess` calls answer (and fail closed) on their own.
+ */
+export async function prefetchAttachmentAccess(input: {
+  auth: NonNullable<AuthContext>
+  attachments: readonly AttachmentAccessRecord[]
+  action: AttachmentAccessAction
+  context: AttachmentAccessContext
+  em?: EntityManager
+}): Promise<void> {
+  const { auth, action, context, em } = input
+  const resolvers = getAttachmentAccessRegistry().resolvers.filter((resolver) => resolver.prefetch)
+  if (!resolvers.length) return
+  const scopes = new Map<string, { scope: AttachmentAccessRecord; rows: { partitionCode: string; targets: readonly AttachmentAccessTarget[] }[] }>()
+  for (const attachment of input.attachments) {
+    const key = JSON.stringify([attachment.tenantId ?? null, attachment.organizationId ?? null])
+    const group = scopes.get(key) ?? { scope: attachment, rows: [] }
+    group.rows.push({ partitionCode: attachment.partitionCode, targets: collectAttachmentAccessTargets(attachment) })
+    scopes.set(key, group)
+  }
+  for (const { scope, rows } of scopes.values()) {
+    for (const resolver of resolvers) {
+      const targets = rows
+        .filter((row) => matchesAttachmentAccessResolver(resolver, row.partitionCode, row.targets, action))
+        .flatMap((row) => row.targets)
+        .filter((target) => matchesAttachmentAccessSelector(resolver.targetEntity ?? '*', target.entityId))
+      if (!targets.length) continue
+      const controller = new AbortController()
+      try {
+        await withinBudget(async () => resolver.prefetch?.(Object.freeze({
+          action, targets, em, container: context.container,
+          subject: await projectSubject(context, auth, scope),
+          cache: resolverCache(context, resolver.id), signal: controller.signal,
+        })), resolver.timeoutMs ?? DEFAULT_TIMEOUT_MS, controller)
+      } catch {
+        controller.abort()
+        getTelemetryRuntime()?.reportError(new Error('[internal] Attachment resolver prefetch failed'), {
+          module: 'attachments', code: 'attachments.resolver_prefetch_failed', attributes: { resolverId: resolver.id, action },
+        })
+      }
+    }
+  }
+}
+
 export async function evaluateAttachmentAccess(input: {
   auth: AuthContext | undefined
   attachment: AttachmentAccessRecord
@@ -260,11 +315,7 @@ export async function evaluateAttachmentAccess(input: {
   })) return deny(403, 'read_feature_required')
   for (const resolver of resolvers) {
     const controller = new AbortController()
-    let cache = context.resolverCaches.get(resolver.id)
-    if (!cache) {
-      cache = new Map()
-      context.resolverCaches.set(resolver.id, cache)
-    }
+    const cache = resolverCache(context, resolver.id)
     try {
       const raw = await withinBudget(() => resolver.resolve(Object.freeze({
         action, subject, commitBoundary,

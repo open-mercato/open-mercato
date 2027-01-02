@@ -8,6 +8,13 @@ import {
 } from '../../lib/guardrails/integrity/reviewAcknowledgement'
 import { loadChildRunCountMap } from '../../lib/trace/runHierarchy'
 import {
+  readListRows,
+  redactRunRows,
+  rejectRunContentFilters,
+  resolveRunContentCacheScope,
+} from '../../lib/access/runContentList'
+import { contentRedactedSchema } from '../../lib/access/runContentRedaction'
+import {
   runIdPrefixRange,
   runIntegrityOutcomeSchema,
   runListQuerySchema,
@@ -52,6 +59,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       to: { field: 'agent_run_id' },
     }],
     entityId: ENTITY_TYPE,
+    cacheScope: (_query, ctx) => resolveRunContentCacheScope(ctx),
     fields: [
       'id',
       'agent_id',
@@ -169,11 +177,11 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
     },
   },
   hooks: {
+    beforeList: (query) => rejectRunContentFilters('run', query),
     afterList: async (payload, ctx) => {
       const tenantId = ctx.auth?.tenantId ?? null
-      const items = Array.isArray((payload as { items?: unknown }).items)
-        ? (payload as { items: Array<Record<string, unknown>> }).items
-        : []
+      const items = readListRows(payload)
+      await redactRunRows(ctx, items)
       if (!tenantId || items.length === 0) return
       const runIds = items
         .map((item) => (typeof item.id === 'string' ? item.id : null))
@@ -204,7 +212,10 @@ const runListItemSchema = z.object({
   source: runSourceSchema.nullable().optional(),
   status: z.string().nullable().optional(),
   result_kind: z.string().nullable().optional(),
+  input: z.unknown().nullable().optional(),
+  output: z.unknown().nullable().optional(),
   error_message: z.string().nullable().optional(),
+  contentRedacted: contentRedactedSchema,
   runtime: z.string().nullable().optional(),
   external_run_id: z.string().nullable().optional(),
   model: z.string().nullable().optional(),

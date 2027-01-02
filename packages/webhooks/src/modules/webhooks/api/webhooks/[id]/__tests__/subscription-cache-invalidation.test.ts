@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { createCacheService, type CacheStrategy } from '@open-mercato/cache'
+import { createCommandHarness } from '../../../../__tests__/helpers/commandHarness'
 import {
   getCachedActiveWebhooks,
   setCachedActiveWebhooks,
@@ -22,25 +23,9 @@ const webhookRecord = {
   deletedAt: null as Date | null,
 }
 
-const mockEm = {
-  fork: jest.fn(() => mockEm),
-  flush: jest.fn(async () => undefined),
-}
-
 let cache: CacheStrategy
 
-const mockContainer = {
-  resolve: (token: string) => {
-    if (token === 'em') return mockEm
-    if (token === 'cache') return cache
-    if (token === 'commandOptimisticLockGuardService') throw new Error('not registered')
-    return null
-  },
-}
-
-jest.mock('../../../../events', () => ({
-  emitWebhooksEvent: jest.fn(async () => undefined),
-}))
+const { container: mockContainer, em: mockEm } = createCommandHarness((token) => (token === 'cache' ? cache : undefined))
 
 jest.mock('../../../helpers', () => ({
   json: (payload: unknown, init: ResponseInit = { status: 200 }) =>

@@ -203,3 +203,56 @@ test('handles omitted entityFieldsById safely', async () => {
   expect(screen.queryByRole('option')).toBeNull()
   expect(mockWarn).not.toHaveBeenCalled()
 })
+
+test('offers only entities whose encryption settings can be changed', async () => {
+  const entityId = 'customers:customer_entity'
+  mockRead.mockImplementation(async (url: string) => {
+    if (url === '/api/entities/entities') {
+      return {
+        items: ['audit_logs:access_log', 'audit_logs:action_log', entityId].map((id) => ({ entityId: id, source: 'code', label: id })),
+      }
+    }
+    return { entityId, fields: [], isActive: true, updatedAt: null }
+  })
+
+  renderManager()
+  await waitForEmptyMapLoaded(entityId)
+  fireEvent.click(screen.getAllByRole('combobox')[0])
+
+  expect(await screen.findByRole('option', { name: entityId })).toBeTruthy()
+  expect(screen.getAllByRole('option')).toHaveLength(1)
+})
+
+test('offers a hash column only for the field it belongs to', async () => {
+  const entityId = 'customers:customer_entity'
+  mockRead.mockImplementation(async (url: string) => {
+    if (url === '/api/entities/entities') return { items: [{ entityId, source: 'code', label: entityId }] }
+    return {
+      entityId,
+      fields: [
+        { field: 'primary_email', hashField: null },
+        { field: 'primary_phone', hashField: 'phone_digest' },
+        { field: 'display_name', hashField: null },
+      ],
+      hashFields: [{ field: 'primary_email', hashField: 'primary_email_hash' }],
+      isActive: true,
+      updatedAt: null,
+    }
+  })
+
+  renderManager({ entityFieldsById: { [entityId]: ['primary_email', 'primary_email_hash', 'primary_phone', 'display_name', 'status'] } })
+  await screen.findByRole('table')
+  const combos = await screen.findAllByRole('combobox')
+  const [emailHash, phoneHash, nameHash] = [combos[2], combos[4], combos[6]]
+
+  expect(nameHash).toHaveProperty('disabled', true)
+  expect(phoneHash.textContent).toBe('phone_digest')
+
+  fireEvent.click(emailHash)
+  fireEvent.click(await screen.findByRole('option', { name: 'Primary Email Hash' }))
+  expect(emailHash.textContent).toBe('Primary Email Hash')
+
+  fireEvent.click(combos[1])
+  fireEvent.click(await screen.findByRole('option', { name: 'Status' }))
+  await waitFor(() => expect(emailHash).toHaveProperty('disabled', true))
+})

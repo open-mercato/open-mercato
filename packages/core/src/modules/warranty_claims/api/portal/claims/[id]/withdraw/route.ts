@@ -6,7 +6,8 @@ import { isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/li
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import type { TransitionClaimInput, WarrantyClaimStatus } from '../../../../../data/validators'
+import { isPortalWithdrawableStatus } from '../../../../../data/constants'
+import type { TransitionClaimInput } from '../../../../../data/validators'
 import {
   loadOwnedClaim,
   resolvePortalActionContext,
@@ -18,8 +19,6 @@ import {
 export const metadata = {
   POST: { requireAuth: false },
 }
-
-const PORTAL_WITHDRAWABLE_STATUSES = new Set<WarrantyClaimStatus>(['draft', 'submitted'])
 
 export async function POST(req: Request, ctx: PortalClaimActionRouteContext) {
   const contextOrResponse = await resolvePortalActionContext(req)
@@ -35,7 +34,7 @@ export async function POST(req: Request, ctx: PortalClaimActionRouteContext) {
     if (!claim) {
       return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
     }
-    if (!PORTAL_WITHDRAWABLE_STATUSES.has(claim.status)) {
+    if (!isPortalWithdrawableStatus(claim.status)) {
       return NextResponse.json(
         { ok: false, error: translate('warranty_claims.errors.invalidTransition', 'That status change is not allowed.') },
         { status: 400 },

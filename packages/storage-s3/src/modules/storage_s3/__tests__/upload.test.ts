@@ -36,6 +36,7 @@ const mockCreateRequestContainer = jest.fn(async () => ({
       }
     }
     if (quotaServiceRegistered && key === 'storageS3QuotaRecoveryScheduler') return jest.fn()
+    if (key === 'attachmentRawObjectGuard') return null
     throw new Error(`Unexpected dependency: ${key}`)
   },
 }))

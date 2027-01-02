@@ -13,6 +13,10 @@ import type { AwilixContainer } from 'awilix'
 const sendSignalMock = jest.fn<Promise<void>, [unknown, unknown, unknown]>()
 const completeWorkflowMock = jest.fn<Promise<void>, [unknown, unknown, string, string, unknown?]>()
 
+jest.mock('../../../auth/lib/activeStaffUser', () => ({
+  resolveActiveStaffActorId: async (_em: unknown, actorId?: string | null) => actorId?.trim() || null,
+}))
+
 jest.mock('@open-mercato/queue', () => ({
   createModuleQueue: jest.fn(() => ({ enqueue: jest.fn() })),
 }))

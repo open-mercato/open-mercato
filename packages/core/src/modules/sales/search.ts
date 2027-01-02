@@ -734,6 +734,7 @@ export const searchConfig: SearchModuleConfig = {
           'paymentMethodSnapshot',
           'shipping_method_snapshot',
           'shippingMethodSnapshot',
+          'acceptance_token',
         ],
         tokenExcluded: SALES_DOCUMENT_TOKEN_EXCLUDED_FIELDS,
         jsonTokenPaths: {

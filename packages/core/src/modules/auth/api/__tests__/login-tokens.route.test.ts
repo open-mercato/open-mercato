@@ -3,8 +3,9 @@ import { POST as issue } from '@open-mercato/core/modules/auth/api/login-tokens/
 import { GET as exchangeGet, POST as exchangePost } from '@open-mercato/core/modules/auth/api/login-tokens/exchange/route'
 import { getAuthFromRequest, resolveAuthFromRequestDetailed } from '@open-mercato/shared/lib/auth/server'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
-import { isUserEffectivelySuperAdmin } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import { assertActorCanManageUserTarget, isUserEffectivelySuperAdmin } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { consumeLoginToken, issueLoginToken, peekLoginToken } from '@open-mercato/core/modules/auth/lib/loginTokens'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -56,6 +57,7 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
 }))
 jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({
   assertActorCanAccessUserTarget: jest.fn(async () => undefined),
+  assertActorCanManageUserTarget: jest.fn(async () => undefined),
   isUserEffectivelySuperAdmin: jest.fn(async () => false),
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -75,6 +77,7 @@ jest.mock('@open-mercato/core/modules/auth/lib/loginTokens', () => {
 const getAuthMock = getAuthFromRequest as jest.MockedFunction<typeof getAuthFromRequest>
 const resolveAuthDetailedMock = resolveAuthFromRequestDetailed as jest.MockedFunction<typeof resolveAuthFromRequestDetailed>
 const isSuperAdminTargetMock = isUserEffectivelySuperAdmin as jest.MockedFunction<typeof isUserEffectivelySuperAdmin>
+const manageTargetMock = assertActorCanManageUserTarget as jest.MockedFunction<typeof assertActorCanManageUserTarget>
 const tenantActiveMock = isStaffTenantActive as jest.MockedFunction<typeof isStaffTenantActive>
 const issueMock = issueLoginToken as jest.MockedFunction<typeof issueLoginToken>
 const consumeMock = consumeLoginToken as jest.MockedFunction<typeof consumeLoginToken>
@@ -200,6 +203,30 @@ describe('POST /api/auth/login-tokens', () => {
     isSuperAdminTargetMock.mockResolvedValue(true)
     const res = await issue(issueRequest({ userId: USER_ID }))
     expect(res.status).toBe(403)
+    expect(issueMock).not.toHaveBeenCalled()
+  })
+
+  test('refuses a target whose rights the API key could not grant, without naming them', async () => {
+    manageTargetMock.mockRejectedValueOnce(new CrudHttpError(403, { error: 'Cannot grant feature sales.orders.manage.' }))
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ error: 'Login tokens cannot be issued for this user' })
+    expect(issueMock).not.toHaveBeenCalled()
+  })
+
+  test('applies the user management rule to the API key and the target user', async () => {
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(201)
+    expect(manageTargetMock).toHaveBeenCalledWith(expect.objectContaining({
+      actorUserId: 'api_key:1',
+      targetUser,
+      rbacService: rbacMock,
+    }))
+  })
+
+  test('does not turn a failed rights lookup into a refusal', async () => {
+    manageTargetMock.mockRejectedValueOnce(new Error('database unavailable'))
+    await expect(issue(issueRequest({ userId: USER_ID }))).rejects.toThrow('database unavailable')
     expect(issueMock).not.toHaveBeenCalled()
   })
 
@@ -329,6 +356,34 @@ describe('login token exchange', () => {
     const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
     expect(res.headers.get('location')).toContain('/login')
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test.each(['api_key:key-1', null])('signs the user in when the issuer may manage it (%s)', async (issuedBy) => {
+    consumeMock.mockResolvedValue({ ...sessionRecord, issuedBy } as never)
+    await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(manageTargetMock).toHaveBeenCalledTimes(issuedBy ? 1 : 0)
+    expect(authServiceMock.createSession).toHaveBeenCalled()
+  })
+
+  test.each([
+    ['api_key:key-1', 'api_key:key-1'],
+    ['user:admin-1', 'admin-1'],
+  ])('refuses the exchange when the issuer %s may no longer manage the user', async (issuedBy, actorUserId) => {
+    consumeMock.mockResolvedValue({ ...sessionRecord, issuedBy } as never)
+    manageTargetMock.mockRejectedValueOnce(new CrudHttpError(403, { error: 'Cannot grant feature sales.orders.manage.' }))
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.headers.get('location')).toContain('/login')
+    expect(manageTargetMock).toHaveBeenCalledWith(expect.objectContaining({ actorUserId, targetUser }))
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test('accepts a token of a super-admin key for a user of another tenant', async () => {
+    consumeMock.mockResolvedValue({ ...sessionRecord, issuedBy: 'api_key:key-2' } as never)
+    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: true })
+    await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(rbacMock.loadAcl).toHaveBeenCalledWith('api_key:key-2', { tenantId: null, organizationId: null })
+    expect(manageTargetMock).not.toHaveBeenCalled()
+    expect(authServiceMock.createSession).toHaveBeenCalled()
   })
 
   test('refuses non-human users at exchange time', async () => {

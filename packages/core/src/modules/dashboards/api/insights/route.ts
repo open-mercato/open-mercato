@@ -11,6 +11,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
+import { checkDashboardAiRateLimit } from '../../lib/dashboardAiRateLimit'
 import { computeInsights, type InsightsScope } from '../../lib/insights'
 import { KPI_KEYS, kpiEntityType } from '../../lib/kpiRequests'
 import { createDashboardDataReader } from '../../lib/dashboardDataReader'
@@ -157,6 +158,9 @@ export async function GET(req: Request) {
         },
         analyticsRegistry,
         container,
+        allowModelCall: async () => (
+          await checkDashboardAiRateLimit(container, 'digest', { userId: String(auth.sub), tenantId })
+        ) === null,
         allowedEntityTypes: new Set(types.filter((type) => entities.get(type))),
         cache: reader.cache,
         ...reader.calendar,

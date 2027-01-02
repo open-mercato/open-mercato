@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { commandRegistry } from '@open-mercato/shared/lib/commands'
 import { POST } from '@open-mercato/core/modules/entities/api/encryption'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
@@ -44,8 +45,15 @@ const mockUpsertCanonicalEncryptionMap = jest.fn(async (..._args: unknown[]) => 
   id: 'saved-map',
   updatedAt: new Date('2020-01-02T12:00:00.000Z'),
 }))
+const mockCommandBus = {
+  execute: async (id: string, { input, ctx }: { input: unknown; ctx: never }) => ({
+    result: await commandRegistry.get(id)!.execute(input, ctx),
+    logEntry: null,
+  }),
+}
 const mockContainer = {
   resolve: (name: string) => {
+    if (name === 'commandBus') return mockCommandBus
     if (name === 'em') return mockEm
     if (name === 'rbacService') return mockRbac
     if (name === 'tenantEncryptionService') return mockEncSvc

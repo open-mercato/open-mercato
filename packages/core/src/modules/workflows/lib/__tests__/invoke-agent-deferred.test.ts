@@ -15,6 +15,10 @@ const completeWorkflowMock = jest.fn<Promise<void>, [unknown, unknown, string, s
 const findDefinitionForInstanceMock = jest.fn<Promise<unknown>, [unknown, unknown]>()
 const reportErrorMock = jest.fn()
 
+jest.mock('../../../auth/lib/activeStaffUser', () => ({
+  resolveActiveStaffActorId: async (_em: unknown, actorId?: string | null) => actorId?.trim() || null,
+}))
+
 jest.mock('@open-mercato/queue', () => ({
   createModuleQueue: jest.fn(() => ({ enqueue: jest.fn() })),
 }))

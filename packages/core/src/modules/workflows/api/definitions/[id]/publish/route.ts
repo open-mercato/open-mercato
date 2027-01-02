@@ -13,11 +13,16 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
  * `workflows.definition.published`.
  */
 
-import { randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
+import {
+  bindDefinitionTarget,
+  workflowRouteAuth,
+  type WorkflowRouteAuth,
+  resolveWorkflowOrganizationId,
+  isWorkflowUuid,
+} from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { WorkflowDefinition } from '../../../../data/entities'
@@ -26,16 +31,11 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { serializeWorkflowDefinition } from '../../serialize'
 import { findSubWorkflowCallers } from '../../../../lib/caller-graph'
 import { assertNoRecursiveSubWorkflow } from '../../../../lib/definition-mutation-validation'
-import { invalidateTriggerCache } from '../../../../lib/event-trigger-service'
-import {
-  authorizeWorkflowGrantChange,
-  normalizeGrantedFeatures,
-  syncWorkflowDefinitionPrincipal,
-} from '../../../../lib/definition-grant'
-import { LockMode } from '@mikro-orm/core'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { PUBLISH_WORKFLOW_DEFINITION_COMMAND, type PublishDefinitionCommandInput } from '../../../../commands/definitions'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { collectAgentInvokeGrantWarnings } from '../../../../lib/agent-invoke-grant-warnings'
 
 const logger = createLogger('workflows').child({ component: 'definition-publish-api' })
@@ -126,71 +126,20 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
       )
     }
 
-    // The grant is per VERSION, so publishing mints a NEW execution principal
-    // from the source's grant — a new identity carrying those powers. It is
-    // therefore re-authorised against the PUBLISHER (`current: []` forces the
-    // check even though the feature list is unchanged): a user who may publish
-    // must not be able to bring a higher-privileged author's grant forward.
-    const grantedFeatures = normalizeGrantedFeatures(source.grantedFeatures)
-    const grantFailure = await authorizeWorkflowGrantChange(
-      container.resolve('rbacService') as Parameters<typeof authorizeWorkflowGrantChange>[0],
-      {
-        userId: auth.sub,
-        scope: { tenantId, organizationId },
-        requested: grantedFeatures,
-        current: [],
-      },
-    )
-    if (grantFailure) {
-      return NextResponse.json(grantFailure.body, { status: grantFailure.status })
+    const ctx: CommandRuntimeContext = {
+      container,
+      auth,
+      organizationScope: scope,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+      request,
+      beforeTransactionalWrite: bindDefinitionTarget(params.id),
     }
-
-    const sourceRevision = source.updatedAt?.getTime()
-    const published = await em.transactional(async (transaction: EntityManager) => {
-      await transaction.refresh(source, { lockMode: LockMode.PESSIMISTIC_WRITE })
-      if (source.deletedAt || source.updatedAt?.getTime() !== sourceRevision) {
-        throw new CrudHttpError(409, { error: 'Workflow definition changed' })
-      }
-      // Next version = max existing version for this workflowId/tenant/organization + 1.
-      const latest = await transaction.findOne(
-        WorkflowDefinition,
-        { workflowId: source.workflowId, tenantId, organizationId },
-        { orderBy: { version: 'DESC' } },
-      )
-      const nextVersion = (latest?.version ?? source.version) + 1
-
-      // Assign the PK up front so it is available before flush (MikroORM does not
-      // generate UUIDs client-side).
-      const published = transaction.create(WorkflowDefinition, {
-        id: randomUUID(),
-        workflowId: source.workflowId,
-        codeWorkflowId: source.codeWorkflowId ?? null,
-        workflowName: source.workflowName,
-        description: source.description ?? null,
-        version: nextVersion,
-        definition: source.definition,
-        metadata: source.metadata ?? null,
-        enabled: true,
-        kind: source.kind,
-        lifecycle: 'published',
-        grantedFeatures: grantedFeatures.length ? grantedFeatures : null,
-        tenantId,
-        organizationId,
-        createdBy: auth.sub,
-        updatedBy: auth.sub,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      })
-      await syncWorkflowDefinitionPrincipal(container, published, { transactionalEm: transaction })
-      transaction.persist(published)
-      await transaction.flush()
-      return published
-    })
-
-    // The minted version is now the one unpinned starts and event triggers
-    // resolve to, so the cached trigger set still pointing at the previous
-    // version must be dropped.
-    invalidateTriggerCache(tenantId, organizationId)
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    const { result: published } = await commandBus.execute<PublishDefinitionCommandInput, WorkflowDefinition>(
+      PUBLISH_WORKFLOW_DEFINITION_COMMAND,
+      { input: { id: params.id, expectedUpdatedAt: source.updatedAt ?? null }, ctx },
+    )
 
     await guardResult.runAfterSuccess(String(published.id))
 
@@ -233,6 +182,8 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     if (isUniqueViolation(error)) return NextResponse.json({ error: 'Workflow version already published' }, { status: 409 })
     logger.error('error publishing workflow definition', {
       error: error instanceof Error ? error.message : String(error),
@@ -267,6 +218,14 @@ export const openApi = {
           example: {
             error: 'Publishing would break existing sub-workflow mappings',
             breakingChanges: [{ workflowId: 'order-flow', version: 1, stepId: 'sub', brokenMappings: ['input:orderId'] }],
+          },
+        },
+        {
+          status: 403,
+          description: 'The caller may not change what this workflow runs',
+          example: {
+            error: 'Only the original author can change this workflow’s execution without an authorized grant.',
+            code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED',
           },
         },
         { status: 404, description: 'Not found', example: { error: 'Workflow definition not found' } },

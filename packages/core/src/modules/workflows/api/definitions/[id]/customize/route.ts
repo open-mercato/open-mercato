@@ -27,9 +27,8 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
-import { authorizeWorkflowDefinitionEdit, normalizeGrantedFeatures } from '../../../../lib/definition-grant'
+import { authorizeCodeOverride } from '../../../../lib/code-override-authorization'
 import { assertWorkflowEditSafe } from '../../../../lib/definition-write-safety'
-import { changesWorkflowExecution, changesWorkflowExecutionMetadata } from '../../../../lib/definition-edit-safety'
 import { assertNoRecursiveSubWorkflow } from '../../../../lib/definition-mutation-validation'
 
 const logger = createLogger('workflows')
@@ -107,21 +106,15 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
         { orderBy: { version: 'DESC' }, lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
+      const createdBy = await authorizeCodeOverride(container.resolve('rbacService'), {
+        userId: auth.sub,
+        scope,
+        codeDefinition: codeDef,
+        existing: existingOverride,
+        definition: updatedDefinition,
+        enabled: codeDef.enabled,
+      })
       if (existingOverride) {
-        const executionChanged = changesWorkflowExecution(existingOverride.definition, updatedDefinition)
-          || changesWorkflowExecutionMetadata(existingOverride.metadata, codeDef.metadata)
-          || existingOverride.version !== codeDef.version
-          || (!existingOverride.enabled && codeDef.enabled)
-          || !!existingOverride.deletedAt
-        const failure = await authorizeWorkflowDefinitionEdit(container.resolve('rbacService'), {
-          userId: auth.sub,
-          scope,
-          current: existingOverride,
-          requested: normalizeGrantedFeatures(existingOverride.grantedFeatures),
-          executionChanged,
-        })
-        if (failure) throw new CrudHttpError(failure.status, failure.body)
-
         await assertWorkflowEditSafe(transaction, existingOverride, updatedDefinition)
         existingOverride.deletedAt = null
         existingOverride.workflowName = codeDef.workflowName
@@ -131,6 +124,7 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
         existingOverride.metadata = codeDef.metadata ?? null
         existingOverride.enabled = codeDef.enabled
         existingOverride.codeWorkflowId = codeDef.workflowId
+        existingOverride.createdBy = createdBy
         existingOverride.updatedBy = auth.sub
         existingOverride.updatedAt = new Date()
         await transaction.flush()
@@ -148,7 +142,7 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
         codeWorkflowId: codeDef.workflowId,
         tenantId,
         organizationId,
-        createdBy: auth.sub,
+        createdBy,
         updatedBy: auth.sub,
         createdAt: new Date(),
         updatedAt: new Date(),

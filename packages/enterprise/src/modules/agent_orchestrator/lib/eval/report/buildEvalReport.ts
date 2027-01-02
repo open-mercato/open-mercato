@@ -16,6 +16,11 @@ import {
   type EvalSetManifest,
   type EvalSetManifestCase,
 } from '../manifest'
+import {
+  resolveEvalCaseRunContentAccess,
+  resolveFrozenCaseContentAccess,
+  type RunContentViewer,
+} from '../../access/runContentAccess'
 import type { Json } from '../types'
 import { detectFlaky } from './flaky'
 import { readEvalRunCallSettings, readEvalRunToolMode, readEvalRunToolSummary } from '../evalRunSettings'
@@ -53,6 +58,8 @@ export type BuildEvalReportOptions = {
   env?: Record<string, string | undefined>
   now?: () => Date
   agentRegistry?: AgentRegistryService
+  /** The person the report is for. Omitted only by the operator CLI, which reads everything. */
+  viewer?: RunContentViewer
 }
 
 export class EvalRunNotFinishedError extends Error {
@@ -128,7 +135,8 @@ function sumOrNull(values: ReadonlyArray<number | null | undefined>): number | n
  *
  * Everything is read tenant- and organization-scoped through the decrypting
  * helpers. Case inputs and agent outputs are included only on explicit opt-in
- * (`includePayloads`); evidence excerpts are always included, truncated.
+ * (`includePayloads`); evidence excerpts are always included, truncated. Both are
+ * blanked and flagged for a `viewer` who may not read the content of the run.
  *
  * Returns `null` when the run is not in scope. Throws `EvalRunNotFinishedError`
  * for a `queued`/`running` run unless `partial` is set.
@@ -185,6 +193,21 @@ export async function buildEvalReport(
     (manifest?.cases ?? []).map((entry) => [entry.id, entry]),
   )
 
+  const visibleCaseIds = options.viewer
+    ? await resolveFrozenCaseContentAccess(
+        em,
+        options.viewer,
+        scope.organizationId,
+        caseIds.map((caseId) => ({
+          caseId,
+          fromFile: (manifest?.source ?? snapshot?.source) === 'file',
+        })),
+      )
+    : new Set(caseIds)
+  const visibleCaseRunIds = options.viewer
+    ? await resolveEvalCaseRunContentAccess(em, options.viewer, current.caseRuns, suiteRun.triggeredBy ?? null)
+    : new Set(current.caseRuns.map((entry) => entry.id))
+
   const runIds = Array.from(
     new Set(current.caseRuns.map((entry) => entry.agentRunId).filter((id): id is string => typeof id === 'string')),
   )
@@ -218,9 +241,10 @@ export async function buildEvalReport(
     })),
   )
 
-  const buildResult = (result: AgentEvalResult): EvalReportResult => {
+  const buildResult = (result: AgentEvalResult, contentVisible: boolean): EvalReportResult => {
     const assertion = assertionsById.get(result.assertionId)
-    const evidence = readRecord(result.evidence)
+    const resultEvidence = contentVisible ? result.evidence : null
+    const evidence = readRecord(resultEvidence)
     const feedback = readString(evidence?.feedback)
     const passed = result.passed ?? null
     return {
@@ -230,7 +254,7 @@ export async function buildEvalReport(
       severity: result.severity,
       passed,
       score: result.score ?? null,
-      evidence: truncateEvidence(result.evidence, evidenceMaxChars),
+      evidence: truncateEvidence(resultEvidence, evidenceMaxChars),
       judgeFeedback: feedback ? truncateText(feedback, evidenceMaxChars) : null,
       skipReason: passed === null ? readString(evidence?.reason) : null,
     }
@@ -239,6 +263,7 @@ export async function buildEvalReport(
   const mockSummary = readEvalRunMockSummary(suiteRun.mockSummary)
   const buildTrial = (caseRun: AgentEvalCaseRun): EvalReportTrial => {
     const agentRunId = caseRun.agentRunId ?? null
+    const contentVisible = visibleCaseRunIds.has(caseRun.id)
     const trial: EvalReportTrial = {
       trialIndex: caseRun.trialIndex,
       caseRunId: caseRun.id,
@@ -248,13 +273,16 @@ export async function buildEvalReport(
       costMinor: caseRun.costMinor ?? null,
       agentRunId,
       tracePath: agentRunId ? `/backend/traces/${agentRunId}` : null,
-      error: caseRun.errorMessage ? truncateText(caseRun.errorMessage, evidenceMaxChars) : null,
+      error: contentVisible && caseRun.errorMessage ? truncateText(caseRun.errorMessage, evidenceMaxChars) : null,
       results: (resultsByCaseRun.get(caseRun.id) ?? [])
         .slice()
         .sort((left, right) => left.assertionKey.localeCompare(right.assertionKey))
-        .map(buildResult),
+        .map((result) => buildResult(result, contentVisible)),
     }
-    if (includePayloads) trial.output = toJson(agentRunId ? runsById.get(agentRunId)?.output : null) ?? null
+    if (!contentVisible) trial.contentRedacted = true
+    if (includePayloads) {
+      trial.output = contentVisible ? toJson(agentRunId ? runsById.get(agentRunId)?.output : null) : null
+    }
     const mocks = mockSummary?.byCaseRun?.[caseRun.id]
     if (mocks) trial.mocks = mocks
     return trial
@@ -272,7 +300,13 @@ export async function buildEvalReport(
       baselineStatus: baseline ? caseStatusOf(baselineTrialsByCase.get(caseId) ?? []) : 'absent',
       trials: (trialsByCase.get(caseId) ?? []).map(buildTrial),
     }
-    if (includePayloads) {
+    if (!visibleCaseIds.has(caseId)) {
+      reportCase.contentRedacted = true
+      if (includePayloads) {
+        reportCase.input = null
+        reportCase.expected = null
+      }
+    } else if (includePayloads) {
       reportCase.input = toJson(frozenCase ? frozenCase.input : evalCase?.input) ?? null
       reportCase.expected = toJson(frozenCase ? frozenCase.expected : evalCase?.expected)
     }

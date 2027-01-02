@@ -86,6 +86,7 @@ export type {
   AttachmentAccessDecision,
   AttachmentAccessInput,
   AttachmentAccessPartition,
+  AttachmentAccessPrefetchInput,
   AttachmentAccessRecord,
   AttachmentAccessRequirement,
   AttachmentAccessResolver,

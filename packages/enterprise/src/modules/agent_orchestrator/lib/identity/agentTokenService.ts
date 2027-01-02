@@ -13,6 +13,7 @@ import {
   type AgentTokenClaims,
 } from '../../data/validators'
 import { isGrantActive } from './agentDelegationGrantService'
+import { isAgentPrincipalActive } from './agentPrincipalService'
 
 /**
  * External agent OAuth client-credentials token server (agent identity &
@@ -164,6 +165,7 @@ function narrowScope(grantedScopes: string[], requested: string | undefined): st
  * scoped, revocable, audience-bound JWT (`signAudienceJwt('agent', …)`). Scope +
  * tenant + org are SERVER-DERIVED from the principal + grant — never widenable by
  * any caller. The TTL never outlives the grant's hard expiry. Returns null when
+ * the principal is disabled or deleted, the grant belongs to another principal, or
  * the grant is inactive or already past expiry.
  *
  * Both credential paths funnel through this: the OAuth client-credentials
@@ -177,6 +179,7 @@ export function mintAgentTokenForGrant(
   grant: AgentDelegationGrant,
   requestedScope?: string,
 ): IssueAgentTokenResult | null {
+  if (!isAgentPrincipalActive(principal) || grant.agentPrincipalId !== principal.id) return null
   if (!isGrantActive(grant)) return null
 
   const scopeString = narrowScope(grant.scopes, requestedScope)
@@ -260,13 +263,15 @@ export function readVerifiedAgentTokenClaims(token: string): AgentTokenClaims | 
  *   1. STATELESS audience-bound signature/expiry check (`verifyAudienceJwt`) —
  *      rejects tampered, expired, or wrong-audience tokens (a staff JWT cannot
  *      verify here, and vice versa).
- *   2. STATEFUL per-request grant check — re-loads the `AgentDelegationGrant` by
- *      the signed `grantId` and denies when it is revoked or expired. This is what
- *      makes revocation immediate: a token minted before revoke is denied on its
- *      NEXT request, regardless of its remaining TTL.
+ *   2. STATEFUL per-request check — re-loads the `AgentDelegationGrant` by the
+ *      signed `grantId` and the agent principal behind it, and denies when the
+ *      grant is revoked or expired or the agent is disabled or deleted. This is
+ *      what makes both immediate: a token minted before is denied on its NEXT
+ *      request, regardless of its remaining TTL.
  *
  * Returns null on ANY failure (bad signature, claim-shape mismatch, cross-org
- * grant, revoked/expired grant) so the caller emits a single minimal 401.
+ * grant, revoked/expired grant, inactive agent) so the caller emits a single
+ * minimal 401.
  */
 export async function verifyAgentToken(
   container: AwilixContainer,
@@ -283,6 +288,16 @@ export async function verifyAgentToken(
     deletedAt: null,
   })
   if (!grant || !isGrantActive(grant)) return null
+
+  const principal = await em.findOne(AgentPrincipal, {
+    id: grant.agentPrincipalId,
+    userId: claims.sub,
+    tenantId: claims.tenantId,
+    organizationId: claims.organizationId,
+    enabled: true,
+    deletedAt: null,
+  })
+  if (!principal || !isAgentPrincipalActive(principal)) return null
 
   return {
     claims,

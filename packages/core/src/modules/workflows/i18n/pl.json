@@ -674,6 +674,8 @@
   "workflows.errors.createFailed": "Nie udało się utworzyć przepływu",
   "workflows.errors.definitionNotFound": "Nie znaleziono definicji przepływu pracy",
   "workflows.errors.executionAuthorRequired": "Tylko pierwotny autor może zmienić sposób wykonania tego procesu bez autoryzowanych uprawnień.",
+  "workflows.errors.executionPrivilegeRequired": "Ten proces nie ma autora, więc zmiana tego, co wykonuje, wymaga uprawnienia do nadawania definicjom procesów uprawnień wykonawczych.",
+  "workflows.errors.executionUserInactive": "Ten krok został odrzucony, ponieważ konto, z którego uprawnieniami działa proces, nie jest już aktywne.",
   "workflows.errors.fetchFailed": "Nie udało się pobrać przepływu",
   "workflows.errors.invokeAgent.triggerGrantRequired": "Nadaj temu przepływowi pracy uprawnienia wymagane przez agenta, zanim uruchomisz go za pomocą zdarzenia.",
   "workflows.errors.invokeAgent.unresolvedInput": "INVOKE_AGENT nie może rozpoznać odwołania wejściowego \"{reference}\". Sprawdź kontekst przepływu pracy i mapowanie danych wejściowych.",

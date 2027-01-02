@@ -2,6 +2,8 @@ import { confirmPasswordResetSchema } from '@open-mercato/core/modules/auth/data
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { ApiKeyRevocationLog } from '@open-mercato/core/modules/api_keys/lib/userBoundKeys'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { buildNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
@@ -33,7 +35,9 @@ export async function POST(req: Request) {
   if (!parsed.success) return NextResponse.json({ ok: false, error: 'Invalid request' }, { status: 400 })
   const c = await createRequestContainer()
   const auth = c.resolve<AuthService>('authService')
-  const user = await auth.confirmPasswordReset(parsed.data.token, parsed.data.password)
+  const user = await auth.confirmPasswordReset(parsed.data.token, parsed.data.password, {
+    actionLog: tryResolve<ApiKeyRevocationLog>(c, 'actionLogService'),
+  })
   if (!user) return NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
   const tenantId = user.tenantId ? String(user.tenantId) : null
   const organizationId = user.organizationId ? String(user.organizationId) : null
@@ -83,7 +87,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Complete password reset',
-      description: 'Validates the reset token and updates the user password. The returned `redirect` carries the resolved user\'s tenant as a navigation hint (`/login?tenant=...`) so a tenant-bound user lands on the tenant login entry; tenantless users get `/login`.',
+      description: 'Validates the reset token and updates the user password. The user is signed out everywhere and the API keys that act as the user (personal AI/MCP keys and session keys) are revoked; organization API keys keep working. The returned `redirect` carries the resolved user\'s tenant as a navigation hint (`/login?tenant=...`) so a tenant-bound user lands on the tenant login entry; tenantless users get `/login`.',
       requestBody: {
         contentType: 'application/x-www-form-urlencoded',
         schema: confirmPasswordResetSchema,

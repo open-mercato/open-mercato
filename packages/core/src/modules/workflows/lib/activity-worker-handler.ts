@@ -36,7 +36,14 @@ import type { StepInstanceStatus } from '../data/entities'
 import type { WorkflowIoContract } from '../data/validators'
 import { logWorkflowEvent } from './event-logger'
 import './activity-registry-bootstrap'
-import { createInvokeAgentTriggerGrantError, CallApiRefusalError, SUB_WORKFLOW_SIGNAL_NAME, type ActivityContext } from './activity-executor'
+import {
+  createExecutionUserInactiveError,
+  createInvokeAgentTriggerGrantError,
+  CallApiRefusalError,
+  isWorkflowActorActive,
+  SUB_WORKFLOW_SIGNAL_NAME,
+  type ActivityContext,
+} from './activity-executor'
 import { getActivityType, type ActivityExecuteDeps } from './activity-registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { runWithWorkerCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
@@ -704,7 +711,9 @@ export async function handleInvokeAgentJob(
   }
 
   const triggerPrincipal = isUnattendedWorkflowInitiator(payload.userId)
-  const deferrable = !triggerPrincipal && canRecordDeferredEnvelope(em)
+  const actorActive = !triggerPrincipal
+    && (await isWorkflowActorActive(em as PostgreSqlEntityManager, instance, payload.userId))
+  const deferrable = actorActive && canRecordDeferredEnvelope(em)
   if (deferrable) {
     const recorded = await writeInvokingEnvelope(em, payload)
     if (!recorded) {
@@ -720,6 +729,7 @@ export async function handleInvokeAgentJob(
   let outcome: InvokeAgentBridgeOutcome
   try {
     if (triggerPrincipal) throw await createInvokeAgentTriggerGrantError()
+    if (!actorActive) throw await createExecutionUserInactiveError()
     outcome = await bridge.invokeAgentForWorkflow({
       agentId: payload.agentId,
       input: payload.input,

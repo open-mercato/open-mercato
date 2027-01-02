@@ -167,6 +167,15 @@ export type SubmitArgs = Scope & {
   submittedByPortalCustomer?: boolean
 }
 
+export type StartOptions = {
+  /**
+   * Optional hook invoked inside the start transaction before any submission
+   * row is written. Throwing here rolls back the transaction, so nothing is
+   * stored (for example, when the personal invitation is no longer usable).
+   */
+  beforeCreate?: (trx: EntityManager, submissionId: string) => Promise<void>
+}
+
 export type SubmitOptions = {
   /**
    * Optional hook invoked inside the submit transaction after the submission
@@ -267,6 +276,8 @@ export type AuditAccessHook = (args: {
   scope: 'submission' | 'revision'
 }) => Promise<void> | void
 
+export type PortalRecipientsResolver = (args: Scope & { submissionId: string }) => Promise<string[]>
+
 export type SubmissionServiceOptions = {
   emFactory: () => EntityManager
   formVersionCompiler: FormVersionCompiler
@@ -276,6 +287,8 @@ export type SubmissionServiceOptions = {
   emitEvent: <K extends keyof SubmissionEvents>(eventId: K, payload: Parameters<SubmissionEvents[K]>[0], scope?: Scope) => Promise<void> | void
   /** Phase 2b replaces this with a real audit logger. Phase 1c uses a no-op. */
   auditAccess?: AuditAccessHook
+  /** Names the customer users of a submission, so its portal events reach only them. */
+  resolvePortalRecipients?: PortalRecipientsResolver
   logger?: StructuredLogger
   /** Override the clock for tests. */
   now?: () => Date
@@ -298,6 +311,7 @@ export class SubmissionService {
   private readonly rolePolicy: RolePolicyService
   private readonly emitEvent: SubmissionServiceOptions['emitEvent']
   private readonly auditAccess: AuditAccessHook
+  private readonly resolvePortalRecipients?: PortalRecipientsResolver
   private readonly logger: StructuredLogger
   private readonly now: () => Date
   private readonly autosaveIntervalMs: number
@@ -310,6 +324,7 @@ export class SubmissionService {
     this.rolePolicy = options.rolePolicyService
     this.emitEvent = options.emitEvent
     this.auditAccess = options.auditAccess ?? noopAuditAccess
+    this.resolvePortalRecipients = options.resolvePortalRecipients
     this.logger = options.logger ?? noopLogger
     this.now = options.now ?? (() => new Date())
     this.autosaveIntervalMs = options.autosaveIntervalMs ?? DEFAULT_AUTOSAVE_INTERVAL_MS
@@ -415,7 +430,7 @@ export class SubmissionService {
   // Lifecycle: start
   // --------------------------------------------------------------------------
 
-  async start(args: StartArgs): Promise<SubmissionViewModel> {
+  async start(args: StartArgs, options?: StartOptions): Promise<SubmissionViewModel> {
     const { form, formVersion, compiled } = args.pinnedVersionId
       ? await this.getPinnedFormVersionByKey({
           tenantId: args.tenantId,
@@ -445,6 +460,7 @@ export class SubmissionService {
       // `defaultRaw` only fills them on insert, which is too late here.
       const submissionId = randomUUID()
       const revisionId = randomUUID()
+      await options?.beforeCreate?.(trx, submissionId)
       const submission = trx.create(FormSubmission, {
         id: submissionId,
         organizationId: args.organizationId,
@@ -501,7 +517,7 @@ export class SubmissionService {
       await trx.flush()
 
       return { submission, actor, revision, initialPayload }
-    })
+    }, { clear: true })
 
     await this.safeEmit('forms.submission.started', {
       submissionId: result.submission.id,
@@ -769,7 +785,8 @@ export class SubmissionService {
       savedBy: args.savedBy,
       savedByRole: result.savedByRole,
       changedFieldKeys: result.outcome.revision.changedFieldKeys ?? [],
-    })
+      ...(await this.portalAudience(args)),
+    }, { tenantId: args.tenantId, organizationId: args.organizationId })
 
     return result.outcome
   }
@@ -853,7 +870,10 @@ export class SubmissionService {
       return submission
     }, { clear: true })
 
-    await this.safeEmit('forms.submission.submitted', { submissionId: result.id }, {
+    await this.safeEmit('forms.submission.submitted', {
+      submissionId: result.id,
+      ...(await this.portalAudience(args)),
+    }, {
       tenantId: result.tenantId,
       organizationId: result.organizationId,
     })
@@ -1214,6 +1234,14 @@ export class SubmissionService {
     } catch {
       return {}
     }
+  }
+
+  private async portalAudience(
+    args: Scope & { submissionId: string },
+  ): Promise<{ portalRecipientUserIds?: string[] }> {
+    const { submissionId, tenantId, organizationId } = args
+    const portalRecipientUserIds = await this.resolvePortalRecipients?.({ submissionId, tenantId, organizationId })
+    return portalRecipientUserIds?.length ? { portalRecipientUserIds } : {}
   }
 
   private async safeEmit<K extends keyof SubmissionEvents>(

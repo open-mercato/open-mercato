@@ -24,6 +24,7 @@ import { Plus, Save, Trash2 } from 'lucide-react'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isEncryptionSettingsLocked } from '@open-mercato/shared/lib/encryption/mapSettings'
 
 type EntityOption = { entityId: string; label?: string; source?: string }
 type FieldOption = { value: string; label: string }
@@ -39,6 +40,7 @@ type EncryptionMapResponse = {
   fields?: Array<{ field: string; hashField?: string | null }>
   isActive?: boolean
   updatedAt?: string | null
+  hashFields?: Array<{ field: string; hashField: string }>
 }
 
 type CanonicalOption = { value: string; label?: string }
@@ -168,12 +170,16 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
       }),
   })
 
+  const editableEntities = React.useMemo(
+    () => (entities?.items ?? []).filter((item) => !isEncryptionSettingsLocked(item.entityId)),
+    [entities],
+  )
+
   React.useEffect(() => {
-    if (!selectedEntityId && entities?.items?.length) {
-      const first = entities.items[0]
-      setSelectedEntityId(first.entityId)
+    if (!selectedEntityId && editableEntities.length) {
+      setSelectedEntityId(editableEntities[0].entityId)
     }
-  }, [entities, selectedEntityId])
+  }, [editableEntities, selectedEntityId])
 
   const {
     data: map,
@@ -326,6 +332,16 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
       }
       return fieldOptions
     }
+    const resolveHashOptions = (row: EncryptionFieldRow): FieldOption[] => {
+      const selectable = [...(map?.hashFields ?? []), ...(map?.fields ?? [])]
+        .filter((rule) => normalizeToken(rule.field) === normalizeToken(row.field))
+        .flatMap((rule) => (rule.hashField ? [canonicalizeFieldName(rule.hashField, canonicalOptions)] : []))
+      if (row.hashField) selectable.push(row.hashField)
+      return Array.from(new Set(selectable), (value) => ({
+        value,
+        label: fieldOptions.find((option) => option.value === value)?.label ?? value,
+      }))
+    }
     return (
       <div className="overflow-x-auto">
         <table className="w-full min-w-[720px] text-sm">
@@ -345,13 +361,13 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
           <tbody>
             {fields.map((row) => {
               const fieldOpts = withFallbackOption(row.field)
-              const hashOpts = withFallbackOption(row.hashField)
+              const hashOpts = resolveHashOptions(row)
               return (
                 <tr key={row.id} className="border-t">
                   <td className="px-3 py-2 align-top">
                     <Select
                       value={row.field || undefined}
-                      onValueChange={(value) => updateField(row.id, { field: value ?? '' })}
+                      onValueChange={(value) => updateField(row.id, { field: value ?? '', hashField: null })}
                     >
                       <SelectTrigger>
                         <SelectValue placeholder={t('entities.encryption.fields.selectField', 'Select field')} />
@@ -369,6 +385,7 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
                     <Select
                       value={row.hashField || undefined}
                       onValueChange={(value) => updateField(row.id, { hashField: value || null })}
+                      disabled={!hashOpts.length}
                     >
                       <SelectTrigger>
                         <SelectValue placeholder={t('entities.encryption.fields.selectHash', 'Select hash field (optional)')} />
@@ -430,7 +447,7 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
                   <SelectValue placeholder={t('entities.encryption.placeholder', 'Select an entity')} />
                 </SelectTrigger>
                 <SelectContent>
-                  {(entities?.items || []).map((item) => (
+                  {editableEntities.map((item) => (
                     <SelectItem key={item.entityId} value={item.entityId}>
                       {item.label || item.entityId} {item.source === 'custom' ? `(${t('entities.encryption.source.custom', 'custom')})` : ''}
                     </SelectItem>

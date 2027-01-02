@@ -92,7 +92,7 @@ test('TC-AUD-8182: access-log writes see committed encryption policy changes and
     expect(firstRow[0].resource_id).not.toBe(firstId)
 
     await orm.em.getConnection().execute(
-      'update encryption_maps set fields_json = \'[]\'::jsonb, updated_at = now() where id = ?',
+      'update encryption_maps set is_active = false, updated_at = now() where id = ?',
       [mapId],
     )
     expect(await service.log(createInput(secondId))).not.toBeNull()

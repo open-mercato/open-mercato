@@ -116,6 +116,8 @@ export type ComputeInsightsDeps = EntityAccess & {
   createContainer?: typeof createContainer
   createModelFactory?: Parameters<typeof resolveDashboardAiModel>[1]
   generateObject?: typeof generateObject
+  /** Asked right before the digest model call; `false` skips the narrative for this response only. */
+  allowModelCall?: () => Promise<boolean>
   timeoutMs?: number
   locale?: string
   translate?: (key: string, fallback?: string) => string
@@ -397,11 +399,12 @@ async function generateDigest(
   metrics: InsightMetric[],
   range: KpiRangeInput,
   requests: InsightWidgetRequests[],
-): Promise<CachedDigestState> {
+): Promise<CachedDigestState | null> {
   if (metrics.length === 0) return { digest: null, aiAvailable: false }
 
   const model = resolveDigestModel(deps)
   if (!model) return { digest: null, aiAvailable: false }
+  if (deps.allowModelCall && !(await deps.allowModelCall())) return null
 
   try {
     const runGenerateObject = deps.generateObject ?? generateObject
@@ -430,6 +433,8 @@ async function generateDigest(
     return { digest: null, aiAvailable: false }
   }
 }
+
+const SKIPPED_DIGEST: CachedDigestState = { digest: null, aiAvailable: true }
 
 async function computeMetricSignal(
   deps: ComputeInsightsDeps,
@@ -578,15 +583,16 @@ export async function computeInsights(
     }
 
     const digestState = await generateDigest(deps, cachedMetrics, range, effectiveRequests)
-    await writeCachedInsights(deps.cache, cacheKey, scope, {
-      metrics: cachedEntry.metrics,
-      digests: { ...cachedEntry.digests, [signature]: digestState },
-    })
+    if (digestState) {
+      await writeCachedInsights(deps.cache, cacheKey, scope, {
+        metrics: cachedEntry.metrics,
+        digests: { ...cachedEntry.digests, [signature]: digestState },
+      })
+    }
     return {
       metrics: cachedMetrics,
       findings: buildInsightFindings(cachedMetrics),
-      digest: digestState.digest,
-      aiAvailable: digestState.aiAvailable,
+      ...(digestState ?? SKIPPED_DIGEST),
       cached: true,
     }
   }
@@ -596,14 +602,13 @@ export async function computeInsights(
   const digestState = await generateDigest(deps, freshMetrics, range, effectiveRequests)
   await writeCachedInsights(deps.cache, cacheKey, scope, {
     metrics: mergeMetrics(cachedEntry?.metrics ?? [], freshMetrics),
-    digests: { ...(cachedEntry?.digests ?? {}), [signature]: digestState },
+    digests: { ...(cachedEntry?.digests ?? {}), ...(digestState ? { [signature]: digestState } : {}) },
   })
 
   return {
     metrics: freshMetrics,
     findings: buildInsightFindings(freshMetrics),
-    digest: digestState.digest,
-    aiAvailable: digestState.aiAvailable,
+    ...(digestState ?? SKIPPED_DIGEST),
     cached: false,
   }
 }

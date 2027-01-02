@@ -40,6 +40,7 @@ import {
   parseDecryptedFieldValue,
   resolveEncryptionKeyId,
 } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { clearDisallowedHashRules, getDeclaredHashRules, isEncryptionSettingsLocked } from '@open-mercato/shared/lib/encryption/mapSettings'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { rotateCustomEntityDocuments } from './lib/rotate-custom-entity-documents'
@@ -963,6 +964,9 @@ const rotateEncryptionKey: ModuleCli = {
       scope: MaintenanceScope,
       keyId: string,
     ): Promise<number> => {
+      if (isEncryptionSettingsLocked(entityId)) {
+        fields = clearDisallowedHashRules(fields, getDeclaredHashRules(entityId, declaredMaps))
+      }
       const primaryKeys: string[] = Array.isArray(meta?.primaryKeys) && meta.primaryKeys.length
         ? meta.primaryKeys.map((key: string) => resolveProperty(meta, key).columnName ?? key)
         : ['id']

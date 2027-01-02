@@ -24,6 +24,8 @@ Enterprise module (`packages/enterprise/src/modules/agent_orchestrator/`, gated 
 11. **Keep ACLs, egress gates, and tool intersection fail-closed** — mirror every new `acl.ts` feature in `setup.ts` `defaultRoleFeatures`, run `yarn mercato auth sync-role-acls`, and keep `acl-coverage.test.ts` green. Gate invocations via `requiredFeatures` at `enforceAgentInvocable`. Reuse `agent_orchestrator.agents.run` for read-only file-agent MCP tools, EXCEPT network egress / side-effecting tools which require dedicated default-off features (`agent_orchestrator.web_search`, `agent_orchestrator.web_fetch`). Default `OM_AGENT_TOOL_ACL_MODE=intersect` (fail-closed `409 agent_principal_missing` when a declared principal is missing).
 12. **Enforce SSRF, OTel, and public rate limits** — web egress (`@open-mercato/web-research`) runs server-side with socket-level SSRF + per-hop DNS pinning; OTel tenant endpoints use `resolveOtelExportDestination` (vetted, pinned, fail-closed) with zero `@opentelemetry/*` imports; `/identity/*` and `/trace/ingest` call `enforcePublicEndpointRateLimit` BEFORE credential checks.
 13. **Run gated integration tests** after changing run, trace, or OTel export code: `.ai/qa/gated-integration-tests.md`.
+14. **Return run content only through `lib/access/`** — input, output, errors, tool payloads and artifacts go to the run's starter or a `trace.view_content` holder (`runContentAccess.ts`); every surface uses `runContentRedaction.ts` and sets `contentRedacted`. List each new GET route in `__tests__/run-content-routes.guard.test.ts`.
+15. **Treat every tool as reading private data** unless `lib/runtime/toolDataFlow.ts` names it — after such a tool ran, `runWebAccess.ts` limits `web_search`/`web_fetch` for the whole run tree.
 
 ## Ask First
 

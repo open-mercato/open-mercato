@@ -193,7 +193,7 @@ Every other portal refusal is the same `404`. There is no portal analogue of the
 
 ### Live updates
 
-A portal-assigned task emits `workflows.task.portal_assigned` — a **separate** event carrying only `{ taskId, recipientUserId, tenantId, organizationId }`, not `portalBroadcast` on `workflows.task.assigned`. The portal SSE bridge only narrows to a single recipient when the payload carries `recipientUserId`; `workflows.task.assigned` carries none, and it carries task names and entity bindings, so broadcasting it would have leaked both across customers. The receiver asks the authorized portal API what the task is; the bridge never carries the answer.
+A portal-assigned task emits `workflows.task.portal_assigned` — a **separate** event carrying only `{ taskId, recipientUserId, tenantId, organizationId }`, not `portalBroadcast` on `workflows.task.assigned`. The portal SSE bridge delivers an event only to the customers its payload names, for example in `recipientUserId`; `workflows.task.assigned` names none, and it carries task names and entity bindings that no other customer may see. The receiver asks the authorized portal API what the task is; the bridge never carries the answer.
 
 ## Administrative queues
 

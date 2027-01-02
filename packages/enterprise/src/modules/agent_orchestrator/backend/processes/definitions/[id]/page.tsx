@@ -30,6 +30,7 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
+import { ContentHiddenLabel } from '../../../../components/ContentHiddenNotice'
 import { formatDateTime } from '../../../../components/types'
 import { PROCESS_STATUS_LABEL_KEY, type ProcessInstanceStatus } from '../../../../components/processTypes'
 import {
@@ -76,6 +77,7 @@ type ProcessExecutionRow = {
   triggeredBy: ProcessRunTriggeredBy | null
   workflowInstanceId: string | null
   failureReason: string | null
+  contentRedacted: boolean
   /** What the execution produced. Null on a research or monitoring process — optional by decision. */
   outcome: ProcessOutcome | null
   /** Resolved server-side; null when the owning module is absent from this deployment. */
@@ -153,6 +155,7 @@ function mapRun(raw: Record<string, unknown>): ProcessExecutionRow | null {
     triggeredBy: mapTriggeredBy(raw.triggered_by ?? raw.triggeredBy),
     workflowInstanceId: asString(raw.workflow_instance_id) ?? asString(raw.workflowInstanceId),
     failureReason: asString(raw.failure_reason) ?? asString(raw.failureReason),
+    contentRedacted: raw.contentRedacted === true,
     outcome: readProcessOutcome(raw),
     outcomeHref: asString(raw.outcome_href) ?? asString(raw.outcomeHref),
     createdAt: asString(raw.created_at) ?? asString(raw.createdAt),
@@ -493,6 +496,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
           if (row.original.failureReason) {
             return <span className="truncate text-xs text-status-error-text">{row.original.failureReason}</span>
           }
+          if (row.original.contentRedacted && row.original.status === 'failed') return <ContentHiddenLabel />
           if (row.original.workflowInstanceId) {
             return (
               <Button

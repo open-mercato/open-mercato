@@ -42,12 +42,12 @@ const overrideRecord = {
 }
 
 const mockEm = {
+  fork: jest.fn((): unknown => mockEm),
   transactional: jest.fn(async (write: (em: unknown) => Promise<unknown>) => write(mockEm)),
   findOne: jest.fn(async (_entity: unknown, _filter: Record<string, unknown>, _options: unknown) => null as unknown),
   create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data, id: DEFINITION_ID })),
   persist: jest.fn(function persist(this: { flush: () => Promise<void> }) { return this }),
   remove: jest.fn(),
-  refresh: jest.fn(),
   count: jest.fn(async () => 0),
   flush: jest.fn(async () => undefined),
 }
@@ -55,8 +55,11 @@ const mockEm = {
 const mockRbacService = { userHasAllFeatures: jest.fn(async () => true) }
 
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
+  hasRegistration: (token: string) => ['em', 'commandBus', 'actionLogService', 'rbacService'].includes(token),
+  resolve: jest.fn((token: string): unknown => {
     if (token === 'em') return mockEm
+    if (token === 'commandBus') return commandBus
+    if (token === 'actionLogService') return { log: async () => null }
     if (token === 'rbacService') return mockRbacService
     if (token === 'eventBus') return null
     return null
@@ -99,10 +102,13 @@ jest.mock('../../serialize', () => ({
   }),
 }))
 
+import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { invalidateTriggerCache } from '../../../../lib/event-trigger-service'
 import { POST as customize } from '../customize/route'
 import { POST as resetToCode } from '../reset-to-code/route'
 import { POST as publish } from '../publish/route'
+
+const commandBus = new CommandBus()
 
 const mockInvalidateTriggerCache = invalidateTriggerCache as jest.MockedFunction<
   typeof invalidateTriggerCache

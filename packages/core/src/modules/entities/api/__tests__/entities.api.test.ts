@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { GET, POST } from '../entities'
+import { DELETE, GET, POST } from '../entities'
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
@@ -13,6 +13,7 @@ const mockEm = {
 
 const mockRbac = {
   loadAcl: jest.fn(),
+  userHasAllFeatures: jest.fn(async () => true),
 }
 
 const mockModuleConfigService = { getValue: jest.fn() }
@@ -138,6 +139,95 @@ describe('GET /api/entities/entities — overlay merge', () => {
     const item = json.items.find((i: { entityId: string }) => i.entityId === 'customers:customer_person')
     expect(item).toBeDefined()
     expect(item.updatedAt).toBe('2026-06-16T08:00:00.000Z')
+  })
+})
+
+describe('access restriction of a custom entity', () => {
+  const entityId = 'user:vendors'
+  const manageFeature = 'entities.records.user:vendors.manage'
+
+  function makeEntity(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'ent-1',
+      entityId,
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+      label: 'Vendors',
+      isActive: true,
+      accessRestricted: true,
+      deletedAt: null,
+      updatedAt: new Date('2026-06-16T08:00:00.000Z'),
+      ...overrides,
+    }
+  }
+
+  function send(handler: (req: Request) => Promise<Response>, payload: Record<string, unknown>) {
+    return handler(new Request('http://x/api/entities/entities', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ entityId, label: 'Vendors', ...payload }),
+    }))
+  }
+
+  const lowering: Array<[string, (req: Request) => Promise<Response>, Record<string, unknown>, Record<string, unknown>]> = [
+    ['removing the restriction', POST, { accessRestricted: false }, {}],
+    ['deactivating the definition', POST, { isActive: false }, {}],
+    ['registering a deleted definition again without the restriction', POST, { accessRestricted: false }, { isActive: false, deletedAt: new Date() }],
+    ['deleting the definition', DELETE, {}, {}],
+  ]
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockCommandGuardService = null
+  })
+
+  it.each(lowering)('requires the manage permission of the entity for %s', async (_label, handler, payload, stored) => {
+    const entity = makeEntity(stored)
+    const before = { ...entity }
+    mockEm.findOne.mockResolvedValue(entity)
+    mockRbac.userHasAllFeatures.mockResolvedValueOnce(false)
+
+    const response = await send(handler, payload)
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'entity_restriction_manage_required',
+      requiredFeatures: [manageFeature],
+    })
+    expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', [manageFeature], {
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    })
+    expect(entity).toEqual(before)
+    expect(mockEm.flush).not.toHaveBeenCalled()
+  })
+
+  it.each(lowering)('allows a holder of that permission: %s', async (_label, handler, payload, stored) => {
+    mockEm.findOne.mockResolvedValue(makeEntity(stored))
+
+    expect((await send(handler, payload)).status).toBe(200)
+    expect(mockEm.flush).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['restricting an open entity', { accessRestricted: true }, { accessRestricted: false }, true],
+    ['saving a restricted entity without the flag', {}, {}, true],
+    ['saving an open entity', { accessRestricted: false }, { accessRestricted: false }, false],
+  ] as const)('needs no extra permission for %s', async (_label, payload, stored, restricted) => {
+    const entity = makeEntity(stored)
+    mockEm.findOne.mockResolvedValue(entity)
+
+    expect((await send(POST, payload)).status).toBe(200)
+    expect(entity.accessRestricted).toBe(restricted)
+    expect(mockRbac.userHasAllFeatures).not.toHaveBeenCalled()
+  })
+
+  it('makes a definition that is registered again effective, with its stored restriction', async () => {
+    const entity = makeEntity({ isActive: false, deletedAt: new Date() })
+    mockEm.findOne.mockResolvedValue(entity)
+
+    expect((await send(POST, {})).status).toBe(200)
+    expect(entity).toMatchObject({ isActive: true, deletedAt: null, accessRestricted: true })
   })
 })
 

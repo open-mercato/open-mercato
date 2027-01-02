@@ -847,6 +847,35 @@ describe('warranty claim commands', () => {
     expect(statusEvent?.actorUserId).toBeNull()
   })
 
+  test.each(['in_review', 'approved'] as const)('a customer cannot withdraw a claim that staff moved to %s', async (status) => {
+    const { ctx } = makeContext()
+    const claim = makeClaim(status)
+    mockClaims.push(claim)
+
+    await expect(
+      transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'cancelled', actorCustomerId: CUSTOMER_ID }, ctx),
+    ).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.invalidTransition' } })
+    expect(claim.status).toBe(status)
+    expect(mockEvents).toHaveLength(0)
+
+    await transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'cancelled' }, ctx)
+    expect(claim.status).toBe('cancelled')
+  })
+
+  test('a customer can only withdraw their own claim and never triggers another transition', async () => {
+    const { ctx } = makeContext()
+    const claim = makeClaim('submitted')
+    mockClaims.push(claim)
+
+    await expect(
+      transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'in_review', actorCustomerId: CUSTOMER_ID }, ctx),
+    ).rejects.toMatchObject({ status: 400 })
+    await expect(
+      transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'cancelled', actorCustomerId: ORG_ID }, ctx),
+    ).rejects.toMatchObject({ status: 404, body: { error: 'warranty_claims.errors.notFound' } })
+    expect(claim.status).toBe('submitted')
+  })
+
   test.each(['submit', 'transition'])('%s initializes SLA and auto-approves only eligible claims atomically', async (route) => {
     const cases: Array<{
       name: string

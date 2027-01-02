@@ -144,6 +144,8 @@ export type ProcessStepDetail = {
   latency: string | null
   cost: string | null
   sections: ProcessDetailSection[]
+  /** The server withheld the payload from the current viewer. */
+  contentRedacted?: boolean
   payload: unknown
 }
 

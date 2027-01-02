@@ -5,6 +5,12 @@ jest.mock('@open-mercato/core/modules/auth/events', () => ({
     mockEmitAuthEvent(eventId, payload, options),
 }))
 
+const mockRevokeUserBoundApiKeys = jest.fn(async (..._args: unknown[]) => undefined)
+
+jest.mock('@open-mercato/core/modules/api_keys/lib/userBoundKeys', () => ({
+  revokeUserBoundApiKeys: (...args: unknown[]) => mockRevokeUserBoundApiKeys(...args),
+}))
+
 import '@open-mercato/core/modules/auth/commands/users'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -14,6 +20,8 @@ import { LoginToken, PasswordReset, Session, User } from '../../data/entities'
 
 const USER_ID = '523e4567-e89b-12d3-a456-426614174901'
 const ADMIN_ID = '523e4567-e89b-12d3-a456-426614174902'
+
+const actionLog = { log: jest.fn() }
 
 function buildHarness() {
   const updateOrmEntity = jest.fn(async (opts: Parameters<DataEngine['updateOrmEntity']>[0]) => {
@@ -73,6 +81,8 @@ function buildHarness() {
           return { invalidateUserCache: jest.fn(async () => {}) }
         case 'cache':
           return { deleteByTags: jest.fn(async () => {}) }
+        case 'actionLogService':
+          return actionLog
         default:
           throw new Error(`Unexpected dependency: ${token}`)
       }
@@ -197,6 +207,25 @@ describe('auth.users.update — credential revocation', () => {
     await getUpdateHandler().execute({ id: USER_ID, ...changes }, ctx)
     expect(em.nativeDelete).not.toHaveBeenCalled()
   })
+
+  it('revokes the keys that act as the user after its sessions are deleted and before the commit', async () => {
+    const ctx = buildContext(ADMIN_ID)
+    const em = ctx.container.resolve('em') as EntityManager
+    await getUpdateHandler().execute({ id: USER_ID, password: 'New-Passw0rd!' }, ctx)
+
+    expect(mockRevokeUserBoundApiKeys.mock.calls).toEqual([[em, { userId: USER_ID, actorUserId: ADMIN_ID, actionLog }]])
+    const revokedAt = mockRevokeUserBoundApiKeys.mock.invocationCallOrder[0]
+    expect(jest.mocked(em.nativeDelete).mock.invocationCallOrder[0]).toBeLessThan(revokedAt)
+    expect(revokedAt).toBeLessThan(jest.mocked(em.commit).mock.invocationCallOrder[0])
+  })
+
+  it.each([{ name: 'Ada Lovelace' }, { email: 'changed@example.com' }, { isConfirmed: false }])(
+    'keeps the API keys of a user whose password does not change (%j)',
+    async (changes) => {
+      await getUpdateHandler().execute({ id: USER_ID, ...changes }, buildContext(ADMIN_ID))
+      expect(mockRevokeUserBoundApiKeys).not.toHaveBeenCalled()
+    },
+  )
 
   it('rolls the transaction back if session revocation fails', async () => {
     const ctx = buildContext(USER_ID)

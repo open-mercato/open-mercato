@@ -29,6 +29,7 @@ import {
  * 5. A super-admin target is refused.
  * 6. A browser already signed in as another user is not switched silently: the exchange
  *    lands on /login/switch-account and only an explicit confirmation signs the token user in.
+ * 7. An API key issues tokens only for users whose rights it holds itself.
  */
 const unavailableReason = isolatedAppInstanceUnavailableReason()
 
@@ -191,7 +192,7 @@ test.describe('TC-AUTH-LOGIN-TOKEN-001: one-time staff login tokens', () => {
       expect(response.status()).toBe(403)
     })
 
-    test('API keys require explicit auth.login_tokens.issue grant and enforce tenant/organization scope', async ({ request }) => {
+    test('API keys require explicit auth.login_tokens.issue grant, the rights of the user, and tenant/organization scope', async ({ request }) => {
       test.setTimeout(120_000)
       const adminToken = await getAuthToken(request, 'admin')
       const superadminToken = await getAuthToken(request, 'superadmin')
@@ -199,9 +200,11 @@ test.describe('TC-AUTH-LOGIN-TOKEN-001: one-time staff login tokens', () => {
       const stamp = Date.now()
       let wildcardRoleId: string | null = null
       let explicitRoleId: string | null = null
+      let memberRoleId: string | null = null
       let wildcardKeyId: string | null = null
       let explicitKeyId: string | null = null
       let inScopeUserId: string | null = null
+      let employeeUserId: string | null = null
       let otherOrgId: string | null = null
       let otherOrgUserId: string | null = null
       let otherTenantId: string | null = null
@@ -209,8 +212,23 @@ test.describe('TC-AUTH-LOGIN-TOKEN-001: one-time staff login tokens', () => {
       let otherTenantUserId: string | null = null
 
       try {
-        inScopeUserId = await createUserFixture(request, adminToken, {
+        memberRoleId = await createRoleFixture(request, superadminToken, {
+          name: `qa-lt-member-${stamp}`,
+          tenantId,
+        })
+        await setRoleAclFeatures(request, superadminToken, {
+          roleId: memberRoleId,
+          features: ['auth.users.list'],
+          organizations: [organizationId],
+        })
+        inScopeUserId = await createUserFixture(request, superadminToken, {
           email: `qa-lt-inscope-${stamp}@example.com`,
+          password: `Secret-${stamp}-Aa1!`,
+          organizationId,
+          roles: [memberRoleId],
+        })
+        employeeUserId = await createUserFixture(request, adminToken, {
+          email: `qa-lt-employee-${stamp}@example.com`,
           password: `Secret-${stamp}-Aa1!`,
           organizationId,
           roles: ['employee'],
@@ -271,14 +289,15 @@ test.describe('TC-AUTH-LOGIN-TOKEN-001: one-time staff login tokens', () => {
         })
         expect(wildcardAttempt.status()).toBe(403)
 
-        // 2. Explicit `auth.login_tokens.issue` role scoped to `organizationId` -> 201 for in-scope user.
+        // 2. Explicit `auth.login_tokens.issue` role scoped to `organizationId` -> 201 for an in-scope user
+        //    whose rights the key holds, 403 for one with further rights.
         explicitRoleId = await createRoleFixture(request, superadminToken, {
           name: `qa-lt-explicit-${stamp}`,
           tenantId,
         })
         await setRoleAclFeatures(request, superadminToken, {
           roleId: explicitRoleId,
-          features: ['auth.login_tokens.issue'],
+          features: ['auth.login_tokens.issue', 'auth.users.list'],
           organizations: [organizationId],
         })
         const explicitKey = await createApiKeyFixture(request, adminToken, `QA LT Explicit Key ${stamp}`, [explicitRoleId])
@@ -291,6 +310,13 @@ test.describe('TC-AUTH-LOGIN-TOKEN-001: one-time staff login tokens', () => {
         expect(inScopeIssued.status()).toBe(201)
         const inScopeBody = (await inScopeIssued.json()) as IssueResponse
         expect(inScopeBody.token).toMatch(/^[0-9a-f]{64}$/)
+
+        const broaderRightsAttempt = await issueTokenWithApiKey(request, baseUrl(), explicitKey.secret, {
+          userId: employeeUserId,
+          redirect: '/backend',
+        })
+        expect(broaderRightsAttempt.status()).toBe(403)
+        expect(await broaderRightsAttempt.json()).not.toHaveProperty('token')
 
         // 3. Cross-organization and cross-tenant targets must be refused (403/404).
         const crossOrgAttempt = await issueTokenWithApiKey(request, baseUrl(), explicitKey.secret, {
@@ -308,6 +334,7 @@ test.describe('TC-AUTH-LOGIN-TOKEN-001: one-time staff login tokens', () => {
         if (wildcardKeyId) await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(wildcardKeyId)}`, { token: adminToken }).catch(() => {})
         if (explicitKeyId) await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(explicitKeyId)}`, { token: adminToken }).catch(() => {})
         await deleteUserIfExists(request, adminToken, inScopeUserId)
+        await deleteUserIfExists(request, adminToken, employeeUserId)
         await deleteUserIfExists(request, superadminToken, otherOrgUserId)
         if (otherTenantUserId && otherTenantId) {
           await apiRequest(request, 'DELETE', `/api/auth/users?id=${encodeURIComponent(otherTenantUserId)}`, {
@@ -315,6 +342,7 @@ test.describe('TC-AUTH-LOGIN-TOKEN-001: one-time staff login tokens', () => {
             headers: { Cookie: `om_selected_tenant=${otherTenantId}` },
           }).catch(() => {})
         }
+        await deleteRoleIfExists(request, superadminToken, memberRoleId)
         await deleteRoleIfExists(request, superadminToken, wildcardRoleId)
         await deleteRoleIfExists(request, superadminToken, explicitRoleId)
         await deleteOrganizationIfExists(request, superadminToken, otherOrgId)

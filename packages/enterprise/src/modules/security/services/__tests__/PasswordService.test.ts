@@ -5,6 +5,7 @@ import {
   type Argon2Module,
   type PasswordHashAlgorithm,
 } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { lockUserBoundApiKeys, revokeUserBoundApiKeys } from '@open-mercato/core/modules/api_keys/lib/userBoundKeys'
 import { PasswordReset, Session } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitSecurityEvent } from '../../events'
@@ -12,6 +13,11 @@ import { PasswordService } from '../PasswordService'
 
 jest.mock('../../events', () => ({
   emitSecurityEvent: jest.fn().mockResolvedValue(undefined),
+}))
+
+jest.mock('@open-mercato/core/modules/api_keys/lib/userBoundKeys', () => ({
+  lockUserBoundApiKeys: jest.fn().mockResolvedValue(undefined),
+  revokeUserBoundApiKeys: jest.fn().mockResolvedValue(undefined),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -86,8 +92,9 @@ function createService() {
     ...emMock,
     transactional: jest.fn(async (work: (em: EntityManager) => Promise<unknown>) => work(emMock as unknown as EntityManager)),
   }
-  const service = new PasswordService(rootEm as unknown as EntityManager)
-  return { service, emMock, rootEm }
+  const actionLog = { log: jest.fn().mockResolvedValue(null) }
+  const service = new PasswordService(rootEm as unknown as EntityManager, actionLog)
+  return { service, emMock, rootEm, actionLog }
 }
 
 const mockedFindOneWithDecryption = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
@@ -259,6 +266,22 @@ describe('PasswordService', () => {
     expect(mockedEmitSecurityEvent.mock.invocationCallOrder[0]).toBeGreaterThan(emMock.flush.mock.invocationCallOrder[0])
   })
 
+  test('revokes the API keys that act as the user in the password transaction', async () => {
+    const { service, emMock, actionLog } = createService()
+    usePrefixPasswordHasher()
+    const user = createUser('hashed:CurrentPass1!')
+    mockedFindOneWithDecryption.mockResolvedValueOnce(user as never)
+
+    await service.changePassword(user.id, 'CurrentPass1!', 'StrongPass2!', 'caller-session')
+
+    expect(lockUserBoundApiKeys).toHaveBeenCalledWith(emMock, user.id)
+    expect(jest.mocked(lockUserBoundApiKeys).mock.invocationCallOrder[0])
+      .toBeLessThan(mockedFindOneWithDecryption.mock.invocationCallOrder[0])
+    expect(revokeUserBoundApiKeys).toHaveBeenCalledWith(emMock, { userId: user.id, actorUserId: user.id, actionLog })
+    expect(jest.mocked(revokeUserBoundApiKeys).mock.invocationCallOrder[0])
+      .toBeGreaterThan(emMock.nativeDelete.mock.invocationCallOrder[0])
+  })
+
   test.each([undefined, null])('revokes all sessions without a caller binding (%s)', async (sessionId) => {
     const { service, emMock } = createService()
     usePrefixPasswordHasher()
@@ -281,6 +304,7 @@ describe('PasswordService', () => {
     expect(emMock.nativeDelete).not.toHaveBeenCalled()
     expect(emMock.nativeUpdate).not.toHaveBeenCalled()
     expect(emMock.flush).not.toHaveBeenCalled()
+    expect(revokeUserBoundApiKeys).not.toHaveBeenCalled()
     expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
     expect(user.passwordHash).toBe('hashed:CurrentPass1!')
   })

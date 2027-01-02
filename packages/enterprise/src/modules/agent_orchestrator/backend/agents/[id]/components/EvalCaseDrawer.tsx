@@ -33,6 +33,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { ContentHiddenNotice } from '../../../../components/ContentHiddenNotice'
 import { formatDateTime } from '../../../../components/types'
 import { formatEvalSetOverflow, type EvalCaseStatusResult } from '../../../../components/evalSetOverflow'
 import type { StoredCaseMocks } from '../../../../lib/eval/caseMocks'
@@ -73,6 +74,7 @@ type EvalCaseDetail = {
   approvedByUserId: string | null
   createdAt: string | null
   updatedAt: string | null
+  contentRedacted: boolean
 }
 
 type CaseFormValues = {
@@ -124,6 +126,7 @@ function mapDetail(record: Record<string, unknown>): EvalCaseDetail | null {
     approvedByUserId: readString(record, 'approved_by_user_id', 'approvedByUserId') || null,
     createdAt: readString(record, 'created_at', 'createdAt') || null,
     updatedAt: readString(record, 'updated_at', 'updatedAt') || null,
+    contentRedacted: record.contentRedacted === true,
   }
 }
 
@@ -243,7 +246,7 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
       initialEditAppliedRef.current = false
       return
     }
-    if (!initialEditing || initialEditAppliedRef.current || !detail || detail.status === 'archived') return
+    if (!initialEditing || initialEditAppliedRef.current || !detail || detail.status === 'archived' || detail.contentRedacted) return
     initialEditAppliedRef.current = true
     startEdit()
   }, [open, initialEditing, detail, startEdit])
@@ -480,7 +483,9 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
 
                   <section className="space-y-2">
                     <SectionHeader title={t('agent_orchestrator.evalCases.detail.input')} />
-                    {detail.input == null ? (
+                    {detail.contentRedacted ? (
+                      <ContentHiddenNotice />
+                    ) : detail.input == null ? (
                       <p className="text-sm text-muted-foreground">{t('agent_orchestrator.evalCases.detail.noPayload')}</p>
                     ) : (
                       <JsonDisplay data={detail.input} maxHeight="16rem" />
@@ -489,7 +494,9 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
 
                   <section className="space-y-2">
                     <SectionHeader title={t('agent_orchestrator.evalCases.detail.expected')} />
-                    {editing ? (
+                    {detail.contentRedacted ? (
+                      <ContentHiddenNotice />
+                    ) : editing ? (
                       <JsonBuilder value={editExpected} onChange={setEditExpected} />
                     ) : detail.expected == null ? (
                       <p className="text-sm text-muted-foreground">{t('agent_orchestrator.evalCases.detail.noPayload')}</p>
@@ -500,7 +507,9 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
 
                   <section className="space-y-2">
                     <SectionHeader title={t('agent_orchestrator.evalCases.mocks.section')} />
-                    {editing ? (
+                    {detail.contentRedacted ? (
+                      <ContentHiddenNotice />
+                    ) : editing ? (
                       <EvalCaseMocksEditor
                         value={editMocks}
                         onChange={setEditMocks}
@@ -564,7 +573,7 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
                       {t('agent_orchestrator.evalCases.detail.back')}
                     </Button>
                   </DrawerClose>
-                  {detail && detail.status !== 'archived' ? (
+                  {detail && detail.status !== 'archived' && !detail.contentRedacted ? (
                     <Button type="button" variant="outline" disabled={isBusy} onClick={startEdit}>
                       <Pencil className="size-4" />
                       {t('agent_orchestrator.evalCases.actions.edit', 'Edit')}

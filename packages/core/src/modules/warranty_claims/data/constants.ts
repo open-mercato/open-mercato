@@ -25,6 +25,12 @@ export function isPortalEvidenceEditableStatus(status: string | null | undefined
   return typeof status === 'string' && (PORTAL_EVIDENCE_EDITABLE_STATUSES as readonly string[]).includes(status)
 }
 
+export const PORTAL_WITHDRAWABLE_STATUSES = ['draft', 'submitted'] as const
+
+export function isPortalWithdrawableStatus(status: string | null | undefined): boolean {
+  return typeof status === 'string' && (PORTAL_WITHDRAWABLE_STATUSES as readonly string[]).includes(status)
+}
+
 export const DEFAULT_SLA_HOURS = 48
 
 export const CLAIM_NUMBER_PREFIXES: Record<WarrantyClaimType, string> = {

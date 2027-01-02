@@ -11,10 +11,12 @@ import {
 import { applyAnswerDomainPolicy, hostnameOf, isHostAllowed, resolveWebSearchSettings } from './policy'
 import { buildWebSearchEngine } from './registry'
 import { createStepEmitter } from './steps'
+import { decideWebFetch, decideWebSearch, recordSearchResultUrls } from './runEgress'
 import { resolveActiveAgentId } from '../runtime/activeAgent'
+import { getCurrentRunInvoker, getCurrentRunWebAccess } from '../runtime/runContext'
+import { WEB_FETCH_TOOL_ID, WEB_SEARCH_TOOL_ID } from '../runtime/toolDataFlow'
 
-export const WEB_SEARCH_TOOL_ID = 'agent_orchestrator.web_search'
-export const WEB_FETCH_TOOL_ID = 'agent_orchestrator.web_fetch'
+export { WEB_FETCH_TOOL_ID, WEB_SEARCH_TOOL_ID }
 
 /**
  * Split so a tenant can be granted discovery without arbitrary URL retrieval.
@@ -84,6 +86,7 @@ async function loadContext(ctx: McpToolContext, query: string) {
       agentId,
       tenantId: ctx.tenantId ?? null,
       organizationId: ctx.organizationId ?? null,
+      recipientUserId: resolveRunStarterUserId(),
       query,
     }),
   })
@@ -103,6 +106,14 @@ async function disposeQuietly(engine: { dispose(): Promise<void> }): Promise<voi
   }
 }
 
+/** The person whose run this is; null for API keys, agent tokens and calls outside a run. */
+function resolveRunStarterUserId(): string | null {
+  const invoker = getCurrentRunInvoker()
+  if (invoker?.kind === 'user') return invoker.userId
+  if (invoker?.kind === 'workflow') return invoker.actingUserId
+  return null
+}
+
 async function resolveAgentId(ctx: McpToolContext): Promise<string | null> {
   return resolveActiveAgentId(ctx.container, ctx.sessionId)
 }
@@ -116,16 +127,21 @@ export const webSearchTool: AiToolDefinition = {
   name: WEB_SEARCH_TOOL_ID,
   displayName: 'Web search',
   description:
-    'Search the public web and return ranked results (title, url, snippet, confidence). Set includeContent to also read the top pages in one call. Read-only.',
+    'Search the public web and return ranked results (title, url, snippet, confidence). Set includeContent to also read the top pages in one call. Search before reading workspace data: afterwards web access is limited. Read-only.',
   inputSchema: webSearchInput,
   requiredFeatures: [WEB_SEARCH_FEATURE],
   isMutation: false,
   tags: ['read', 'agent_orchestrator', 'web'],
   async handler(rawInput, ctx) {
     const input = webSearchInput.parse(rawInput)
+    const webAccess = getCurrentRunWebAccess()
+    const searchedBeforePrivateData = webAccess?.privateDataRead === false
     const { settings, engine, problems, runId } = await loadContext(ctx, input.query)
 
     try {
+      const decision = decideWebSearch(webAccess, settings.guardrails)
+      if (!decision.ok) return decision
+
       const gate = await enforceWebSearchRateLimit(
         ctx.container,
         { runId, tenantId: ctx.tenantId ?? null, kind: 'search' },
@@ -138,7 +154,9 @@ export const webSearchTool: AiToolDefinition = {
         ...(input.limit === undefined ? {} : { limit: input.limit }),
         ...(input.site === undefined ? {} : { site: input.site }),
         ...(input.freshness === undefined ? {} : { freshness: input.freshness }),
-        ...(input.includeContent === undefined ? {} : { includeContent: input.includeContent }),
+        ...(decision.readPages
+          ? input.includeContent === undefined ? {} : { includeContent: input.includeContent }
+          : { includeContent: false }),
       })
 
       // includeContent reads pages under a single search point, so the reads are
@@ -157,6 +175,9 @@ export const webSearchTool: AiToolDefinition = {
         const host = hostnameOf(hit.url)
         return host ? isHostAllowed(host, settings.guardrails) : false
       })
+      if (webAccess && searchedBeforePrivateData) {
+        recordSearchResultUrls(webAccess, allowed.map((hit) => hit.url))
+      }
       const { answer, ...answerDiagnostics } = applyAnswerDomainPolicy(result.answer, settings.guardrails)
 
       return {
@@ -184,7 +205,7 @@ export const webFetchTool: AiToolDefinition = {
   name: WEB_FETCH_TOOL_ID,
   displayName: 'Web fetch',
   description:
-    'Retrieve a single public http(s) URL and return its readable text (size-capped). Read-only; prefer web_search with includeContent when you have not chosen a page yet.',
+    'Retrieve a single public http(s) URL and return its readable text (size-capped). Read-only; prefer web_search with includeContent when you have not chosen a page yet. After workspace data was read, only links web_search returned earlier and allowed domains can be opened.',
   inputSchema: webFetchInput,
   requiredFeatures: [WEB_SEARCH_FEATURE, WEB_FETCH_FEATURE],
   isMutation: false,
@@ -202,6 +223,9 @@ export const webFetchTool: AiToolDefinition = {
           error: `domain not allowed: ${host ?? input.url}`,
         }
       }
+
+      const decision = decideWebFetch(getCurrentRunWebAccess(), settings.guardrails, input.url)
+      if (!decision.ok) return decision
 
       const gate = await enforceWebSearchRateLimit(
         ctx.container,

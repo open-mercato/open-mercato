@@ -72,6 +72,7 @@ import { canAutomaticallyRecoverWarranty } from '../lib/vendorPolicyRecovery'
 import { assertOrderBelongsToCustomer } from '../lib/orderOwnership'
 import { addBusinessMillis, businessMillisBetween } from '../lib/businessHours'
 import { resolveEffectiveWarrantyClaimSettings, type WarrantyClaimEffectiveSettings } from '../lib/settings'
+import { isPortalWithdrawableStatus } from '../data/constants'
 import { computeWarrantySnapshot } from '../lib/coverage'
 import { evaluateClaimRisk } from '../lib/risk'
 import type { WarrantyAdjudicationEvaluator } from '../services/adjudicationEvaluator'
@@ -2125,6 +2126,16 @@ const submitClaimCommand: CommandHandler<SubmitClaimInput, { claimId: string }> 
   },
 }
 
+/** A customer may only withdraw their own claim, judged on the locked row because staff may have moved it on. */
+function assertCustomerWithdrawal(claim: WarrantyClaim, toStatus: WarrantyClaimStatus, customerId: string): void {
+  if (claim.customerId !== customerId) {
+    throw new CrudHttpError(404, { error: 'warranty_claims.errors.notFound' })
+  }
+  if (toStatus !== 'cancelled' || !isPortalWithdrawableStatus(claim.status)) {
+    throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
+  }
+}
+
 const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: string }> = {
   id: 'warranty_claims.claim.transition',
   isUndoable: true,
@@ -2154,6 +2165,7 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
       async () => {
         activeClaim = await lockObservedClaim(em, ctx, scope, input.id, version)
         fromStatus = activeClaim.status
+        if (input.actorCustomerId) assertCustomerWithdrawal(activeClaim, input.toStatus, input.actorCustomerId)
         assertTransition(fromStatus, input.toStatus)
         if ((input.toStatus === 'cancelled' && !preReceivedStatuses.has(fromStatus))
           || (input.toStatus === 'rejected' && !input.rejectionReasonCode)) {

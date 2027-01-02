@@ -6,6 +6,7 @@ import {
   STORAGE_PROVIDER_SERVICE_DI_KEY,
   type StorageProviderService,
 } from '@open-mercato/shared/lib/storage/storage-service'
+import { refuseAttachmentStorageTarget } from '../../../../lib/raw-object-http'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
   createReservedPartitionDeniedResponse,
@@ -45,6 +46,8 @@ export async function DELETE(req: Request, ctx: RouteContext) {
   if (hasReservedStoragePartitionTarget({ namespace: parsed.data.namespace, key: parsed.data.key })) {
     return createReservedPartitionDeniedResponse(t)
   }
+  const attachmentDenial = await refuseAttachmentStorageTarget(resolved.ctx, parsed.data, t)
+  if (attachmentDenial) return attachmentDenial
 
   try {
     const storage = resolved.ctx.container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
@@ -76,7 +79,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Access denied', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Access denied, or the object belongs to an attachment', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Attachment ownership could not be verified', schema: z.object({ error: z.string(), code: z.string() }) },
       ],
     },
   },

@@ -6,6 +6,13 @@ import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
 } from '../openapi'
+import {
+  readListRows,
+  redactRunChildRows,
+  rejectRunContentFilters,
+  resolveRunContentCacheScope,
+} from '../../lib/access/runContentList'
+import { contentRedactedSchema } from '../../lib/access/runContentRedaction'
 
 const ENTITY_TYPE = 'agent_orchestrator:agent_guardrail_check'
 
@@ -27,6 +34,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof guardrailCheckListQueryS
   list: {
     schema: guardrailCheckListQuerySchema,
     entityId: ENTITY_TYPE,
+    cacheScope: (_query, ctx) => resolveRunContentCacheScope(ctx),
     fields: [
       'id',
       'agent_run_id',
@@ -72,6 +80,10 @@ const crud = makeCrudRoute<never, never, z.infer<typeof guardrailCheckListQueryS
       return filters
     },
   },
+  hooks: {
+    beforeList: (query) => rejectRunContentFilters('guardrailCheck', query),
+    afterList: (payload, ctx) => redactRunChildRows(ctx, 'guardrailCheck', readListRows(payload)),
+  },
 })
 
 export const GET = crud.GET
@@ -92,6 +104,7 @@ const guardrailCheckListItemSchema = z.object({
   repaired_count: z.number().nullable().optional(),
   shadow: z.boolean().optional(),
   evidence: z.unknown().nullable().optional(),
+  contentRedacted: contentRedactedSchema,
   organization_id: z.string().uuid().nullable().optional(),
   tenant_id: z.string().uuid().nullable().optional(),
   created_at: z.string().nullable().optional(),

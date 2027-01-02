@@ -381,6 +381,46 @@ beforeEach(() => {
   activePrincipal = null
 })
 
+describe('public submission submit re-checks its invitation', () => {
+  async function submitAs(changes: Partial<FormInvitation>, submissionStatus: FormSubmission['status'] = 'draft') {
+    const fixture = await createFixture(3)
+    const visitor = await fixture.startVisitor()
+    const submissionId = visitor.view.submission.id
+    activePrincipal = {
+      source: 'token', principal: visitor.invitation.id, role: 'participant',
+      organizationId: ORG_ID, tenantId: TENANT_ID, submissionId,
+    }
+    Object.assign((await fixture.readInvitation(visitor.invitation.id)) as FormInvitation, changes)
+    Object.assign((await fixture.readSubmission(submissionId)) as FormSubmission, { status: submissionStatus })
+    const response = await publicSubmit(buildSubmitRequest(visitor.view.revision.id), { params: { id: submissionId } })
+    return { fixture, response, submissionId }
+  }
+
+  it.each([
+    ['revoked', { status: 'revoked' as const }, 410],
+    ['expired', { expiresAt: new Date('2026-12-26T12:00:00Z') }, 410],
+    ['linked to another submission', { submissionId: randomUUID() }, 404],
+  ])('refuses the response when the invitation is %s', async (_state, changes, status) => {
+    const { fixture, response, submissionId } = await submitAs(changes)
+
+    expect(response.status).toBe(status)
+    expect((await fixture.readSubmission(submissionId))?.status).toBe('draft')
+    expect((await fixture.readDistribution())?.responseCount).toBe(0)
+  })
+
+  it('accepts the same response again after staff reopened it', async () => {
+    const { response } = await submitAs({ status: 'submitted' }, 'reopened')
+    expect(response.status).toBe(200)
+  })
+
+  it('locks the submission, then the invitation, then the distribution', async () => {
+    await submitAs({})
+    const locked = activeEm.recordedLockModes.map((entry) => entry.entity)
+    expect(locked.slice(locked.indexOf('FormSubmission'), locked.indexOf('FormSubmission') + 3))
+      .toEqual(['FormSubmission', 'FormInvitation', 'FormDistribution'])
+  })
+})
+
 describe('public submission submit response-limit atomicity (#13995)', () => {
   it('does not consume response slots on repeated wrong base_revision_id (409), allowing an honest visitor to submit', async () => {
     const fixture = await createFixture(3)

@@ -59,6 +59,14 @@ describe('eval run evidence view models', () => {
       input: { dealId: 'd1' },
       expected: { legalForm: 'sp. z o.o.' },
       updatedAt: '2026-07-22T09:41:00.000Z',
+      contentRedacted: false,
+    })
+  })
+
+  it('carries the hidden flag of a case the viewer may not read', () => {
+    expect(mapEvalCase({ id: 'case-1', status: 'approved', input: null, contentRedacted: true })).toMatchObject({
+      input: null,
+      contentRedacted: true,
     })
   })
 

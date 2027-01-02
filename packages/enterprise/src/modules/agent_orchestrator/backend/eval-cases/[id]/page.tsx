@@ -17,6 +17,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { ContentHiddenNotice } from '../../../components/ContentHiddenNotice'
 import { formatDateTime } from '../../../components/types'
 import { formatEvalSetOverflow, type EvalCaseStatusResult } from '../../../components/evalSetOverflow'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
@@ -65,6 +66,7 @@ type EvalCaseDetail = {
   approvedByUserId: string | null
   createdAt: string | null
   updatedAt: string | null
+  contentRedacted: boolean
 }
 
 function readString(record: Record<string, unknown>, ...keys: string[]): string {
@@ -112,6 +114,7 @@ function mapDetail(record: Record<string, unknown>): EvalCaseDetail | null {
     approvedByUserId: readString(record, 'approved_by_user_id', 'approvedByUserId') || null,
     createdAt: readString(record, 'created_at', 'createdAt') || null,
     updatedAt: readString(record, 'updated_at', 'updatedAt') || null,
+    contentRedacted: record.contentRedacted === true,
   }
 }
 
@@ -337,7 +340,7 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {detail.status !== 'archived' ? (
+                  {detail.status !== 'archived' && !detail.contentRedacted ? (
                     <Button type="button" variant="outline" size="sm" disabled={isBusy} onClick={() => setEditorOpen(true)}>
                       <Pencil className="size-4" />
                       {t('agent_orchestrator.evalCases.actions.edit')}
@@ -380,7 +383,9 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
             <div className="grid gap-6 lg:grid-cols-2">
               <section className="rounded-xl border border-border bg-card p-5 shadow-sm">
                 <CollapsibleSection title={t('agent_orchestrator.evalCases.detail.input')}>
-                  {detail.input == null ? (
+                  {detail.contentRedacted ? (
+                    <ContentHiddenNotice />
+                  ) : detail.input == null ? (
                     <p className="text-sm text-muted-foreground">
                       {t('agent_orchestrator.evalCases.detail.noPayload')}
                     </p>
@@ -392,7 +397,9 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
 
               <section className="rounded-xl border border-border bg-card p-5 shadow-sm">
                 <CollapsibleSection title={t('agent_orchestrator.evalCases.detail.expected')}>
-                  {detail.expected == null ? (
+                  {detail.contentRedacted ? (
+                    <ContentHiddenNotice />
+                  ) : detail.expected == null ? (
                     <p className="text-sm text-muted-foreground">
                       {t('agent_orchestrator.evalCases.detail.noPayload')}
                     </p>
@@ -408,7 +415,9 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
                 title={t('agent_orchestrator.evalCases.detail.assertions')}
                 count={detail.assertions.length}
               >
-                {detail.assertions.length === 0 ? (
+                {detail.contentRedacted ? (
+                  <ContentHiddenNotice />
+                ) : detail.assertions.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
                     {t('agent_orchestrator.evalCases.detail.assertionsEmpty')}
                   </p>
@@ -451,7 +460,7 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
                 title={t('agent_orchestrator.evalCases.mocks.section')}
                 count={detail.mocks?.tools.length ?? 0}
               >
-                <EvalCaseMocksSummary mocks={detail.mocks} />
+                {detail.contentRedacted ? <ContentHiddenNotice /> : <EvalCaseMocksSummary mocks={detail.mocks} />}
               </CollapsibleSection>
             </section>
 

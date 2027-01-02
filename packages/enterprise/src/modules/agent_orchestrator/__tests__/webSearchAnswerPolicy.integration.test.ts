@@ -6,6 +6,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { buildWebSearchEngine } from '../lib/webSearch/registry'
 import { webSearchTool } from '../lib/webSearch/tools'
+import { withinAgentRun } from '../lib/webSearch/__tests__/agentRunFixture'
 import { POST } from '../api/web-search/preview/route'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
@@ -73,7 +74,7 @@ describe('domain policy at agent search and preview boundaries', () => {
   for (const boundary of ['agent', 'preview'] as const) {
     async function invoke() {
       const response = boundary === 'agent'
-        ? await webSearchTool.handler({ query: 'policy' }, context)
+        ? await withinAgentRun(() => webSearchTool.handler({ query: 'policy' }, context))
         : await invokePreview()
       return responseSchema.parse(response)
     }
@@ -129,7 +130,7 @@ describe('domain policy at agent search and preview boundaries', () => {
     expect(preview).toMatchObject({ answer: null, byAdapter: [{
       answer: 'RAW_OPERATOR_COMPARISON', results: [{ blockedByGuardrails: true }],
     }] })
-    const agent = await webSearchTool.handler({ query: 'policy' }, context)
+    const agent = await withinAgentRun(() => webSearchTool.handler({ query: 'policy' }, context))
     expect(agent).not.toHaveProperty('byAdapter')
     expect(JSON.stringify(agent)).not.toContain('RAW_OPERATOR_COMPARISON')
   })

@@ -4,6 +4,7 @@ import {
   AI_PENDING_ACTION_CHANNELS,
   AI_PENDING_ACTION_STATUSES,
 } from '../lib/pending-action-types'
+import { withAllowedChatFilePreviews } from '../lib/conversation-files'
 
 /**
  * Zod validators for the server-side AI chat conversation APIs.
@@ -82,9 +83,9 @@ const messageRoleSchema = z.enum(['user', 'assistant', 'system'])
  * Shared message-body shape. `clientMessageId` is the idempotency key for
  * retries and lazy imports; `content` is capped to keep transcript rows
  * bounded; `uiParts` / `attachmentIds` / `files` accept the serializable
- * subset the chat UI already produces. Attachment previews (`data:` URLs
- * and transient blob URLs) MUST NOT pass through here — the UI strips them
- * before upload.
+ * subset the chat UI already produces. The UI strips attachment previews before
+ * upload; a preview that arrives anyway is kept only when it is an inline raster
+ * image or one of the application's own attachment URLs.
  */
 const messageBaseSchema = z.object({
   clientMessageId: z.string().trim().min(1).max(128).optional(),
@@ -102,7 +103,8 @@ const messageBaseSchema = z.object({
           mimeType: z.string().trim().min(1).max(128).optional(),
           size: z.number().int().nonnegative().optional(),
         })
-        .passthrough(),
+        .passthrough()
+        .transform(withAllowedChatFilePreviews),
     )
     .max(32)
     .optional(),

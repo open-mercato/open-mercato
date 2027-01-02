@@ -274,6 +274,7 @@ export default function AgentProposalDetailPage({ params }: { params?: { proposa
         <FactsGrid
           facts={agentFacts}
           sources={{ input: run?.input ?? null, payload: proposal.payload, output: run?.output ?? null }}
+          contentRedacted={run?.contentRedacted}
           className="rounded-lg border border-border bg-card p-4"
         />
 

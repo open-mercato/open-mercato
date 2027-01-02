@@ -127,6 +127,9 @@ function setupRunDetailMocks(opts: {
         id: RUN_ID,
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
+        ...(opts.auth?.isApiKey === true
+          ? { invokerKind: 'api_key', invokerApiKeyId: API_KEY_ID }
+          : { invokerKind: 'user', invokerUserId: USER_ID }),
         agentId: 'support.doc_reader',
         input: { question: 'hi' },
         inputAttachments: opts.runInputAttachments === undefined ? SAMPLE_ATTACHMENTS : opts.runInputAttachments,

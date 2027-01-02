@@ -49,7 +49,9 @@ const startHandler: CommandHandler<StartArgs, { submissionId: string; revisionId
   async execute(input, ctx: SubmissionCommandContext) {
     const service = resolveSubmissionService(ctx, input)
     await ctx.beforeSubmissionWrite?.()
-    const view = await service.start(input)
+    const view = ctx.beforeSubmissionCreate
+      ? await service.start(input, { beforeCreate: ctx.beforeSubmissionCreate })
+      : await service.start(input)
     if (ctx.submissionResults) ctx.submissionResults.start = view
     return { submissionId: view.submission.id, revisionId: view.revision.id }
   },

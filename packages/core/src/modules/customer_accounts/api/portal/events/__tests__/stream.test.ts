@@ -1,3 +1,4 @@
+const ORGANIZATION_EVENT = 'example.todo_announcement.published'
 const mockGetCustomerAuthFromRequest = jest.fn(async () => ({
   tenantId: 't1',
   orgId: 'o1',
@@ -5,6 +6,7 @@ const mockGetCustomerAuthFromRequest = jest.fn(async () => ({
 }))
 
 const mockIsPortalBroadcastEvent = jest.fn((eventName: string) => eventName === 'customer_accounts.user.updated')
+const mockIsOrganizationWidePortalEvent = jest.fn((eventName: string) => eventName === ORGANIZATION_EVENT)
 const mockIsPrivateCrossProcessBroadcastEvent = jest.fn((eventName: string) => eventName === 'example.private.sync')
 const mockRegisterGlobalEventTap = jest.fn()
 const mockRegisterCrossProcessEventListener = jest.fn()
@@ -14,6 +16,7 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
 }))
 
 jest.mock('@open-mercato/shared/modules/events', () => ({
+  isOrganizationWidePortalEvent: (...args: [string]) => mockIsOrganizationWidePortalEvent(...args),
   isPortalBroadcastEvent: (...args: [string]) => mockIsPortalBroadcastEvent(...args),
   isPrivateCrossProcessBroadcastEvent: (...args: [string]) => mockIsPrivateCrossProcessBroadcastEvent(...args),
 }))
@@ -145,8 +148,21 @@ describe('Portal SSE event stream — audience filtering', () => {
       })
       expect(await withTimeout(firstReadForSecondEvent)).toEqual({ status: 'timeout' })
 
+      mockIsPortalBroadcastEvent.mockReturnValue(true)
+      mockIsOrganizationWidePortalEvent.mockImplementation((eventName: string) => eventName === ORGANIZATION_EVENT)
       const secondReadForOrgEvent = secondReader.read()
-      await broadcast('customer_accounts.user.updated', {
+      for (const unaddressed of [{}, { recipientUserIds: [] }, { recipientUserId: '  ' }]) {
+        await broadcast('customer_accounts.user.updated', {
+          tenantId: 't1',
+          organizationId: 'o1',
+          id: 'no-recipient',
+          ...unaddressed,
+        })
+      }
+      expect(await withTimeout(firstReadForSecondEvent)).toEqual({ status: 'timeout' })
+      expect(await withTimeout(secondReadForOrgEvent)).toEqual({ status: 'timeout' })
+
+      await broadcast(ORGANIZATION_EVENT, {
         tenantId: 't1',
         organizationId: 'o1',
         id: 'org-wide',
@@ -226,7 +242,7 @@ describe('Portal SSE event stream — cross-process delivery', () => {
 
       await listener({
         event: 'customer_accounts.user.updated',
-        payload: { truncated: true, id: 'user-1', tenantId: 't1', organizationId: 'o1' },
+        payload: { truncated: true, id: 'user-1', tenantId: 't1', organizationId: 'o1', recipientUserId: 'c1' },
         options: { tenantId: 't1' },
         originPid: process.pid + 1,
         originInstanceId: 'worker-instance',
@@ -235,6 +251,29 @@ describe('Portal SSE event stream — cross-process delivery', () => {
       expect(await readSsePayload(reader)).toMatchObject({
         payload: { truncated: true, id: 'user-1' },
       })
+    } finally {
+      await reader.cancel().catch(() => undefined)
+    }
+  })
+
+  it('delivers to customers named in portalRecipientUserIds and to nobody else', async () => {
+    const response = await GET(makeTrackedRequest().req)
+    const reader = response.body!.getReader()
+    try {
+      await drainConnectedComment(reader)
+      const listener = await waitForCrossProcessListener()
+      const envelope = (id: string, portalRecipientUserIds: string[]) => ({
+        event: 'customer_accounts.user.updated',
+        payload: { id, tenantId: 't1', organizationId: 'o1', portalRecipientUserIds },
+        options: { tenantId: 't1', organizationId: 'o1' },
+        originPid: process.pid + 1,
+        originInstanceId: 'worker-instance',
+      })
+
+      await listener(envelope('for-another-customer', ['c2']))
+      await listener(envelope('for-this-customer', ['c2', 'c1']))
+
+      expect(await readSsePayload(reader)).toMatchObject({ payload: { id: 'for-this-customer' } })
     } finally {
       await reader.cancel().catch(() => undefined)
     }
@@ -264,7 +303,7 @@ describe('Portal SSE event stream — cross-process delivery', () => {
       })
       await listener({
         event: 'customer_accounts.user.updated',
-        payload: { id: 'forged', tenantId: 't1', organizationId: 'o1' },
+        payload: { id: 'forged', recipientUserId: 'c1', tenantId: 't1', organizationId: 'o1' },
         options: { tenantId: 'other-tenant' },
         originPid: process.pid + 1,
         originInstanceId: 'worker-instance',
@@ -288,10 +327,10 @@ describe('Portal SSE event stream — cross-process delivery', () => {
       ) => Promise<void>
       const pendingRead = reader.read()
 
-      await tap('customer_accounts.user.updated', { id: 'forged', tenantId: 't1' }, { tenantId: 'workflow-tenant' })
+      await tap('customer_accounts.user.updated', { id: 'forged', recipientUserId: 'c1', tenantId: 't1' }, { tenantId: 'workflow-tenant' })
       expect(await withTimeout(pendingRead)).toEqual({ status: 'timeout' })
 
-      await tap('customer_accounts.user.updated', { id: 'trusted', tenantId: 't1' }, { tenantId: 't1' })
+      await tap('customer_accounts.user.updated', { id: 'trusted', recipientUserId: 'c1', tenantId: 't1' }, { tenantId: 't1' })
       expect(parseSseReadResult(await pendingRead)).toMatchObject({ payload: { id: 'trusted' } })
     } finally {
       await reader.cancel().catch(() => undefined)
@@ -325,10 +364,10 @@ describe('Portal SSE event stream — trusted organization scope', () => {
       const tap = (await waitForPortalTap()) as TrustedTap
       const pendingRead = reader.read()
 
-      await tap('customer_accounts.user.updated', { id: 'forged', tenantId: 't1', organizationId: 'o1' }, { tenantId: 't1', organizationId: 'o2' })
+      await tap('customer_accounts.user.updated', { id: 'forged', recipientUserId: 'c1', tenantId: 't1', organizationId: 'o1' }, { tenantId: 't1', organizationId: 'o2' })
       expect(await withTimeout(pendingRead)).toEqual({ status: 'timeout' })
 
-      await tap('customer_accounts.user.updated', { id: 'trusted', tenantId: 't1', organizationId: 'o1' }, { tenantId: 't1', organizationId: 'o1' })
+      await tap('customer_accounts.user.updated', { id: 'trusted', recipientUserId: 'c1', tenantId: 't1', organizationId: 'o1' }, { tenantId: 't1', organizationId: 'o1' })
       expect(parseSseReadResult(await pendingRead)).toMatchObject({ payload: { id: 'trusted' }, organizationId: 'o1' })
     } finally {
       await reader.cancel().catch(() => undefined)
@@ -343,10 +382,10 @@ describe('Portal SSE event stream — trusted organization scope', () => {
       const tap = (await waitForPortalTap()) as TrustedTap
       const pendingRead = reader.read()
 
-      await tap('customer_accounts.user.updated', { id: 'other-org', tenantId: 't1' }, { tenantId: 't1', organizationId: 'o2' })
+      await tap('customer_accounts.user.updated', { id: 'other-org', recipientUserId: 'c1', tenantId: 't1' }, { tenantId: 't1', organizationId: 'o2' })
       expect(await withTimeout(pendingRead)).toEqual({ status: 'timeout' })
 
-      await tap('customer_accounts.user.updated', { id: 'own-org', tenantId: 't1' }, { tenantId: 't1', organizationId: 'o1' })
+      await tap('customer_accounts.user.updated', { id: 'own-org', recipientUserId: 'c1', tenantId: 't1' }, { tenantId: 't1', organizationId: 'o1' })
       expect(parseSseReadResult(await pendingRead)).toMatchObject({ payload: { id: 'own-org' }, organizationId: 'o1' })
     } finally {
       await reader.cancel().catch(() => undefined)
@@ -363,14 +402,14 @@ describe('Portal SSE event stream — trusted organization scope', () => {
 
       await listener({
         event: 'customer_accounts.user.updated',
-        payload: { id: 'forged', tenantId: 't1', organizationId: 'o1' },
+        payload: { id: 'forged', recipientUserId: 'c1', tenantId: 't1', organizationId: 'o1' },
         options: { tenantId: 't1', organizationId: 'o2' },
         originPid: process.pid + 1,
         originInstanceId: 'worker-instance',
       })
       await listener({
         event: 'customer_accounts.user.updated',
-        payload: { id: 'unscoped', tenantId: 't1' },
+        payload: { id: 'unscoped', recipientUserId: 'c1', tenantId: 't1' },
         options: { tenantId: 't1', organizationId: 'o2' },
         originPid: process.pid + 1,
         originInstanceId: 'worker-instance',
@@ -379,7 +418,7 @@ describe('Portal SSE event stream — trusted organization scope', () => {
 
       await listener({
         event: 'customer_accounts.user.updated',
-        payload: { id: 'scoped', tenantId: 't1' },
+        payload: { id: 'scoped', recipientUserId: 'c1', tenantId: 't1' },
         options: { tenantId: 't1', organizationIds: ['o1', 'o3'] },
         originPid: process.pid + 1,
         originInstanceId: 'worker-instance',

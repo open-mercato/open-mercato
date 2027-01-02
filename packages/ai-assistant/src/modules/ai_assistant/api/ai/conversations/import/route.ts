@@ -31,7 +31,9 @@ export const openApi: OpenApiRouteDoc = {
         'Each message accepts up to 32 attachment references. Legacy opaque IDs are history only. ' +
         'Access to server uploads is verified before import. ' +
         'Attachment previews stored as `data:` URLs in the source localStorage record MUST NOT be ' +
-        'forwarded to this endpoint; the UI strips them before upload.',
+        'forwarded to this endpoint; the UI strips them before upload. A preview that points anywhere ' +
+        'other than an inline PNG, JPEG, GIF or WebP image or an attachment of this application is ' +
+        'dropped; the message and the rest of the file entry are imported.',
       responses: [
         {
           status: 200,

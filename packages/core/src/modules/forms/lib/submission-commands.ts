@@ -21,6 +21,7 @@ export type SubmissionCommandContext = CommandRuntimeContext & {
   respondent?: Respondent
   submissionTarget?: Record<string, unknown>
   beforeSubmissionWrite?: () => Promise<void>
+  beforeSubmissionCreate?: (trx: EntityManager, submissionId: string) => Promise<void>
   beforeSubmissionCommit?: (trx: EntityManager, submission: FormSubmission) => Promise<void>
 }
 

@@ -70,6 +70,8 @@ export type EvalCaseRunRow = {
   currency: string | null
   errorMessage: string | null
   createdAt: string | null
+  /** The server withheld the content fields of this record from the current viewer. */
+  contentRedacted?: boolean
 }
 
 /**
@@ -86,6 +88,8 @@ export type EvalCaseView = {
   input: unknown
   expected: unknown
   updatedAt: string | null
+  /** The server withheld the content fields of this record from the current viewer. */
+  contentRedacted?: boolean
 }
 
 /** One diverging path from a `json_match` result, with both sides. */
@@ -117,6 +121,8 @@ export type EvalAssertionResultRow = {
   severity: EvalSeverityState
   evidence: unknown
   evaluatedAt: string | null
+  /** The server withheld the content fields of this record from the current viewer. */
+  contentRedacted?: boolean
 }
 
 const SUITE_STATUSES: EvalSuiteStatusState[] = ['queued', 'running', 'completed', 'failed', 'cancelled']
@@ -216,6 +222,7 @@ export function mapEvalCaseRun(item: Record<string, unknown>): EvalCaseRunRow | 
     currency: readString(item, 'currency'),
     errorMessage: readString(item, 'error_message'),
     createdAt: readString(item, 'created_at'),
+    contentRedacted: readBoolean(item, 'contentRedacted'),
   }
 }
 
@@ -232,6 +239,7 @@ export function mapEvalAssertionResult(item: Record<string, unknown>): EvalAsser
     severity: readUnion(item, 'severity', ['gate', 'warn'] as EvalSeverityState[], 'warn'),
     evidence: item.evidence ?? null,
     evaluatedAt: readString(item, 'evaluated_at'),
+    contentRedacted: readBoolean(item, 'contentRedacted'),
   }
 }
 
@@ -246,6 +254,7 @@ export function mapEvalCase(item: Record<string, unknown>): EvalCaseView | null 
     input: item.input ?? null,
     expected: item.expected ?? null,
     updatedAt: readString(item, 'updated_at'),
+    contentRedacted: readBoolean(item, 'contentRedacted'),
   }
 }
 

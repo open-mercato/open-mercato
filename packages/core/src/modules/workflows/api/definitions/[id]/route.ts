@@ -15,7 +15,13 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../lib/route-context'
+import {
+  bindDefinitionTarget,
+  workflowRouteAuth,
+  type WorkflowRouteAuth,
+  resolveWorkflowOrganizationId,
+  isWorkflowUuid,
+} from '../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowDefinition } from '../../../data/entities'
@@ -39,7 +45,7 @@ import { codeWorkflowUuid } from '../../../lib/find-definition'
 import { DELETE_WORKFLOW_DEFINITION_COMMAND, UPDATE_WORKFLOW_DEFINITION_COMMAND, type UpdateDefinitionCommandInput } from '../../../commands/definitions'
 import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaderIfAbsent } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { collectAgentInvokeGrantWarnings } from '../../../lib/agent-invoke-grant-warnings'
@@ -66,13 +72,6 @@ interface RouteContext {
   params: Promise<{
     id: string
   }>
-}
-
-function bindDefinitionTarget(id: string): NonNullable<CommandRuntimeContext['beforeTransactionalWrite']> {
-  return async (_em, input) => {
-    if (input && typeof input === 'object' && 'id' in input && input.id === id) return
-    throw new CrudHttpError(409, { error: 'Validation failed', code: 'workflow_definition_target_mismatch' })
-  }
 }
 
 /**

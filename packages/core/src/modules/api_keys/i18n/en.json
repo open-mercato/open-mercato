@@ -1,4 +1,6 @@
 {
+  "api_keys.audit.personalKeyCreated": "Personal API key created",
+  "api_keys.audit.revokedAfterPasswordChange": "API key revoked after a password change",
   "api_keys.copy.prefix": "Prefix: {prefix}",
   "api_keys.copy.subtitle": "Store this secret securely. You will not be able to view it again after closing this screen.",
   "api_keys.copy.title": "Copy your API key",
@@ -7,8 +9,10 @@
   "api_keys.errors.notFound": "Not found",
   "api_keys.errors.organizationMustMatchCreator": "An organization-scoped API key must use your account’s organization. Select that organization to create a usable key.",
   "api_keys.errors.organizationOutOfScope": "Organization out of scope",
+  "api_keys.errors.reservedName": "This name is reserved. Choose another name.",
   "api_keys.errors.roleNotFound": "Role {identifier} not found",
   "api_keys.errors.roleWrongTenant": "Role {role} belongs to another tenant",
+  "api_keys.errors.sessionEnded": "Your session has ended. Sign in again.",
   "api_keys.errors.tenantMustMatchCreator": "An API key must target your account’s tenant. Switch to an account in that tenant to create a usable key.",
   "api_keys.errors.tenantRequired": "Tenant context required",
   "api_keys.form.description": "Description",

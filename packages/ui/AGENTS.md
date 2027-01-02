@@ -546,13 +546,9 @@ export const setup: ModuleSetupConfig = {
 
 ### Portal Event Bridge
 
-Events with `portalBroadcast: true` are streamed to authenticated portal users via `/api/customer_accounts/portal/events/stream`.
+`portalBroadcast: true` streams an event to the portal users in its `recipientUserId(s)`, or `portalRecipientUserIds` if staff get it too. No recipient: dropped, unless `portalAudience: 'organization'`.
 
 ```typescript
-const events = [
-  { id: 'sales.order.status_changed', label: 'Order Status Changed', portalBroadcast: true },
-] as const
-
 import { usePortalLiveRefetch } from '@open-mercato/ui/portal/hooks/usePortalLiveRefetch'
 usePortalLiveRefetch('sales.order.status_changed', refetch)
 ```

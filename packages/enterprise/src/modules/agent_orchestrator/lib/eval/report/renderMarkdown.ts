@@ -333,22 +333,25 @@ function renderFailedResult(result: EvalReportResult): string[] {
   return lines
 }
 
+const HIDDEN_CONTENT_NOTE = '_Run content is hidden: this account may not view it._'
+
 function renderTrialFailure(entry: EvalReportCase, trial: EvalReportTrial, multiTrial: boolean): string[] {
   const title = multiTrial ? `${caseLabel(entry)} — trial ${trial.trialIndex}` : caseLabel(entry)
   const lines = [`### ${inlineText(title)}`, '', `- Status: ${trial.status}`, `- Case run: ${inlineText(trial.caseRunId)}`]
   if (trial.tracePath) lines.push(`- Trace: ${inlineText(trial.tracePath)}`)
   if (entry.flaky) lines.push('- Flaky: yes')
+  if (trial.contentRedacted || entry.contentRedacted) lines.push('', HIDDEN_CONTENT_NOTE)
   if (trial.error) lines.push('', 'Error:', '', ...codeFence(trial.error, 'text'))
   const failedResults = trial.results.filter(isFailedResult)
   if (failedResults.length) {
     lines.push('', 'Failed assertions:', '')
     for (const result of failedResults) lines.push(...renderFailedResult(result))
   }
-  if (entry.input !== undefined) lines.push('', 'Input:', '', ...jsonBlock(entry.input))
+  if (entry.input !== undefined && !entry.contentRedacted) lines.push('', 'Input:', '', ...jsonBlock(entry.input))
   if (entry.expected !== undefined && entry.expected !== null) {
     lines.push('', 'Expected:', '', ...jsonBlock(entry.expected))
   }
-  if (trial.output !== undefined) lines.push('', 'Output:', '', ...jsonBlock(trial.output))
+  if (trial.output !== undefined && !trial.contentRedacted) lines.push('', 'Output:', '', ...jsonBlock(trial.output))
   return lines
 }
 

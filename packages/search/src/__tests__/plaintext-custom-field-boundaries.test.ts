@@ -339,7 +339,7 @@ describe('plaintext custom-field boundaries (#7894)', () => {
     await harness.indexer.indexRecord(params)
     await harness.indexer.indexRecord(params)
 
-    expect(harness.documents[0].fields.cf_secret).toBe('PRIVATE-ALIAS')
+    expect(harness.documents[0].fields.cf_order_ref).toBe('PRIVATE-SANITIZED')
     expect(JSON.stringify(harness.documents[1])).not.toContain('PRIVATE-')
     expect(resolver).toHaveBeenCalledTimes(2)
   })

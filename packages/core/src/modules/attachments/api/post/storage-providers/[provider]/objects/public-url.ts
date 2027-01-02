@@ -11,6 +11,7 @@ import {
   hasDangerousExecutableExtension,
   isActiveContentAttachment,
 } from '../../../../../lib/security'
+import { refuseAttachmentStorageTarget } from '../../../../../lib/raw-object-http'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
   createReservedPartitionDeniedResponse,
@@ -58,6 +59,8 @@ export async function POST(req: Request, ctx: RouteContext) {
   if (isReservedStoragePath(parsed.data.key)) {
     return createReservedPartitionDeniedResponse(t)
   }
+  const attachmentDenial = await refuseAttachmentStorageTarget(resolved.ctx, { key: parsed.data.key }, t)
+  if (attachmentDenial) return attachmentDenial
 
   let safeFileName: string | undefined
   if (parsed.data.fileName !== undefined) {
@@ -114,7 +117,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Private object or cross-tenant key rejected', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Private object, cross-tenant key or attachment object rejected', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Attachment ownership could not be verified', schema: z.object({ error: z.string(), code: z.string() }) },
       ],
     },
   },

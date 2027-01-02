@@ -136,6 +136,8 @@ async function withProposalFixture(
       'agent_orchestrator.proposals.view',
       'agent_orchestrator.agents.view',
       'agent_orchestrator.trace.view',
+      // The deal reference is part of the run input, and this viewer did not start the run.
+      'agent_orchestrator.trace.view_content',
       ...(kind === 'denied' ? [] : ['customers.deals.view']),
     ])
 

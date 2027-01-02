@@ -6,6 +6,12 @@ import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
 } from '../openapi'
+import {
+  readListRows,
+  redactProposalRows,
+  rejectRunContentFilters,
+  resolveRunContentCacheScope,
+} from '../../lib/access/runContentList'
 
 // The entity-part must PascalCase to the MikroORM class name (`AgentProposal`)
 // so the query engine resolves it to the real table `agent_proposals` via ORM
@@ -32,6 +38,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof proposalListQuerySchema>
   list: {
     schema: proposalListQuerySchema,
     entityId: ENTITY_TYPE,
+    cacheScope: (_query, ctx) => resolveRunContentCacheScope(ctx),
     fields: [
       'id',
       'agent_id',
@@ -83,6 +90,10 @@ const crud = makeCrudRoute<never, never, z.infer<typeof proposalListQuerySchema>
       return filters
     },
   },
+  hooks: {
+    beforeList: (query) => rejectRunContentFilters('proposal', query),
+    afterList: (payload, ctx) => redactProposalRows(ctx, readListRows(payload)),
+  },
 })
 
 export const GET = crud.GET
@@ -93,12 +104,17 @@ const proposalListItemSchema = z.object({
   run_id: z.string().uuid(),
   workflow_instance_id: z.string().uuid().nullable().optional(),
   step_id: z.string().nullable().optional(),
-  payload: z.unknown(),
+  payload: z.unknown().nullable(),
   confidence: z.number().nullable().optional(),
   disposition: z.string(),
   disposition_by_user_id: z.string().uuid().nullable().optional(),
   disposition_rule: z.string().nullable().optional(),
   disposition_reason: z.string().nullable().optional(),
+  contentRedacted: z
+    .boolean()
+    .describe(
+      'True when payload, guard_results and disposition_reason are null because the caller holds neither agent_orchestrator.proposals.dispose nor agent_orchestrator.trace.view_content and did not start the run.',
+    ),
   selected_option_id: z.string().nullable().optional(),
   auto_disposition_block: z.string().nullable().optional(),
   organization_id: z.string().uuid().nullable().optional(),

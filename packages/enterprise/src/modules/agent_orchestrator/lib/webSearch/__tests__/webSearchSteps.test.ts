@@ -6,6 +6,7 @@ const scope: WebSearchProgressScope = {
   agentId: 'deals.web_researcher',
   tenantId: 'tenant-1',
   organizationId: 'org-1',
+  recipientUserId: 'user-1',
   query: 'open mercato pricing',
 }
 
@@ -52,14 +53,25 @@ describe('toProgressPayload', () => {
     })
 
     expect(payload.detail?.length).toBeLessThanOrEqual(240)
-    expect(payload.query.length).toBeLessThanOrEqual(120)
+    expect(payload.query?.length).toBeLessThanOrEqual(120)
     expect(JSON.stringify(payload).length).toBeLessThan(4096)
   })
 
-  it('falls back to the query as correlation id outside a run', () => {
-    const payload = toProgressPayload(step(), { ...scope, runId: null })
-    expect(payload.id).toBe('open mercato pricing')
-    expect(payload.runId).toBeNull()
+  it('addresses the query to the person who started the run', () => {
+    const payload = toProgressPayload(step(), scope)
+    expect(payload.query).toBe('open mercato pricing')
+    expect(payload.recipientUserId).toBe('user-1')
+  })
+
+  it('sends metadata only when no person started the run', () => {
+    const payload = toProgressPayload(step({ detail: 'open mercato pricing: no answer' }), {
+      ...scope,
+      runId: null,
+      recipientUserId: null,
+    })
+    expect(payload).toMatchObject({ id: null, query: null, detail: null, adapterId: 'serp-html', event: 'blocked' })
+    expect(payload).not.toHaveProperty('recipientUserId')
+    expect(JSON.stringify(payload)).not.toContain('open mercato pricing')
   })
 
   it('nulls absent optional fields rather than omitting them', () => {

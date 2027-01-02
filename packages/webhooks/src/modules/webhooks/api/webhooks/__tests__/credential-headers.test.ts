@@ -1,76 +1,71 @@
 /** @jest-environment node */
 
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { zodToJsonSchema } from '@open-mercato/shared/lib/openapi'
-import { webhookCreateSchema, webhookUpdateSchema, type WebhookCreateInput } from '../../../data/validators'
+import { createCommandHarness } from '../../../__tests__/helpers/commandHarness'
+import { webhookCreateSchema, webhookUpdateSchema } from '../../../data/validators'
 
-type ApplyToEntity = (entity: Record<string, unknown>, input: Record<string, unknown>, ctx: unknown) => Promise<void> | void
-type CreateResponse = (entity: Record<string, unknown>) => unknown
-type CreateHooks = {
-  beforeCreate: (input: WebhookCreateInput, ctx: unknown) => Promise<WebhookCreateInput>
-  afterCreate: (entity: Record<string, unknown>, ctx: unknown) => Promise<void>
-}
-
-const captured: {
-  applyToEntity?: ApplyToEntity
-  createResponse?: CreateResponse
-  hooks?: CreateHooks
-} = {}
-
-jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
-  makeCrudRoute: jest.fn((options: {
-    update: { applyToEntity: ApplyToEntity }
-    create: { response: CreateResponse }
-    hooks: CreateHooks
-  }) => {
-    captured.applyToEntity = options.update.applyToEntity
-    captured.createResponse = options.create.response
-    captured.hooks = options.hooks
-    return { metadata: {}, GET: jest.fn(), POST: jest.fn(), PUT: jest.fn(), DELETE: jest.fn() }
-  }),
-}))
-
-jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({ translate: (_key: string, fallback?: string) => fallback ?? '' })),
-}))
-
-import '../route'
-
+const WEBHOOK_ID = '123e4567-e89b-42d3-a456-426614174000'
+const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const ORGANIZATION_ID = '22222222-2222-4222-8222-222222222222'
 const REDACTED = '••••••••'
+const auth = { sub: 'user-1', tenantId: TENANT_ID, orgId: ORGANIZATION_ID }
 
 let grantedFeatures: string[] = []
+let webhookRecord: ReturnType<typeof makeEntity>
 const userHasAllFeatures = jest.fn(async (_sub: string, required: string[]) =>
   required.every((feature) => grantedFeatures.includes(feature)),
 )
-const ctx = {
-  auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
-  container: { resolve: (token: string) => (token === 'rbacService' ? { userHasAllFeatures } : null) },
-}
+const rbacService = { userHasAllFeatures, loadAcl: async () => ({ isSuperAdmin: false, features: [], organizations: null }) }
+const { container: mockContainer, em: mockEm } = createCommandHarness((token) => (
+  token === 'rbacService' ? rbacService : undefined
+))
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => auth }))
+jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => mockContainer }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  ...jest.requireActual<typeof import('@open-mercato/core/modules/directory/utils/organizationScope')>('@open-mercato/core/modules/directory/utils/organizationScope'),
+  resolveOrganizationScopeForRequest: async () => ({
+    tenantId: TENANT_ID,
+    selectedId: ORGANIZATION_ID,
+    filterIds: [ORGANIZATION_ID],
+    allowedIds: [ORGANIZATION_ID],
+  }),
+}))
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: async () => webhookRecord,
+}))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
+}))
+
+import { POST, PUT } from '../route'
 
 function makeEntity() {
   return {
-    id: 'webhook-1',
+    id: WEBHOOK_ID,
     name: 'Hook',
     url: 'https://example.com/hook',
-    tenantId: 'tenant-1',
-    organizationId: 'org-1',
+    subscribedEvents: ['customers.person.created'],
+    tenantId: TENANT_ID,
+    organizationId: ORGANIZATION_ID,
     customHeaders: { Authorization: 'Bearer stored', 'x-source': 'qa' } as Record<string, string> | null,
+    updatedAt: new Date('2026-06-01T10:00:00.000Z'),
   }
 }
 
-async function applyExpectingError(entity: Record<string, unknown>, input: Record<string, unknown>) {
-  try {
-    await captured.applyToEntity?.(entity, input, ctx)
-  } catch (error) {
-    return error
-  }
-  throw new Error('[internal] expected applyToEntity to throw')
+function send(method: 'POST' | 'PUT', body: unknown) {
+  return new Request('http://localhost/api/webhooks', {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 }
 
 describe('PUT /api/webhooks credential header handling (issue #7237)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     grantedFeatures = ['webhooks.view', 'webhooks.manage']
+    webhookRecord = makeEntity()
   })
 
   it('keeps the optional URL schema compatible for API clients', () => {
@@ -81,74 +76,96 @@ describe('PUT /api/webhooks credential header handling (issue #7237)', () => {
   })
 
   it('keeps the stored value when the redaction marker is echoed', async () => {
-    const entity = makeEntity()
-
-    const input = webhookUpdateSchema.parse({
+    const response = await PUT(send('PUT', {
+      id: WEBHOOK_ID,
       name: 'Renamed',
       url: 'about:blank',
       customHeaders: { Authorization: REDACTED, 'x-source': 'erp' },
-    })
-    await captured.applyToEntity?.(entity, input, ctx)
+    }))
 
-    expect(entity.url).toBe(makeEntity().url)
-    expect(entity.customHeaders).toEqual({ Authorization: 'Bearer stored', 'x-source': 'erp' })
-    expect(entity.name).toBe('Renamed')
-    expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['webhooks.secrets'], { tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ success: true })
+    expect(webhookRecord.url).toBe(makeEntity().url)
+    expect(webhookRecord.customHeaders).toEqual({ Authorization: 'Bearer stored', 'x-source': 'erp' })
+    expect(webhookRecord.name).toBe('Renamed')
+    expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['webhooks.secrets'], {
+      tenantId: TENANT_ID,
+      organizationId: ORGANIZATION_ID,
+    })
+  })
+
+  it('accepts snake_case field names and refuses unknown ones', async () => {
+    const accepted = await PUT(send('PUT', { id: WEBHOOK_ID, subscribed_events: ['customers.person.updated'] }))
+    expect(accepted.status).toBe(200)
+    expect(webhookRecord.subscribedEvents).toEqual(['customers.person.updated'])
+
+    const refused = await PUT(send('PUT', { id: WEBHOOK_ID, unknownField: true }))
+    expect(refused.status).toBe(400)
+  })
+
+  it('returns 400 when the webhook id is missing', async () => {
+    const response = await PUT(send('PUT', { name: 'Renamed' }))
+
+    expect(response.status).toBe(400)
+    expect(webhookRecord).toEqual(makeEntity())
   })
 
   it('throws a 400 and changes nothing for a marker without a stored value', async () => {
-    const entity = makeEntity()
+    const response = await PUT(send('PUT', { id: WEBHOOK_ID, name: 'Renamed', customHeaders: { 'x-token': REDACTED } }))
 
-    const error = await applyExpectingError(entity, { name: 'Renamed', customHeaders: { 'x-token': REDACTED } })
-
-    expect(isCrudHttpError(error) && error.status).toBe(400)
-    expect(entity).toEqual(makeEntity())
+    expect(response.status).toBe(400)
+    expect(webhookRecord).toEqual(makeEntity())
+    expect(mockEm.commit).not.toHaveBeenCalled()
   })
 
   it('throws a 400 when stored credentials would follow a new host for a caller without webhooks.secrets', async () => {
-    const entity = makeEntity()
+    const response = await PUT(send('PUT', { id: WEBHOOK_ID, url: 'https://attacker.example.net/collect' }))
 
-    const error = await applyExpectingError(entity, { url: 'https://attacker.example.net/collect' })
-
-    expect(isCrudHttpError(error) && error.status).toBe(400)
-    expect(entity).toEqual(makeEntity())
+    expect(response.status).toBe(400)
+    expect(webhookRecord).toEqual(makeEntity())
   })
 
   it('lets a webhooks.secrets holder move stored credentials to a new host', async () => {
     grantedFeatures = ['webhooks.view', 'webhooks.manage', 'webhooks.secrets']
-    const entity = makeEntity()
 
-    await captured.applyToEntity?.(entity, { url: 'https://other.example.net/hook' }, ctx)
+    const response = await PUT(send('PUT', { id: WEBHOOK_ID, url: 'https://other.example.net/hook' }))
 
-    expect(entity.url).toBe('https://other.example.net/hook')
-    expect(entity.customHeaders).toEqual(makeEntity().customHeaders)
+    expect(response.status).toBe(200)
+    expect(webhookRecord.url).toBe('https://other.example.net/hook')
+    expect(webhookRecord.customHeaders).toEqual(makeEntity().customHeaders)
   })
 })
 
 describe('POST /api/webhooks destination visibility', () => {
   it.each([false, true])('returns the destination according to scoped secret access (%s)', async (allowed) => {
+    jest.clearAllMocks()
     grantedFeatures = allowed ? ['webhooks.manage', 'webhooks.secrets'] : ['webhooks.manage']
-    userHasAllFeatures.mockClear()
-    const entity = { ...makeEntity(), organizationId: 'org-2' }
-    const input = webhookCreateSchema.parse({
-      name: entity.name,
-      url: entity.url,
-      subscribedEvents: ['customers.person.created'],
-    })
-    const createCtx = { ...ctx, selectedOrganizationId: entity.organizationId }
+    const url = 'https://example.com/hook'
 
-    await captured.hooks?.beforeCreate(input, createCtx)
-    await captured.hooks?.afterCreate(entity, createCtx)
+    const response = await POST(send('POST', { name: 'Hook', url, subscribedEvents: ['customers.person.created'] }))
 
-    expect(captured.createResponse?.(entity)).toMatchObject({
-      url: allowed ? entity.url : 'about:blank',
+    expect(response.status).toBe(201)
+    await expect(response.json()).resolves.toEqual({
+      id: WEBHOOK_ID,
+      name: 'Hook',
+      url: allowed ? url : 'about:blank',
       secret: expect.stringMatching(/^whsec_/),
+      subscribedEvents: ['customers.person.created'],
+      isActive: true,
     })
     expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['webhooks.secrets'], {
-      tenantId: entity.tenantId,
-      organizationId: entity.organizationId,
+      tenantId: TENANT_ID,
+      organizationId: ORGANIZATION_ID,
     })
-    expect(entity.url).toBe(input.url)
+    expect(mockEm.create.mock.calls[0][1]).toMatchObject({
+      url,
+      tenantId: TENANT_ID,
+      organizationId: ORGANIZATION_ID,
+      httpMethod: 'POST',
+      maxRetries: 10,
+      timeoutMs: 15000,
+      autoDisableThreshold: 100,
+    })
   })
 
   it('does not accept the redaction value as a new destination', () => {

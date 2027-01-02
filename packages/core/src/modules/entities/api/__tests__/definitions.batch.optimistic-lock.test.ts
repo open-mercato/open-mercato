@@ -34,6 +34,7 @@ const approvedSelection: OrganizationScope = {
 }
 const mockResolveOrganizationScope = jest.fn(async () => homeScope)
 const mockGetGrantedFeatures = jest.fn(async () => ['entities.definitions.manage'])
+const mockUserHasAllFeatures = jest.fn(async () => true)
 
 type Where = Record<string, unknown>
 
@@ -53,7 +54,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     resolve: (key: string) => {
       if (key === 'em') return mockEm
       if (key === 'cache') throw new Error('no cache')
-      if (key === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures }
+      if (key === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures, userHasAllFeatures: mockUserHasAllFeatures }
       return null
     },
   }),
@@ -113,6 +114,23 @@ describe('entities/definitions.batch POST optimistic locking (issue #3152)', () 
     mockEm.find.mockResolvedValue([] as unknown[])
     mockResolveOrganizationScope.mockResolvedValue(homeScope)
     resolveVersionMock.mockResolvedValue('2026-06-01T00:00:00.000Z')
+  })
+
+  it.each([
+    [false, 403],
+    [true, 200],
+  ])('requires the manage permission of a restricted entity to remove its restriction (granted: %s)', async (granted, status) => {
+    const entity = { id: 'ent-1', entityId: 'test:entity', ...selectedScope, isActive: true, accessRestricted: true, updatedAt: new Date() }
+    mockEm.findOne.mockResolvedValueOnce(entity)
+    mockUserHasAllFeatures.mockResolvedValueOnce(granted)
+
+    const response = await POST(makeRequest({ ...body, entityMetadata: { label: 'Entity', accessRestricted: false } }))
+
+    expect(response.status).toBe(status)
+    expect(entity.accessRestricted).toBe(!granted)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith('user-1', ['entities.records.test:entity.manage'], selectedScope)
+    expect(granted ? mockEm.commit : mockEm.rollback).toHaveBeenCalledTimes(1)
+    expect(granted ? mockEm.rollback : mockEm.commit).not.toHaveBeenCalled()
   })
 
   it('rejects a stale save with a structured 409 before persisting any changes', async () => {

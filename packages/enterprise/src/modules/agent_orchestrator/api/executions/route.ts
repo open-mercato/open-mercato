@@ -14,6 +14,13 @@ import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
 } from '../openapi'
+import {
+  readListRows,
+  redactExecutionRows,
+  rejectRunContentFilters,
+  resolveRunContentCacheScope,
+} from '../../lib/access/runContentList'
+import { contentRedactedSchema } from '../../lib/access/runContentRedaction'
 
 // PascalCases to the MikroORM class `ProcessInstance` → real table
 // `process_instances` via ORM metadata (mirrors the proposals route's naming note).
@@ -57,7 +64,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
     schema: processExecutionListQuerySchema,
     entityId: ENTITY_TYPE,
     // Definition history tracks writes from commands and workflow events outside this CRUD route.
-    cacheScope: (query) => query.processDefinitionId ? null : undefined,
+    cacheScope: (query, ctx) => (query.processDefinitionId ? null : resolveRunContentCacheScope(ctx)),
     fields: [
       'id',
       'workflow_instance_id',
@@ -159,6 +166,10 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
       }
     },
   },
+  hooks: {
+    beforeList: (query) => rejectRunContentFilters('execution', query),
+    afterList: (payload, ctx) => redactExecutionRows(ctx, readListRows(payload)),
+  },
 })
 
 export const GET = crud.GET
@@ -197,6 +208,7 @@ const executionListItemSchema = z.object({
   /** Resolved server-side; null when the owning module is absent from this deployment. */
   outcome_href: z.string().nullable().optional(),
   failure_reason: z.string().nullable().optional(),
+  contentRedacted: contentRedactedSchema,
   waiting_since: z.string().nullable().optional(),
   opened_at: z.string().nullable().optional(),
   completed_at: z.string().nullable().optional(),

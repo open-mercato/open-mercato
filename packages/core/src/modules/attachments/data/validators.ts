@@ -181,6 +181,7 @@ export const attachmentAccessResolverSchema = z.object({
   priority: z.number().finite().optional(),
   timeoutMs: z.number().int().min(1).max(15_000).optional(),
   resolve: z.custom<AttachmentAccessResolver['resolve']>((value) => typeof value === 'function'),
+  prefetch: z.custom<NonNullable<AttachmentAccessResolver['prefetch']>>((value) => typeof value === 'function').optional(),
 }).strict()
 
 export const attachmentAccessRequirementsSchema = z.array(attachmentAccessRequirementSchema)

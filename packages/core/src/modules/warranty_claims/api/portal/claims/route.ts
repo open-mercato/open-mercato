@@ -25,6 +25,12 @@ import {
 } from '../../../data/validators'
 import { WARRANTY_CLAIM_RESOURCE_KIND } from '../../../commands/shared'
 import { portalClaimStatusesForStateGroup } from '../../../lib/listSegments'
+import {
+  appendUnverifiedWarrantyStatements,
+  resolvePortalWarrantyBasis,
+  type PortalOrderLineFacts,
+} from '../../../lib/portalWarrantyBasis'
+import { resolveEffectiveWarrantyClaimSettings } from '../../../lib/settings'
 import { buildPortalOwnedClaimWhere } from '../../../lib/portalClaimAccess'
 
 export const metadata = {
@@ -70,16 +76,19 @@ type LineSummary = {
 type OrderValidationResult = {
   orderId: string | null
   currencyCode: string | null
+  orderLineFacts: Map<string, PortalOrderLineFacts>
 }
 
 type PortalOrderLookup = {
   id: string
   currencyCode: string | null
+  placedAt: Date | string | null
 }
 
 type PortalOrderLineLookup = {
   id: string
   orderId: string
+  productId: string | null
 }
 
 function toRecord(value: unknown): Record<string, unknown> {
@@ -168,6 +177,7 @@ type PortalSalesDb = {
   sales_orders: {
     id: string
     currency_code: string
+    placed_at: Date | null
     customer_entity_id: string | null
     tenant_id: string | null
     organization_id: string | null
@@ -176,6 +186,7 @@ type PortalSalesDb = {
   sales_order_lines: {
     id: string
     order_id: string
+    product_id: string | null
     tenant_id: string | null
     organization_id: string | null
     deleted_at: Date | null
@@ -200,14 +211,17 @@ async function loadOwnedOrders(
     const db = context.em.fork().getKysely<PortalSalesDb>()
     const rows = await db
       .selectFrom('sales_orders')
-      .select(['id', 'currency_code'])
+      .select(['id', 'currency_code', 'placed_at'])
       .where('id', 'in', orderIds)
       .where('tenant_id', '=', context.tenantId)
       .where('organization_id', '=', context.organizationId)
       .where('customer_entity_id', '=', context.customerId)
       .where('deleted_at', 'is', null)
       .execute()
-    return new Map(rows.map((row) => [row.id, { id: row.id, currencyCode: row.currency_code ?? null }]))
+    return new Map(rows.map((row) => [
+      row.id,
+      { id: row.id, currencyCode: row.currency_code ?? null, placedAt: row.placed_at ?? null },
+    ]))
   } catch (err) {
     if (isMissingSalesTableError(err)) return new Map()
     throw err
@@ -223,13 +237,13 @@ async function loadOwnedOrderLines(
     const db = context.em.fork().getKysely<PortalSalesDb>()
     const rows = await db
       .selectFrom('sales_order_lines')
-      .select(['id', 'order_id'])
+      .select(['id', 'order_id', 'product_id'])
       .where('id', 'in', orderLineIds)
       .where('tenant_id', '=', context.tenantId)
       .where('organization_id', '=', context.organizationId)
       .where('deleted_at', 'is', null)
       .execute()
-    return new Map(rows.map((row) => [row.id, { id: row.id, orderId: row.order_id }]))
+    return new Map(rows.map((row) => [row.id, { id: row.id, orderId: row.order_id, productId: row.product_id ?? null }]))
   } catch (err) {
     if (isMissingSalesTableError(err)) return new Map()
     throw err
@@ -254,6 +268,7 @@ async function validatePortalOrderOwnership(
     }
   }
 
+  const orderLineFacts = new Map<string, PortalOrderLineFacts>()
   for (const line of input.lines) {
     if (!line.orderLineId) continue
     const resolvedLine = orderLinesById.get(line.orderLineId)
@@ -268,11 +283,13 @@ async function validatePortalOrderOwnership(
       )
     }
     if (!resolvedOrder) resolvedOrder = lineOrder
+    orderLineFacts.set(line.orderLineId, { productId: resolvedLine.productId, placedAt: lineOrder.placedAt })
   }
 
   return {
     orderId: resolvedOrder?.id ?? input.orderId ?? null,
     currencyCode: resolvedOrder?.currencyCode ?? null,
+    orderLineFacts,
   }
 }
 
@@ -409,6 +426,27 @@ export async function POST(req: Request) {
     const ownership = await validatePortalOrderOwnership(context, parsed.data)
     if (ownership instanceof Response) return ownership
 
+    const defaultWarrantyMonths = ownership.orderLineFacts.size
+      ? (await resolveEffectiveWarrantyClaimSettings(context.em, {
+          tenantId: context.tenantId,
+          organizationId: context.organizationId,
+        })).defaultWarrantyMonths
+      : null
+    const claimLines = parsed.data.lines.map((line, index) => {
+      const orderLine = line.orderLineId ? ownership.orderLineFacts.get(line.orderLineId) : undefined
+      return {
+        lineNo: index + 1,
+        orderLineId: line.orderLineId ?? null,
+        productId: orderLine ? orderLine.productId : (line.productId ?? null),
+        productName: line.productName ?? null,
+        sku: line.sku ?? null,
+        serialNumber: line.serialNumber ?? null,
+        faultCode: line.faultCode ?? null,
+        faultDescription: line.faultDescription,
+        qtyClaimed: line.qtyClaimed ?? 1,
+        ...resolvePortalWarrantyBasis(orderLine, defaultWarrantyMonths),
+      }
+    })
     const createInput: ClaimCreateInput = {
       organizationId: context.organizationId,
       tenantId: context.tenantId,
@@ -421,23 +459,9 @@ export async function POST(req: Request) {
       // A resolved order supplies its own number; otherwise persist the typed reference (WQA-002).
       orderNumber: ownership.orderId ? null : (parsed.data.orderReference ?? null),
       reasonCode: parsed.data.reasonCode,
-      notes: parsed.data.notes ?? null,
+      notes: appendUnverifiedWarrantyStatements(parsed.data.notes ?? null, parsed.data.lines, claimLines, translate),
       currencyCode: ownership.currencyCode,
-      lines: parsed.data.lines.map((line, index) => ({
-        lineNo: index + 1,
-        orderLineId: line.orderLineId ?? null,
-        productId: line.productId ?? null,
-        productName: line.productName ?? null,
-        sku: line.sku ?? null,
-        serialNumber: line.serialNumber ?? null,
-        faultCode: line.faultCode ?? null,
-        faultDescription: line.faultDescription,
-        qtyClaimed: line.qtyClaimed ?? 1,
-        // Carry warranty metadata so order-backed portal lines keep their entitlement basis
-        // instead of persisting warrantyStatus='unknown' (WQA-004 / LINE-06).
-        purchaseDate: line.purchaseDate ?? null,
-        warrantyMonths: line.warrantyMonths ?? null,
-      })),
+      lines: claimLines,
     }
 
     const guarded = await runPortalCreateGuard(req, context, { ...createInput })

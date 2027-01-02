@@ -27,7 +27,7 @@ export type WebSearchProgressEvent = {
   detail?: string | null
   latencyMs?: number | null
   resultCount?: number | null
-  query?: string
+  query?: string | null
 }
 
 export type WebSearchActivityProps = {

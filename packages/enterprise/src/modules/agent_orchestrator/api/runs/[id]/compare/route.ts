@@ -20,10 +20,11 @@ import { AgentGuardrailCheck, AgentRun, AgentSpan, AgentToolCall } from '../../.
 import { ARTIFACT_REFS, readArtifact } from '../../../../lib/trace/artifactStore'
 import { readTraceCapturePolicy } from '../../../../lib/trace/capturePolicy'
 import {
-  hasTraceViewContentAccess,
   readTraceContentArtifact,
   traceContentActorFromAuth,
 } from '../../../../lib/trace/contentArtifactAccess'
+import { createRunContentViewer, readRunOwnershipFacts, resolveRunContentAccess } from '../../../../lib/access/runContentAccess'
+import { contentRedactedSchema, redactRunSpan } from '../../../../lib/access/runContentRedaction'
 import { readLlmSpanMetadata, type LlmSpanMetadata } from '../../../../lib/trace/genAiAttributes'
 import { findRunManifestView, type RunManifestView } from '../../../../lib/trace/runManifestView'
 import {
@@ -44,10 +45,10 @@ const logger = createLogger('agent_orchestrator').child({ component: 'run-compar
 
 /**
  * Side-by-side diff of two agent runs and one model call (`step`, the n-th `llm`
- * span by sequence): run-level metrics & economics delta, run-manifest, request
- * parameters and final output JSON-path diff on `trace.view`, plus captured
- * `llm_request` and `llm_response` diffs when the caller also holds
- * `trace.view_content`. Both runs must be in the caller's tenant and
+ * span by sequence): run-level metrics & economics delta, run-manifest and request
+ * parameters on `trace.view`; the final output JSON-path diff when the caller may
+ * view the content of both runs (started them or holds `trace.view_content`); and
+ * captured `llm_request` and `llm_response` diffs for `trace.view_content` only. Both runs must be in the caller's tenant and
  * organization (404 otherwise); each run's spans, artifacts and content are read
  * in that run's own scope, and every content read is access-logged.
  */
@@ -152,6 +153,7 @@ const responseDiffSchema = z.object({
 export const responseSchema = z.object({
   step: z.number(),
   content: z.enum(['included', 'forbidden']),
+  contentRedacted: contentRedactedSchema,
   left: stepSummarySchema,
   right: stepSummarySchema,
   metrics: z.object({
@@ -162,7 +164,7 @@ export const responseSchema = z.object({
   diff: z.object({
     manifest: z.array(fieldDiffSchema),
     params: z.array(fieldDiffSchema),
-    output: jsonDiffSchema,
+    output: jsonDiffSchema.nullable(),
     request: requestDiffSchema.optional(),
     response: responseDiffSchema.optional(),
   }),
@@ -330,6 +332,7 @@ function toStepSummary(
   step: number,
   content: { request: ContentSideStatus; response: ContentSideStatus },
   outputSource: OutputSource,
+  metadata: LlmSpanMetadata | null,
 ) {
   return {
     runId: side.run.id,
@@ -341,7 +344,7 @@ function toStepSummary(
     llmStepCount: side.llmSpans.length,
     spanId: side.stepSpan?.id ?? null,
     spanName: side.stepSpan?.name ?? null,
-    metadata: side.stepMetadata,
+    metadata,
     content,
     outputSource,
   }
@@ -399,7 +402,22 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   const [left, right] = await Promise.all([loadSide(container, em, leftRun, step), loadSide(container, em, rightRun, step)])
 
-  const canViewContent = await hasTraceViewContentAccess(container, auth, auth.tenantId, organizationId)
+  const viewer = createRunContentViewer(container, auth, auth.tenantId)
+  const [canViewLeftContent, canViewRightContent, visibleRunIds] = await Promise.all([
+    viewer.holdsContentFeature(leftRun.organizationId),
+    viewer.holdsContentFeature(rightRun.organizationId),
+    resolveRunContentAccess(em, viewer, [readRunOwnershipFacts(leftRun), readRunOwnershipFacts(rightRun)]),
+  ])
+  const canViewContent = canViewLeftContent && canViewRightContent
+  // A diff quotes both sides, so one hidden run hides it.
+  const outputVisible = visibleRunIds.has(leftRun.id) && visibleRunIds.has(rightRun.id)
+  const publicMetadata = (side: LoadedSide): LlmSpanMetadata | null =>
+    side.stepSpan
+      ? readLlmSpanMetadata(redactRunSpan(side.stepSpan, visibleRunIds.has(side.run.id)).attributes)
+      : null
+  const leftMetadata = publicMetadata(left)
+  const rightMetadata = publicMetadata(right)
+  const hiddenOutput: ResolvedOutput = { value: null, source: 'none' }
   const forbidden: ContentSide = { status: 'forbidden', payload: null }
   const [contentSides, leftOutput, rightOutput] = await Promise.all([
     canViewContent
@@ -410,8 +428,8 @@ export async function GET(req: Request, ctx: RouteContext) {
           leftResponse: forbidden,
           rightResponse: forbidden,
         }),
-    resolveFinalOutput(container, left),
-    resolveFinalOutput(container, right),
+    outputVisible ? resolveFinalOutput(container, left) : hiddenOutput,
+    outputVisible ? resolveFinalOutput(container, right) : hiddenOutput,
   ])
 
   const requestDiff: RequestContentDiff | undefined =
@@ -426,17 +444,20 @@ export async function GET(req: Request, ctx: RouteContext) {
   return NextResponse.json({
     step,
     content: canViewContent ? 'included' : 'forbidden',
+    contentRedacted: !outputVisible,
     left: toStepSummary(
       left,
       step,
       { request: contentSides.leftRequest.status, response: contentSides.leftResponse.status },
       leftOutput.source,
+      leftMetadata,
     ),
     right: toStepSummary(
       right,
       step,
       { request: contentSides.rightRequest.status, response: contentSides.rightResponse.status },
       rightOutput.source,
+      rightMetadata,
     ),
     metrics: {
       left: serializeRunMetrics(left.metrics),
@@ -445,8 +466,8 @@ export async function GET(req: Request, ctx: RouteContext) {
     },
     diff: {
       manifest: diffManifests(left, right),
-      params: diffRequestParams(left.stepMetadata, right.stepMetadata),
-      output: diffFinalOutput(leftOutput.value, rightOutput.value),
+      params: diffRequestParams(leftMetadata, rightMetadata),
+      output: outputVisible ? diffFinalOutput(leftOutput.value, rightOutput.value) : null,
       ...(requestDiff ? { request: requestDiff } : {}),
       ...(responseDiff ? { response: responseDiff } : {}),
     },
@@ -460,7 +481,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Diff run metrics, manifest, request parameters, final output and captured request/response content of two runs',
       description:
-        '`step` selects the n-th `llm` span (0-based, by sequence) of each run. Under `agent_orchestrator.trace.view`, returns run-level `metrics` (`left`, `right`, `delta` covering duration, tokens, shared Money `cost` `{ amount, currencyCode }` or `null` when unavailable/incomparable, LLM steps, tool calls and guardrails), `diff.manifest` (run facts from the `agent_runs` columns — `definition_hash`, `entry_point`, `channel`, `correlation_id`, `invoker_kind`, `capture_level` — plus `run.manifest` diagnostics), `diff.params` (`gen_ai.request.*`) and `diff.output` (structural JSON-path diff of the final outputs, reading offloaded S3 output artifacts with fallback to inline `run.output`). With `agent_orchestrator.trace.view_content`, captured `llm_request` and `llm_response` artifacts of each side are read (and access-logged) and, when both sides are available, `diff.request` (`systemPrompt`, `messages`, `tools`) and `diff.response` (`text`, `toolCalls`, optional `object`, `finishReason`) are included; diffs are bounded and flag `truncated`. Without it `content` is `forbidden` and per-side `content.request`/`content.response` report `forbidden`. Each content side status is `ok`, `expired`, `unavailable`, `encryption_unavailable`, `not_captured` or `forbidden`. Both runs must belong to the caller organization (404 otherwise).',
+        '`step` selects the n-th `llm` span (0-based, by sequence) of each run. Under `agent_orchestrator.trace.view`, returns run-level `metrics` (`left`, `right`, `delta` covering duration, tokens, shared Money `cost` `{ amount, currencyCode }` or `null` when unavailable/incomparable, LLM steps, tool calls and guardrails), `diff.manifest` (run facts from the `agent_runs` columns — `definition_hash`, `entry_point`, `channel`, `correlation_id`, `invoker_kind`, `capture_level` — plus `run.manifest` diagnostics) and `diff.params` (`gen_ai.request.*`). When the caller started both runs or holds `agent_orchestrator.trace.view_content`, `diff.output` is the structural JSON-path diff of the final outputs (offloaded S3 output artifacts with fallback to inline `run.output`); otherwise it is null, `contentRedacted` is true and `outputSource` is `none`. With `agent_orchestrator.trace.view_content`, captured `llm_request` and `llm_response` artifacts of each side are read (and access-logged) and, when both sides are available, `diff.request` (`systemPrompt`, `messages`, `tools`) and `diff.response` (`text`, `toolCalls`, optional `object`, `finishReason`) are included; diffs are bounded and flag `truncated`. Without it `content` is `forbidden` and per-side `content.request`/`content.response` report `forbidden`. Each content side status is `ok`, `expired`, `unavailable`, `encryption_unavailable`, `not_captured` or `forbidden`. Both runs must belong to the caller organization (404 otherwise).',
       query: querySchema,
       responses: [{ status: 200, description: 'Run comparison', schema: responseSchema }],
       errors: [

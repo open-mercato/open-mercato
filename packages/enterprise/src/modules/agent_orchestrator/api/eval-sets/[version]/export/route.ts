@@ -17,6 +17,11 @@ import { evalSetFileForExport } from '../../../../lib/eval/evalSetFileIo'
 import { stringifyEvalSetFile, type EvalSetTextFormat } from '../../../../lib/eval/evalSetYaml'
 import { EvalSetTooLargeError, EvalSetUnresolvedError, resolveSnapshotPin } from '../../../../lib/eval/manifest'
 import { collectRubricRefs, ensureRubricLibrary } from '../../../../lib/eval/rubrics'
+import {
+  createRunContentViewer,
+  resolveFrozenCaseContentAccess,
+  runContentForbiddenBody,
+} from '../../../../lib/access/runContentAccess'
 import { agentOrchestratorTag } from '../../../openapi'
 
 /**
@@ -99,6 +104,15 @@ export async function GET(req: Request, ctx: RouteContext) {
     throw err
   }
 
+  const caseIds = new Set(pinned.manifest.cases.map((frozenCase) => frozenCase.id))
+  const visibleCases = await resolveFrozenCaseContentAccess(
+    em,
+    createRunContentViewer(container, auth, auth.tenantId),
+    organizationId,
+    [...caseIds].map((caseId) => ({ caseId, fromFile: pinned.manifest.source === 'file' })),
+  )
+  if (visibleCases.size < caseIds.size) return NextResponse.json(runContentForbiddenBody(), { status: 403 })
+
   await ensureRubricLibrary(collectRubricRefs(pinned.manifest.assertions.map((assertion) => assertion.config)))
   const exported = evalSetFileForExport(pinned.manifest, { caseVersions: pinned.caseVersions })
   if (!exported.ok) {
@@ -134,12 +148,12 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Download an eval set (current approved cases or a frozen manifest) as a JSON or YAML file',
       description:
-        '`:version` is `current` (the agent\'s approved cases and enabled assertions, frozen on the fly and not persisted) or `sha256:<hex>` (a manifest frozen by an earlier eval run of this agent in the caller\'s organization). Query: `agentDefinitionId` (required), `format` = `json` (default) or `yaml`, and `includeCaseVersions=true` to include timestamps for current cases. The body is an `open-mercato.agent-eval-set` file that `mercato agent_orchestrator eval --cases` and POST /eval-sets/import accept. Headers: `x-om-eval-set-version` is the file\'s own manifest hash (what `--cases` pins), `x-om-eval-set-source-version` the exported manifest\'s hash, and `x-om-eval-set-downgraded` (when present) lists (URI-encoded, comma-separated) any downgraded assertion keys (`llm_judge` assertions with `severity: \'gate\'` are preserved on export while runtime gating remains opt-in). Decrypted case inputs leave the system in this file. Gated by agent_orchestrator.eval.export.',
+        '`:version` is `current` (the agent\'s approved cases and enabled assertions, frozen on the fly and not persisted) or `sha256:<hex>` (a manifest frozen by an earlier eval run of this agent in the caller\'s organization). Query: `agentDefinitionId` (required), `format` = `json` (default) or `yaml`, and `includeCaseVersions=true` to include timestamps for current cases. The body is an `open-mercato.agent-eval-set` file that `mercato agent_orchestrator eval --cases` and POST /eval-sets/import accept. Headers: `x-om-eval-set-version` is the file\'s own manifest hash (what `--cases` pins), `x-om-eval-set-source-version` the exported manifest\'s hash, and `x-om-eval-set-downgraded` (when present) lists (URI-encoded, comma-separated) any downgraded assertion keys (`llm_judge` assertions with `severity: \'gate\'` are preserved on export while runtime gating remains opt-in). Decrypted case inputs leave the system in this file, so a set that holds cases drafted from runs is refused unless the caller started those runs or holds agent_orchestrator.trace.view_content. Gated by agent_orchestrator.eval.export.',
       responses: [{ status: 200, description: 'The eval-set file as an attachment', mediaType: 'application/json' }],
       errors: [
         { status: 400, description: 'Invalid version, query, or missing tenant context', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing agent_orchestrator.eval.export', schema: errorSchema },
+        { status: 403, description: 'Missing agent_orchestrator.eval.export, or the set holds a case drafted from a run whose content the caller may not view (`code: "run_content_forbidden"`)', schema: errorSchema },
         { status: 404, description: 'Unknown version for this agent in the caller\'s organization', schema: errorSchema },
         {
           status: 422,

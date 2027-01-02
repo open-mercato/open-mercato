@@ -29,7 +29,7 @@ A public demo runs as a shell app (Cloudflare) that owns the origin root. It cre
 ## Proposed Solution
 
 ### Phase 1 — One-time staff login tokens
-- `POST /api/auth/login-tokens` issues a 64-hex token. Only its HMAC-SHA256 hash is stored in `login_tokens`. Requires `auth.login_tokens.issue`, plus an API-key caller or a super administrator. A non-super-admin API key must hold the feature by name; wildcard grants (`auth.*`, `*`) do not satisfy it.
+- `POST /api/auth/login-tokens` issues a 64-hex token. Only its HMAC-SHA256 hash is stored in `login_tokens`. Requires `auth.login_tokens.issue`, plus an API-key caller or a super administrator. A non-super-admin API key must hold the feature by name; wildcard grants (`auth.*`, `*`) do not satisfy it. The caller must also be allowed to manage the target user: a key cannot issue a token for a user with rights it does not hold.
 - `GET|POST /api/auth/login-tokens/exchange` consumes the token atomically with a conditional `UPDATE … WHERE used_at IS NULL AND expires_at > now`. It creates a normal staff session, sets `auth_token` and `session_token`, optionally sets `om_embedded`, and redirects (303) to a sanitized same-origin path.
 
 ### Phase 2 — Hard tenant purge
@@ -129,7 +129,7 @@ Shell server ──mercato directory purge-tenant / POST /app/api/directory/tena
 - `POST /api/auth/login-tokens` — `requireFeatures: ['auth.login_tokens.issue']`
 - Body (strict): `{ userId: uuid, tenantId?: uuid, ttlSeconds?: 1..3600 (capped), sessionTtlSeconds?: 1..86400 (capped 8h), embedded?: boolean, redirect?: string ≤ 2048 }`
 - 201 `{ ok, token, expiresAt, sessionExpiresAt, exchangePath }` with `Cache-Control: no-store`
-- 403 caller not allowed or super-admin target
+- 403 caller not allowed, super-admin target, or a target user with rights the caller does not hold
 - 404 flag off, user or tenant not found, cross-tenant, or unconfirmed user
 - 422 invalid body or redirect
 - 429 rate limited
@@ -139,7 +139,7 @@ Shell server ──mercato directory purge-tenant / POST /app/api/directory/tena
 - 303 to the redirect with session cookies, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`
 - 303 to `/login/switch-account#token=…&confirm=1` without consuming the token when the browser already holds a session for a different user; only a same-origin `POST` with `confirmSwitch=1` (sent by that page) replaces it
 - 303 to `/login/switch-account#token=…` for a cross-site `POST`: `SameSite=Lax` session cookies are not sent on it, so the page re-posts the token from the app origin where the session check can run (needs JavaScript; a manual Continue button is the fallback)
-- 303 to `/login` on any failure
+- 303 to `/login` on any failure, including an issuer that may no longer manage the target user when the token is exchanged
 - 404 when the flag is off
 
 ### Purge tenant
@@ -174,7 +174,7 @@ Shell server ──mercato directory purge-tenant / POST /app/api/directory/tena
 - **Scenario**: a tenant admin with `auth.*` calls the issue route from the browser.
 - **Severity**: High
 - **Affected area**: auth sessions
-- **Mitigation**: interactive non-super-admin callers get a 403, and non-super-admin API keys must hold `auth.login_tokens.issue` explicitly by name in the target user's scope (wildcard grants such as `auth.*` or `*` do not satisfy it).
+- **Mitigation**: interactive non-super-admin callers get a 403, and non-super-admin API keys must hold `auth.login_tokens.issue` explicitly by name in the target user's scope (wildcard grants such as `auth.*` or `*` do not satisfy it). A key can only sign in users it could manage itself, and the exchange checks this again.
 - **Residual risk**: operators still need to guard API keys that carry an explicit `auth.login_tokens.issue` grant or super-admin access.
 
 #### Purge deletes shared data referenced across tenants
@@ -253,3 +253,4 @@ Unit coverage:
 ## Changelog
 - 2026-12-21: Initial spec and implementation of Phases 1–4.
 - 2026-12-23: API keys need `auth.login_tokens.issue` granted by name (wildcards no longer count). The exchange no longer silently replaces a different user's session: it asks for confirmation on `/login/switch-account`, and cross-site posts are relayed through that page.
+- 2027-01-02: Issuing and exchanging a token require the issuer to be allowed to manage the target user (same rule as editing that user).

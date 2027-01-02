@@ -93,6 +93,7 @@ describe('cross-process bridge oversize envelopes', () => {
         recipientUserId: 'customer-1',
         recipientUserIds: ['customer-1', 'customer-2'],
         recipientRoleIds: ['role-1'],
+        portalRecipientUserIds: ['customer-1', 7],
         body: oversizeBody,
       },
       options,
@@ -112,6 +113,7 @@ describe('cross-process bridge oversize envelopes', () => {
       recipientUserId: 'customer-1',
       recipientUserIds: ['customer-1', 'customer-2'],
       recipientRoleIds: ['role-1'],
+      portalRecipientUserIds: ['customer-1'],
     })
     expect(warn).toHaveBeenCalledWith(
       'Cross-process event truncated: payload exceeds size limit',

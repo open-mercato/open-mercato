@@ -14,6 +14,7 @@ import {
 } from '@open-mercato/core/modules/attachments/lib/security'
 import { hasReservedStoragePartitionTarget } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
 import type { AttachmentQuotaService } from '@open-mercato/core/modules/attachments/lib/quota-service'
+import { refuseAttachmentObject } from '@open-mercato/core/modules/attachments/lib/raw-object-http'
 import { credentialsErrorResponse } from '../../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../../lib/s3-driver'
 import { buildTenantS3DriverConfig } from '../../../../../lib/tenant-credentials'
@@ -55,7 +56,8 @@ export async function PUT(req: Request, ctx: RouteContext) {
   const token = params?.token?.trim()
   if (!token) return NextResponse.json({ error: t('storage_s3.errors.uploadTokenRequired', 'Upload token is required.') }, { status: 400 })
 
-  const { resolve } = await createRequestContainer()
+  const container = await createRequestContainer()
+  const { resolve } = container
   let quotaService: AttachmentQuotaService | null = null
   try {
     quotaService = resolve('attachmentQuotaService') as AttachmentQuotaService
@@ -89,6 +91,15 @@ export async function PUT(req: Request, ctx: RouteContext) {
       { error: t('storage_s3.errors.reservedPartitionDenied', 'Access denied: this storage partition is reserved for system use.') },
       { status: 403 },
     )
+  }
+
+  const attachmentDenial = await refuseAttachmentObject({
+    container,
+    scope: { tenantId: reservation.tenantId, organizationId: reservation.organizationId },
+  }, reservation.storagePath, t)
+  if (attachmentDenial) {
+    await releaseReservation()
+    return attachmentDenial
   }
 
   const declaredLengthHeader = req.headers.get('content-length')
@@ -192,11 +203,11 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Upload completed', schema: z.any() }],
       errors: [
         { status: 400, description: 'Invalid upload', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Reserved storage partition denied', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Reserved storage partition or attachment object denied', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'Stored storage credentials cannot be opened (code CREDENTIALS_UNDECRYPTABLE or CREDENTIALS_SEALED_WHILE_DISABLED); the reservation is released', schema: z.object({ error: z.string(), code: z.string() }) },
         { status: 410, description: 'Token invalid or expired', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Upload exceeds reserved size', schema: z.object({ error: z.string() }) },
-        { status: 503, description: 'Storage credentials temporarily unavailable; the reservation is released, so request a new signed upload', schema: z.object({ error: z.string(), code: z.string() }) },
+        { status: 503, description: 'Storage credentials temporarily unavailable, or attachment ownership could not be verified; the reservation is released, so request a new signed upload', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },
   },

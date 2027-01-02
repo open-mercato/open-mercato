@@ -86,6 +86,8 @@ describe('Native attachment rerun / eval / correction wiring (Step 15)', () => {
         agentId: 'support.doc_reader',
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
+        invokerKind: 'user',
+        invokerUserId: USER_ID,
         input: { question: 'summarize' },
         inputAttachments: [
           {
@@ -171,6 +173,8 @@ describe('Native attachment rerun / eval / correction wiring (Step 15)', () => {
       agentId: 'support.doc_reader',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
+      invokerKind: 'user',
+      invokerUserId: USER_ID,
       input: { question: 'summarize' },
       inputAttachments: [
         {

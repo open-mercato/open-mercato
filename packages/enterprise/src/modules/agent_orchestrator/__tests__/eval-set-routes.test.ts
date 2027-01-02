@@ -371,6 +371,17 @@ describe('POST /api/agent_orchestrator/eval-sets/import', () => {
 })
 
 describe('GET /api/agent_orchestrator/eval-sets/:version/export', () => {
+  beforeEach(() => {
+    loadAclMock.mockResolvedValue({
+      features: [
+        'agent_orchestrator.eval.manage',
+        'agent_orchestrator.eval.export',
+        'agent_orchestrator.trace.view_content',
+      ],
+      isSuperAdmin: false,
+    })
+  })
+
   it('requires eval.export and documents the route', () => {
     expect(exportMetadata.GET).toEqual({ requireAuth: true, requireFeatures: ['agent_orchestrator.eval.export'] })
     expect(exportOpenApi.methods.GET?.errors?.map((entry) => entry.status)).toEqual([400, 401, 403, 404, 422])
@@ -468,6 +479,17 @@ describe('GET /api/agent_orchestrator/eval-sets/:version/export', () => {
     const imported = await POST(importRequest({ text, format: 'yaml' }))
     expect(imported.status).toBe(200)
     expect((await imported.json()).created).toEqual({ cases: 1, assertions: 0 })
+  })
+
+  it('refuses a set with a case the caller may not read', async () => {
+    const manifest = { ...judgeGateManifest(), assertions: [] }
+    resolveSnapshotPinMock.mockResolvedValue({ manifest, version: hashManifest(manifest) })
+    loadAclMock.mockResolvedValue({ features: ['agent_orchestrator.eval.export'], isSuperAdmin: false })
+
+    const response = await exportRequest('current')
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toMatchObject({ code: 'run_content_forbidden' })
   })
 
   it('returns 404 for an unknown version and 400 for bad input', async () => {

@@ -8,6 +8,7 @@ module.exports = {
   rootDir: '.',
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   moduleNameMapper: {
+    '^#generated/entities\\.ids\\.generated$': '<rootDir>/../core/jest.mocks/entities.ids.generated.js',
     '^@open-mercato/fulltext-meilisearch$': '<rootDir>/../fulltext-meilisearch/src/index.ts',
     '^@open-mercato/shared$': '<rootDir>/../shared/src/index.ts',
     '^@open-mercato/shared/(.*)$': '<rootDir>/../shared/src/$1',

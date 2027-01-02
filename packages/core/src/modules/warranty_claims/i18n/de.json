@@ -744,6 +744,8 @@
   "warranty_claims.portal.tracker.submittedOn": "Eingereicht am {date}",
   "warranty_claims.portal.tracker.titleFallback": "Reklamation ({type})",
   "warranty_claims.portal.tracker.titleWithReason": "{reason}, Reklamation ({type})",
+  "warranty_claims.portal.unverifiedWarranty.heading": "Angaben des Kunden, nicht geprüft:",
+  "warranty_claims.portal.unverifiedWarranty.line": "Position {line}: Kaufdatum {purchaseDate}, Garantiemonate {warrantyMonths}",
   "warranty_claims.portal.validation.faultDescriptionRequired": "Für jede Position ist eine Fehlerbeschreibung erforderlich.",
   "warranty_claims.portal.validation.lineRequired": "Fügen Sie mindestens eine Claim-Position hinzu.",
   "warranty_claims.portal.validation.qtyPositive": "Die beanspruchte Menge muss größer als null sein.",

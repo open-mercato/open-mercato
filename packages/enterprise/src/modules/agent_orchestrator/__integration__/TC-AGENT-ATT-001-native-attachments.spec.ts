@@ -537,7 +537,7 @@ test.describe('TC-AGENT-ATT-001 Tier 1: shared-instance ungated auth, error matr
       )
       expect(adminDetail?.run?.inputAttachments?.map((item) => item.attachmentId)).toContain(injectionFile.id)
 
-      // Same-org trace.view viewer WITHOUT attachments.view gets inputAttachments: [] (zero leaked metadata)
+      // A same-org trace.view holder who did not start the run gets no run content, so no attachment metadata either
       const traceOnlyRoleName = `qa-att-traceonly-${stamp}`
       const traceOnlyRoleId = await createRoleFixture(request, adminToken, { name: traceOnlyRoleName })
       createdRoleIds.push(traceOnlyRoleId)
@@ -559,8 +559,11 @@ test.describe('TC-AGENT-ATT-001 Tier 1: shared-instance ungated auth, error matr
         token: traceOnlyToken,
       })
       expect(restrictedDetailRes.status()).toBe(200)
-      const restrictedDetail = await readJsonSafe<{ run?: { inputAttachments?: unknown[] } }>(restrictedDetailRes)
-      expect(restrictedDetail?.run?.inputAttachments).toEqual([])
+      const restrictedDetail = await readJsonSafe<{
+        run?: { inputAttachments?: unknown[] | null; contentRedacted?: boolean }
+      }>(restrictedDetailRes)
+      expect(restrictedDetail?.run?.contentRedacted).toBe(true)
+      expect(restrictedDetail?.run?.inputAttachments).toBeNull()
       expect(JSON.stringify(restrictedDetail)).not.toContain('secret-customer-brief.txt')
 
       // After deletion of the attachment, even admin gets inputAttachments: [] on GET /runs/:id

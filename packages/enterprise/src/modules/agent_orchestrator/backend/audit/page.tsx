@@ -19,6 +19,7 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime, formatNumber, mapAgent, mapOverviewMetrics, type OverviewMetricsView } from '../../components/types'
+import { ContentHiddenLabel } from '../../components/ContentHiddenNotice'
 import { shortCaseId, subjectLabelOf } from '../../components/subjectRef'
 import { loadAuditDealLabels, loadAuditUserLabels, readDealSubject } from '../../components/auditLabels'
 
@@ -36,6 +37,7 @@ type AuditRow = {
   operatorLabel: string | null
   operatorRule: string | null
   reason: string | null
+  reasonHidden: boolean
   workflowInstanceId: string | null
 }
 
@@ -188,6 +190,7 @@ export default function AgentAuditPage() {
           operatorLabel: operator ? operatorLabels.get(operator) ?? shortCaseId(operator) : null,
           operatorRule,
           reason: fieldOf(proposal, 'disposition_reason', 'dispositionReason') || null,
+          reasonHidden: proposal.contentRedacted === true && fieldOf(proposal, 'disposition') !== 'pending',
           workflowInstanceId: fieldOf(proposal, 'workflow_instance_id', 'workflowInstanceId') || null,
         }
       })
@@ -267,7 +270,9 @@ export default function AgentAuditPage() {
       accessorKey: 'reason',
       header: t('agent_orchestrator.audit.col.reason', 'Reason'),
       meta: { maxWidth: '320px' },
-      cell: ({ row }) => row.original.reason
+      cell: ({ row }) => row.original.reasonHidden
+        ? <ContentHiddenLabel />
+        : row.original.reason
         ? <span className="block truncate text-sm text-muted-foreground" title={row.original.reason}>{row.original.reason}</span>
         : <span className="text-sm text-muted-foreground">—</span>,
     },

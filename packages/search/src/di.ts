@@ -259,7 +259,10 @@ function createSearchServices(
         : container.resolve<VectorDriver[]>('vectorDrivers')?.[0]
 
       if (embeddingService && primaryDriver) {
-        strategies.push(new VectorSearchStrategy(embeddingService, primaryDriver, { encryptionService }))
+        strategies.push(new VectorSearchStrategy(embeddingService, primaryDriver, {
+          encryptionService,
+          fieldPolicyResolver: (entityId) => entityConfigMap.get(entityId)?.fieldPolicy,
+        }))
       }
     } catch {
       // Vector module not available, skipping VectorSearchStrategy

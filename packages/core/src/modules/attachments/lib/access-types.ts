@@ -91,6 +91,12 @@ export type AttachmentAccessDecision =
   | { ok: true }
   | { ok: false; status: 401 | 403 | 404 | 504; reason: string }
 
+/** The owners one resolver is about to be asked about, all in one tenant and organization. */
+export type AttachmentAccessPrefetchInput = Pick<
+  AttachmentAccessInput,
+  'action' | 'subject' | 'targets' | 'container' | 'em' | 'cache' | 'signal'
+>
+
 export type AttachmentAccessResolver = Readonly<{
   id: string
   targetPartition: string
@@ -99,6 +105,13 @@ export type AttachmentAccessResolver = Readonly<{
   priority?: number
   timeoutMs?: number
   resolve(input: AttachmentAccessInput): Promise<AttachmentAccessDecision>
+  /**
+   * Optional batch hook: a scan over many attachments calls it once per batch so
+   * the resolver can load all owners into `cache` with one query. It only warms
+   * the cache. `resolve` still decides every attachment, and a failed or slow
+   * prefetch is ignored, so `resolve` must work without it.
+   */
+  prefetch?(input: AttachmentAccessPrefetchInput): Promise<void>
 }>
 
 export type AttachmentAccessResolverEntry = {

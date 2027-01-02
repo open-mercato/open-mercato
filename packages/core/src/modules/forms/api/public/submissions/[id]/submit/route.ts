@@ -99,11 +99,19 @@ export async function POST(
       // a capped distribution returns 410 without mutating the submission, and
       // rejected submits (409 STALE_BASE, 422 INVALID_STATUS, etc.) roll back
       // or never touch the response counter.
-      ctx.beforeSubmissionCommit = (trx) => distributionService.reserveResponseSlot({
-        distributionId: invitation.distributionId,
-        organizationId: principal.organizationId,
-        tenantId: principal.tenantId,
-      }, trx)
+      ctx.beforeSubmissionCommit = async (trx) => {
+        await distributionService.assertInvitationAcceptsSubmit({
+          invitationId: invitation.id,
+          submissionId,
+          organizationId: principal.organizationId,
+          tenantId: principal.tenantId,
+        }, trx)
+        await distributionService.reserveResponseSlot({
+          distributionId: invitation.distributionId,
+          organizationId: principal.organizationId,
+          tenantId: principal.tenantId,
+        }, trx)
+      }
     } else if (principal.source === 'customer') {
       const distributionService = container.resolve('formsDistributionService') as DistributionService
       ctx.beforeSubmissionCommit = async (trx, submission) => {
@@ -171,7 +179,7 @@ const postMethodDoc: OpenApiMethodDoc = {
     { status: 403, description: 'SUBJECT_FORBIDDEN: customer-started submission is not on the caller\'s own customer subject', schema: errorSchema },
     { status: 404, description: 'Submission or invitation not found', schema: errorSchema },
     { status: 409, description: 'Stale base_revision_id or ALREADY_SUBMITTED when multiple submissions are disallowed', schema: errorSchema },
-    { status: 410, description: 'Distribution response cap reached or unavailable', schema: errorSchema },
+    { status: 410, description: 'Distribution response cap reached or unavailable, or invitation revoked or expired', schema: errorSchema },
     { status: 422, description: 'Validation failed or submission in terminal state', schema: errorSchema },
     { status: 429, description: 'Rate limit exceeded', schema: errorSchema },
     { status: 503, description: 'Rate limiting unavailable', schema: errorSchema },

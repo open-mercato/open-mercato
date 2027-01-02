@@ -20,6 +20,10 @@ import {
 } from '../lib/custom-entity-privacy'
 import { canReadEntityMetadata, getDeclaredCustomEntityRestriction } from '../lib/entityAcl'
 import {
+  assertEntityRestrictionChangeAllowed,
+  entityRestrictionRefusedSchema,
+} from '../lib/entityRestriction'
+import {
   beginEntitiesMutationGuard,
   ENTITY_DEFINITION_RESOURCE_KIND,
 } from './definitions.mutation-guard'
@@ -154,6 +158,18 @@ export async function GET(req: Request) {
 
 const entityWriteSchema = upsertCustomEntitySchema.extend({ accessRestricted: z.boolean().optional() })
 
+async function refuseRestrictionChange(
+  ...args: Parameters<typeof assertEntityRestrictionChangeAllowed>
+): Promise<NextResponse | null> {
+  try {
+    await assertEntityRestrictionChangeAllowed(...args)
+    return null
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
+  }
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -232,6 +248,12 @@ export async function POST(req: Request) {
     }
   }
 
+  const refusal = await refuseRestrictionChange(container, auth.sub, ent, {
+    accessRestricted: input.accessRestricted,
+    isActive: input.isActive ?? true,
+  })
+  if (refusal) return refusal
+
   ent = await persistCustomEntityMetadata(
     em,
     container,
@@ -275,6 +297,9 @@ export async function DELETE(req: Request) {
   const where: any = { entityId, organizationId: auth.orgId ?? null, tenantId: auth.tenantId ?? null }
   const ent = await em.findOne(CustomEntity, where)
   if (!ent) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  const refusal = await refuseRestrictionChange(container, auth.sub, ent, { isActive: false })
+  if (refusal) return refusal
 
   const guard = await beginEntitiesMutationGuard({
     container,
@@ -382,6 +407,11 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Missing authentication',
           schema: z.object({ error: z.string() }),
         },
+        {
+          status: 403,
+          description: 'Lowering the access restriction requires the manage permission of this entity',
+          schema: entityRestrictionRefusedSchema,
+        },
       ],
     },
     DELETE: {
@@ -406,6 +436,11 @@ export const openApi: OpenApiRouteDoc = {
           status: 401,
           description: 'Missing authentication',
           schema: z.object({ error: z.string() }),
+        },
+        {
+          status: 403,
+          description: 'Lowering the access restriction requires the manage permission of this entity',
+          schema: entityRestrictionRefusedSchema,
         },
         {
           status: 404,

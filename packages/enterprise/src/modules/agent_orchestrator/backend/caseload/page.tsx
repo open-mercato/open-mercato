@@ -55,6 +55,7 @@ import {
   type ProposalCaseStatus,
 } from '../../components/proposalCaseStatus'
 import { DisposeDialog } from '../../components/DisposeDialog'
+import { ContentHiddenLabel, ContentHiddenNotice } from '../../components/ContentHiddenNotice'
 import { ProposalOptionList } from '../../components/ProposalOptionList'
 import { FactsGrid, ProposedFields, ReasoningList } from '../../components/ProposalFacts'
 import { heldIntegrityRuleIds } from '../../components/guardrailEvidence'
@@ -128,6 +129,7 @@ type QueueRow = {
   proposes: string
   /** Humanized primary action type — the bounded filter vocabulary. */
   proposesType: string | null
+  proposalHidden: boolean
   /** Raw persisted action type (`set_stage`) — tooltip material. */
   proposesRawType: string | null
   confidencePct: number | null
@@ -166,6 +168,7 @@ type DecisionDetail = {
   facts?: AgentFactView[]
   runInput: unknown
   runOutput: unknown
+  runContentRedacted: boolean
 }
 
 const STATUS_VARIANT = PROPOSAL_CASE_STATUS_VARIANT
@@ -422,13 +425,13 @@ export default function AgentCaseloadPage() {
         setAgentLabels(labels)
         setAgentFacts(facts)
         const claims = new Map<string, string>()
-        const io = new Map<string, { input: unknown; output: unknown }>()
+        const io = new Map<string, { input: unknown; output: unknown; contentRedacted: boolean }>()
         for (const run of runs) {
           const id = fieldOf(run, 'id')
           if (!id) continue
           const input = asObject(run.input)
           claims.set(id, subjectLabelOf(input, id))
-          io.set(id, { input: run.input ?? null, output: run.output ?? null })
+          io.set(id, { input: run.input ?? null, output: run.output ?? null, contentRedacted: run.contentRedacted === true })
         }
         setRunClaims(claims)
         setRunIo(io)
@@ -469,6 +472,7 @@ export default function AgentCaseloadPage() {
         facts: agentFacts.get(proposal.agentId),
         runInput: io?.input ?? null,
         runOutput: io?.output ?? null,
+        runContentRedacted: io?.contentRedacted ?? false,
       })
     }
     return map
@@ -504,6 +508,7 @@ export default function AgentCaseloadPage() {
         claim: runClaims.get(proposal.runId) || shortCaseId(proposal.id),
         proposes: summary.display,
         proposesType: summary.typeLabel,
+        proposalHidden: proposal.contentRedacted === true,
         proposesRawType: summary.typeRaw,
         confidencePct,
         waitingLabel: waiting.label,
@@ -910,7 +915,9 @@ export default function AgentCaseloadPage() {
         header: t('agent_orchestrator.caseload.col.proposes', 'Proposes'),
         meta: { maxWidth: '260px' },
         cell: ({ row }) =>
-          row.original.proposes === '—' ? (
+          row.original.proposalHidden ? (
+            <ContentHiddenLabel />
+          ) : row.original.proposes === '—' ? (
             <span className="text-sm text-muted-foreground">—</span>
           ) : (
             <span
@@ -1715,6 +1722,7 @@ function DecisionPane({
           <FactsGrid
             facts={detail.facts}
             sources={{ input: detail.runInput, payload: detail.proposal.payload, output: detail.runOutput }}
+            contentRedacted={detail.runContentRedacted}
           />
         ) : null}
 
@@ -1758,15 +1766,19 @@ function DecisionPane({
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               {t('agent_orchestrator.proposal.options.heading')}
             </p>
-            <ProposalOptionList
-              payload={detail.proposal.payload}
-              selectedOptionId={selectedOptionId}
-              onSelect={row.isPending ? (optionId) => onChooseOption(row.id, optionId) : undefined}
-              disabled={busy}
-              autoDispositionBlock={row.autoDispositionBlock}
-              heldRuleIds={heldIntegrityRuleIds(detail.proposal.guardResults)}
-              showChooseHint={row.isPending && row.optionCount > 1}
-            />
+            {detail.proposal.contentRedacted ? (
+              <ContentHiddenNotice />
+            ) : (
+              <ProposalOptionList
+                payload={detail.proposal.payload}
+                selectedOptionId={selectedOptionId}
+                onSelect={row.isPending ? (optionId) => onChooseOption(row.id, optionId) : undefined}
+                disabled={busy}
+                autoDispositionBlock={row.autoDispositionBlock}
+                heldRuleIds={heldIntegrityRuleIds(detail.proposal.guardResults)}
+                showChooseHint={row.isPending && row.optionCount > 1}
+              />
+            )}
           </section>
         ) : null}
 

@@ -19,12 +19,16 @@ import { z } from 'zod'
  * fields should be added as optional first.
  */
 
+/** Customer users of the submission; only the portal event stream reads it. Omitted when there is none. */
+const portalRecipientUserIdsSchema = z.array(z.string().uuid()).optional()
+
 const submissionRevisionAppendedSchema = z.object({
   submissionId: z.string().uuid(),
   revisionId: z.string().uuid(),
   savedBy: z.string().uuid(),
   savedByRole: z.string().min(1),
   changedFieldKeys: z.array(z.string()),
+  portalRecipientUserIds: portalRecipientUserIdsSchema,
 })
 
 const submissionActorAssignedSchema = z.object({
@@ -54,6 +58,7 @@ export const formsEventPayloadSchemas = {
   'forms.submission.revision_appended': submissionRevisionAppendedSchema,
   'forms.submission.submitted': z.object({
     submissionId: z.string().uuid(),
+    portalRecipientUserIds: portalRecipientUserIdsSchema,
   }),
   'forms.submission.reopened': z.object({
     submissionId: z.string().uuid(),

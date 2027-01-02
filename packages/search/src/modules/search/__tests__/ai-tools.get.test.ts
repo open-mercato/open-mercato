@@ -1,4 +1,5 @@
 import { aiTools } from '../ai-tools'
+import type { SearchBuildContext, SearchEntityConfig } from '@open-mercato/shared/modules/search'
 import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access'
@@ -176,7 +177,7 @@ describe('search_get tool', () => {
         [`${prefix}score`]: 0,
         [`${prefix}subscribed`]: false,
         [`${prefix}notes`]: null,
-        legacy_cf_ssn: 'visible legacy field',
+        legacy_cf_ssn: 'undeclared field',
       })
       const { ctx } = makeCtx(rawRecord, { isSuperAdmin })
 
@@ -185,11 +186,7 @@ describe('search_get tool', () => {
         ctx,
       ) as { record: Record<string, unknown>; customFields?: Record<string, unknown> }
 
-      expect(result.record).toEqual({
-        id: 'rec-1',
-        first_name: 'Jane',
-        legacy_cf_ssn: 'visible legacy field',
-      })
+      expect(result.record).toEqual({ id: 'rec-1', first_name: 'Jane' })
       expect(result.customFields).toEqual({
         interests: ['reading', 'travel'],
         score: 0,
@@ -214,6 +211,81 @@ describe('search_get tool', () => {
 
       expect(result.record).toEqual({ id: 'rec-1', first_name: 'Jane' })
       expect(result.customFields).toBeUndefined()
+    })
+  })
+
+  describe('fields the owning module allows', () => {
+    async function readRecord(
+      record: Record<string, unknown>,
+      config: Partial<SearchEntityConfig>,
+      isSuperAdmin = false,
+      entityType = 'customers:customer_person_profile',
+    ) {
+      const { ctx } = makeCtx(record, { isSuperAdmin })
+      const entityConfig = { entityId: entityType, aclFeatures: ['customers.people.view'], ...config }
+      const searchIndexer = { getEntityConfig: () => entityConfig, getAllEntityConfigs: () => [entityConfig] }
+      const container = {
+        resolve: (name: string) => (name === 'searchIndexer' ? searchIndexer : ctx.container.resolve(name)),
+      }
+      return await getTool.handler({ entityType, recordId: 'rec-1' }, { ...ctx, container }) as Record<string, unknown>
+    }
+
+    it.each([false, true])('returns identity and display data when nothing is declared (super admin: %s)', async (isSuperAdmin) => {
+      const formatResult = jest.fn((context: SearchBuildContext) => ({
+        title: String(context.record.quote_number),
+        subtitle: String(context.customFields.stage),
+        icon: 'file',
+      }))
+      const result = await readRecord(
+        { id: 'rec-1', quote_number: 'Q-1', comments: 'internal', acceptance_token: 'digest', cf_stage: 'open' },
+        { formatResult },
+        isSuperAdmin,
+      )
+
+      expect(result).toMatchObject({ found: true, record: { id: 'rec-1' }, title: 'Q-1', subtitle: 'open' })
+      expect(result.customFields).toBeUndefined()
+      expect(JSON.stringify(result)).not.toMatch(/internal|digest/)
+      expect(formatResult.mock.calls[0][0].queryEngine).toBeUndefined()
+    })
+
+    it('still returns the record when its display data cannot be built', async () => {
+      const result = await readRecord(
+        { id: 'rec-1', name: 'Quote' },
+        { fieldPolicy: { searchable: ['name'] }, formatResult: () => { throw new Error('unavailable') } },
+      )
+      expect(result).toMatchObject({ found: true, record: { id: 'rec-1', name: 'Quote' } })
+      expect(result).not.toHaveProperty('title')
+    })
+
+    it('matches the field policy in both spellings and drops secret-looking fields', async () => {
+      const result = await readRecord(
+        { id: 'rec-1', name: 'Quote', gateway_settings: { mode: 'live' }, password_hash: 'digest', cf_portal_token: 'value', cf_region: 'EU' },
+        { fieldPolicy: { searchable: ['name', 'password_hash'], excluded: ['gatewaySettings'] } },
+      )
+      expect(result.record).toEqual({ id: 'rec-1', name: 'Quote' })
+      expect(result.customFields).toEqual({ region: 'EU' })
+    })
+
+    it('passes no withheld custom field to the display data of the module', async () => {
+      const result = await readRecord(
+        { id: 'rec-1', cf_region: 'EU', cf_margin: 'private', 'cf:api_token': 'value' },
+        {
+          fieldPolicy: { excluded: ['margin'] },
+          formatResult: ({ customFields }) => ({ title: Object.entries(customFields).flat().join(' ') }),
+        },
+      )
+      expect(result.title).toBe('region EU')
+    })
+
+    it('builds the record link from the stored record', async () => {
+      const result = await readRecord(
+        { id: 'rec-1', subject: 'Call', entity_id: 'company-1' },
+        { fieldPolicy: { searchable: ['subject'] } },
+        false,
+        'customers:customer_activity',
+      )
+      expect(result.record).toEqual({ id: 'rec-1', subject: 'Call' })
+      expect(result.url).toBe('/backend/customers/companies/company-1#activity-rec-1')
     })
   })
 

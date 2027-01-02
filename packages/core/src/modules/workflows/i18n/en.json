@@ -674,6 +674,8 @@
   "workflows.errors.createFailed": "Failed to create workflow",
   "workflows.errors.definitionNotFound": "Workflow definition not found",
   "workflows.errors.executionAuthorRequired": "Only the original author can change this workflow’s execution without an authorized grant.",
+  "workflows.errors.executionPrivilegeRequired": "This workflow has no author, so changing what it runs requires permission to grant execution features to workflow definitions.",
+  "workflows.errors.executionUserInactive": "This step was refused because the account the workflow runs as is no longer active.",
   "workflows.errors.fetchFailed": "Failed to fetch workflow",
   "workflows.errors.invokeAgent.triggerGrantRequired": "Grant this workflow the features the agent needs before running it from an event trigger.",
   "workflows.errors.invokeAgent.unresolvedInput": "INVOKE_AGENT could not resolve the input reference \"{reference}\". Check the workflow context and input mapping.",

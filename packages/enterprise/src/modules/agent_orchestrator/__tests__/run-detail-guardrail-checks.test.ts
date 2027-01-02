@@ -62,7 +62,14 @@ async function setup(checks: unknown[], run: Record<string, unknown> = {}) {
   const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
   const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
   ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user', tenantId: TENANT, orgId: ORG })
-  ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ id: RUN_ID, tenantId: TENANT, organizationId: ORG, ...run })
+  ;(findOneWithDecryption as jest.Mock).mockResolvedValue({
+    id: RUN_ID,
+    tenantId: TENANT,
+    organizationId: ORG,
+    invokerKind: 'user',
+    invokerUserId: 'user',
+    ...run,
+  })
   const { em, find } = setupEm(checks)
   ;(createRequestContainer as jest.Mock).mockResolvedValue({
     resolve: (token: string) => (token === 'em' ? em : null),

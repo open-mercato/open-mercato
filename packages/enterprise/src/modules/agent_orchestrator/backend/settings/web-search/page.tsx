@@ -82,6 +82,7 @@ type Guardrails = {
   fetchesPerRun: number
   callsPerTenantPerMinute: number
   maxFetchBytes: number
+  searchAfterPrivateData?: boolean
 }
 
 type SettingsResponse = {
@@ -920,6 +921,21 @@ export default function WebSearchSettingsPage() {
             </FieldGroup>
 
             <FieldGroup title={t('agent_orchestrator.settings.webSearch.groupEgress', 'Network egress')}>
+              <ToggleRow
+                label={t(
+                  'agent_orchestrator.settings.webSearch.searchAfterPrivateData',
+                  'Allow web search after a run has read workspace data',
+                )}
+                hint={t(
+                  'agent_orchestrator.settings.webSearch.searchAfterPrivateDataHint',
+                  'Off by default: search queries go to outside providers, and the agent could put workspace data into a query. Opening pages stays limited to earlier search results and the allowed domains list.',
+                )}
+                checked={guardrails?.searchAfterPrivateData === true}
+                disabled={readOnly}
+                onChange={(checked) =>
+                  setGuardrails((current) => (current ? { ...current, searchAfterPrivateData: checked } : current))
+                }
+              />
               <div className="space-y-1.5">
                 <Label>
                   {t('agent_orchestrator.settings.webSearch.allowPrivateHosts', 'Reachable internal hosts')}

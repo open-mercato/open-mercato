@@ -13,6 +13,7 @@ Use `@open-mercato/webhooks` for Standard Webhooks delivery, inbound verificatio
 7. **MUST wire backend UI writes through shared CRUD helpers or guarded mutations** — do not add ad hoc fetch logic for create, update, retry, rotate, or test actions
 8. **MUST treat inbound adapters as provider-owned** — register `WebhookEndpointAdapter` in the provider module; do not hardcode provider behavior in the webhooks package
 9. **MUST invalidate the subscription cache on every webhook write** — `lib/subscription-cache.ts` caches active subscriptions per tenant/organization (`OM_WEBHOOKS_SUBSCRIPTION_CACHE_TTL_MS`, default `60000`); the `webhooks:outbound-dispatch` subscriber also clears it on `webhooks.webhook.*` events, but the TTL is a safety net, not the correctness mechanism
+10. **MUST create, update and delete webhooks through `commands/webhooks.ts`** — the commands write the action log in the same transaction; log `lib/audit-snapshot.ts` only, never secrets, header values, the destination or strategy settings
 
 ## Ask First
 
@@ -68,6 +69,7 @@ yarn workspace @open-mercato/webhooks build
 ```text
 packages/webhooks/src/modules/webhooks/
 ├── api/                  # Webhook CRUD, deliveries, inbound receiver, test/rotate/retry routes
+├── commands/             # Logged webhook create/update/delete
 ├── backend/webhooks/     # Admin pages for list, detail, create, secret reveal
 ├── data/                 # Entities and validators
 ├── lib/                  # Delivery engine, queue helper, adapter registry, integration settings/state

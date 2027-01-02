@@ -33,6 +33,7 @@ import {
 } from '../../../../lib/webSearch/policy'
 import { buildWebSearchAdapter } from '../../../../lib/webSearch/registry'
 import { webFetchTool, webSearchTool } from '../../../../lib/webSearch/tools'
+import { withinAgentRun } from '../../../../lib/webSearch/__tests__/agentRunFixture'
 import { FIXTURE_ORG, makeModuleConfigTestEm, registerWebSearchCommandDoubles } from './support/webSearchSettingsFixture'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
@@ -467,15 +468,16 @@ describe('web-search adapter option allowlisting and sidecar isolation (#13870)'
     } as never
 
     receivedOptions.browser.length = 0
-    const searchResult = (await webSearchTool.handler({ query: 'open mercato' }, toolCtx)) as { ok: boolean }
+    const searchResult = (await withinAgentRun(async () =>
+      webSearchTool.handler({ query: 'open mercato' }, toolCtx),
+    )) as { ok: boolean }
     expect(searchResult.ok).toBe(true)
     expect(receivedOptions.browser).toHaveLength(1)
     expect(receivedOptions.browser[0]).toEqual({ options: { timeoutMs: 15_000 }, host: undefined })
 
     receivedOptions.browser.length = 0
-    const fetchResult = (await webFetchTool.handler(
-      { url: 'https://example.test/js-shell', render: 'always' },
-      toolCtx,
+    const fetchResult = (await withinAgentRun(async () =>
+      webFetchTool.handler({ url: 'https://example.test/js-shell', render: 'always' }, toolCtx),
     )) as { ok: boolean; renderedWith?: string }
     expect(fetchResult).toMatchObject({ ok: true, renderedWith: 'browser' })
     expect(receivedOptions.browser).toHaveLength(1)
