@@ -43,6 +43,10 @@ import {
   type MemoizedEncryptionReadOptions,
   type ResolvedEncryptionPolicy,
 } from './policyMemo'
+import {
+  collectPopulatedEncryptedFieldNames,
+  warnMissingTenantContextForEncryption,
+} from './missingTenantWarning'
 import type { EncryptionKeyScope, ModuleEncryptionMap } from '../../modules/encryption'
 
 const logger = createLogger('shared').child({ component: 'tenant-encryption' })
@@ -624,16 +628,6 @@ type ReadDekList = {
 type StrictWriteEntry = { dek: TenantDek } | { absentUntil: number }
 type ListedReadDeks = { deks: TenantDek[]; unavailable: boolean }
 type PendingReadDekList = { currentKey: string | null; deks: Promise<ListedReadDeks | null> }
-
-const EMPTY_SERIALIZED_VALUES = new Set(['', '{}', '[]'])
-
-function carriesContent(value: unknown): boolean {
-  if (value === null || value === undefined) return false
-  if (typeof value === 'string') return !EMPTY_SERIALIZED_VALUES.has(value.trim())
-  if (Array.isArray(value)) return value.length > 0
-  if (typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) return Object.keys(value).length > 0
-  return true
-}
 
 export class TenantDataEncryptionService {
   private static globalDekCache = new Map<string, TenantDek>()
@@ -1818,6 +1812,16 @@ export class TenantDataEncryptionService {
       return payload
     }
     const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
+    if (!keyId) {
+      if (options?.createMissingDek !== false) {
+        const populatedFields = collectPopulatedEncryptedFieldNames(payload, fields)
+        if (populatedFields.length) {
+          warnMissingTenantContextForEncryption(entityId, populatedFields, logger)
+        }
+      }
+      debug('⚠️ encrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
+      return payload
+    }
     const dek = await this.requireWriteDek(keyId, { createIfMissing: options?.createMissingDek !== false })
     if (!dek) {
       debug('⚠️ encrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
@@ -1853,11 +1857,12 @@ export class TenantDataEncryptionService {
     const probe = await this.requireWriteDek(keyId, { createIfMissing: false })
     if (probe) return { fields: names, keyId, writeDek: probe }
     const changes = options?.changeSet?.payload ?? payload
-    const demandsKey = fields.some((rule) => {
-      const key = findKey(changes, rule.field)
-      return key !== null && carriesContent(changes[key])
-    })
-    if (!demandsKey) return { fields: names, keyId, writeDek: null }
+    const populatedFields = collectPopulatedEncryptedFieldNames(changes, fields)
+    if (!populatedFields.length) return { fields: names, keyId, writeDek: null }
+    if (!keyId) {
+      warnMissingTenantContextForEncryption(entityId, populatedFields, logger)
+      return { fields: names, keyId: null, writeDek: null }
+    }
     return { fields: names, keyId, writeDek: await this.requireWriteDek(keyId) }
   }
 

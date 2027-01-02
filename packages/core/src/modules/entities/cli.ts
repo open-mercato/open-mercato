@@ -577,11 +577,11 @@ function resolveRotationMaps(
     if (!Array.isArray(map.fieldsJson) || !map.fieldsJson.length) return [map]
     const meta = metaByEntityId.get(map.entityId)
     const exclusion = rotationMapExclusion(map.entityId, map.fieldsJson, meta?.tableName, Boolean(resolveProperty(meta, 'tenant_id').columnName))
-    if (exclusion) {
-      if (exclusion === 'vector') skippedVector = true
-      rotationNotice(exclusion === 'vector'
-        ? translate('entities.rotation.skipVectorProjection', 'Skipping {entityId}: search projection outside the ORM. Rebuild it after rotation.', { entityId: map.entityId })
-        : translate('entities.rotation.skipCustomerSession', 'Skipping {entityId}: the session table has no tenant column. Historical session metadata is outside this rotation.', { entityId: map.entityId }))
+    if (exclusion === 'vector') {
+      skippedVector = true
+      rotationNotice(
+        translate('entities.rotation.skipVectorProjection', 'Skipping {entityId}: search projection outside the ORM. Rebuild it after rotation.', { entityId: map.entityId }),
+      )
       return []
     }
     const fieldsJson = map.fieldsJson.filter((rule) =>

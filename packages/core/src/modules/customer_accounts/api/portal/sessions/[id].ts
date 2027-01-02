@@ -7,6 +7,8 @@ import {
   readUniqueSessionCookieFromHeader,
 } from '@open-mercato/shared/lib/auth/cookies'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
@@ -25,11 +27,20 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
 
   // Verify session belongs to this user
-  const session = await em.findOne(CustomerUserSession, {
-    id: sessionId,
-    user: auth.sub as any,
-    deletedAt: null,
-  })
+  const session = await runWithSealedReadsKept(
+    () => findOneWithDecryption(
+      em,
+      CustomerUserSession,
+      {
+        id: sessionId,
+        user: auth.sub as any,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId: auth.tenantId, organizationId: auth.orgId },
+    ),
+    { driverOutage: true },
+  )
   if (!session) {
     return NextResponse.json({ ok: false, error: 'Session not found' }, { status: 404 })
   }

@@ -56,11 +56,11 @@ describe('rotation-stock-maps', () => {
   })
 
   describe('rotationMapExclusion', () => {
-    it('excludes vector projection and tenantless customer session maps only for known fields', () => {
+    it('excludes only vector projection maps and includes customer user sessions in rotation', () => {
       expect(rotationMapExclusion('vector:vector_search', [{ field: 'payload' }, { field: 'links' }], undefined, false)).toBe('vector')
       expect(rotationMapExclusion('vector:vector_search', [{ field: 'custom_field' }], undefined, false)).toBeUndefined()
-      expect(rotationMapExclusion('customer_accounts:customer_user_session', [{ field: 'ip_address' }, { field: 'user_agent' }], 'customer_user_sessions', false)).toBe('session')
-      expect(rotationMapExclusion('customer_accounts:customer_user_session', [{ field: 'ip_address' }], 'customer_user_sessions', true)).toBeUndefined()
+      expect(rotationMapExclusion('customer_accounts:customer_user_session', [{ field: 'ip_address' }, { field: 'user_agent' }], 'customer_user_sessions', false)).toBeUndefined()
+      expect(rotationMapExclusion('customer_accounts:customer_user_session', [{ field: 'ip_address' }, { field: 'user_agent' }], 'customer_user_sessions', true)).toBeUndefined()
     })
   })
 

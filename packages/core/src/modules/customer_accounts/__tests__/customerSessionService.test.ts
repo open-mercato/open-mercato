@@ -190,7 +190,11 @@ describe('CustomerSessionService.createSession — concurrent session cap', () =
     expect(executeMock.mock.invocationCallOrder[0]).toBeLessThan(findMock.mock.invocationCallOrder[0])
     expect(findMock.mock.invocationCallOrder[0]).toBeLessThan(persistMock.mock.invocationCallOrder[0])
     expect(getReferenceMock).toHaveBeenCalledWith(CustomerUser, userId)
-    expect(createMock.mock.calls[0][1].user).toEqual({ id: userId })
+    expect(createMock.mock.calls[0][1]).toMatchObject({
+      user: { id: userId },
+      tenantId: user.tenantId,
+      organizationId: user.organizationId,
+    })
   })
 
   const buildRaceEm = (options: { existingIds?: string[]; failInsert?: boolean } = {}) => {

@@ -7,6 +7,7 @@ import {
   readUniqueSessionCookieFromHeader,
 } from '@open-mercato/shared/lib/auth/cookies'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
 
@@ -21,11 +22,17 @@ export async function GET(req: Request) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  const sessions = await em.find(CustomerUserSession, {
-    user: auth.sub as any,
-    deletedAt: null,
-    expiresAt: { $gt: new Date() },
-  }, { orderBy: { createdAt: 'DESC' } })
+  const sessions = await findWithDecryption(
+    em,
+    CustomerUserSession,
+    {
+      user: auth.sub as any,
+      deletedAt: null,
+      expiresAt: { $gt: new Date() },
+    },
+    { orderBy: { createdAt: 'DESC' } },
+    { tenantId: auth.tenantId, organizationId: auth.orgId },
+  )
 
   // Determine current session
   const cookieHeader = req.headers.get('cookie') || ''

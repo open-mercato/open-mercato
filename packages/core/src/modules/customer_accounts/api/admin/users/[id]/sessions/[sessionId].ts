@@ -5,6 +5,7 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { resolveAuthorizedAdminCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminUserRequestScope'
@@ -42,12 +43,15 @@ export async function DELETE(req: Request, { params }: { params: { id: string; s
   const user = lookup.user
   const scope = { tenantId: user.tenantId, organizationId: user.organizationId }
 
-  const session = await findOneWithDecryption(
-    em,
-    CustomerUserSession,
-    { id: sessionId, user: user.id as any, deletedAt: null } as any,
-    undefined,
-    scope,
+  const session = await runWithSealedReadsKept(
+    () => findOneWithDecryption(
+      em,
+      CustomerUserSession,
+      { id: sessionId, user: user.id as any, deletedAt: null } as any,
+      undefined,
+      scope,
+    ),
+    { driverOutage: true },
   )
   if (!session) {
     return NextResponse.json({ ok: false, error: 'Session not found' }, { status: 404 })

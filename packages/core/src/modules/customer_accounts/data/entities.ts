@@ -223,6 +223,7 @@ export class CustomerUserAcl {
 @Entity({ tableName: 'customer_user_sessions' })
 @Index({ properties: ['tokenHash'], name: 'customer_user_sessions_token_hash_idx' })
 @Index({ properties: ['expiresAt'], name: 'customer_user_sessions_expires_at_idx' })
+@Index({ properties: ['tenantId', 'organizationId'], name: 'customer_user_sessions_tenant_org_idx' })
 @Index({
   name: 'customer_user_sessions_deleted_at_idx',
   expression:
@@ -234,6 +235,12 @@ export class CustomerUserSession {
 
   @ManyToOne(() => CustomerUser)
   user!: CustomerUser
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
 
   @Property({ name: 'token_hash', type: 'text' })
   tokenHash!: string

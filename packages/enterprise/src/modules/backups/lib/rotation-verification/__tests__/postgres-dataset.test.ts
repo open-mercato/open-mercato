@@ -94,7 +94,7 @@ native('native PostgreSQL persisted verification', () => {
         { className: 'IntegrationCredentials', tableName: 'integration_credentials', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, credentials: { name: 'credentials', fieldNames: ['credentials'] } } },
         { className: 'OnboardingRequest', tableName: 'onboarding_requests', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, firstName: { name: 'firstName', fieldNames: ['first_name'] } } },
         { className: 'ConsentSubject', tableName: 'consent_subjects', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, tenantId: { name: 'tenantId', fieldNames: ['tenant_id'] }, subjectSalt: { name: 'subjectSalt', fieldNames: ['subject_salt'] } } },
-        { className: 'CustomerUserSession', tableName: 'customer_user_sessions', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, ipAddress: { name: 'ipAddress', fieldNames: ['ip_address'] }, userAgent: { name: 'userAgent', fieldNames: ['user_agent'] } } },
+        { className: 'CustomerUserSession', tableName: 'customer_user_sessions', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, tenantId: { name: 'tenantId', fieldNames: ['tenant_id'] }, organizationId: { name: 'organizationId', fieldNames: ['organization_id'] }, ipAddress: { name: 'ipAddress', fieldNames: ['ip_address'] }, userAgent: { name: 'userAgent', fieldNames: ['user_agent'] } } },
         { className: 'AccessLog', tableName: 'access_logs', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, resourceId: { name: 'resourceId', fieldNames: ['resource_id'] }, contextJson: { name: 'contextJson', fieldNames: ['context_json'] } } },
       ] }),
       getConnection: () => ({ close: async () => { await connection.end() }, execute: async (query: string, parameters: unknown[]) => {
@@ -258,9 +258,9 @@ native('native PostgreSQL persisted verification', () => {
     await expect(verifyRotationData(prepared, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '20' })
   })
 
-  test('excludes stock non-ORM coverage and requires the target key for the inner credential blob', async () => {
+  test('excludes stock non-ORM coverage and requires the target key for the inner credential blob and portal sessions', async () => {
     await client.query('CREATE TABLE integration_credentials(id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, credentials json)')
-    await client.query('CREATE TABLE customer_user_sessions(id uuid PRIMARY KEY, ip_address text, user_agent text)')
+    await client.query('CREATE TABLE customer_user_sessions(id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, ip_address text, user_agent text)')
     for (const [entityId, fields, deletedAt] of [
       ['integrations:integration_credentials', ['credentials'], null],
       ['vector:vector_search', ['payload', 'links'], new Date()],
@@ -279,6 +279,10 @@ native('native PostgreSQL persisted verification', () => {
     await client.query('INSERT INTO integration_credentials VALUES ($1,$2,NULL,$3),($4,$2,NULL,$5)', [
       randomUUID(), tenantId, oldWrapper, randomUUID(), JSON.stringify(encryptWithAesGcm(oldWrapper, target).value),
     ])
+    const sessionId = randomUUID()
+    await client.query('INSERT INTO customer_user_sessions VALUES ($1,$2,NULL,$3,$4)', [
+      sessionId, tenantId, encryptWithAesGcm('198.51.100.7', source).value, encryptWithAesGcm('Mozilla/5.0 (PortalTest)', source).value,
+    ])
     const data = await dataset()
     const artifacts = store()
     const prepared = await prepareRotationVerification(data, artifacts)
@@ -291,7 +295,12 @@ native('native PostgreSQL persisted verification', () => {
     await client.query('UPDATE integration_credentials SET credentials=$1', [
       JSON.stringify(encryptWithAesGcm(wrapper(target), target).value),
     ])
-    await expect(verifyRotationData(prepared, data, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '21' })
+    await expect(verifyRotationData(prepared, data, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
+
+    await client.query('UPDATE customer_user_sessions SET ip_address=$2, user_agent=$3 WHERE id=$1', [
+      sessionId, encryptWithAesGcm('198.51.100.7', target).value, encryptWithAesGcm('Mozilla/5.0 (PortalTest)', target).value,
+    ])
+    await expect(verifyRotationData(prepared, data, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '22' })
   })
   test('refuses lossy float output before the protected mutation callback', async () => {
     await client.query('SET extra_float_digits=0')
