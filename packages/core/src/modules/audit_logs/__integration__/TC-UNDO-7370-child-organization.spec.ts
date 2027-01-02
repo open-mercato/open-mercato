@@ -64,7 +64,7 @@ test('TC-UNDO-7370: parent-selected own child create supports guarded undo and r
     expect(await targetExists()).toBe(true)
 
     await setRoleAclFeatures(request, superadminToken, { roleId, features, organizations: [siblingId] })
-    expect([400, 403]).toContain((await replay(actorToken, 'undo', { undoToken: redone.undoToken })).status())
+    expect([400, 403, 422]).toContain((await replay(actorToken, 'undo', { undoToken: redone.undoToken })).status())
     expect(await targetExists()).toBe(true)
     await setRoleAclFeatures(request, superadminToken, { roleId, features, organizations: [parentId] })
     expect((await replay(actorToken, 'undo', { undoToken: redone.undoToken })).status()).toBe(200)

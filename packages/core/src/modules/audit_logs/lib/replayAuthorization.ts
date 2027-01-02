@@ -33,6 +33,8 @@ export type ReplayAuthorizationInput = {
   organizationId: string | null
   /** Explicit organization selection from request scope (`null` means "All organizations"). */
   selectedOrganizationId?: string | null
+  /** Explicit override for whether "All organizations" selection is active (matches route preflight). */
+  allOrganizationsSelected?: boolean
   selfFeature: string
   tenantFeature: string
   unavailableMessage: string
@@ -468,16 +470,13 @@ export async function authorizeAuditReplayWithEntityManager(
 
   const hasExplicitSelection = input.selectedOrganizationId !== undefined
   const hasAllOrganizationsSelection = input.selectedOrganizationId === null
-  const allOrganizationsSelected = hasAllOrganizationsSelection && Boolean(input.organizationId)
+  const allOrganizationsSelected = input.allOrganizationsSelected
+    ?? (hasAllOrganizationsSelection && Boolean(input.organizationId))
   const scopedOrganizationId = hasExplicitSelection
     ? (canReplayTenant
         ? input.selectedOrganizationId ?? null
-        : (allOrganizationsSelected
-            ? null
-            : (input.selectedOrganizationId ?? input.organizationId ?? input.auth.orgId ?? null)))
-    : (canReplayTenant
-        ? input.organizationId
-        : input.organizationId ?? input.auth.orgId ?? null)
+        : (allOrganizationsSelected ? null : (input.selectedOrganizationId ?? input.organizationId ?? null)))
+    : (input.organizationId ?? null)
   const organizationScope = await resolveOrganizationScope({
     em,
     rbac: {
@@ -488,6 +487,9 @@ export async function authorizeAuditReplayWithEntityManager(
       ? ALL_ORGANIZATIONS_COOKIE_VALUE
       : (scopedOrganizationId ?? (canReplayTenant ? ALL_ORGANIZATIONS_COOKIE_VALUE : null)),
   })
+  if (organizationScope.selectionRejected === true) {
+    throw unavailable()
+  }
   const allowed = await isAuditReplayScopeAuthorized({
     em,
     rbac,

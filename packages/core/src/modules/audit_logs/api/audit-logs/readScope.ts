@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { normalizeScopeId } from '@open-mercato/core/modules/audit_logs/lib/authorizedOrgScope'
 
 type ResolvedAuth = NonNullable<AuthContext>
 
@@ -14,12 +15,9 @@ type ResolvedAuth = NonNullable<AuthContext>
  * principal (unscoped API key or global account) holding `view_tenant` otherwise drops the
  * tenant, organization and actor predicates at once and reads decrypted action-log rows for
  * every tenant in the instance (issues #3817, #3818).
- *
- * Plain truthiness is deliberate — it matches the `if (parsed.tenantId)` predicate guard in
- * ActionLogService/AccessLogService, so every value that would skip it is rejected here.
  */
 export function requireResolvedTenantScope(auth: ResolvedAuth): NextResponse | null {
-  if (auth.tenantId || isSuperAdminAuth(auth)) return null
+  if (normalizeScopeId(auth.tenantId) || isSuperAdminAuth(auth)) return null
   return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 }
 

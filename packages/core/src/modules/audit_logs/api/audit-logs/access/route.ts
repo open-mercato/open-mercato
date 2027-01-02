@@ -1,12 +1,17 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveReadScope } from '@open-mercato/core/modules/directory/utils/readScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { AccessLogService, resolveAccessLogRetentionConfig } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { loadAuditLogDisplayMaps } from '../display'
 import { canViewTenantAuditLogs, requireResolvedTenantScope, validateAuditLogOrganizationIdBeforeNormalization } from '../readScope'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedAuditReadScope,
+} from '@open-mercato/core/modules/audit_logs/lib/authorizedOrgScope'
 import { listAccessLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
@@ -94,12 +99,30 @@ export async function GET(req: Request) {
   const container = await createRequestContainer()
   const url = new URL(req.url)
   const queryOrgId = url.searchParams.get('organizationId')
-  const { scope: readScope, organizationId } = await resolveReadScope({
+  const { scope: rawReadScope, organizationId, featureContext } = await resolveReadScope({
     container,
     auth,
     request: req,
     requestedOrganizationId: queryOrgId,
   })
+  let authorizedScope: ReturnType<typeof resolveAuthorizedAuditReadScope>
+  try {
+    authorizedScope = resolveAuthorizedAuditReadScope({
+      auth,
+      featureContext,
+      readScope: rawReadScope,
+      organizationId,
+      request: req,
+      emptyScopeBehavior: 'empty',
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      const { translate } = await resolveTranslations()
+      return buildCrudErrorResponse(err, { translate })
+    }
+    throw err
+  }
+  const { readScope, scopedAuth } = authorizedScope
 
   const rbac = (container.resolve('rbacService') as RbacService)
   const accessLogs = (container.resolve('accessLogService') as AccessLogService)
@@ -114,9 +137,9 @@ export async function GET(req: Request) {
   const before = parseDate(url.searchParams.get('before'))
   const after = parseDate(url.searchParams.get('after'))
 
-  const canViewTenant = await canViewTenantAuditLogs({ rbac, auth, organizationId, requestedOrganizationId: queryOrgId })
+  const canViewTenant = await canViewTenantAuditLogs({ rbac, auth: scopedAuth, organizationId, requestedOrganizationId: queryOrgId })
 
-  let actorUserId: string | undefined = auth.sub
+  let actorUserId: string | undefined = scopedAuth.sub
   if (canViewTenant && actorQuery) {
     actorUserId = actorQuery
   } else if (canViewTenant && actorScope === 'all') {
@@ -199,6 +222,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid filters supplied', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
         { status: 403, description: 'Caller has no resolved tenant scope and is not a superadmin', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },
