@@ -657,7 +657,7 @@ export default function LoginPage({ branding, demoMode: initialDemoMode }: Login
               </Button>
               {!authOverride?.hideForgotPassword && (
                 <div className="mt-1 text-sm">
-                  <Link className="font-medium text-accent-indigo transition-opacity hover:opacity-80" href={withTenantHintPath('/reset', tenantId)}>
+                  <Link className="font-medium text-accent-indigo transition-opacity hover:opacity-80" href={withTenantHintPath('/reset', tenantId)} prefetch={false}>
                     {translate('auth.login.forgotPassword', 'Forgot password?')}
                   </Link>
                 </div>
@@ -742,8 +742,8 @@ export default function LoginPage({ branding, demoMode: initialDemoMode }: Login
         </div>
       </main>
       <nav className="relative mt-4 flex items-center justify-center gap-4 text-xs text-brand-lime-foreground" data-testid="login-legal-links">
-        <Link className="underline-offset-4 hover:underline" href="/terms">{t('common.terms')}</Link>
-        <Link className="underline-offset-4 hover:underline" href="/privacy">{t('common.privacy')}</Link>
+        <Link className="underline-offset-4 hover:underline" href="/terms" prefetch={false}>{t('common.terms')}</Link>
+        <Link className="underline-offset-4 hover:underline" href="/privacy" prefetch={false}>{t('common.privacy')}</Link>
       </nav>
     </div>
   )

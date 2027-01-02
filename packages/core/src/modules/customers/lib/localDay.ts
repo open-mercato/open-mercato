@@ -10,7 +10,7 @@
 // The zone is the configured display timezone (user override, then tenant setting, see
 // `.ai/specs/2026-05-18-date-locale-settings.md`), falling back to the reader's runtime zone.
 
-import { toZonedTime } from 'date-fns-tz'
+import { toZonedTime } from 'date-fns-tz/toZonedTime'
 import { resolveDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 
 /** The IANA zone the customers UI renders days in: the configured display zone, else the runtime zone. */

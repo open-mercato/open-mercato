@@ -10,6 +10,8 @@ const mockHeaders = jest.fn()
 const mockGetStaffAuthForServerRender = jest.fn()
 const mockResolveEnterpriseGdprWarningState = jest.fn()
 
+jest.mock('@/bootstrap', () => ({ bootstrap: jest.fn() }))
+
 jest.mock('next/headers', () => ({
   cookies: () => mockCookies(),
   headers: () => mockHeaders(),

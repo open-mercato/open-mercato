@@ -559,6 +559,14 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
     reason: 'Reads only package-local catalog fixtures and per-test mkdtemp app roots; packages/core and apps/mercato literals construct temporary resolver layouts, never audit repository sources.',
   },
   {
+    path: 'packages/cli/src/lib/deploy/vercel/__tests__/release-preflight.test.ts',
+    reason: 'Creates the encryption preflight script under a temporary standalone app and tests the CLI probe transport. It never reads repository scripts.',
+  },
+  {
+    path: 'packages/cli/src/lib/deploy/vercel/__tests__/release.pg.test.ts',
+    reason: 'Links shared and cache into a temporary app as runtime dependencies for the opt-in PostgreSQL release tests. It does not audit their source.',
+  },
+  {
     path: 'packages/cli/src/lib/generators/__tests__/agent-files-extension.test.ts',
     reason: 'Reads nothing outside packages/cli — every `packages/...` literal is joined against a per-test mkdtemp fixture root, never the repo.',
   },

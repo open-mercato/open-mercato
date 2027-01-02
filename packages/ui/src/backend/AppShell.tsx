@@ -1,7 +1,7 @@
 "use client"
 import * as React from 'react'
 import { createContext, useContext } from 'react'
-import Link from 'next/link'
+import { ShellLink } from './ShellLink'
 import Image from 'next/image'
 import { ChevronDown, ChevronLeft, Home, PanelLeftClose, PanelLeftOpen, Search, X } from 'lucide-react'
 import { useIsomorphicLayoutEffect } from '@open-mercato/ui/hooks/useIsomorphicLayoutEffect'
@@ -1030,14 +1030,14 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
       <div className="flex h-full flex-col gap-3">
         {!hideHeader && (
           <div className={`mb-2 ${blockPadding}`}>
-            <Link
+            <ShellLink
               href="/backend"
               className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-sidebar-accent/70 ${compact ? 'p-2 justify-center' : 'p-3'}`}
               aria-label={t('appShell.goToDashboard')}
             >
               <ShellBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
               {!compact && <span className="truncate text-sm font-medium text-foreground">{resolvedBrandName}</span>}
-            </Link>
+            </ShellLink>
           </div>
         )}
         {!compact && !hideSearch && (
@@ -1111,7 +1111,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
 
               return (
                 <React.Fragment key={item.id}>
-                  <Link
+                  <ShellLink
                     href={item.href}
                     className={`relative text-sm font-medium rounded-lg inline-flex items-center ${base} ${
                       isActive
@@ -1136,7 +1136,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
                     </span>
                     {!compact && <span className="truncate">{label}</span>}
                     <NavItemBadge href={item.href} compact={compact} />
-                  </Link>
+                  </ShellLink>
                   {showChildren ? childItems.map((child) => renderSectionItem(child, depth + 1)) : null}
                 </React.Fragment>
               )
@@ -1182,14 +1182,14 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
         <div className={`flex min-h-full flex-col gap-3 ${blockPadding}`} data-testid="backend-chrome-loading">
           {!hideHeader ? (
             <div className="mb-2">
-              <Link
+              <ShellLink
                 href="/backend"
                 className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-sidebar-accent/70 ${compact ? 'p-2 justify-center' : 'p-3'}`}
                 aria-label={t('appShell.goToDashboard')}
               >
                 <ShellBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
                 {!compact && <span className="truncate text-sm font-medium text-foreground">{resolvedBrandName}</span>}
-              </Link>
+              </ShellLink>
             </div>
           ) : null}
           <div className="flex flex-1 flex-col gap-3">
@@ -1250,14 +1250,14 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
       <div className="flex h-full flex-col gap-3">
         {!hideHeader && (
           <div className={`mb-2 ${blockPadding}`}>
-            <Link
+            <ShellLink
               href="/backend"
               className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-sidebar-accent/70 ${compact ? 'p-2 justify-center' : 'p-3'}`}
               aria-label={t('appShell.goToDashboard')}
             >
               <ShellBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
               {!compact && <span className="truncate text-sm font-medium text-foreground">{resolvedBrandName}</span>}
-            </Link>
+            </ShellLink>
           </div>
         )}
         {shouldRenderSidebarInjectionSpots ? (
@@ -1361,7 +1361,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
                                 const base = compact ? 'w-10 h-10 justify-center' : 'w-full px-3 py-2 gap-2'
                                 return (
                                   <React.Fragment key={i.href}>
-                                    <Link
+                                    <ShellLink
                                       href={i.href}
                                       className={`relative text-sm font-medium rounded-lg inline-flex items-center ${base} ${
                                         isParentActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-xs' : 'text-muted-foreground hover:bg-sidebar-accent/70'
@@ -1384,7 +1384,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
                                       </span>
                                       {!compact && <span>{i.title}</span>}
                                       <NavItemBadge href={i.href} compact={compact} />
-                                    </Link>
+                                    </ShellLink>
                                     {showChildren ? (
                                       <div className={`relative flex flex-col ${compact ? 'items-center' : ''} gap-1`}>
                                         {!compact && (
@@ -1394,7 +1394,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
                                           const childActive = pathname?.startsWith(c.href)
                                           const childBase = compact ? 'w-10 h-8 justify-center' : 'w-full pl-5 pr-3 py-2 gap-2'
                                           return (
-                                            <Link
+                                            <ShellLink
                                               key={c.href}
                                               href={c.href}
                                               className={`relative text-sm font-medium rounded-lg inline-flex items-center ${childBase} ${
@@ -1418,7 +1418,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
                                               </span>
                                               {!compact && <span>{c.title}</span>}
                                               <NavItemBadge href={c.href} compact={compact} />
-                                            </Link>
+                                            </ShellLink>
                                           )
                                         })}
                                       </div>
@@ -1482,7 +1482,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
     return (
       <div className="flex h-full flex-col gap-2">
         <div className={sidebarBlockPadding(false)}>
-          <Link
+          <ShellLink
             href="/backend"
             className="inline-flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
             data-testid="appshell-section-back-to-main"
@@ -1490,7 +1490,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
           >
             <ChevronLeft className="size-4 shrink-0" aria-hidden />
             <span className="truncate">{title}</span>
-          </Link>
+          </ShellLink>
         </div>
         <div className="min-h-0 flex-1">
           {renderSectionSidebar(sections, title, false, true, true)}
@@ -1517,14 +1517,14 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
         const label = resolveInjectedMenuLabel(item, t)
         if (item.href) {
           return (
-            <Link
+            <ShellLink
               key={item.id}
               href={item.href}
               className="inline-flex items-center rounded border px-2 py-1 text-xs hover:bg-accent hover:text-accent-foreground"
               data-menu-item-id={item.id}
             >
               {label}
-            </Link>
+            </ShellLink>
           )
         }
         return (
@@ -1681,9 +1681,9 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
                     <BreadcrumbItem>
                       {home.href && current ? (
                         <BreadcrumbLink asChild aria-label={home.label}>
-                          <Link href={home.href}>
+                          <ShellLink href={home.href}>
                             <Home className="size-4" aria-hidden="true" />
-                          </Link>
+                          </ShellLink>
                         </BreadcrumbLink>
                       ) : (
                         <BreadcrumbPage>
@@ -1706,7 +1706,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
                                 <BreadcrumbItem className="hidden md:inline-flex">
                                   {b.href ? (
                                     <BreadcrumbLink asChild title={b.label}>
-                                      <Link href={b.href}>{b.label}</Link>
+                                      <ShellLink href={b.href}>{b.label}</ShellLink>
                                     </BreadcrumbLink>
                                   ) : (
                                     <BreadcrumbLink title={b.label} aria-disabled="true" tabIndex={-1}>
@@ -1784,12 +1784,12 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
               </span>
             ) : null}
             <nav className="flex items-center gap-3 text-xs text-muted-foreground">
-              <Link href="/terms" className="transition hover:text-foreground">
+              <ShellLink href="/terms" className="transition hover:text-foreground">
                 {t('common.terms')}
-              </Link>
-              <Link href="/privacy" className="transition hover:text-foreground">
+              </ShellLink>
+              <ShellLink href="/privacy" className="transition hover:text-foreground">
                 {t('common.privacy')}
-              </Link>
+              </ShellLink>
             </nav>
           </footer>
         )}
@@ -1801,10 +1801,10 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setMobileOpen(false)} aria-hidden="true" />
           <aside className="absolute left-0 top-0 flex h-full w-[280px] max-w-[85vw] flex-col bg-sidebar border-r shadow-lg overflow-hidden">
             <div className="shrink-0 flex items-center justify-between gap-2 border-b px-4 py-3">
-              <Link href="/backend" className="flex items-center gap-2 min-w-0 text-sm font-semibold" onClick={() => setMobileOpen(false)} aria-label={t('appShell.goToDashboard')}>
+              <ShellLink href="/backend" className="flex items-center gap-2 min-w-0 text-sm font-semibold" onClick={() => setMobileOpen(false)} aria-label={t('appShell.goToDashboard')}>
                 <ShellBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} brandName={resolvedBrandName} mobile unoptimized={resolvedLogoBypassesOptimization} />
                 <span className="truncate">{resolvedBrandName}</span>
-              </Link>
+              </ShellLink>
               <IconButton variant="ghost" size="sm" onClick={() => setMobileOpen(false)} aria-label={t('appShell.closeMenu')}>
                 <X className="size-4" />
               </IconButton>

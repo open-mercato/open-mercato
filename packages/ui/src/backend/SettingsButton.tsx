@@ -1,5 +1,5 @@
 'use client'
-import Link from 'next/link'
+import { ShellLink } from './ShellLink'
 import { Settings } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { IconButton } from '../primitives/icon-button'
@@ -18,9 +18,9 @@ export function SettingsButton({ href = '/backend/settings' }: SettingsButtonPro
       size="sm" 
       title={t('backend.nav.settings', 'Settings')}
     >
-      <Link href={href}>
+      <ShellLink href={href}>
         <Settings className="size-4" />
-      </Link>
+      </ShellLink>
     </IconButton>
   )
 }

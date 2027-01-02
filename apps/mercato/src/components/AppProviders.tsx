@@ -1,9 +1,10 @@
 "use client"
 
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { usePathname } from 'next/navigation'
 import type { Locale } from '@open-mercato/shared/lib/i18n/config'
 import type { Dict } from '@open-mercato/shared/lib/i18n/context'
+import { deserializeDictionary, type DictionaryPayload } from '@open-mercato/shared/lib/i18n/dictionary-payload'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import type { ResolvedDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/types'
 import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
@@ -19,7 +20,7 @@ import { ContentSecurityPolicyProvider } from '@open-mercato/ui/theme/ContentSec
 type AppProvidersProps = {
   children: ReactNode
   locale: Locale
-  dict: Dict
+  dict: Dict | DictionaryPayload
   localeLocked: boolean
   supportedLocales: readonly Locale[]
   dateLocaleSettings?: ResolvedDateLocaleSettings | null
@@ -27,11 +28,18 @@ type AppProvidersProps = {
   nonce?: string
 }
 
+type AppI18nProviderProps = Omit<ComponentProps<typeof I18nProvider>, 'dict'> & { dict: Dict | DictionaryPayload }
+
+export function AppI18nProvider({ dict, ...props }: AppI18nProviderProps) {
+  const dictionary = Array.isArray(dict) ? deserializeDictionary(dict) : dict
+  return <I18nProvider {...props} dict={dictionary} />
+}
+
 export function AppProviders({ children, locale, dict, localeLocked, supportedLocales, dateLocaleSettings, noticeBarsEnabled, nonce }: AppProvidersProps) {
   const profile = resolveClientBootstrapProfile(usePathname())
   return (
     <ContentSecurityPolicyProvider nonce={nonce}>
-      <I18nProvider locale={locale} dict={dict} localeLocked={localeLocked} supportedLocales={supportedLocales}>
+      <AppI18nProvider locale={locale} dict={dict} localeLocked={localeLocked} supportedLocales={supportedLocales}>
         <DateLocaleSettingsProvider value={dateLocaleSettings}>
           <ClientBootstrapProvider profile={profile}>
             <ComponentOverridesBootstrap profile={profile}>
@@ -44,7 +52,7 @@ export function AppProviders({ children, locale, dict, localeLocked, supportedLo
             </ComponentOverridesBootstrap>
           </ClientBootstrapProvider>
         </DateLocaleSettingsProvider>
-      </I18nProvider>
+      </AppI18nProvider>
     </ContentSecurityPolicyProvider>
   )
 }

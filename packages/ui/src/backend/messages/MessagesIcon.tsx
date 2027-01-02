@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import Link from 'next/link'
+import { ShellLink } from '../ShellLink'
 import { Mail } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -23,10 +23,10 @@ export function MessagesIcon({ className }: MessagesIconProps) {
 
   return (
     <IconButton variant="ghost" size="sm" asChild className={cn('relative', className)}>
-      <Link href="/backend/messages" aria-label={ariaLabel}>
+      <ShellLink href="/backend/messages" aria-label={ariaLabel}>
         <Mail className={cn('h-5 w-5', hasNew && 'animate-pulse')} />
         <NotificationCountBadge count={unreadCount} />
-      </Link>
+      </ShellLink>
     </IconButton>
   )
 }

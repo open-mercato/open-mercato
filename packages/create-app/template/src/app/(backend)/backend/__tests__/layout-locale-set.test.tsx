@@ -16,6 +16,9 @@ jest.mock('next/headers', () => ({
   headers: jest.fn(async () => headerStore),
 }))
 
+const mockBootstrap = jest.fn()
+jest.mock('@/bootstrap', () => ({ bootstrap: mockBootstrap }))
+
 jest.mock('@open-mercato/ui/backend/AppShell', () => ({
   AppShell: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
 }))
@@ -42,8 +45,8 @@ jest.mock('@open-mercato/shared/lib/i18n/locale', () => ({
 const I18nProvider = ({ children }: { children: React.ReactNode }) =>
   React.createElement(React.Fragment, null, children)
 
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  I18nProvider: (props: { children: React.ReactNode }) => I18nProvider(props),
+jest.mock('@/components/AppProviders', () => ({
+  AppI18nProvider: (props: { children: React.ReactNode }) => I18nProvider(props),
 }))
 
 jest.mock('@open-mercato/core/modules/auth/lib/profile-sections', () => ({
@@ -68,7 +71,10 @@ const resolveStaffRenderSettings = jest.fn(async () => ({
 }))
 
 jest.mock('@/app/staff-render-settings', () => ({
-  resolveStaffRenderSettings: () => resolveStaffRenderSettings(),
+  resolveStaffRenderSettings: () => {
+    expect(mockBootstrap).toHaveBeenCalled()
+    return resolveStaffRenderSettings()
+  },
 }))
 
 const DateLocaleSettingsProvider = ({ children }: { children: React.ReactNode }) =>
@@ -90,6 +96,7 @@ jest.mock('@/components/BackendHeaderChrome', () => ({ BackendHeaderChrome: () =
  */
 describe('Backend layout served locale set', () => {
   beforeEach(() => {
+    mockBootstrap.mockClear()
     resolveSupportedLocalesForServerRender.mockClear()
     resolveTranslations.mockClear()
   })
@@ -108,6 +115,7 @@ describe('Backend layout served locale set', () => {
 
     expect(tree.props).toMatchObject({
       locale: 'pl',
+      dict: ['{}'],
       supportedLocales: ['en', 'pl', 'de'],
       localeLocked: false,
     })

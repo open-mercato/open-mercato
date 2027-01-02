@@ -11,6 +11,8 @@ const mockHeaders = jest.fn()
 const appShellPropsSpy = jest.fn()
 const loginPagePropsSpy = jest.fn()
 
+jest.mock('@/bootstrap', () => ({ bootstrap: jest.fn() }))
+
 jest.mock('@/.mercato/generated/backend-route-metadata.generated', () => ({
   backendRouteMetadata: [],
 }))

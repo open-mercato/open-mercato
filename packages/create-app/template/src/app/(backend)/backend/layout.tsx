@@ -3,7 +3,6 @@ import { createRequestContainer, type AppContainer } from '@open-mercato/shared/
 import { cookies, headers } from 'next/headers'
 import { backendRouteMetadata } from '@/.mercato/generated/backend-route-metadata.generated'
 import { findRouteManifestMatch } from '@open-mercato/shared/modules/registry'
-import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
 import {
   projectTenantBrandingToChromeBrand,
   resolveTenantBranding,
@@ -16,7 +15,8 @@ import { EMBEDDED_MODE_COOKIE, isEmbeddedModeCookieValue } from '@open-mercato/s
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
-import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import { serializeDictionary } from '@open-mercato/shared/lib/i18n/dictionary-payload'
+import { AppI18nProvider } from '@/components/AppProviders'
 import { resolveStaffRenderSettings } from '@/app/staff-render-settings'
 import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
 import { profilePathPrefixes } from '@open-mercato/core/modules/auth/lib/profile-sections'
@@ -58,6 +58,8 @@ export default async function BackendLayout(props: BackendLayoutProps) {
 }
 
 async function renderBackendLayout({ children, params }: BackendLayoutProps) {
+  const { bootstrap } = await import('@/bootstrap')
+  bootstrap()
   // The root layout's settings are not re-rendered by a client-side navigation, so a login
   // redirect into the backend would keep the anonymous defaults without this nested provider.
   const { auth, dateLocaleSettings } = await resolveStaffRenderSettings()
@@ -151,7 +153,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
   const showEnterpriseGdprNotice = enterpriseGdprWarningState.shouldWarn && !enterpriseGdprNoticeAcknowledged
 
   return (
-    <I18nProvider locale={locale} dict={dict} localeLocked={resolveForcedLocale(process.env) !== null} supportedLocales={supportedLocales}>
+    <AppI18nProvider locale={locale} dict={serializeDictionary(dict)} localeLocked={resolveForcedLocale(process.env) !== null} supportedLocales={supportedLocales}>
       <DateLocaleSettingsProvider value={dateLocaleSettings}>
         <TenantBrandStyle branding={tenantBranding} nonce={nonce} />
         <AppShell
@@ -192,7 +194,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
           <BrowserTelemetry config={browserTelemetryConfig} />
         </AppShell>
       </DateLocaleSettingsProvider>
-    </I18nProvider>
+    </AppI18nProvider>
   )
 }
 

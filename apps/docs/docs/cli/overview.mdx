@@ -76,6 +76,8 @@ export default cli
   - `mercato db migrate` – apply pending migrations.
   - `mercato db greenfield --yes` – destructive reset and regenerate schema.
 - **Deployment**
+  - `mercato deploy` – choose a provider in an interactive terminal. In scripts and CI, pass the provider name explicitly.
+  - [`mercato deploy vercel`](/deployment/vercel) – deploy a standalone app to a Vercel Preview with Neon. Use `--dry-run` to inspect the plan locally.
   - [`mercato deploy railway`](/deployment/railway) – provision or update a Railway project using Git or local source, with managed PostgreSQL, Redis, an optional worker, and tracked deployment state.
 - **Auth module**
   - [`mercato auth seed-roles`](./auth-seed-roles)

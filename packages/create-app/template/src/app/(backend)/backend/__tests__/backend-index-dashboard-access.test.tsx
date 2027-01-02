@@ -5,6 +5,8 @@ import { resolvePageMiddlewareRedirect } from '@open-mercato/shared/lib/middlewa
 import { renderToStaticMarkup } from 'react-dom/server'
 import BackendIndex from '../page'
 
+jest.mock('@/bootstrap', () => ({ bootstrap: jest.fn() }))
+
 jest.mock('@/.mercato/generated/backend-middleware.generated', () => ({ backendMiddlewareEntries: [] }), { virtual: true })
 jest.mock('next/headers', () => ({ cookies: async () => ({ get: jest.fn() }) }))
 jest.mock('next/navigation', () => ({ redirect: (url: string) => { throw new Error(url) } }))

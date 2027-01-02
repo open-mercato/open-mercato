@@ -1,7 +1,5 @@
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import NotificationEmail from '../../emails/NotificationEmail'
 import type { NotificationDeliveryContext, NotificationDeliveryStrategy } from '../deliveryStrategies'
 
 export const EMAIL_CHANNEL = 'email'
@@ -44,6 +42,10 @@ export const emailDeliveryStrategy: NotificationDeliveryStrategy = {
     }
 
     try {
+      const [{ sendEmail }, { default: NotificationEmail }] = await Promise.all([
+        import('@open-mercato/shared/lib/email/send'),
+        import('../../emails/NotificationEmail'),
+      ])
       await sendEmail({
         to: recipient.email,
         subject,

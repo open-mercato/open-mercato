@@ -455,6 +455,31 @@ describe('decisionModelService.getAvailability', () => {
 })
 
 describe('ai_assistant DI registration', () => {
+  it('loads the tokenizer on the first decision and keeps it out of startup', async () => {
+    const loadTokenizer = jest.fn(() => ({ countTokens: () => 1 }))
+    const tokenizerPath = '@open-mercato/shared/lib/ai/token-count'
+    jest.doMock(tokenizerPath, loadTokenizer)
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const { register } = await import('../../di')
+        const container = createContainer()
+        register(container)
+        const service = container.resolve<DecisionModelService>('decisionModelService')
+        service.getAvailability()
+        expect(loadTokenizer).not.toHaveBeenCalled()
+        const { createDecisionModelService } = await import('../decision-model-service')
+        const decision = createDecisionModelService({
+          registry: fakeRegistry({ ok: false, reason: 'not_configured' }),
+          logger: silentLogger(),
+        })
+        await decision.decide({ request: buildRequest() })
+        expect(loadTokenizer).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      jest.dontMock(tokenizerPath)
+    }
+  })
+
   it('exposes decisionModelService with decide and getAvailability', () => {
     const container = createContainer()
     register(container)

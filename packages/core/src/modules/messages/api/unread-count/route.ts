@@ -6,7 +6,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { resolveChannelInboxPredicate } from '../../lib/channelThreadWidening'
 import { channelInboxWideningClause, type MessagesParticipantScopeDatabase } from '../../lib/participantScope'
 import { resolveMessageContext } from '../../lib/routeHelpers'
-import { unreadCountResponseSchema } from '../openapi'
+import { errorResponseSchema, unreadCountResponseSchema } from '../openapi'
 
 export const metadata = {
   GET: { requireAuth: true },
@@ -17,6 +17,9 @@ const UNREAD_COUNT_TTL_MS = 10_000
 
 export async function GET(req: Request) {
   const { ctx, scope } = await resolveMessageContext(req)
+  if (!scope.userId || !scope.tenantId) {
+    return Response.json({ error: ctx.translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
   const orgId = scope.organizationId ?? null
   const channelInboxPredicate = await resolveChannelInboxPredicate(ctx.container, {
     userId: scope.userId,
@@ -83,6 +86,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Unread count',
           schema: unreadCountResponseSchema,
         },
+        { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
       ],
     },
   },

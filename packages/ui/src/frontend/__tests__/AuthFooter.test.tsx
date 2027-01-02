@@ -6,7 +6,7 @@ import { AuthFooter } from '../AuthFooter'
 jest.mock('next/navigation', () => ({ usePathname: jest.fn() }))
 jest.mock('next/link', () => ({
   __esModule: true,
-  default: (props: ComponentProps<'a'>) => <a {...props} />,
+  default: ({ prefetch, ...props }: ComponentProps<'a'> & { prefetch?: boolean }) => <a {...props} data-prefetch={String(prefetch)} />,
 }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (key: string) => key,
@@ -19,6 +19,7 @@ describe('AuthFooter', () => {
     render(<AuthFooter />)
 
     expect(screen.getByRole('contentinfo')).toBeInTheDocument()
+    for (const link of screen.getAllByRole('link')) expect(link).toHaveAttribute('data-prefetch', 'false')
   })
 
   it.each(['/privacy', '/login/reset'])('renders nothing on %s', (pathname) => {

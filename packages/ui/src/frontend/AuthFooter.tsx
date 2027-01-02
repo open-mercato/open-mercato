@@ -15,10 +15,10 @@ export function AuthFooter({ hideOnLogin = false }: { hideOnLogin?: boolean } = 
     <footer className="w-full border-t bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/80">
       <div className="max-w-screen-lg mx-auto px-4 py-3 flex flex-wrap items-center justify-end gap-4">
         <nav className="flex items-center gap-3 text-xs text-muted-foreground">
-          <Link href="/terms" className="transition hover:text-foreground">
+          <Link href="/terms" prefetch={false} className="transition hover:text-foreground">
             {t('common.terms')}
           </Link>
-          <Link href="/privacy" className="transition hover:text-foreground">
+          <Link href="/privacy" prefetch={false} className="transition hover:text-foreground">
             {t('common.privacy')}
           </Link>
         </nav>

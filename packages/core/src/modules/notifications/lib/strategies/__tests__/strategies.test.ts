@@ -44,6 +44,19 @@ describe('inAppDeliveryStrategy', () => {
 describe('emailDeliveryStrategy', () => {
   beforeEach(() => jest.clearAllMocks())
 
+  it('can register and skip delivery without loading the email renderer', async () => {
+    await jest.isolateModulesAsync(async () => {
+      const loadTemplate = jest.fn(() => ({ __esModule: true, default: () => 'email-body' }))
+      jest.doMock('../../../emails/NotificationEmail', loadTemplate)
+      const { emailDeliveryStrategy: strategy } = await import('../email-delivery-strategy')
+      expect(strategy.isConfigured?.(ctx())).toBe(true)
+      await strategy.deliver(ctx({ panelLink: null }))
+      expect(loadTemplate).not.toHaveBeenCalled()
+      await strategy.deliver(ctx())
+      expect(loadTemplate).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it('is configured only when tenant email delivery is enabled', () => {
     expect(emailDeliveryStrategy.id).toBe(EMAIL_CHANNEL)
     expect(emailDeliveryStrategy.isConfigured?.(ctx())).toBe(true)

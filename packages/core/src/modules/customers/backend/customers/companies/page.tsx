@@ -78,8 +78,8 @@ import {
   parseCustomerListSortParams,
 } from '../listSorting'
 import { expandCreatedAtDayRules } from '../../../lib/createdAtDayFilter'
-import { getUserTimeZone } from '../../../lib/localDay'
-import { formatInTimeZone } from 'date-fns-tz'
+import { getUserTimeZone, toLocalZonedDate } from '../../../lib/localDay'
+import { format } from 'date-fns/format'
 
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
 
@@ -99,7 +99,7 @@ function makeCompaniesPresets(): FilterPreset[] {
       labelKey: 'customers.companies.presets.recentlyCreated',
       iconName: 'clock',
       build: ({ now }) => {
-        const dayBeforeWindow = new Date(`${formatInTimeZone(now, getUserTimeZone(), 'yyyy-MM-dd')}T00:00:00.000Z`)
+        const dayBeforeWindow = new Date(`${format(toLocalZonedDate(now), 'yyyy-MM-dd')}T00:00:00.000Z`)
         dayBeforeWindow.setUTCDate(dayBeforeWindow.getUTCDate() - 8)
         return makeRuleTree({ field: 'created_at', operator: 'is_after', value: dayBeforeWindow.toISOString().slice(0, 10) })
       },
@@ -233,17 +233,35 @@ function mapApiItem(item: Record<string, unknown>): CompanyRow | null {
   }, item)
 }
 
+type CompaniesListState = {
+  scopeVersion: number | null
+  rows: CompanyRow[]
+  total: number
+  totalPages: number
+  totalIsCapped: boolean
+  cacheStatus: 'hit' | 'miss' | null
+  loadError: string | null
+  isLoading: boolean
+}
+
+const EMPTY_COMPANIES_LIST: CompaniesListState = {
+  scopeVersion: null,
+  rows: [],
+  total: 0,
+  totalPages: 1,
+  totalIsCapped: false,
+  cacheStatus: null,
+  loadError: null,
+  isLoading: true,
+}
+
 export default function CustomersCompaniesPage() {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const pathname = usePathname()
   const searchParams = useSearchParams()
-  const [rows, setRows] = React.useState<CompanyRow[]>([])
   const [page, setPage] = React.useState(() => parseCustomerListPageParam(searchParams))
   const [pageSize, setPageSize] = React.useState(20)
   const [sorting, setSorting] = React.useState<SortingState>(() => parseCustomerListSortParams(searchParams))
-  const [total, setTotal] = React.useState(0)
-  const [totalPages, setTotalPages] = React.useState(1)
-  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [search, setSearch] = React.useState(() => searchParams?.get('search')?.trim() ?? '')
   // One-shot URL hydration used as the hook's initial value. The hook is the
   // single source of truth from this point on — the page MUST NOT keep a
@@ -282,12 +300,12 @@ export default function CustomersCompaniesPage() {
     filterPanel.clear()
     setPage(1)
   }, [filterPanel])
-  const [isLoading, setIsLoading] = React.useState(true)
-  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
-  const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
   const [dictionaryMaps, setDictionaryMaps] = React.useState<Record<DictionaryKindKey, DictionaryMap>>(createEmptyCustomerDictionaryMaps())
   const scopeVersion = useOrganizationScopeVersion()
+  const [list, setList] = React.useState(EMPTY_COMPANIES_LIST)
+  const { rows, total, totalPages, totalIsCapped, cacheStatus, isLoading, loadError } =
+    list.scopeVersion === scopeVersion ? list : EMPTY_COMPANIES_LIST
   const queryClient = useQueryClient()
   const t = useT()
   const locale = useLocale()
@@ -389,7 +407,7 @@ export default function CustomersCompaniesPage() {
     }
   }, [queryClient, scopeVersion, reloadToken, dictionaryAttempt])
 
-  const { data: allFieldDefinitions, isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
+  const { data: allFieldDefinitions, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
     FIELD_DEFINITION_ENTITY_IDS,
   )
   const fieldDefinitions = React.useMemo(() => allFieldDefinitions && ({
@@ -480,49 +498,47 @@ export default function CustomersCompaniesPage() {
     const controller = new AbortController()
     const { signal } = controller
     async function load() {
-      setIsLoading(true)
-      setCacheStatus(null)
+      setList((previous) => ({
+        ...(previous.scopeVersion === scopeVersion ? previous : EMPTY_COMPANIES_LIST),
+        scopeVersion,
+        isLoading: true,
+        cacheStatus: null,
+      }))
+      function showLoadError(message: string) {
+        flash(message, 'error')
+        setList((previous) => ({ ...previous, isLoading: false, loadError: message }))
+      }
       try {
         const call = await apiCall<CompaniesResponse>(`/api/customers/companies?${queryParams}`, { signal })
         if (signal.aborted) return
         if (!call.ok) {
           const errorPayload = call.result as { error?: string } | undefined
-          const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.companies.list.error.load')
-          flash(message, 'error')
-          setCacheStatus(null)
-          setLoadError(message)
+          showLoadError(typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.companies.list.error.load'))
           return
         }
         const payload = call.result ?? {}
-        setLoadError(null)
-        setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
         const resolvedTotal = typeof payload.total === 'number' ? payload.total : items.length
         const resolvedTotalPages = Math.max(1, typeof payload.totalPages === 'number' && Number.isFinite(payload.totalPages) ? payload.totalPages : 1)
         const resolvedIsCapped = payload?.totalIsCapped === true
         const requestedPage = Number.parseInt(new URLSearchParams(queryParams).get('page') ?? '1', 10)
         if (!resolvedIsCapped && resolvedTotal > 0 && Number.isFinite(requestedPage) && requestedPage > resolvedTotalPages) {
-          setTotal(resolvedTotal)
-          setTotalPages(resolvedTotalPages)
-          setTotalIsCapped(false)
           setPage(resolvedTotalPages)
           return
         }
-        setRows(items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is CompanyRow => !!row))
-        setTotal(resolvedTotal)
-        setTotalPages(resolvedTotalPages)
-        setTotalIsCapped(resolvedIsCapped)
+        setList({
+          scopeVersion,
+          isLoading: false,
+          loadError: null,
+          cacheStatus: call.cacheStatus ?? null,
+          rows: items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is CompanyRow => !!row),
+          total: resolvedTotal,
+          totalPages: resolvedTotalPages,
+          totalIsCapped: resolvedIsCapped,
+        })
       } catch (err) {
-        if (!signal.aborted) {
-          setCacheStatus(null)
-          const message = err instanceof Error && !(err instanceof TypeError)
-            ? err.message
-            : t('customers.companies.list.error.load')
-          flash(message, 'error')
-          setLoadError(message)
-        }
-      } finally {
-        if (!signal.aborted) setIsLoading(false)
+        if (signal.aborted) return
+        showLoadError(err instanceof Error && !(err instanceof TypeError) ? err.message : t('customers.companies.list.error.load'))
       }
     }
     load()
@@ -562,15 +578,18 @@ export default function CustomersCompaniesPage() {
           retryLastMutation: retrySingleMutation,
         },
       })
-      setRows((prev) => prev.filter((row) => row.id !== company.id))
-      setTotal((prev) => Math.max(prev - 1, 0))
+      setList((previous) => previous.scopeVersion === scopeVersion ? {
+        ...previous,
+        rows: previous.rows.filter((row) => row.id !== company.id),
+        total: Math.max(0, previous.total - 1),
+      } : previous)
       handleRefresh()
       flash(t('customers.companies.list.deleteSuccess'), 'success')
     } catch (err) {
       const message = err instanceof Error ? err.message : t('customers.companies.list.deleteError')
       flash(message, 'error')
     }
-  }, [confirm, handleRefresh, retrySingleMutation, runSingleMutation, singleMutationContextId, t])
+  }, [confirm, handleRefresh, retrySingleMutation, runSingleMutation, scopeVersion, singleMutationContextId, t])
 
   const handleBulkDelete = React.useCallback(async (selectedRows: CompanyRow[]) => {
     const confirmed = await confirm({
@@ -615,8 +634,11 @@ export default function CustomersCompaniesPage() {
 
     if (succeeded.length > 0) {
       const succeededIds = new Set(succeeded.map((r) => r.id))
-      setRows((prev) => prev.filter((r) => !succeededIds.has(r.id)))
-      setTotal((prev) => Math.max(0, prev - succeeded.length))
+      setList((previous) => previous.scopeVersion === scopeVersion ? {
+        ...previous,
+        rows: previous.rows.filter((row) => !succeededIds.has(row.id)),
+        total: Math.max(0, previous.total - succeeded.length),
+      } : previous)
       setReloadToken((prev) => prev + 1)
       if (succeeded.length > 1) {
         coalesceLastOperations(succeeded.length, {
@@ -664,7 +686,7 @@ export default function CustomersCompaniesPage() {
       failures: failures.map((failure) => ({ id: failure.id, message: failure.message })),
       suppressFlash: true,
     }
-  }, [bulkMutationContextId, confirm, retryBulkMutation, runBulkMutation, t])
+  }, [bulkMutationContextId, confirm, retryBulkMutation, runBulkMutation, t, scopeVersion])
 
   const columns = React.useMemo<ColumnDef<CompanyRow>[]>(() => {
     const noValue = <span className="text-muted-foreground text-sm">{t('customers.companies.list.noValue')}</span>
@@ -1080,7 +1102,7 @@ export default function CustomersCompaniesPage() {
           }}
           actions={(
             <Button asChild>
-              <Link href="/backend/customers/companies/create">
+              <Link href="/backend/customers/companies/create" prefetch={false}>
                 {t('customers.companies.list.actions.new')}
               </Link>
             </Button>
@@ -1174,7 +1196,7 @@ export default function CustomersCompaniesPage() {
           )}
           virtualized
           pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage, pageSizeOptions: [10, 25, 50, 100], onPageSizeChange: handlePageSizeChange, cacheStatus }}
-          isLoading={isLoading || customFieldDefsLoading}
+          isLoading={isLoading}
         />
         <AdvancedFilterPanel
           fields={advancedFilterFields}

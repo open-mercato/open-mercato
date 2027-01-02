@@ -10,6 +10,11 @@ function isAutoLoginEnabled(): boolean {
 // dismissed the start page, it sends them there; otherwise into the app
 // (backend when authenticated, login otherwise).
 export default async function Home() {
+  const cookieStore = await cookies()
+  if (cookieStore.has('auth_token')) {
+    const { bootstrap } = await import('@/bootstrap-api')
+    bootstrap()
+  }
   const auth = await getAuthFromCookies()
 
   // Demo autologin: when OM_AUTOLOGIN_* credentials are configured and there is
@@ -21,7 +26,6 @@ export default async function Home() {
     redirect('/api/auth/autologin')
   }
 
-  const cookieStore = await cookies()
   const startPageDismissed = cookieStore.get('start_page_dismissed')?.value === '1'
 
   if (!startPageDismissed) {

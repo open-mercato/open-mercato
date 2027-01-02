@@ -40,6 +40,26 @@ function arrange(granted: boolean, organizationId: string | null = 'org-1') {
 }
 
 describe('messages unread count statement boundary', () => {
+  it.each([
+    { userId: '', tenantId: '' },
+    { userId: '', tenantId: 'tenant-1' },
+    { userId: 'user-1', tenantId: '' },
+  ])('returns 401 before any cache or database access for an incomplete scope %j', async (scope) => {
+    const resolve = jest.fn()
+    const translate = jest.fn(() => 'Unauthorized')
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container: { resolve }, translate },
+      scope: { ...scope, organizationId: null },
+    })
+
+    const response = await GET(new Request('http://localhost/api/messages/unread-count'))
+
+    expect(response.status).toBe(401)
+    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' })
+    expect(translate).toHaveBeenCalledWith('api.errors.unauthorized', 'Unauthorized')
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
   it('counts both branches with one statement, preserving all branch filters', async () => {
     const recorded = arrange(true)
     const response = await GET(new Request('http://localhost/api/messages/unread-count'))
