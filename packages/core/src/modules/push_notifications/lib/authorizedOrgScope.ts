@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server'
 import type { AwilixContainer } from 'awilix'
+import type { FilterQuery } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import {
   ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
   isExplicitlyEmptyOrganizationScope,
 } from '@open-mercato/shared/lib/auth/organizationScope'
+import { readScopeToMikroFilter } from '@open-mercato/shared/lib/auth/readScope'
 import { parseEffectiveOrganizationHeader } from '@open-mercato/shared/lib/access/effectiveOrganization'
 import {
   SELECTED_ORGANIZATION_COOKIE,
@@ -388,6 +390,59 @@ export function resolveAuthorizedMultiOrgScope(input: {
   }
 }
 
+export type OrganizationScopedEntity = {
+  id: string
+  tenantId: string
+  organizationId?: string | null
+}
+
+export function allowsNullOrganizationRead(
+  resolved: AuthorizedMultiOrgScope,
+  request?: Request,
+): boolean {
+  if (resolved.organizationScope.allowedIds !== null) return false
+  return resolved.organizationIds === null || !hasExplicitOrganizationSelection(request)
+}
+
+export function buildAuthorizedOrganizationReadWhere<TEntity extends OrganizationScopedEntity>(
+  id: string,
+  resolved: AuthorizedMultiOrgScope,
+  request?: Request,
+): FilterQuery<TEntity> {
+  if (resolved.organizationIds === null) {
+    const scopeFilter = readScopeToMikroFilter(
+      { kind: 'tenant', tenantId: resolved.tenantId, organizations: { kind: 'all' } },
+      { tenantField: 'tenantId', organizationField: 'organizationId' },
+    )
+    if (!('tenantId' in scopeFilter)) {
+      return scopeFilter as unknown as FilterQuery<TEntity>
+    }
+    return { id, ...scopeFilter } as unknown as FilterQuery<TEntity>
+  }
+  if (resolved.organizationIds.length === 0) {
+    return readScopeToMikroFilter(
+      { kind: 'none' },
+      { tenantField: 'tenantId', organizationField: 'organizationId' },
+    ) as unknown as FilterQuery<TEntity>
+  }
+  const orgIds = resolved.organizationIds as [string, ...string[]]
+  const scopeFilter = readScopeToMikroFilter(
+    { kind: 'tenant', tenantId: resolved.tenantId, organizations: { kind: 'some', ids: orgIds } },
+    { tenantField: 'tenantId', organizationField: 'organizationId' },
+  )
+  if (!('tenantId' in scopeFilter) || !('organizationId' in scopeFilter)) {
+    return scopeFilter as unknown as FilterQuery<TEntity>
+  }
+  if (allowsNullOrganizationRead(resolved, request)) {
+    return {
+      id,
+      tenantId: scopeFilter.tenantId,
+      $or: [{ organizationId: scopeFilter.organizationId }, { organizationId: null }],
+    } as unknown as FilterQuery<TEntity>
+  }
+  return { id, ...scopeFilter } as unknown as FilterQuery<TEntity>
+}
+
 export function isOrganizationRecordReadable(
   resolved: AuthorizedMultiOrgScope,
   recordOrganizationId: string | null | undefined,
@@ -395,8 +450,7 @@ export function isOrganizationRecordReadable(
 ): boolean {
   const normalizedRecordOrgId = normalizeScopeId(recordOrganizationId)
   if (normalizedRecordOrgId === null) {
-    if (resolved.organizationScope.allowedIds !== null) return false
-    return resolved.organizationIds === null || !hasExplicitOrganizationSelection(request)
+    return allowsNullOrganizationRead(resolved, request)
   }
   if (resolved.organizationIds === null) return true
   return resolved.organizationIds.includes(normalizedRecordOrgId)

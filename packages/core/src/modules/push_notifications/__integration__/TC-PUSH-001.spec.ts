@@ -202,10 +202,10 @@ test.describe('TC-PUSH-001: Push delivery detail (token secrecy + tenant scoping
     }
   })
 
-  // Standard org scoping (matches devices TC-DEV-005): an org-restricted admin reads only rows in an
-  // allowed org. An out-of-scope org row and a tenant-level (NULL-org) row both deny with 403 — the
-  // route no longer special-cases NULL-org rows as tenant-wide-readable.
-  test('an org-restricted admin: 200 in-scope, 403 out-of-scope, 403 tenant-level (org-less)', async ({ request }) => {
+  // Standard org scoping: an org-restricted admin reads only rows in an allowed org.
+  // Out-of-scope org rows and tenant-level (NULL-org) rows are excluded in the query itself
+  // and return 404 (matching a missing delivery, avoiding an existence oracle).
+  test('an org-restricted admin: 200 in-scope, 404 out-of-scope, 404 tenant-level (org-less)', async ({ request }) => {
     test.slow()
     const stamp = Date.now()
     const password = 'QaSecret123!'
@@ -245,9 +245,9 @@ test.describe('TC-PUSH-001: Push delivery detail (token secrecy + tenant scoping
       const okB = await apiRequest(request, 'GET', `${LIST_PATH}/${idB}`, { token: restrictedToken })
       expect(okB.status()).toBe(200)
       const denyA = await apiRequest(request, 'GET', `${LIST_PATH}/${idA}`, { token: restrictedToken })
-      expect(denyA.status()).toBe(403)
+      expect(denyA.status()).toBe(404)
       const denyNull = await apiRequest(request, 'GET', `${LIST_PATH}/${idNull}`, { token: restrictedToken })
-      expect(denyNull.status()).toBe(403)
+      expect(denyNull.status()).toBe(404)
     } finally {
       await deleteDelivery(idA)
       await deleteDelivery(idB)

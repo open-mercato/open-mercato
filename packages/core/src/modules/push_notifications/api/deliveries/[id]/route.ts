@@ -7,12 +7,14 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { PushNotificationDelivery } from '../../../data/entities'
 import { deliveryDetailItemSchema } from '../../../data/validators'
 import {
+  buildAuthorizedOrganizationReadWhere,
   buildCrudErrorResponse,
   isOrganizationRecordReadable,
   normalizeScopeId,
@@ -73,16 +75,21 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       return NextResponse.json({ error: translate('push_notifications.errors.invalid_id', 'Invalid delivery id') }, { status: 400 })
     }
     const em = container.resolve('em') as EntityManager
-    const delivery = await em.findOne(PushNotificationDelivery, { id: parsedParams.data.id, tenantId: resolved.tenantId })
-    if (!delivery) {
+    const where = buildAuthorizedOrganizationReadWhere<PushNotificationDelivery>(parsedParams.data.id, resolved, req)
+    const decryptOrganizationId = resolved.selectedOrganizationId
+      ?? (resolved.organizationIds?.length === 1 ? resolved.organizationIds[0] : null)
+    // Fail-closed org read scoping in the query itself: apply the resolved organization predicate
+    // via the shared scoped read helper so out-of-scope rows are never loaded and return the same
+    // 404 response as missing records (no existence oracle).
+    const delivery = await findOneWithDecryption(
+      em,
+      PushNotificationDelivery,
+      where,
+      undefined,
+      { tenantId: resolved.tenantId, organizationId: decryptOrganizationId },
+    )
+    if (!delivery || !isOrganizationRecordReadable(resolved, delivery.organizationId ?? null, req)) {
       return NextResponse.json({ error: translate('push_notifications.errors.not_found', 'Delivery not found') }, { status: 404 })
-    }
-    // Fail-closed org read scoping: enforce strictly authorized organization scope, never falling
-    // back to home auth.orgId. Unrestricted admins without an explicit single-org selection may
-    // still read tenant-level (NULL-org) rows; restricted principals and explicit org selections
-    // deny NULL-org and out-of-scope rows.
-    if (!isOrganizationRecordReadable(resolved, delivery.organizationId ?? null, req)) {
-      return NextResponse.json({ error: translate('push_notifications.errors.forbidden', 'Access denied') }, { status: 403 })
     }
     const item = serializeDelivery(delivery)
     // Audit the read: this hand-rolled detail route bypasses makeCrudRoute (which logs list reads
@@ -122,7 +129,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid id or organization scope required', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 403, description: 'Missing push_notifications.view_deliveries or out-of-scope organization', schema: errorResponseSchema },
+        { status: 403, description: 'Missing push_notifications.view_deliveries or unauthorized organization scope', schema: errorResponseSchema },
         { status: 404, description: 'Delivery not found', schema: errorResponseSchema },
         { status: 422, description: 'Selected organization is no longer available', schema: errorResponseSchema },
       ],

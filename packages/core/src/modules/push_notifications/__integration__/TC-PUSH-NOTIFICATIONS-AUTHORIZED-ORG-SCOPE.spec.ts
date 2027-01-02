@@ -317,17 +317,27 @@ test.describe('TC-PUSH-NOTIFICATIONS-AUTHORIZED-ORG-SCOPE: Authorized organizati
       })
       expect(await countDeliveriesForDevice(tenantId, deviceA)).toBe(0)
 
+      const missingDeliveryId = randomUUID()
+      const missingDetail = await apiRequestWithSelectedOrg(request, 'GET', `${DELIVERIES_PATH}/${missingDeliveryId}`, {
+        token: userOrgBWithHomeRole.token,
+        selectedOrgId: orgB,
+      })
+      expect(missingDetail.status(), 'non-existent delivery must return 404').toBe(404)
+      const missingDetailBody = await readJsonSafe(missingDetail)
+
       const crossOrgDetailA = await apiRequestWithSelectedOrg(request, 'GET', `${DELIVERIES_PATH}/${deliveryA}`, {
         token: userOrgBWithHomeRole.token,
         selectedOrgId: orgB,
       })
-      expect(crossOrgDetailA.status(), 'orgB-scoped user reading orgA delivery must return 403').toBe(403)
+      expect(crossOrgDetailA.status(), 'orgB-scoped user reading orgA delivery must return 404 (no existence oracle)').toBe(404)
+      expect(await readJsonSafe(crossOrgDetailA)).toEqual(missingDetailBody)
 
       const crossOrgDetailNull = await apiRequestWithSelectedOrg(request, 'GET', `${DELIVERIES_PATH}/${deliveryNull}`, {
         token: userOrgBWithHomeRole.token,
         selectedOrgId: orgB,
       })
-      expect(crossOrgDetailNull.status(), 'orgB-scoped user reading NULL-org delivery must return 403').toBe(403)
+      expect(crossOrgDetailNull.status(), 'orgB-scoped user reading NULL-org delivery must return 404 (no existence oracle)').toBe(404)
+      expect(await readJsonSafe(crossOrgDetailNull)).toEqual(missingDetailBody)
 
       // Selecting unauthorized home orgA or unrelated orgC fails closed (403/422) on all 3 routes.
       for (const forbiddenOrgId of [orgA, orgC]) {
@@ -352,7 +362,7 @@ test.describe('TC-PUSH-NOTIFICATIONS-AUTHORIZED-ORG-SCOPE: Authorized organizati
       }
       expect(await countDeliveriesForDevice(tenantId, deviceA)).toBe(0)
 
-      // Superadmin explicitly narrowed to orgB cannot read orgA or NULL-org delivery via detail route.
+      // Superadmin explicitly narrowed to orgB cannot read orgA or NULL-org delivery via detail route (404).
       const superadminDetailB = await apiRequestWithSelectedOrg(request, 'GET', `${DELIVERIES_PATH}/${deliveryB}`, {
         token: superadminToken,
         selectedOrgId: orgB,
@@ -362,12 +372,12 @@ test.describe('TC-PUSH-NOTIFICATIONS-AUTHORIZED-ORG-SCOPE: Authorized organizati
         token: superadminToken,
         selectedOrgId: orgB,
       })
-      expect(superadminDetailAWhenOrgB.status()).toBe(403)
+      expect(superadminDetailAWhenOrgB.status()).toBe(404)
       const superadminDetailNullWhenOrgB = await apiRequestWithSelectedOrg(request, 'GET', `${DELIVERIES_PATH}/${deliveryNull}`, {
         token: superadminToken,
         selectedOrgId: orgB,
       })
-      expect(superadminDetailNullWhenOrgB.status()).toBe(403)
+      expect(superadminDetailNullWhenOrgB.status()).toBe(404)
 
       // 3. Stale/non-existent selected organization returns 422 organization_selection_invalid
       //    and clears om_selected_org cookie on GET only (never on writes).
@@ -423,7 +433,7 @@ test.describe('TC-PUSH-NOTIFICATIONS-AUTHORIZED-ORG-SCOPE: Authorized organizati
       })
       expect(allOrgsDetailSplitUser.status()).toBe(403)
 
-      // userOrgBNoHomeRole has push access only in orgB: __all__ reads orgB (200), denies orgA (403) and NULL-org (403).
+      // userOrgBNoHomeRole has push access only in orgB: __all__ reads orgB (200), hides orgA (404) and NULL-org (404).
       const allOrgsDetailOrgBForUserB = await apiRequestWithSelectedOrg(request, 'GET', `${DELIVERIES_PATH}/${deliveryB}`, {
         token: userOrgBNoHomeRole.token,
         selectedOrgId: ALL_ORGS,
@@ -434,13 +444,13 @@ test.describe('TC-PUSH-NOTIFICATIONS-AUTHORIZED-ORG-SCOPE: Authorized organizati
         token: userOrgBNoHomeRole.token,
         selectedOrgId: ALL_ORGS,
       })
-      expect(allOrgsDetailOrgAForUserB.status()).toBe(403)
+      expect(allOrgsDetailOrgAForUserB.status()).toBe(404)
 
       const allOrgsDetailNullForUserB = await apiRequestWithSelectedOrg(request, 'GET', `${DELIVERIES_PATH}/${deliveryNull}`, {
         token: userOrgBNoHomeRole.token,
         selectedOrgId: ALL_ORGS,
       })
-      expect(allOrgsDetailNullForUserB.status()).toBe(403)
+      expect(allOrgsDetailNullForUserB.status()).toBe(404)
 
       const allOrgsListForUserB = await apiRequestWithSelectedOrg(request, 'GET', `${DELIVERIES_PATH}?pageSize=100`, {
         token: userOrgBNoHomeRole.token,

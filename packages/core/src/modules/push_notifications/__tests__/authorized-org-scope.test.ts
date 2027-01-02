@@ -33,6 +33,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 
 import {
   CLEAR_SELECTED_ORG_COOKIE,
+  buildAuthorizedOrganizationReadWhere,
   buildCrudErrorResponse,
   isOrganizationRecordReadable,
   isUnresolvedScopeSentinel,
@@ -46,6 +47,7 @@ const TENANT_A = '11111111-1111-4111-8111-111111111111'
 const TENANT_B = '11111111-1111-4111-8111-111111111112'
 const ORG_A = '22222222-2222-4222-8222-222222222221'
 const ORG_B = '22222222-2222-4222-8222-222222222222'
+const ORG_C = '22222222-2222-4222-8222-222222222223'
 const USER_ID = '33333333-3333-4333-8333-333333333333'
 const DELIVERY_ID = '44444444-4444-4444-8444-444444444444'
 
@@ -301,6 +303,66 @@ describe('push_notifications authorizedOrgScope helpers', () => {
       expect(isOrganizationRecordReadable(resolvedSelected, null, headerNarrowedReq)).toBe(false)
     })
 
+    it('builds exact MikroORM query predicates preserving unrestricted, null-org, and restricted org rules', () => {
+      const allOrgsScope = resolveAuthorizedMultiOrgScope({
+        scope: { tenantId: TENANT_A, selectedId: null, filterIds: null, allowedIds: null },
+        auth: makeAuth({ isSuperAdmin: true, orgId: null }),
+        request: makeRequest('GET', { cookie: 'om_selected_org=__all__' }),
+        translate,
+      })
+      expect(buildAuthorizedOrganizationReadWhere(DELIVERY_ID, allOrgsScope, makeRequest('GET', { cookie: 'om_selected_org=__all__' }))).toEqual({
+        id: DELIVERY_ID,
+        tenantId: TENANT_A,
+      })
+
+      const noSelectionReq = makeRequest('GET')
+      const unrestrictedDefault = resolveAuthorizedMultiOrgScope({
+        scope: { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null },
+        auth: makeAuth({ orgId: ORG_A }),
+        request: noSelectionReq,
+        translate,
+      })
+      expect(buildAuthorizedOrganizationReadWhere(DELIVERY_ID, unrestrictedDefault, noSelectionReq)).toEqual({
+        id: DELIVERY_ID,
+        tenantId: TENANT_A,
+        $or: [{ organizationId: ORG_A }, { organizationId: null }],
+      })
+
+      const explicitCookieReq = makeRequest('GET', { cookie: `om_selected_org=${ORG_B}` })
+      const unrestrictedExplicit = resolveAuthorizedMultiOrgScope({
+        scope: { tenantId: TENANT_A, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: null },
+        auth: makeAuth({ orgId: ORG_A }),
+        request: explicitCookieReq,
+        translate,
+      })
+      expect(buildAuthorizedOrganizationReadWhere(DELIVERY_ID, unrestrictedExplicit, explicitCookieReq)).toEqual({
+        id: DELIVERY_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_B,
+      })
+
+      const restrictedMultiReq = makeRequest('GET', { cookie: 'om_selected_org=__all__' })
+      const restrictedMulti = resolveAuthorizedMultiOrgScope({
+        scope: { tenantId: TENANT_A, selectedId: null, filterIds: [ORG_B, ORG_C], allowedIds: [ORG_B, ORG_C] },
+        auth: makeAuth({ orgId: ORG_A }),
+        request: restrictedMultiReq,
+        translate,
+      })
+      expect(buildAuthorizedOrganizationReadWhere(DELIVERY_ID, restrictedMulti, restrictedMultiReq)).toEqual({
+        id: DELIVERY_ID,
+        tenantId: TENANT_A,
+        organizationId: { $in: [ORG_B, ORG_C] },
+      })
+
+      expect(
+        buildAuthorizedOrganizationReadWhere(
+          DELIVERY_ID,
+          { ...restrictedMulti, organizationIds: [] },
+          restrictedMultiReq,
+        ),
+      ).toEqual({ id: { $in: [] } })
+    })
+
     it('preserves headers and translates body in buildCrudErrorResponse', async () => {
       const err = new CrudHttpError(
         422,
@@ -322,12 +384,48 @@ describe('GET /api/push_notifications/deliveries/[id] authorized org scope', () 
   let findOneMock: jest.Mock
   let logManyMock: jest.Mock
 
+  function matchesDeliveryWhere(
+    delivery: Record<string, unknown>,
+    where: Record<string, unknown>,
+  ): boolean {
+    if (where.id && typeof where.id === 'object' && '$in' in (where.id as Record<string, unknown>)) {
+      const ids = (where.id as { $in: unknown[] }).$in
+      if (!ids.includes(delivery.id)) return false
+    } else if (where.id !== undefined && delivery.id !== where.id) {
+      return false
+    }
+    if (where.tenantId !== undefined && delivery.tenantId !== where.tenantId) {
+      return false
+    }
+    const matchesOrg = (cond: unknown, value: unknown): boolean => {
+      if (cond === null) return value === null || value === undefined
+      if (typeof cond === 'string') return value === cond
+      if (cond && typeof cond === 'object' && '$in' in (cond as Record<string, unknown>)) {
+        return ((cond as { $in: unknown[] }).$in).includes(value)
+      }
+      return false
+    }
+    if (Array.isArray(where.$or)) {
+      const anyMatched = where.$or.some((branch) =>
+        matchesOrg((branch as Record<string, unknown>).organizationId, delivery.organizationId ?? null),
+      )
+      if (!anyMatched) return false
+    }
+    if ('organizationId' in where && !matchesOrg(where.organizationId, delivery.organizationId ?? null)) {
+      return false
+    }
+    return true
+  }
+
   function setupRoute(opts: {
     auth: AuthContext | null
     scope: OrganizationScope | null
     delivery?: Record<string, unknown> | null
   }) {
-    findOneMock = jest.fn(async () => opts.delivery ?? null)
+    findOneMock = jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+      if (!opts.delivery) return null
+      return matchesDeliveryWhere(opts.delivery, where) ? opts.delivery : null
+    })
     logManyMock = jest.fn(async () => {})
     const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
     container.register({
@@ -392,7 +490,28 @@ describe('GET /api/push_notifications/deliveries/[id] authorized org scope', () 
     expect(findOneMock).not.toHaveBeenCalled()
   })
 
-  it('allows authorized org B user to read org B delivery, audits with resolved scope, and denies org A and null-org deliveries', async () => {
+  it('returns early 403 when feature scope rejects selected org BEFORE querying DB', async () => {
+    isSelectionRejectedByFeatureScopeMock.mockReturnValue(true)
+    setupRoute({
+      auth: makeAuth({ orgId: ORG_A }),
+      scope: {
+        tenantId: TENANT_A,
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [ORG_B],
+        selectionRejected: true,
+      },
+      delivery: { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: ORG_A, status: 'sent', attempts: 1 },
+    })
+
+    const res = await getDeliveryById(makeRequest('GET', { cookie: `om_selected_org=${ORG_A}` }), { params: { id: DELIVERY_ID } })
+
+    expect(res.status).toBe(403)
+    expect(findOneMock).not.toHaveBeenCalled()
+    expect(logManyMock).not.toHaveBeenCalled()
+  })
+
+  it('scopes delivery query to authorized org B, audits read, and returns identical 404 for out-of-scope, null-org, and missing rows', async () => {
     const scopeB: OrganizationScope = { tenantId: TENANT_A, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B] }
     const reqB = makeRequest('GET', { cookie: `om_selected_org=${ORG_B}` })
 
@@ -401,7 +520,13 @@ describe('GET /api/push_notifications/deliveries/[id] authorized org scope', () 
       scope: scopeB,
       delivery: { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: ORG_B, status: 'sent', attempts: 1 },
     })
-    expect((await getDeliveryById(reqB, { params: { id: DELIVERY_ID } })).status).toBe(200)
+    const okRes = await getDeliveryById(reqB, { params: { id: DELIVERY_ID } })
+    expect(okRes.status).toBe(200)
+    expect(findOneMock).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: ORG_B },
+      undefined,
+    )
     expect(logManyMock).toHaveBeenCalledWith(expect.arrayContaining([
       expect.objectContaining({
         tenantId: TENANT_A,
@@ -413,16 +538,74 @@ describe('GET /api/push_notifications/deliveries/[id] authorized org scope', () 
     setupRoute({
       auth: makeAuth({ orgId: ORG_A }),
       scope: scopeB,
+      delivery: null,
+    })
+    const missingRes = await getDeliveryById(reqB, { params: { id: DELIVERY_ID } })
+    const missingBody = await missingRes.json()
+    expect(missingRes.status).toBe(404)
+    expect(logManyMock).not.toHaveBeenCalled()
+
+    setupRoute({
+      auth: makeAuth({ orgId: ORG_A }),
+      scope: scopeB,
       delivery: { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: ORG_A, status: 'sent', attempts: 1 },
     })
-    expect((await getDeliveryById(reqB, { params: { id: DELIVERY_ID } })).status).toBe(403)
+    const outOfScopeRes = await getDeliveryById(reqB, { params: { id: DELIVERY_ID } })
+    expect(outOfScopeRes.status).toBe(404)
+    expect(await outOfScopeRes.json()).toEqual(missingBody)
+    expect(findOneMock).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: ORG_B },
+      undefined,
+    )
+    expect(logManyMock).not.toHaveBeenCalled()
 
     setupRoute({
       auth: makeAuth({ orgId: ORG_A }),
       scope: scopeB,
       delivery: { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: null, status: 'sent', attempts: 1 },
     })
-    expect((await getDeliveryById(reqB, { params: { id: DELIVERY_ID } })).status).toBe(403)
+    const nullOrgRes = await getDeliveryById(reqB, { params: { id: DELIVERY_ID } })
+    expect(nullOrgRes.status).toBe(404)
+    expect(await nullOrgRes.json()).toEqual(missingBody)
+    expect(logManyMock).not.toHaveBeenCalled()
+  })
+
+  it('allows unrestricted admin without org selection to query org-or-null rows, and narrows to exact org on explicit selection', async () => {
+    const defaultScope: OrganizationScope = { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null }
+    setupRoute({
+      auth: makeAuth({ orgId: ORG_A }),
+      scope: defaultScope,
+      delivery: { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: null, status: 'sent', attempts: 1 },
+    })
+    const defaultNullRes = await getDeliveryById(makeRequest('GET'), { params: { id: DELIVERY_ID } })
+    expect(defaultNullRes.status).toBe(200)
+    expect(findOneMock).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        id: DELIVERY_ID,
+        tenantId: TENANT_A,
+        $or: [{ organizationId: ORG_A }, { organizationId: null }],
+      },
+      undefined,
+    )
+
+    const narrowedScope: OrganizationScope = { tenantId: TENANT_A, selectedId: ORG_B, filterIds: [ORG_B], allowedIds: null }
+    setupRoute({
+      auth: makeAuth({ orgId: ORG_A }),
+      scope: narrowedScope,
+      delivery: { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: null, status: 'sent', attempts: 1 },
+    })
+    const narrowedNullRes = await getDeliveryById(
+      makeRequest('GET', { cookie: `om_selected_org=${ORG_B}` }),
+      { params: { id: DELIVERY_ID } },
+    )
+    expect(narrowedNullRes.status).toBe(404)
+    expect(findOneMock).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: DELIVERY_ID, tenantId: TENANT_A, organizationId: ORG_B },
+      undefined,
+    )
   })
 
   it('allows superadmin with auth.tenantId=null to read a delivery in the switched scope tenant', async () => {
@@ -435,7 +618,11 @@ describe('GET /api/push_notifications/deliveries/[id] authorized org scope', () 
     const res = await getDeliveryById(makeRequest('GET', { cookie: `om_selected_org=${ORG_B}` }), { params: { id: DELIVERY_ID } })
 
     expect(res.status).toBe(200)
-    expect(findOneMock).toHaveBeenCalledWith(expect.anything(), { id: DELIVERY_ID, tenantId: TENANT_B })
+    expect(findOneMock).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: DELIVERY_ID, tenantId: TENANT_B, organizationId: ORG_B },
+      undefined,
+    )
   })
 
   it('denies cross-tenant scope mismatch for non-superadmin BEFORE querying DB', async () => {
