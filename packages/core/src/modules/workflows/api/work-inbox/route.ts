@@ -76,12 +76,23 @@ export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
     // it.
     const em = container.resolve<EntityManager>('em')
     const organizationIds = orgFilter.organizationIds ?? null
+    const rbacOrgIds = orgFilter.rbacOrganizationIds !== undefined
+      ? orgFilter.rbacOrganizationIds
+      : organizationIds
+    if (Array.isArray(rbacOrgIds) && rbacOrgIds.length === 0) {
+      return NextResponse.json({
+        data: [],
+        pagination: { total: 0, limit: query.limit, offset: query.offset, hasMore: false },
+        meta: { kinds: [], degradedKinds: [] },
+      })
+    }
     const visibility = await resolveTaskVisibilityForRequest({
       container,
       em,
       auth: { userId: auth.sub, tenantId, roleNames: auth.roles ?? [] },
       organizationIds,
-      aclOrganizationId: orgFilter.rbacOrganizationId,
+      aclOrganizationId: rbacOrgIds?.length === 1 ? rbacOrgIds[0] : null,
+      aclOrganizationIds: rbacOrgIds,
       entityTypes: await collectScopedTaskEntityTypes(em, { tenantId, organizationIds }),
     })
 

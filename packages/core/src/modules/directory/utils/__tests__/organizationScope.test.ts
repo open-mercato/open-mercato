@@ -10,6 +10,7 @@ import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/core/modules/direc
 import {
   isSelectionRejectedByFeatureScope,
   resolveFeatureCheckContext,
+  resolveFeatureScopedOrganizationIds,
   resolveOrganizationScope,
   resolveOrganizationScopeForRequest,
 } from '../organizationScope'
@@ -1818,5 +1819,63 @@ describe('resolveFeatureCheckContext with a selected organization (#13872)', () 
     expect(sameTenantNullOverride.allowedIds).toEqual([ORG_B_ID])
     expect(sameTenantNullOverride.filterIds).toEqual([])
     expect(sameTenantNullOverride.selectionRejected).toBe(true)
+  })
+})
+
+describe('resolveFeatureScopedOrganizationIds', () => {
+  it('short-circuits to [] when organizationIds is empty even for unrestricted actors without calling rbac or loadOrganizations', async () => {
+    const em = createMockEm([])
+    const rbac = {
+      resolveFeatureOrganizationAccess: jest.fn(async () => ({
+        unrestricted: true,
+        filterOrganizationIds: () => ['org-a'],
+      })),
+    }
+    const loadOrganizations = jest.fn(async () => [{ id: 'org-a', ancestorIds: [] }])
+
+    const result = await resolveFeatureScopedOrganizationIds({
+      em,
+      rbac,
+      subject: 'user-1',
+      tenantId: 'tenant-1',
+      organizationIds: [],
+      requiredFeatures: ['staff.leave_requests.manage'],
+      loadOrganizations,
+    })
+
+    expect(result).toEqual([])
+    expect(rbac.resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+    expect(loadOrganizations).not.toHaveBeenCalled()
+  })
+
+  it('intersects loadOrganizations candidates with organizationIds while preserving ancestorIds inheritance', async () => {
+    const em = createMockEm([])
+    const rbac = {
+      resolveFeatureOrganizationAccess: jest.fn(async () => ({
+        unrestricted: false,
+        filterOrganizationIds: (orgs: readonly { id: string; ancestorIds?: readonly string[] | null }[]) =>
+          orgs
+            .filter((org) => org.id === 'org-parent' || (org.ancestorIds ?? []).includes('org-parent'))
+            .map((org) => org.id),
+      })),
+    }
+    const loadOrganizations = jest.fn(async () => [
+      { id: 'org-parent', ancestorIds: [] },
+      { id: 'org-child', ancestorIds: ['org-parent'] },
+      { id: 'org-outside', ancestorIds: ['org-parent'] },
+    ])
+
+    const result = await resolveFeatureScopedOrganizationIds({
+      em,
+      rbac,
+      subject: 'user-1',
+      tenantId: 'tenant-1',
+      organizationIds: ['org-child'],
+      requiredFeatures: ['staff.leave_requests.manage'],
+      loadOrganizations,
+    })
+
+    expect(loadOrganizations).toHaveBeenCalledTimes(1)
+    expect(result).toEqual(['org-child'])
   })
 })

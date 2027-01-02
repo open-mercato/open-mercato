@@ -863,6 +863,30 @@ async function resolveDelegatedFeatureCheckContext({
   }
 }
 
+export type FeatureOrganizationHierarchyCandidate = {
+  id: string
+  ancestorIds?: string[] | null
+}
+
+export async function loadFeatureOrganizationHierarchyCandidates(
+  em: EntityManager,
+  tenantId: string,
+  organizationIds: readonly string[] | null,
+): Promise<FeatureOrganizationHierarchyCandidate[]> {
+  if (organizationIds && organizationIds.length === 0) return []
+  return runOnPrimary(async () => {
+    const organizations = await em.find(Organization, {
+      tenant: tenantId,
+      deletedAt: null,
+      ...(organizationIds ? { id: { $in: [...organizationIds] } } : {}),
+    }, { fields: ['id', 'ancestorIds'] })
+    return organizations.map((organization) => ({
+      id: String(organization.id),
+      ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
+    }))
+  })
+}
+
 export async function resolveFeatureScopedOrganizationIds({
   em,
   rbac,
@@ -871,6 +895,7 @@ export async function resolveFeatureScopedOrganizationIds({
   organizationIds,
   requiredFeatures,
   legacyFeatureSets,
+  loadOrganizations,
 }: {
   em: EntityManager
   rbac: Pick<RbacService, 'resolveFeatureOrganizationAccess'>
@@ -880,25 +905,33 @@ export async function resolveFeatureScopedOrganizationIds({
   requiredFeatures: readonly string[]
   /** @deprecated Include these scoped grants while migrating to requiredFeatures. earliest-removal=0.13.0 */
   legacyFeatureSets?: readonly (readonly string[])[]
+  loadOrganizations?: () => Promise<readonly FeatureOrganizationHierarchyCandidate[]>
 }): Promise<string[] | null> {
   return runOnPrimary(async () => {
+    if (organizationIds !== null && organizationIds.length === 0) {
+      return []
+    }
     const restrictedAccess = []
     for (const featureSet of [requiredFeatures, ...readLegacyFeatureSets(legacyFeatureSets)]) {
       const access = await rbac.resolveFeatureOrganizationAccess(subject, featureSet, { tenantId })
       if (access.unrestricted) return null
       restrictedAccess.push(access)
     }
-    const organizations = await em.find(Organization, {
-      tenant: tenantId,
-      deletedAt: null,
-      ...(organizationIds ? { id: { $in: [...organizationIds] } } : {}),
-    }, { fields: ['id', 'ancestorIds'] })
-    const candidates = organizations.map((organization) => ({
-      id: String(organization.id),
-      ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
-    }))
-    const candidateIds = new Set(candidates.map(({ id }) => id))
-    const approvedIds = restrictedAccess.flatMap((access) => access.filterOrganizationIds(candidates))
+    const candidates = loadOrganizations
+      ? await loadOrganizations()
+      : await loadFeatureOrganizationHierarchyCandidates(em, tenantId, organizationIds)
+    const allowedCandidateIds = organizationIds !== null ? new Set(organizationIds) : null
+    const normalizedCandidates = candidates
+      .map((organization) => ({
+        id: String(organization.id),
+        ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
+      }))
+      .filter((organization) => allowedCandidateIds === null || allowedCandidateIds.has(organization.id))
+    if (normalizedCandidates.length === 0) {
+      return []
+    }
+    const candidateIds = new Set(normalizedCandidates.map(({ id }) => id))
+    const approvedIds = restrictedAccess.flatMap((access) => access.filterOrganizationIds(normalizedCandidates))
     return [...new Set(approvedIds.filter((id) => candidateIds.has(id)))].sort((left, right) => left.localeCompare(right))
   })
 }

@@ -283,6 +283,7 @@
   "staff.leaveRequests.errors.dateRangeTooLong": "휴가 요청은 366일을 초과할 수 없습니다.",
   "staff.leaveRequests.errors.forbidden": "접근이 금지되었습니다",
   "staff.leaveRequests.errors.invalidDateRange": "종료일은 시작일 이후여야 합니다.",
+  "staff.leaveRequests.errors.invalidOrganization": "유효하지 않은 조직입니다.",
   "staff.leaveRequests.errors.load": "휴가 신청 목록을 불러오지 못했습니다.",
   "staff.leaveRequests.errors.notFound": "휴가 신청을 찾을 수 없습니다.",
   "staff.leaveRequests.errors.profileLoad": "프로필을 불러오지 못했습니다.",

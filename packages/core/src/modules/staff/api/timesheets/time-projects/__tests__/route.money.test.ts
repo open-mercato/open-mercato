@@ -12,24 +12,20 @@ import { interceptors } from '../../../interceptors'
 import { GET, PUT, NO_PROJECT_ACCESS_REASON } from '../route'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: async () => ({ sub: currentUserId, tenantId, orgId: organizationId }),
+  getAuthFromRequest: async () => ({ sub: currentUserId, tenantId, orgId: currentAuthOrgId }),
 }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => container,
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => ({
-    tenantId,
-    selectedId: organizationId,
-    filterIds: [organizationId],
-    allowedIds: [organizationId],
-  }),
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/organizationScope'),
+  resolveOrganizationScopeForRequest: async () => currentScope,
 }))
 jest.mock('@open-mercato/cache', () => ({
   runWithCacheTenant: async (_tenantId: string, run: () => Promise<unknown>) => run(),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: async () => null,
+  findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
   findWithDecryption: async () => [],
 }))
 jest.mock('../../../../lib/time-tracking/access', () => ({
@@ -39,13 +35,30 @@ jest.mock('../../../../lib/time-tracking/access', () => ({
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const secondOrganizationId = '22222222-2222-4222-8222-222222222299'
 const userWithRates = '33333333-3333-4333-8333-333333333333'
 const userWithoutRates = '33333333-3333-4333-8333-333333333334'
 const nonMemberUser = '33333333-3333-4333-8333-333333333335'
 const projectId = '55555555-5555-4555-8555-555555555555'
+const secondProjectId = '55555555-5555-4555-8555-555555555599'
 const foreignProjectId = '66666666-6666-4666-8666-666666666666'
 const customerId = '88888888-8888-4888-8888-888888888888'
 const projectsView = 'staff.timesheets.projects.view'
+
+let currentAuthOrgId: string | null = organizationId
+let currentScope: {
+  tenantId: string
+  selectedId: string | null
+  filterIds: string[] | null
+  allowedIds: string[] | null
+} = {
+  tenantId,
+  selectedId: organizationId,
+  filterIds: [organizationId],
+  allowedIds: [organizationId],
+}
+let orgGrantedFeatures: Record<string, string[]> | null = null
+const mockFindOneWithDecryption = jest.fn(async (..._args: unknown[]): Promise<unknown> => null)
 
 const projectRow = {
   id: projectId,
@@ -68,11 +81,32 @@ let grantedFeatures: string[] = [projectsView]
 let ratesLookupFails = false
 let memberProjectIds: string[] = [projectId]
 
-const userHasAllFeatures = jest.fn(async (_userId: string, required: string[]) => {
+const userHasAllFeatures = jest.fn(async (_userId: string, required: string[], scope?: { organizationId?: string | null }) => {
   if (ratesLookupFails && required.includes(RATES_FEATURE)) {
     throw new Error('[internal] rates lookup failed')
   }
+  if (orgGrantedFeatures && scope?.organizationId) {
+    return authorizeFeatures(required, { grantedFeatures: orgGrantedFeatures[scope.organizationId] ?? [] })
+  }
   return authorizeFeatures(required, { grantedFeatures })
+})
+
+const resolveFeatureOrganizationAccess = jest.fn(async (_userId: string, required: readonly string[]) => {
+  if (!orgGrantedFeatures) {
+    const allowed = authorizeFeatures(required, { grantedFeatures })
+    return {
+      unrestricted: allowed,
+      filterOrganizationIds: (candidates: Array<{ id: string }>) => (allowed ? candidates.map((c) => c.id) : []),
+    }
+  }
+  const matching = Object.entries(orgGrantedFeatures)
+    .filter(([, features]) => authorizeFeatures(required, { grantedFeatures: features }))
+    .map(([orgId]) => orgId)
+  return {
+    unrestricted: false,
+    filterOrganizationIds: (candidates: Array<{ id: string }>) =>
+      candidates.map((c) => c.id).filter((id) => matching.includes(id)),
+  }
 })
 
 const find = jest.fn(async (entity: unknown) => {
@@ -89,10 +123,13 @@ const find = jest.fn(async (entity: unknown) => {
       budgetWarnAtPercent: 80,
     }]
   }
+  if (orgGrantedFeatures) {
+    return Object.keys(orgGrantedFeatures).map((id) => ({ id, ancestorIds: [] }))
+  }
   return []
 })
 
-const execute = jest.fn(async () => [])
+const execute = jest.fn(async (_sql?: string, _params?: unknown[]): Promise<Array<Record<string, unknown>>> => [])
 const em = {
   fork: () => em,
   find,
@@ -118,7 +155,7 @@ const services: Record<string, unknown> = {
   queryEngine: { query },
   commandBus: { execute: commandExecute },
   cache,
-  rbacService: { userHasAllFeatures, getGrantedFeatures: async () => grantedFeatures },
+  rbacService: { userHasAllFeatures, resolveFeatureOrganizationAccess, getGrantedFeatures: async () => grantedFeatures },
 }
 const container = { resolve: (name: string) => services[name] }
 
@@ -154,6 +191,20 @@ describe('time project list money visibility (#13890)', () => {
     store.clear()
     jest.clearAllMocks()
     currentUserId = userWithoutRates
+    currentAuthOrgId = organizationId
+    currentScope = {
+      tenantId,
+      selectedId: organizationId,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+    }
+    orgGrantedFeatures = null
+    execute.mockReset().mockResolvedValue([])
+    mockFindOneWithDecryption.mockReset().mockResolvedValue(null)
+    query.mockReset().mockImplementation(async () => ({
+      items: [{ ...projectRow }],
+      total: 1,
+    }))
     grantedFeatures = [projectsView]
     ratesLookupFails = false
     memberProjectIds = [projectId]
@@ -344,5 +395,239 @@ describe('time project list money visibility (#13890)', () => {
       budgetValue: '9000',
       budgetWarnAtPercent: 75,
     })
+  })
+
+  it('under All organizations with rates.view only in org B, strips org A money fields while keeping org B money fields and rejects money sort (#13913)', async () => {
+    currentAuthOrgId = null
+    currentScope = {
+      tenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    }
+    orgGrantedFeatures = {
+      [organizationId]: [projectsView, MANAGE_PROJECTS_FEATURE],
+      [secondOrganizationId]: [projectsView, MANAGE_PROJECTS_FEATURE, RATES_FEATURE],
+    }
+    query.mockResolvedValue({
+      items: [
+        { ...projectRow, id: projectId, organization_id: organizationId, name: 'Org A Project' },
+        { ...projectRow, id: secondProjectId, organization_id: secondOrganizationId, name: 'Org B Project' },
+      ],
+      total: 2,
+    })
+
+    const body = await listJson()
+    expect(body.items).toHaveLength(2)
+    assertNoMoneyKeys(body.items[0])
+    expect(body.items[1]).toMatchObject({
+      id: secondProjectId,
+      hourly_rate: '777.0000',
+      currency_code: 'USD',
+      budget_kind: 'amount',
+      budget_value: '4242.0000',
+    })
+
+    // Sorting by a money field must be rejected when rates.view is not unrestricted across all visible orgs
+    const sortRes = await getProjects({ sortField: 'hourly_rate', sortDir: 'asc' })
+    expect(sortRes.status).toBe(403)
+
+    // PUT on org A project must strip money fields; PUT on org B project keeps them
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: projectId, organizationId })
+    const putA = await PUT(
+      new Request('http://localhost/api/staff/timesheets/time-projects', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: projectId, name: 'Updated A', hourlyRate: '999', budgetKind: 'amount', budgetValue: '5000' }),
+      }),
+    )
+    expect(putA.status).toBe(200)
+    const inputA = (commandExecute.mock.calls[0]?.[1] as { input: Record<string, unknown> }).input
+    expect(inputA).not.toHaveProperty('hourlyRate')
+    expect(inputA).not.toHaveProperty('budgetValue')
+
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: secondProjectId, organizationId: secondOrganizationId })
+    const putB = await PUT(
+      new Request('http://localhost/api/staff/timesheets/time-projects', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: secondProjectId, name: 'Updated B', hourlyRate: '250', budgetKind: 'amount', budgetValue: '9000' }),
+      }),
+    )
+    expect(putB.status).toBe(200)
+    const inputB = (commandExecute.mock.calls[1]?.[1] as { input: Record<string, unknown> }).input
+    expect(inputB).toMatchObject({ id: secondProjectId, hourlyRate: '250', budgetValue: '9000' })
+  })
+
+  it('decorates entryCount, lockedEntryCount, and currencyLocked per organization under All organizations (#13913)', async () => {
+    const thirdProjectId = '55555555-5555-4555-8555-555555555598'
+    currentAuthOrgId = organizationId
+    currentScope = {
+      tenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    }
+    orgGrantedFeatures = {
+      [organizationId]: [projectsView, MANAGE_PROJECTS_FEATURE, RATES_FEATURE],
+      [secondOrganizationId]: [projectsView, MANAGE_PROJECTS_FEATURE, RATES_FEATURE],
+    }
+    query.mockResolvedValue({
+      items: [
+        { ...projectRow, id: projectId, organization_id: organizationId, name: 'Org A Project' },
+        { ...projectRow, id: secondProjectId, organization_id: secondOrganizationId, name: 'Org B Project With Entries' },
+        { ...projectRow, id: thirdProjectId, organization_id: secondOrganizationId, name: 'Org B Project Empty' },
+      ],
+      total: 3,
+    })
+    execute.mockImplementation(async (sql?: string, params?: unknown[]) => {
+      if (!sql?.includes('COUNT(locked_report_id)')) return []
+      const orgParam = params?.[1]
+      if (orgParam === organizationId) {
+        return [{ time_project_id: projectId, entry_count: '5', locked_entry_count: '2' }]
+      }
+      if (orgParam === secondOrganizationId) {
+        return [{ time_project_id: secondProjectId, entry_count: '3', locked_entry_count: '0' }]
+      }
+      return []
+    })
+
+    const body = await listJson()
+
+    expect(body.items).toHaveLength(3)
+    expect(body.items[0]).toMatchObject({
+      id: projectId,
+      entryCount: 5,
+      lockedEntryCount: 2,
+      currencyLocked: true,
+    })
+    expect(body.items[1]).toMatchObject({
+      id: secondProjectId,
+      entryCount: 3,
+      lockedEntryCount: 0,
+      currencyLocked: true,
+    })
+    expect(body.items[2]).toMatchObject({
+      id: thirdProjectId,
+      entryCount: 0,
+      lockedEntryCount: 0,
+      currencyLocked: false,
+    })
+    const currencyLockCalls = execute.mock.calls.filter(([sql]) => sql?.includes('COUNT(locked_report_id)'))
+    expect(currencyLockCalls).toHaveLength(2)
+    expect(currencyLockCalls[0]?.[1]).toEqual([tenantId, organizationId, projectId])
+    expect(currencyLockCalls[1]?.[1]).toEqual([tenantId, secondOrganizationId, secondProjectId, thirdProjectId])
+  })
+
+  it('decorates currency lock per org and enforces per-org rates.view on GET and PUT under parent+descendant selection (#13913)', async () => {
+    currentAuthOrgId = organizationId
+    currentScope = {
+      tenantId,
+      selectedId: organizationId,
+      filterIds: [organizationId, secondOrganizationId],
+      allowedIds: [organizationId, secondOrganizationId],
+    }
+    orgGrantedFeatures = {
+      [organizationId]: [projectsView, MANAGE_PROJECTS_FEATURE, RATES_FEATURE],
+      [secondOrganizationId]: [projectsView, MANAGE_PROJECTS_FEATURE],
+    }
+    query.mockResolvedValue({
+      items: [
+        { ...projectRow, id: projectId, organization_id: organizationId, name: 'Parent Org Project' },
+        { ...projectRow, id: secondProjectId, organization_id: secondOrganizationId, name: 'Child Org Project' },
+      ],
+      total: 2,
+    })
+    execute.mockImplementation(async (sql?: string, params?: unknown[]) => {
+      if (!sql?.includes('COUNT(locked_report_id)')) return []
+      const orgParam = params?.[1]
+      if (orgParam === organizationId) {
+        return [{ time_project_id: projectId, entry_count: '2', locked_entry_count: '0' }]
+      }
+      if (orgParam === secondOrganizationId) {
+        return [{ time_project_id: secondProjectId, entry_count: '4', locked_entry_count: '1' }]
+      }
+      return []
+    })
+
+    const body = await listJson()
+
+    expect(body.items).toHaveLength(2)
+    expect(body.items[0]).toMatchObject({
+      id: projectId,
+      hourly_rate: '777.0000',
+      entryCount: 2,
+      lockedEntryCount: 0,
+      currencyLocked: true,
+    })
+    assertNoMoneyKeys(body.items[1])
+    expect(body.items[1]).toMatchObject({
+      id: secondProjectId,
+      entryCount: 4,
+      lockedEntryCount: 1,
+      currencyLocked: true,
+    })
+    const currencyLockCalls = execute.mock.calls.filter(([sql]) => sql?.includes('COUNT(locked_report_id)'))
+    expect(currencyLockCalls).toHaveLength(2)
+    expect(currencyLockCalls[0]?.[1]).toEqual([tenantId, organizationId, projectId])
+    expect(currencyLockCalls[1]?.[1]).toEqual([tenantId, secondOrganizationId, secondProjectId])
+
+    // Money sort must be rejected because orgChild lacks rates.view
+    const sortRes = await getProjects({ sortField: 'hourly_rate', sortDir: 'asc' })
+    expect(sortRes.status).toBe(403)
+
+    // PUT on child org project must check rates.view on secondOrganizationId (not selected parent organizationId)
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: secondProjectId, organizationId: secondOrganizationId })
+    const putChild = await PUT(
+      new Request('http://localhost/api/staff/timesheets/time-projects', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: secondProjectId,
+          name: 'Updated Child',
+          hourlyRate: '999',
+          budgetKind: 'amount',
+          budgetValue: '5000',
+        }),
+      }),
+    )
+    expect(putChild.status).toBe(200)
+    const childInput = (commandExecute.mock.calls[0]?.[1] as { input: Record<string, unknown> }).input
+    expect(childInput).toMatchObject({ id: secondProjectId, name: 'Updated Child' })
+    expect(childInput).not.toHaveProperty('hourlyRate')
+    expect(childInput).not.toHaveProperty('budgetValue')
+  })
+
+  it('fails closed on money fields and skips currency-lock queries when filterIds is empty despite stale selectedId (#13913)', async () => {
+    currentAuthOrgId = organizationId
+    currentScope = {
+      tenantId,
+      selectedId: organizationId,
+      filterIds: [],
+      allowedIds: [],
+    }
+    grantedFeatures = [projectsView, MANAGE_PROJECTS_FEATURE, RATES_FEATURE]
+
+    const body = await listJson()
+    expect(body.items).toEqual([])
+    const currencyLockCalls = execute.mock.calls.filter(([sql]) => sql?.includes('COUNT(locked_report_id)'))
+    expect(currencyLockCalls).toHaveLength(0)
+
+    const putRes = await PUT(
+      new Request('http://localhost/api/staff/timesheets/time-projects', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: projectId,
+          name: 'Updated Name',
+          hourlyRate: '250',
+          budgetKind: 'amount',
+          budgetValue: '9000',
+        }),
+      }),
+    )
+    expect(putRes.status).toBe(403)
+    expect(commandExecute).not.toHaveBeenCalled()
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
   })
 })

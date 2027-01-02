@@ -30,12 +30,27 @@ export type StaffCommandScope = {
 export function commandActorScope(ctx: CommandRuntimeContext): StaffCommandScope {
   const isPrivilegedActor = ctx.auth?.isSuperAdmin === true || ctx.systemActor === true
   const tenantId = isPrivilegedActor ? null : (ctx.auth?.tenantId ?? ctx.organizationScope?.tenantId ?? null)
-  const organizationId = isPrivilegedActor ? null : (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null)
+  const rawOrganizationId = isPrivilegedActor ? null : (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null)
+  const scopedFilterIds = !isPrivilegedActor && rawOrganizationId === null
+    ? (Array.isArray(ctx.organizationScope?.filterIds)
+      ? ctx.organizationScope.filterIds
+      : Array.isArray(ctx.organizationIds)
+        ? ctx.organizationIds
+        : null)
+    : null
+  const singleScopedOrganizationId =
+    rawOrganizationId ?? (scopedFilterIds && scopedFilterIds.length === 1 ? scopedFilterIds[0] : null)
   const organizationUnrestricted =
-    isPrivilegedActor || (organizationId === null && tenantId !== null && ctx.organizationScope?.allowedIds === null)
+    isPrivilegedActor
+    || (
+      singleScopedOrganizationId === null
+      && scopedFilterIds === null
+      && tenantId !== null
+      && ctx.organizationScope?.allowedIds === null
+    )
   return {
     tenantId,
-    organizationId: organizationUnrestricted ? null : organizationId,
+    organizationId: organizationUnrestricted ? null : singleScopedOrganizationId,
     requireTenant: !isPrivilegedActor,
     requireOrganization: !organizationUnrestricted,
   }

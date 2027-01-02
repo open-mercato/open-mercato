@@ -3,7 +3,10 @@ import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services
 import { loadAuditLogActorNames } from '@open-mercato/core/modules/audit_logs/api/audit-logs/display'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   resolveOrganizationScopeFilter,
   resolveSingleOrganizationIdOrDeny,
@@ -75,53 +78,103 @@ export async function GET(req: Request) {
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     // The read predicate already intersects visibility. Do not select a home organization for a list.
     resolveSingleOrganizationIdOrDeny(scope, null)
-    // Resolve the organization scope the same way every other scoped read does.
-    // Under "All organizations" (super-admin) `rbacOrganizationId` is null and
-    // `where` is empty, so the read scopes by tenant + resource only instead of
-    // failing — the document's `id` is a tenant-unique UUID, so no cross-org leak.
     const orgFilter = resolveOrganizationScopeFilter(scope, auth)
-    const organizationId = orgFilter.rbacOrganizationId
+    const visibleOrganizationIds = Array.isArray(scope?.filterIds) ? scope.filterIds : orgFilter.organizationIds
 
     const requiredFeature = query.kind === 'order' ? 'sales.orders.view' : 'sales.quotes.view'
     const rbac = container.resolve('rbacService') as RbacService
-    const hasAccess = await rbac.userHasAllFeatures(auth.sub, [requiredFeature], {
-      tenantId: auth.tenantId,
-      organizationId,
-    })
-    if (!hasAccess) {
-      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    // Isolated fork keeps read-only document/note/organization lookups off the request unit-of-work.
+    const em = (container.resolve('em') as EntityManager).fork()
+
+    let authorizedOrganizationIds: string[] | undefined = visibleOrganizationIds
+    let checkedPerOrgFeatureScope = false
+    const singleRbacOrganizationId =
+      visibleOrganizationIds?.length === 1
+        ? visibleOrganizationIds[0]
+        : null
+
+    if (singleRbacOrganizationId) {
+      const hasAccess = await rbac.userHasAllFeatures(auth.sub, [requiredFeature], {
+        tenantId: auth.tenantId,
+        organizationId: singleRbacOrganizationId,
+      })
+      if (!hasAccess) {
+        throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+      }
+      checkedPerOrgFeatureScope = true
+    } else if (typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+      const featureOrganizationIds = await resolveFeatureScopedOrganizationIds({
+        em,
+        rbac,
+        subject: auth.sub,
+        tenantId: auth.tenantId,
+        organizationIds: visibleOrganizationIds ?? null,
+        requiredFeatures: [requiredFeature],
+      })
+      if (featureOrganizationIds !== null && featureOrganizationIds.length === 0) {
+        throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+      }
+      if (featureOrganizationIds !== null) {
+        authorizedOrganizationIds = featureOrganizationIds
+      }
+      checkedPerOrgFeatureScope = true
+    } else {
+      const hasAccess = await rbac.userHasAllFeatures(auth.sub, [requiredFeature], {
+        tenantId: auth.tenantId,
+        organizationId: null,
+      })
+      if (!hasAccess) {
+        throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+      }
     }
 
     const resourceKind = query.kind === 'order' ? 'sales.order' : 'sales.quote'
 
     const actionLogService = container.resolve('actionLogService') as ActionLogService
-    const em = (container.resolve('em') as EntityManager).fork()
 
-    const visibleOrganizationIds = Array.isArray(scope?.filterIds) ? scope.filterIds : orgFilter.organizationIds
     const documentWhere = {
       id: query.id,
       tenantId: auth.tenantId,
-      ...(visibleOrganizationIds ? { organizationId: { $in: visibleOrganizationIds } } : {}),
+      ...(authorizedOrganizationIds ? { organizationId: { $in: authorizedOrganizationIds } } : {}),
       deletedAt: null,
     }
     const documentOptions = { fields: ['id', 'organizationId'] as const }
-    const decryptionScope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
+    const decryptionScope = {
+      tenantId: auth.tenantId,
+      organizationId: authorizedOrganizationIds?.length === 1 ? authorizedOrganizationIds[0] : undefined,
+    }
     const document = query.kind === 'order'
       ? await findOneWithDecryption(em, SalesOrder, documentWhere, documentOptions, decryptionScope)
       : await findOneWithDecryption(em, SalesQuote, documentWhere, documentOptions, decryptionScope)
     if (!document) {
       throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
     }
-    const recordAccess = resolveRouteRecordReadGuard(container, {
-      request: req,
-      auth,
-      requiredFeatures: [requiredFeature],
-    })
+    if (!checkedPerOrgFeatureScope && document.organizationId) {
+      const hasDocumentOrgAccess = await rbac.userHasAllFeatures(auth.sub, [requiredFeature], {
+        tenantId: auth.tenantId,
+        organizationId: document.organizationId,
+      })
+      if (!hasDocumentOrgAccess) {
+        throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
+      }
+    }
+    const recordAccess = resolveRouteRecordReadGuard(
+      container,
+      {
+        auth,
+        requiredFeatures: [requiredFeature],
+        effectiveOrganizationId: document.organizationId,
+      },
+      authorizedOrganizationIds ? { organizationScope: { allowedOrganizationIds: authorizedOrganizationIds } } : undefined,
+    )
     const documentEntityId = query.kind === 'order' ? E.sales.sales_order : E.sales.sales_quote
-    if (!(await recordAccess.canRead(documentEntityId, document.id))) {
+    if (!(await recordAccess.canRead(documentEntityId, document.id, { organizationId: document.organizationId }))) {
       throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
     }
-    const actionLogOrganizationId = visibleOrganizationIds ? document.organizationId : organizationId
+    const actionLogOrganizationId = authorizedOrganizationIds
+      ? document.organizationId
+      : (auth.orgId ? document.organizationId : undefined)
+    const documentOrganizationId = document.organizationId ?? null
 
     const [actionLogList, notes] = await Promise.all([
       actionLogService.list({
@@ -141,17 +194,17 @@ export async function GET(req: Request) {
           contextType: query.kind,
           contextId: query.id,
           tenantId: auth.tenantId,
-          ...(visibleOrganizationIds ? { organizationId: document.organizationId } : {}),
+          ...(authorizedOrganizationIds ? { organizationId: document.organizationId } : {}),
           deletedAt: null,
         },
         { orderBy: { createdAt: 'DESC' } },
-        { tenantId: auth.tenantId, organizationId: organizationId ?? undefined },
+        { tenantId: auth.tenantId, organizationId: documentOrganizationId ?? undefined },
       ),
     ])
     const logs = await redactActionLogEntries(
       container,
       em,
-      { tenantId: auth.tenantId, organizationId },
+      { tenantId: auth.tenantId, organizationId: documentOrganizationId },
       auth.sub,
       actionLogList.items,
     )

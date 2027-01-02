@@ -283,6 +283,7 @@
   "staff.leaveRequests.errors.dateRangeTooLong": "La solicitud de ausencia no puede abarcar más de 366 días.",
   "staff.leaveRequests.errors.forbidden": "Prohibido",
   "staff.leaveRequests.errors.invalidDateRange": "La fecha de fin debe ser posterior a la fecha de inicio.",
+  "staff.leaveRequests.errors.invalidOrganization": "Organización no válida.",
   "staff.leaveRequests.errors.load": "No se pudieron cargar las solicitudes de ausencia.",
   "staff.leaveRequests.errors.notFound": "Solicitud de ausencia no encontrada.",
   "staff.leaveRequests.errors.profileLoad": "No se pudo cargar tu perfil.",

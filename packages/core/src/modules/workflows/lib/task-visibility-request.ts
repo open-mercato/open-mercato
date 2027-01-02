@@ -45,6 +45,13 @@
  */
 
 import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgresEntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import {
+  loadFeatureOrganizationHierarchyCandidates,
+  resolveFeatureScopedOrganizationIds,
+  type FeatureOrganizationHierarchyCandidate,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { UserTask as UserTaskEntity, type UserTask } from '../data/entities'
 import {
@@ -60,9 +67,11 @@ import {
   resolveTaskAffordances,
   TASK_ACTIONABLE_STATUSES,
   WORKFLOWS_TASKS_VIEW_ALL_FEATURE,
+  WORKFLOWS_TASKS_VIEW_FEATURE,
   type BackofficeTaskPrincipal,
   type TaskAffordances,
   type TaskCompletionGuardSummary,
+  type TaskEntityAccessDecision,
   type TaskEntityAccessMap,
   type TaskEntityBindingFact,
   type TaskFacts,
@@ -82,11 +91,22 @@ import {
  * list it is the distinct authored types present in the caller's tenant and
  * organizations, for a single task it is that task's own binding types.
  */
+export type TaskOrgScopedGrants = {
+  /** `null` = granted in all visible orgs; `string[]` = granted only in those orgs. */
+  viewAllOrgIds: readonly string[] | null
+  /** Populated only when `!policy.businessContextEnabled`; `null` = all visible orgs. */
+  legacyViewOrgIds?: readonly string[] | null
+  /** Per entity type org-scoped grants for types not already satisfied tenant-wide. */
+  entityTypeOrgIds: ReadonlyMap<string, readonly string[] | null>
+}
+
 export type TaskVisibilityRequestContext = {
   principal: BackofficeTaskPrincipal
   policy: TaskVisibilityPolicy
   entityAccess: TaskEntityAccessMap
   scopedEntityTypes: readonly string[]
+  /** Present for multi-org / "All organizations" reads so org-limited grants never bleed across orgs. */
+  orgScopedGrants?: TaskOrgScopedGrants
 }
 
 export type TaskVisibilityAuth = {
@@ -107,8 +127,20 @@ export type ResolveTaskVisibilityRequestContextInput = {
   organizationIds: readonly string[] | null | undefined
   /** The organization the ACL is loaded against, as every other route does. */
   aclOrganizationId: string | null
+  /**
+   * Organizations covered by this read (`null` for unrestricted "All organizations",
+   * `string[]` for a finite list). When multi-org or `null`, org-restricted grants are
+   * resolved per organization rather than evaluated in one home organization.
+   */
+  aclOrganizationIds?: readonly string[] | null
   /** Authored binding types the gate must be able to answer for. */
   entityTypes: Iterable<string>
+}
+
+function hasFeatureOrganizationAccess(
+  rbac: TaskEntityAccessRbacService,
+): rbac is TaskEntityAccessRbacService & Pick<RbacService, 'resolveFeatureOrganizationAccess'> {
+  return typeof (rbac as Partial<RbacService>).resolveFeatureOrganizationAccess === 'function'
 }
 
 /**
@@ -122,9 +154,22 @@ export type ResolveTaskVisibilityRequestContextInput = {
 export async function resolveTaskVisibilityRequestContext(
   input: ResolveTaskVisibilityRequestContextInput,
 ): Promise<TaskVisibilityRequestContext> {
+  const isMultiOrg =
+    input.aclOrganizationId === null
+    && (
+      input.aclOrganizationIds === null
+      || (Array.isArray(input.aclOrganizationIds) && input.aclOrganizationIds.length !== 1)
+    )
+  const effectiveAclOrgId =
+    input.aclOrganizationId
+    ?? (Array.isArray(input.aclOrganizationIds) && input.aclOrganizationIds.length === 1
+      ? input.aclOrganizationIds[0]
+      : null)
+
   const scope: TaskEntityAccessScope = {
     tenantId: input.auth.tenantId,
-    organizationId: input.aclOrganizationId,
+    organizationId: effectiveAclOrgId,
+    ...(isMultiOrg ? { tenantWide: true } : {}),
   }
   const scopedEntityTypes = [...new Set(input.entityTypes)]
 
@@ -139,19 +184,96 @@ export async function resolveTaskVisibilityRequestContext(
     resolveTaskVisibilityPolicy(input.moduleConfigService, input.auth.tenantId),
   ])
 
+  const principal: BackofficeTaskPrincipal = {
+    kind: 'backoffice',
+    userId: input.auth.userId,
+    tenantId: input.auth.tenantId,
+    organizationIds: input.organizationIds ?? null,
+    roleNames: input.auth.roleNames,
+    grantedFeatures: access.grantedFeatures,
+    isSuperAdmin: access.isSuperAdmin,
+  }
+
+  let orgScopedGrants: TaskOrgScopedGrants | undefined
+  if (isMultiOrg && !access.isSuperAdmin && hasFeatureOrganizationAccess(input.rbac)) {
+    const featureRbac = input.rbac
+    const scopeOrgIds = input.organizationIds ?? null
+    const pgEm = input.em as unknown as PostgresEntityManager
+    let candidatesPromise: Promise<readonly FeatureOrganizationHierarchyCandidate[]> | null = null
+    const loadOrganizations = () => {
+      candidatesPromise ??= loadFeatureOrganizationHierarchyCandidates(pgEm, input.auth.tenantId, scopeOrgIds)
+      return candidatesPromise
+    }
+    const subject = { grantedFeatures: access.grantedFeatures, unrestricted: false }
+    const hasGlobalViewAll = authorizeFeatures([WORKFLOWS_TASKS_VIEW_ALL_FEATURE], subject)
+    const hasGlobalLegacyView =
+      !policy.businessContextEnabled && authorizeFeatures([WORKFLOWS_TASKS_VIEW_FEATURE], subject)
+
+    const viewAllPromise = hasGlobalViewAll
+      ? Promise.resolve<readonly string[] | null>(null)
+      : resolveFeatureScopedOrganizationIds({
+          em: pgEm,
+          rbac: featureRbac,
+          subject: input.auth.userId,
+          tenantId: input.auth.tenantId,
+          organizationIds: scopeOrgIds,
+          requiredFeatures: [WORKFLOWS_TASKS_VIEW_ALL_FEATURE],
+          loadOrganizations,
+        })
+
+    const legacyViewPromise = policy.businessContextEnabled
+      ? Promise.resolve<readonly string[] | null | undefined>(undefined)
+      : hasGlobalLegacyView
+        ? Promise.resolve<readonly string[] | null>(null)
+        : resolveFeatureScopedOrganizationIds({
+            em: pgEm,
+            rbac: featureRbac,
+            subject: input.auth.userId,
+            tenantId: input.auth.tenantId,
+            organizationIds: scopeOrgIds,
+            requiredFeatures: [WORKFLOWS_TASKS_VIEW_FEATURE],
+            loadOrganizations,
+          })
+
+    const entityTypeEntries: Array<readonly [string, readonly string[]]> = []
+    for (const [entityType, decision] of access.map.entries()) {
+      if (decision.kind !== 'requires' || decision.features.length === 0) continue
+      if (authorizeFeatures(decision.features, subject)) continue
+      entityTypeEntries.push([entityType, decision.features])
+    }
+
+    const [viewAllOrgIds, legacyViewOrgIds, entityTypeOrgResults] = await Promise.all([
+      viewAllPromise,
+      legacyViewPromise,
+      Promise.all(
+        entityTypeEntries.map(async ([entityType, features]) => [
+          entityType,
+          await resolveFeatureScopedOrganizationIds({
+            em: pgEm,
+            rbac: featureRbac,
+            subject: input.auth.userId,
+            tenantId: input.auth.tenantId,
+            organizationIds: scopeOrgIds,
+            requiredFeatures: features,
+            loadOrganizations,
+          }),
+        ] as const),
+      ),
+    ])
+
+    orgScopedGrants = {
+      viewAllOrgIds,
+      ...(legacyViewOrgIds !== undefined ? { legacyViewOrgIds } : {}),
+      entityTypeOrgIds: new Map(entityTypeOrgResults),
+    }
+  }
+
   return {
-    principal: {
-      kind: 'backoffice',
-      userId: input.auth.userId,
-      tenantId: input.auth.tenantId,
-      organizationIds: input.organizationIds ?? null,
-      roleNames: input.auth.roleNames,
-      grantedFeatures: access.grantedFeatures,
-      isSuperAdmin: access.isSuperAdmin,
-    },
+    principal,
     policy,
     entityAccess: access.map,
     scopedEntityTypes,
+    ...(orgScopedGrants ? { orgScopedGrants } : {}),
   }
 }
 
@@ -183,6 +305,7 @@ export async function resolveTaskVisibilityForRequest(input: {
   auth: TaskVisibilityAuth
   organizationIds: readonly string[] | null | undefined
   aclOrganizationId: string | null
+  aclOrganizationIds?: readonly string[] | null
   entityTypes: Iterable<string>
 }): Promise<TaskVisibilityRequestContext> {
   return resolveTaskVisibilityRequestContext({
@@ -197,6 +320,7 @@ export async function resolveTaskVisibilityForRequest(input: {
     auth: input.auth,
     organizationIds: input.organizationIds,
     aclOrganizationId: input.aclOrganizationId,
+    ...(input.aclOrganizationIds !== undefined ? { aclOrganizationIds: input.aclOrganizationIds } : {}),
     entityTypes: input.entityTypes,
   })
 }
@@ -276,20 +400,130 @@ export function resolveAllowedTaskEntityTypes(
  * only their ids and the entity type that blocked them do, which is exactly what
  * §2.7 already entitles a `view_all` holder to on the single-task surface.
  */
+function orgGrantCovers(
+  orgIds: readonly string[] | null | undefined,
+  organizationId: string,
+): boolean {
+  if (orgIds === undefined) return false
+  if (orgIds === null) return true
+  return orgIds.includes(organizationId)
+}
+
+function resolveTaskContextForOrganization(
+  context: TaskVisibilityRequestContext,
+  organizationId: string,
+): { principal: BackofficeTaskPrincipal; entityAccess: TaskEntityAccessMap } {
+  const grants = context.orgScopedGrants
+  if (!grants) {
+    return { principal: context.principal, entityAccess: context.entityAccess }
+  }
+
+  const extraFeatures: string[] = []
+  if (orgGrantCovers(grants.viewAllOrgIds, organizationId)) {
+    extraFeatures.push(WORKFLOWS_TASKS_VIEW_ALL_FEATURE)
+  }
+  if (!context.policy.businessContextEnabled && orgGrantCovers(grants.legacyViewOrgIds, organizationId)) {
+    extraFeatures.push(WORKFLOWS_TASKS_VIEW_FEATURE)
+  }
+
+  const principal: BackofficeTaskPrincipal = extraFeatures.length > 0
+    ? {
+        ...context.principal,
+        grantedFeatures: Array.from(new Set([...context.principal.grantedFeatures, ...extraFeatures])),
+      }
+    : context.principal
+
+  if (grants.entityTypeOrgIds.size === 0) {
+    return { principal, entityAccess: context.entityAccess }
+  }
+
+  let entityAccess: Map<string, TaskEntityAccessDecision> | null = null
+  for (const [entityType, allowedOrgs] of grants.entityTypeOrgIds.entries()) {
+    if (!orgGrantCovers(allowedOrgs, organizationId)) continue
+    if (!entityAccess) entityAccess = new Map(context.entityAccess)
+    entityAccess.set(entityType, { kind: 'requires', features: [] })
+  }
+
+  return { principal, entityAccess: entityAccess ?? context.entityAccess }
+}
+
 export function buildTaskEntityGateConditions(
   context: TaskVisibilityRequestContext,
 ): Record<string, unknown>[] {
   if (context.principal.isSuperAdmin) return []
   if (!context.policy.businessContextEnabled) return []
   if (canDiagnoseTaskRefusal(context.principal)) return []
-  return [
-    {
+
+  const grants = context.orgScopedGrants
+  if (!grants) {
+    return [
+      {
+        $or: [
+          { entityTypes: null },
+          { entityTypes: { $contained: resolveAllowedTaskEntityTypes(context) } },
+        ],
+      },
+    ]
+  }
+
+  if (grants.viewAllOrgIds === null) return []
+
+  const globalAllowed = resolveAllowedTaskEntityTypes(context)
+  const globalAllowedSet = new Set(globalAllowed)
+  const diagnosableOrgSet = new Set(grants.viewAllOrgIds)
+  const extraByOrg = new Map<string, Set<string>>()
+
+  for (const [entityType, allowedOrgs] of grants.entityTypeOrgIds.entries()) {
+    if (allowedOrgs === null) {
+      globalAllowedSet.add(entityType)
+      continue
+    }
+    for (const orgId of allowedOrgs) {
+      if (diagnosableOrgSet.has(orgId)) continue
+      let types = extraByOrg.get(orgId)
+      if (!types) {
+        types = new Set()
+        extraByOrg.set(orgId, types)
+      }
+      types.add(entityType)
+    }
+  }
+
+  const effectiveGlobalAllowed = Array.from(globalAllowedSet)
+  const specialOrgIds = Array.from(new Set([...diagnosableOrgSet, ...extraByOrg.keys()]))
+  if (specialOrgIds.length === 0) {
+    return [
+      {
+        $or: [
+          { entityTypes: null },
+          { entityTypes: { $contained: effectiveGlobalAllowed } },
+        ],
+      },
+    ]
+  }
+
+  const branches: Record<string, unknown>[] = []
+  if (diagnosableOrgSet.size > 0) {
+    branches.push({ organizationId: { $in: Array.from(diagnosableOrgSet) } })
+  }
+  for (const [orgId, extraTypes] of extraByOrg.entries()) {
+    const orgAllowed = Array.from(new Set([...effectiveGlobalAllowed, ...extraTypes]))
+    branches.push({
+      organizationId: orgId,
       $or: [
         { entityTypes: null },
-        { entityTypes: { $contained: resolveAllowedTaskEntityTypes(context) } },
+        { entityTypes: { $contained: orgAllowed } },
       ],
-    },
-  ]
+    })
+  }
+  branches.push({
+    organizationId: { $nin: specialOrgIds },
+    $or: [
+      { entityTypes: null },
+      { entityTypes: { $contained: effectiveGlobalAllowed } },
+    ],
+  })
+  return [{ $or: branches }]
 }
 
 /**
@@ -301,8 +535,39 @@ export function buildTaskVisibilityRequestConditions(
   context: TaskVisibilityRequestContext,
   options: TaskVisibilityFilterOptions = {},
 ): Record<string, unknown>[] {
+  const grants = context.orgScopedGrants
+  if (!grants) {
+    return [
+      ...buildTaskVisibilityConditions(context.principal, context.policy, options),
+      ...buildTaskEntityGateConditions(context),
+    ]
+  }
+
+  const globalAdmin =
+    grants.viewAllOrgIds === null
+    || (!context.policy.businessContextEnabled && grants.legacyViewOrgIds === null)
+
+  let relationshipConditions: Record<string, unknown>[]
+  if (globalAdmin) {
+    relationshipConditions = []
+  } else {
+    relationshipConditions = buildTaskVisibilityConditions(context.principal, context.policy, options)
+    const adminOrgIds = Array.from(new Set([
+      ...(grants.viewAllOrgIds ?? []),
+      ...(!context.policy.businessContextEnabled && Array.isArray(grants.legacyViewOrgIds)
+        ? grants.legacyViewOrgIds
+        : []),
+    ]))
+    if (adminOrgIds.length > 0 && relationshipConditions.length > 0) {
+      const first = relationshipConditions[0]
+      if (first && Array.isArray(first.$or)) {
+        relationshipConditions = [{ $or: [...first.$or, { organizationId: { $in: adminOrgIds } }] }]
+      }
+    }
+  }
+
   return [
-    ...buildTaskVisibilityConditions(context.principal, context.policy, options),
+    ...relationshipConditions,
     ...buildTaskEntityGateConditions(context),
   ]
 }
@@ -362,10 +627,11 @@ export function decideTaskAccess(
   task: UserTask,
   options: TaskFactsOptions = {},
 ): TaskVisibilityDecision {
+  const { principal, entityAccess } = resolveTaskContextForOrganization(context, task.organizationId)
   return decideTaskVisibility(
-    context.principal,
+    principal,
     toTaskFacts(task, options),
-    context.entityAccess,
+    entityAccess,
     context.policy,
   )
 }
@@ -386,8 +652,9 @@ export function resolveTaskAffordancesForRequest(
   options: TaskFactsOptions = {},
   completionBlock: TaskCompletionGuardSummary | null = null,
 ): TaskAffordances {
+  const effectiveContext = resolveTaskContextForOrganization(context, task.organizationId)
   return resolveTaskAffordances(
-    context.principal,
+    effectiveContext.principal,
     toTaskFacts(task, options),
     decision,
     completionBlock,
@@ -462,7 +729,7 @@ export function partitionTaskPage(
 ): TaskPagePartition {
   const visible: UserTask[] = []
   const entityHidden: TaskEntityHiddenMarker[] = []
-  const diagnosable = canDiagnoseTaskRefusal(context.principal)
+  const defaultDiagnosable = canDiagnoseTaskRefusal(context.principal)
 
   for (const task of tasks) {
     const decision = decideTaskAccess(context, task, options)
@@ -470,6 +737,9 @@ export function partitionTaskPage(
       visible.push(task)
       continue
     }
+    const diagnosable = context.orgScopedGrants
+      ? canDiagnoseTaskRefusal(resolveTaskContextForOrganization(context, task.organizationId).principal)
+      : defaultDiagnosable
     if (!diagnosable) continue
     if (
       decision.reason !== 'denied:entity-access' &&

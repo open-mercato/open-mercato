@@ -152,12 +152,22 @@ export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
     // §6.4: `workflows.tasks.view` admits the caller to this endpoint, the
     // visibility rule decides which rows they get. Resolved ONCE — one ACL load,
     // one classification pass, one tenant-setting read for the whole page.
+    const rbacOrgIds = orgFilter.rbacOrganizationIds !== undefined
+      ? orgFilter.rbacOrganizationIds
+      : (orgFilter.organizationIds ?? null)
+    if (Array.isArray(rbacOrgIds) && rbacOrgIds.length === 0) {
+      return NextResponse.json({
+        data: [],
+        pagination: { total: 0, limit, offset, hasMore: false },
+      })
+    }
     const visibility = await resolveTaskVisibilityForRequest({
       container,
       em,
       auth: { userId: auth.sub, tenantId, roleNames: auth.roles ?? [] },
       organizationIds: orgFilter.organizationIds ?? null,
-      aclOrganizationId: orgFilter.rbacOrganizationId,
+      aclOrganizationId: rbacOrgIds?.length === 1 ? rbacOrgIds[0] : null,
+      aclOrganizationIds: rbacOrgIds,
       entityTypes: await collectScopedTaskEntityTypes(em, {
         tenantId,
         organizationIds: orgFilter.organizationIds ?? null,

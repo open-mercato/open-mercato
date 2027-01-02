@@ -29,6 +29,7 @@ import {
   collectTaskEntityTypesFromTasks,
   decideTaskAccess,
   filterVisibleTasks,
+  partitionTaskPage,
   resolveAllowedTaskEntityTypes,
   resolveTaskRefusal,
   toTaskFacts,
@@ -540,6 +541,54 @@ describe('filtering an already-queried page', () => {
 
     expect(filterVisibleTasks(context, [mine, blocked, foreign]).map((task) => task.id)).toEqual([
       'mine',
+    ])
+  })
+
+  test('under All organizations, emits entityHidden diagnostics only for orgs granting view_all and never leaks org A', () => {
+    const ORG_A = 'org-a'
+    const ORG_B = 'org-b'
+    const base = makeTaskVisibilityContext({
+      userId: USER_ID,
+      tenantId: TENANT_ID,
+      organizationIds: null,
+      grantedFeatures: ['workflows.tasks.view'],
+      entityAccess: {
+        'sales:sales_order': { kind: 'requires', features: ['sales.orders.view'] },
+      },
+    })
+    const context = {
+      ...base,
+      orgScopedGrants: {
+        viewAllOrgIds: [ORG_B],
+        entityTypeOrgIds: new Map<string, readonly string[] | null>([
+          ['sales:sales_order', []],
+        ]),
+      },
+    }
+
+    const hiddenInOrgA = makeTask({
+      id: 'hidden-a',
+      organizationId: ORG_A,
+      assignedTo: 'other-user',
+      entityBindings: [{ entityType: 'sales:sales_order', entityId: 'order-a' }],
+      entityTypes: ['sales:sales_order'],
+    })
+    const hiddenInOrgB = makeTask({
+      id: 'hidden-b',
+      organizationId: ORG_B,
+      assignedTo: 'other-user',
+      entityBindings: [{ entityType: 'sales:sales_order', entityId: 'order-b' }],
+      entityTypes: ['sales:sales_order'],
+    })
+
+    const partitioned = partitionTaskPage(context, [hiddenInOrgA, hiddenInOrgB])
+    expect(partitioned.visible).toEqual([])
+    expect(partitioned.entityHidden).toEqual([
+      expect.objectContaining({
+        id: 'hidden-b',
+        entityType: 'sales:sales_order',
+        reason: 'denied:entity-access',
+      }),
     ])
   })
 })

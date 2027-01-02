@@ -28,6 +28,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/organizationScope'),
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
@@ -445,6 +446,76 @@ describe('GET /api/workflows/tasks', () => {
       ).json()
 
       expect(body.data).toEqual([])
+    })
+
+    test('under All organizations, view_all limited to home org B does not expose colleague tasks in org A (#13913)', async () => {
+      const ORG_A = '11111111-2222-4333-8444-aaaaaaaaaaa1'
+      const ORG_B = ORG_ID
+      const { resolveOrganizationScopeForRequest } = require('@open-mercato/core/modules/directory/utils/organizationScope')
+      resolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: TENANT_ID,
+      })
+      const orgAwareRbac = {
+        loadAcl: jest.fn(async (_u: string, scope: { tenantWide?: boolean }) => ({
+          isSuperAdmin: false,
+          features: scope.tenantWide ? ['workflows.tasks.view'] : ['workflows.tasks.view', 'workflows.tasks.view_all'],
+        })),
+        resolveFeatureOrganizationAccess: jest.fn(async (_u: string, required: readonly string[]) => ({
+          unrestricted: false,
+          filterOrganizationIds: () => (required.includes('workflows.tasks.view_all') ? [ORG_B] : []),
+        })),
+      }
+      const emWithOrgs = {
+        ...mockEm,
+        find: jest.fn(async () => [
+          { id: ORG_A, ancestorIds: [] },
+          { id: ORG_B, ancestorIds: [] },
+        ]),
+      }
+      const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
+      createRequestContainer.mockResolvedValueOnce({
+        resolve: (name: string) => {
+          if (name === 'em') return emWithOrgs
+          if (name === 'rbacService') return orgAwareRbac
+          if (name === 'moduleConfigService') return stubs.moduleConfigService
+          return null
+        },
+      })
+      const orgATask = makeTask({
+        id: '11111111-2222-4333-8444-aaaaaaaaaaa2',
+        organizationId: ORG_A,
+        assignedTo: 'somebody-else',
+        assignedToRoles: null,
+      })
+      const orgBTask = makeTask({
+        id: '11111111-2222-4333-8444-bbbbbbbbbbb2',
+        organizationId: ORG_B,
+        assignedTo: 'somebody-else',
+        assignedToRoles: null,
+      })
+      emWithOrgs.findAndCount.mockResolvedValueOnce([[orgATask, orgBTask], 2])
+
+      const response = await listTasks(new NextRequest('http://localhost/api/workflows/tasks'))
+      const body = await response.json()
+
+      expect(orgAwareRbac.loadAcl).toHaveBeenCalledWith(USER_ID, {
+        tenantId: TENANT_ID,
+        organizationId: null,
+        tenantWide: true,
+      })
+      const where = emWithOrgs.findAndCount.mock.calls[0][1] as WhereClause
+      expect(where.$and).toContainEqual({
+        $or: [
+          { assignedTo: USER_ID, assigneeKind: 'user' },
+          { claimedBy: USER_ID },
+          { assignedToRoles: { $overlap: ['warehouse'] } },
+          { organizationId: { $in: [ORG_B] } },
+        ],
+      })
+      expect(body.data.map((row: { id: string }) => row.id)).toEqual([orgBTask.id])
     })
   })
 })
